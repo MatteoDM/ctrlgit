@@ -4615,7 +4615,7 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
         // Settings says the same before anything goes, and so does its test.
         d.key(Key::Comma, Modifiers::CTRL);
         d.settle();
-        d.click_label("AI Commit Assistant");
+        d.click_label("AI Assistant");
         d.settle();
         assert!(d.has("Goes to Ollama (llama3) at 127.0.0.1:9, and to nobody else"), "{:?}", d.visible_labels());
         d.click_label("⚡ Test Connection");
@@ -4661,7 +4661,7 @@ fn e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes() {
         // Its note is long, and wraps: it does not widen the page and push the fields away.
         d.key(Key::Comma, Modifiers::CTRL);
         d.settle();
-        d.click_label("AI Commit Assistant");
+        d.click_label("AI Assistant");
         d.settle();
         let note = d.texts.iter().find(|hit| hit.text.starts_with("Goes to Antigravity")).expect("the note");
         assert!(note.rect.right() <= d.viewport.x, "{:?} in {:?}", note.rect, d.viewport);
@@ -10375,12 +10375,12 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
 
-        // 1. Verify AI Commit Assistant settings category exists
+        // 1. Verify the AI Assistant settings category exists
         d.key(Key::Comma, Modifiers::CTRL);
         d.settle();
         assert_eq!(d.app.active_tab, AppTab::Settings);
 
-        d.click_label("AI Commit Assistant");
+        d.click_label("AI Assistant");
         d.settle();
         assert!(d.has("AI Provider & Model"), "AI settings page must show provider header: {:?}", d.visible_labels());
         assert!(d.has("Ollama (Local Offline)"), "must show Ollama option");
@@ -10389,6 +10389,35 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         assert!(d.has("Anthropic Claude"), "must show Claude option");
         assert!(d.has("Google Gemini"), "must show Gemini option");
         assert!(d.has("Custom Endpoint / BYOK"), "must show BYOK option");
+        // The whole page in the window: what scrolled away is not drawn.
+        let window = d.viewport;
+        d.viewport.y = 2400.0;
+        d.settle();
+        let on_the_page = |d: &Driver, label: &str| d.texts.iter().any(|hit| hit.text == label);
+        for label in ["Text Sent, at Most", "Wait for Each Request", "Diff Sent, at Most", "Wait for an Answer"] {
+            assert!(on_the_page(&d, label), "{label}");
+        }
+
+        // What a request is told shows only where a request goes: Ollama takes all of it, the
+        // API of Anthropic no temperature, and a CLI none of that.
+        d.click_label("Ollama (Local Offline)");
+        d.settle();
+        for label in ["API Endpoint URL", "Max Response Tokens", "Temperature"] {
+            assert!(on_the_page(&d, label), "{label}");
+        }
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Claude;
+        d.app.config.ai.api_key = "sk-test".into();
+        d.settle();
+        assert!(on_the_page(&d, "Max Response Tokens") && !on_the_page(&d, "Temperature"));
+        d.app.config.ai.api_key = String::new();
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Copilot;
+        d.settle();
+        for label in ["API Endpoint URL", "Max Response Tokens", "Temperature"] {
+            assert!(!on_the_page(&d, label), "{label}");
+        }
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Ollama;
+        d.viewport = window;
+        d.settle();
 
         // 2. Select Claude provider
         d.click_label("Anthropic Claude");

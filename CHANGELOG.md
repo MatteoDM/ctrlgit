@@ -60,7 +60,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   edited from the diff, as the file view and Compare have.
 
 ### Changed
-- **AI commit messages** go to one recipient, which *Settings → AI Commit Assistant* and the status
+- **AI commit messages** go to one recipient, which *Settings → AI Assistant* and the status
   bar name, and never to another one after a failure: with OpenAI and no key the diff could reach
   Codex, Copilot, Antigravity or Claude, whichever answered. CLIs run with their tools off, in an
   empty folder, with the diff on their standard input and a timeout. **Test Connection** takes the
@@ -69,6 +69,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   and Gemini without a key no longer go through it. When chosen it runs in an empty folder with a
   timeout, is refused files and commands whatever its settings allow, gets the text on its
   standard input (as an argument on Windows), and Settings and the status bar say what it keeps.
+- *Settings → AI Assistant*, once *AI Commit Assistant*, has a card for the provider, one for
+  commit messages and one for merge conflicts, and shows only what counts with the chosen
+  recipient: a CLI has no endpoint, token limit or temperature, and Copilot and Codex use their
+  own model. The limit of what goes out for conflicts (100 KB) and for a commit message (32 KB, up from 12)
+  and how long each waits are settings now, and the token limit reaches the 4000 the file allows.
+- A commit message is not asked for when the changes hold a file of credentials or what is clearly
+  a secret, unless the model is on this computer, as for conflicts.
 - **GitHub Copilot** is a provider of its own: with Codex installed, even without a login,
   **OpenAI / Codex** always went to Codex and Copilot could not be reached.
 - In the merge tool **A**, **B** and the **Output** scroll as one, from whichever of the three you

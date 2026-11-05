@@ -226,6 +226,49 @@ pub struct AiConfig {
     /// What the AI has to keep in mind on every conflict.
     #[serde(default)]
     pub conflict_instructions: String,
+    /// The most that goes out for the conflicts of a file, in KB ([`AiConfig::conflict_limit_bytes`]).
+    #[serde(default = "default_conflict_max_kb")]
+    pub conflict_max_kb: u32,
+    /// How long each request for conflicts may take ([`AiConfig::conflict_timeout`]).
+    #[serde(default = "default_conflict_timeout_seconds")]
+    pub conflict_timeout_seconds: u32,
+    /// The most of a diff that goes out for a commit message, in KB ([`AiConfig::commit_diff_limit_bytes`]).
+    #[serde(default = "default_commit_max_diff_kb")]
+    pub commit_max_diff_kb: u32,
+    /// How long a commit message may take ([`AiConfig::commit_timeout`]).
+    #[serde(default = "default_commit_timeout_seconds")]
+    pub commit_timeout_seconds: u32,
+}
+
+/// The KB that can be asked to go out for the conflicts of a file: from one request
+/// ([`CONFLICT_BATCH_BYTES`]) to some 25, one after the other.
+pub const AI_CONFLICT_KB_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
+/// The KB of a diff that can be asked to go out for a commit message. It goes with no confirmation,
+/// and the summary of the files is whole anyway.
+pub const AI_COMMIT_DIFF_KB_RANGE: std::ops::RangeInclusive<u32> = 4..=100;
+/// The seconds of one request for conflicts: its answer can be [`CONFLICT_MOST_TOKENS`] long, which
+/// a model on this computer's processor can take many minutes to write. It can be cancelled.
+pub const AI_CONFLICT_TIMEOUT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 60..=1800;
+/// The seconds of a commit message, a short answer. Nothing can cancel it, and the button waits.
+pub const AI_COMMIT_TIMEOUT_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 30..=300;
+
+fn default_conflict_max_kb() -> u32 {
+    100
+}
+
+/// Long files go in several requests, and each has this long.
+fn default_conflict_timeout_seconds() -> u32 {
+    180
+}
+
+/// Enough for most of a commit of a few files: what is past the cut, the AI only knows by name.
+fn default_commit_max_diff_kb() -> u32 {
+    32
+}
+
+/// A commit message is short, but a CLI needs a while to start.
+fn default_commit_timeout_seconds() -> u32 {
+    120
 }
 
 impl Default for AiConfig {
@@ -241,11 +284,33 @@ impl Default for AiConfig {
             temperature: 0.2,
             conflict_model: String::new(),
             conflict_instructions: String::new(),
+            conflict_max_kb: default_conflict_max_kb(),
+            conflict_timeout_seconds: default_conflict_timeout_seconds(),
+            commit_max_diff_kb: default_commit_max_diff_kb(),
+            commit_timeout_seconds: default_commit_timeout_seconds(),
         }
     }
 }
 
 impl AiConfig {
+    /// The most that goes out for the conflicts of a file, so that a huge conflict never leaves
+    /// the machine by accident. The value can come from a file edited by hand.
+    fn conflict_limit_bytes(&self) -> usize {
+        self.conflict_max_kb.clamp(*AI_CONFLICT_KB_RANGE.start(), *AI_CONFLICT_KB_RANGE.end()) as usize * 1000
+    }
+
+    fn commit_diff_limit_bytes(&self) -> usize {
+        self.commit_max_diff_kb.clamp(*AI_COMMIT_DIFF_KB_RANGE.start(), *AI_COMMIT_DIFF_KB_RANGE.end()) as usize * 1000
+    }
+
+    fn conflict_timeout(&self) -> u32 {
+        self.conflict_timeout_seconds.clamp(*AI_CONFLICT_TIMEOUT_SECONDS_RANGE.start(), *AI_CONFLICT_TIMEOUT_SECONDS_RANGE.end())
+    }
+
+    fn commit_timeout(&self) -> u32 {
+        self.commit_timeout_seconds.clamp(*AI_COMMIT_TIMEOUT_SECONDS_RANGE.start(), *AI_COMMIT_TIMEOUT_SECONDS_RANGE.end())
+    }
+
     pub fn effective_api_key(&self) -> String {
         let trimmed = self.api_key.trim();
         if !trimmed.is_empty() {
@@ -432,7 +497,7 @@ fn query_endpoint(
 
     if config.provider.requires_api_key() && key.is_empty() {
         return Err(format!(
-            "Missing API key for provider '{}'. Configure it in Settings > AI Commit Assistant or set {} in your environment.",
+            "Missing API key for provider '{}'. Configure it in Settings > AI Assistant or set {} in your environment.",
             config.provider.display_name(),
             config.provider.env_var_key().unwrap_or("API key")
         ));
@@ -627,12 +692,32 @@ pub fn test_ai_connection(config: &AiConfig) -> Result<String, String> {
     let recipient = ai_recipient(config)?;
     let who = recipient.describe(config);
     let (system, user) = ("You are a test assistant.", "Respond with exactly the single word 'OK'.");
-    let answer = ask_recipient(config, recipient, system, user, COMMIT_TIMEOUT_SECONDS, &AtomicBool::new(false)).map_err(|error| match recipient {
+    let answer = ask_recipient(config, recipient, system, user, config.commit_timeout(), &AtomicBool::new(false)).map_err(|error| match recipient {
         AiRecipient::Endpoint => format!("{who}: {error}"),
         // It already says which program failed.
         AiRecipient::Cli(_) => error,
     })?;
     Ok(format!("Connected to {who}. It replied: \"{}\"", answer.trim().lines().next().unwrap_or("")))
+}
+
+/// What in these changes must not leave this computer, in words that do not repeat it. As for
+/// conflicts, a file of credentials and a secret told apart by its form. A value that only may be
+/// a secret goes: with no confirmation to warn in, refusing tests' placeholders would be in the way.
+fn secret_in_changes(names: &str, diff: &str) -> Option<String> {
+    let file = names.lines().find_map(|name| secret_file_kind(name.trim()).map(|kind| format!("'{}' looks like {kind}", name.trim())));
+    file.or_else(|| {
+        certain_secrets().iter().find(|(pattern, _)| pattern.is_match(diff)).map(|(_, kind)| format!("The changes hold what looks like {kind}"))
+    })
+}
+
+/// The bytes of a diff that can go to `recipient`: on Windows Antigravity gets it on its command
+/// line ([`query_cli`]), with the prompt and the summary of the files around it.
+fn sendable_diff_bytes(limit: usize, recipient: AiRecipient, windows: bool) -> usize {
+    if windows && recipient == AiRecipient::Cli(AiCli::Antigravity) {
+        limit.min(MAX_WINDOWS_ARGUMENT_BYTES / 2)
+    } else {
+        limit
+    }
 }
 
 /// Generates a commit message from staged changes (or working tree changes if nothing is staged
@@ -643,6 +728,7 @@ pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig, 
     // 1. Get staged stat & patch first (using git_exec to ensure english messages and configured git binary)
     let mut stat_str = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "--stat"]).unwrap_or_default();
     let mut diff_str = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "-U2"]).unwrap_or_default();
+    let mut names = crate::git::exec::git_exec(repo_path, &["diff", "--cached", "--name-only"]).unwrap_or_default();
 
     // 2. If nothing is staged yet, fall back to unstaged working tree changes so the button works immediately
     if stat_str.trim().is_empty() && diff_str.trim().is_empty() {
@@ -651,6 +737,9 @@ pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig, 
         }
         if let Ok(wt_diff) = crate::git::exec::git_exec(repo_path, &["diff", "-U2"]) {
             diff_str = wt_diff;
+        }
+        if let Ok(wt_names) = crate::git::exec::git_exec(repo_path, &["diff", "--name-only"]) {
+            names = wt_names;
         }
         if let Ok(untracked_str) = crate::git::exec::git_exec(repo_path, &["ls-files", "--others", "--exclude-standard"])
             && !untracked_str.trim().is_empty()
@@ -664,8 +753,16 @@ pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig, 
         return Err("No staged or modified changes found in repository.".to_string());
     }
 
-    if diff_str.len() > 12000 {
-        let mut end = 12000;
+    // All of it, past the cut too: a secret cut in half would no longer look like one.
+    if !config.stays_on_this_computer()
+        && let Some(found) = secret_in_changes(&names, &diff_str)
+    {
+        return Err(format!("{found}: it stays on this computer, and nothing was sent. Unstage it, or use a model on this computer."));
+    }
+
+    let limit = sendable_diff_bytes(config.commit_diff_limit_bytes(), recipient, cfg!(windows));
+    if diff_str.len() > limit {
+        let mut end = limit;
         while end > 0 && !diff_str.is_char_boundary(end) {
             end -= 1;
         }
@@ -675,7 +772,7 @@ pub fn generate_ai_commit_message_from_repo(repo_root: &str, config: &AiConfig, 
 
     let combined_diff = format!("File summary:\n{}\n\nPatch:\n{}", stat_str, diff_str);
     let (system, user) = build_commit_prompt(config.prompt_style, &combined_diff);
-    let raw = ask_recipient(config, recipient, &system, &user, COMMIT_TIMEOUT_SECONDS, &AtomicBool::new(false))?;
+    let raw = ask_recipient(config, recipient, &system, &user, config.commit_timeout(), &AtomicBool::new(false))?;
     Ok(split_commit_message(&raw))
 }
 
@@ -940,8 +1037,6 @@ pub fn check_whole_file(path: &str, text: &str, current: Option<&str>, incoming:
         .map(|error| format!("The file would no longer be valid JSON: line {}, column {}", error.line(), error.column()))
 }
 
-/// The most a request sends, so that a huge conflict never leaves the machine by accident.
-const MAX_CONFLICT_PROMPT_BYTES: usize = 100_000;
 /// Answers carry the code: more than the few tokens a commit message needs.
 const CONFLICT_MAX_TOKENS: u32 = 4000;
 /// The most asked of a model for an answer: above this some of them refuse the request.
@@ -952,10 +1047,6 @@ const CONFLICT_BATCH_BYTES: usize = 20_000;
 const MAX_WINDOWS_ARGUMENT_BYTES: usize = 30_000;
 /// Instructions are a few sentences, not a way to send a file.
 const MAX_INSTRUCTIONS_CHARS: usize = 2000;
-/// And writing them takes minutes on a slow model, not the seconds a commit message does.
-const CONFLICT_TIMEOUT_SECONDS: u32 = 180;
-/// A commit message is short, but a CLI needs a while to start.
-const COMMIT_TIMEOUT_SECONDS: u32 = 120;
 
 /// A coding assistant's command line, which conflicts and diffs can go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1021,6 +1112,11 @@ impl AiRecipient {
         } else {
             "Antigravity is refused files and commands, but keeps web search and subagents, which what the text says could lead it to use."
         })
+    }
+
+    /// Whether it is told a model: Codex and Copilot use their own default ([`cli_command`]).
+    pub fn takes_model(self) -> bool {
+        !matches!(self, AiRecipient::Cli(AiCli::Codex | AiCli::Copilot))
     }
 
     /// Who this is, for the user: the program, or the address the request really goes to.
@@ -1090,7 +1186,7 @@ fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) ->
     };
     let needs_key = || {
         format!(
-            "No API key for {} and its CLI is not installed: nothing was sent. Configure it in Settings > AI Commit Assistant{}.",
+            "No API key for {} and its CLI is not installed: nothing was sent. Configure it in Settings > AI Assistant{}.",
             config.provider.display_name(),
             config.provider.env_var_key().map(|var| format!(" or set {var}")).unwrap_or_default()
         )
@@ -1110,6 +1206,17 @@ fn recipient_with(config: &AiConfig, keyless: bool, installed: impl Fn(AiCli) ->
 }
 
 impl AiConfig {
+    /// Whether the endpoint and the numbers of the request count with these settings: a CLI
+    /// has neither. It only looks at what is remembered, so it can run on every frame.
+    pub fn uses_endpoint(&self) -> bool {
+        recipient_among(self, AiCli::installed) == Ok(AiRecipient::Endpoint)
+    }
+
+    /// Whether the recipient is told a model with these settings. Every frame, as above.
+    pub fn takes_model(&self) -> bool {
+        recipient_among(self, AiCli::installed).map_or(true, AiRecipient::takes_model)
+    }
+
     /// What Settings says about where things go with these settings. It only looks at what is
     /// remembered, so it can run on every frame.
     pub fn recipient_note(&self) -> Result<String, String> {
@@ -1409,11 +1516,12 @@ fn prepare_conflicts_among(
             MAX_WINDOWS_ARGUMENT_BYTES / 1000
         ));
     }
-    if send.bytes() > MAX_CONFLICT_PROMPT_BYTES {
+    let limit = config.conflict_limit_bytes();
+    if send.bytes() > limit {
         return Err(format!(
-            "These conflicts are too long to send: {} KB, at most {} KB. Nothing was sent.",
+            "These conflicts are too long to send: {} KB, at most {} KB, which Settings > AI Assistant can change. Nothing was sent.",
             send.bytes() / 1000,
-            MAX_CONFLICT_PROMPT_BYTES / 1000
+            limit / 1000
         ));
     }
     Ok(send)
@@ -1673,7 +1781,7 @@ pub fn resolve_conflicts_with_ai(
     resolve_batches(send, cancel, progress, |batch| {
         let mut config = config.clone();
         config.max_tokens = config.max_tokens.max(batch.max_tokens);
-        ask_recipient(&config, send.recipient, &send.system, &batch.user, CONFLICT_TIMEOUT_SECONDS, cancel)
+        ask_recipient(&config, send.recipient, &send.system, &batch.user, config.conflict_timeout(), cancel)
     })
 }
 
@@ -1766,6 +1874,7 @@ mod tests {
             temperature: 0.2,
             conflict_model: String::new(),
             conflict_instructions: String::new(),
+            ..AiConfig::default()
         }
     }
 
@@ -2093,6 +2202,8 @@ mod tests {
         let old = r#"{"provider":"Claude","model":"m","endpoint":"e","prompt_style":"Standard","max_tokens":300,"temperature":0.2}"#;
         let read: AiConfig = serde_json::from_str(old).expect("an older file");
         assert!(read.conflict_model.is_empty() && read.conflict_instructions.is_empty());
+        assert_eq!((read.conflict_max_kb, read.conflict_timeout_seconds), (100, 180), "as before these were settings");
+        assert_eq!((read.commit_max_diff_kb, read.commit_timeout_seconds), (32, 120));
     }
 
     #[test]
@@ -2121,6 +2232,37 @@ mod tests {
         forged.current = format!("{tag}\n{other}\n");
         let third = prepare_conflicts_among(&ollama(), &request(vec![forged]), |_| false).expect("prepared");
         assert_ne!(tag_of(&third), tag);
+    }
+
+    #[test]
+    fn a_diff_with_a_secret_is_told_apart_without_being_repeated() {
+        let token = format!("{}{}", "ghp_", "a1".repeat(18));
+        let found = secret_in_changes("src/a.rs\n", &format!("+let token = \"{token}\";\n")).expect("the token");
+        assert!(found.contains("looks like") && !found.contains(&token), "{found}");
+        let found = secret_in_changes("src/a.rs\ndeploy/.env.production\n", "+PORT=1\n").expect("the file");
+        assert!(found.contains("deploy/.env.production") && found.contains("an environment file"), "{found}");
+        assert_eq!(secret_in_changes("src/a.rs\n.env.example\n", "+let password = \"changeme\";\n"), None, "these go");
+    }
+
+    #[test]
+    fn a_diff_stays_within_what_can_reach_its_recipient() {
+        let antigravity = AiRecipient::Cli(AiCli::Antigravity);
+        assert_eq!(sendable_diff_bytes(100_000, antigravity, true), MAX_WINDOWS_ARGUMENT_BYTES / 2, "its command line");
+        assert_eq!(sendable_diff_bytes(12_000, antigravity, true), 12_000);
+        assert_eq!(sendable_diff_bytes(100_000, antigravity, false), 100_000, "its standard input");
+        assert_eq!(sendable_diff_bytes(100_000, AiRecipient::Cli(AiCli::Claude), true), 100_000);
+    }
+
+    #[test]
+    fn only_a_recipient_that_gets_a_model_is_said_to_take_one() {
+        assert!(AiRecipient::Endpoint.takes_model());
+        assert!(AiRecipient::Cli(AiCli::Claude).takes_model() && AiRecipient::Cli(AiCli::Antigravity).takes_model());
+        for cli in [AiCli::Codex, AiCli::Copilot] {
+            assert!(!AiRecipient::Cli(cli).takes_model());
+            let folder = RunFolder::new().expect("a folder");
+            let cmd = cli_command(cli, Path::new("the-cli"), "a-model", &folder.0).expect("a command");
+            assert!(!cmd.get_args().any(|arg| arg == "a-model"), "{cli:?}");
+        }
     }
 
     #[test]
@@ -2356,8 +2498,16 @@ mod tests {
         assert_eq!(send.bytes(), send.texts().concat().len());
         assert_eq!((send.asked.as_slice(), send.lines), ([1, 3].as_slice(), 4));
         let mut huge = conflict(1);
-        huge.current = "x".repeat(MAX_CONFLICT_PROMPT_BYTES + 1);
-        let error = prepare_conflicts_among(&ollama(), &request(vec![huge]), |_| false).expect_err("too long");
+        huge.current = "x".repeat(100_001);
+        let error = prepare_conflicts_among(&ollama(), &request(vec![huge.clone()]), |_| false).expect_err("too long");
+        assert!(error.contains("at most 100 KB"), "{error}");
+        let mut roomy = ollama();
+        roomy.conflict_max_kb = 200;
+        assert!(prepare_conflicts_among(&roomy, &request(vec![huge.clone()]), |_| false).is_ok(), "the limit is the user's");
+        // A file edited by hand asks for what the page could not.
+        roomy.conflict_max_kb = 0;
+        let error = prepare_conflicts_among(&roomy, &request(vec![huge]), |_| false).expect_err("too long");
+        assert!(error.contains(&format!("at most {} KB", AI_CONFLICT_KB_RANGE.start())), "{error}");
         assert!(error.contains("Nothing was sent"), "{error}");
     }
 
@@ -2492,6 +2642,7 @@ mod tests {
             temperature: 5.0,
             conflict_model: String::new(),
             conflict_instructions: String::new(),
+            ..AiConfig::default()
         };
         assert!(cfg.sanitize());
         assert_eq!(cfg.model, "claude-haiku-5-5");

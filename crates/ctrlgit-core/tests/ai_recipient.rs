@@ -91,6 +91,7 @@ fn settings(provider: AiProvider) -> AiConfig {
         temperature: 0.2,
         conflict_model: String::new(),
         conflict_instructions: String::new(),
+        ..AiConfig::default()
     }
 }
 
@@ -212,6 +213,23 @@ fn in_the_child() {
         "nothing listens there"
     );
     assert!(started(&log).is_empty());
+
+    // What looks like a secret reaches nobody, and the message does not repeat it.
+    clear(&log);
+    let token = format!("{}{}", "ghp_", "a1".repeat(18));
+    std::fs::write(root.join("a.txt"), format!("first\n{token}\n")).expect("write");
+    git(&root, &["add", "a.txt"]);
+    let claude = settings(AiProvider::Claude);
+    let recipient = ai::ai_recipient(&claude).expect("the CLI");
+    let error = ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    assert!(error.contains("nothing was sent") && !error.contains(&token), "{error}");
+    assert!(started(&log).is_empty(), "nobody was started");
+    std::fs::write(root.join("a.txt"), "first\n").expect("write");
+    std::fs::write(root.join(".env"), "PORT=1\n").expect("write");
+    git(&root, &["add", "a.txt", ".env"]);
+    let error = ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    assert!(error.contains("'.env'") && error.contains("nothing was sent"), "{error}");
+    assert!(started(&log).is_empty(), "nobody was started");
 
     // The test of the settings takes the same route and says so.
     clear(&log);

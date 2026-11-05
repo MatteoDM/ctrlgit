@@ -1091,8 +1091,11 @@ stesse impostazioni. `search_web` e i subagent non chiedono permessi e `deny` pe
 ferma. **Non verificato dal vivo**: Codex e Gemini CLI in questo percorso; i loro comandi sono
 quelli del caso 30. `agy` su Windows, che per questo riceve ancora il testo come argomento.
 
-**Resta aperto**: il clic non chiede conferma e il diff non viene controllato per i segreti, a
-differenza dei conflitti. Con OpenAI senza chiave e Codex installato ma senza login, Copilot non
+Il diff viene controllato per i segreti prima di partire, tutto, anche oltre il taglio: file di
+credenziali e segreti riconoscibili dalla forma fermano l'invio, salvo un modello su questo computer.
+
+**Resta aperto**: il clic non chiede conferma, quindi un valore che può solo sembrare un segreto
+parte senza avviso, a differenza dei conflitti. Con OpenAI senza chiave e Codex installato ma senza login, Copilot non
 viene provato: per Copilot c'è il provider **GitHub Copilot**.
 
 ---
