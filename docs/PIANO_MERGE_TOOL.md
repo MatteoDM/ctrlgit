@@ -90,7 +90,11 @@ Fatto quando: scegliere la base scrive e mette in stage il contenuto di stage 1,
 Fatto, su richiesta dell'utente dopo la misura: 4 ms per tasto su 22 000 righe (583 KB), solo
 quando si digita una parola. Il codice dell'editor di file è ora in `inspector/word_completion.rs`.
 
-### 7. Risoluzione con AI
+### [x] 7. Risoluzione con AI
+
+Fatto. Scelta dell'utente: una conferma per ogni file, che dice cosa si invia e a chi, mai
+automatico. Escono al massimo 100 KB: i due lati, la base e 5 righe attorno a ogni conflitto; i
+conflitti già scelti o scritti a mano restano sulla macchina.
 
 In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
 *Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e

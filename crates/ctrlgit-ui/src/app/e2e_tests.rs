@@ -4401,6 +4401,64 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
 }
 
 #[test]
+fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal() {
+    use ctrlgit_core::ai::{AiConfidence, AiResolution};
+    run_isolated("e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal", |area| {
+        let repo = merge_conflict_repo(area);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+        let working = fs::read_to_string(repo.join("conflict.txt")).expect("read file");
+        // Nothing listens at this address: a request that left would come back as an error.
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+            app.config.ai.endpoint = "http://127.0.0.1:9".into();
+        });
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        let editor = |d: &Driver| d.app.inspector_state.conflict_editor.as_ref().expect("the merge tool stays open").clone();
+
+        d.click_label("Auto-resolve with AI");
+        d.settle();
+        assert!(matches!(&d.app.prompt_modal, Some(PromptModal::ResolveWithAi { path, conflicts: 1, lines: 2, local: true, .. }) if path == "conflict.txt"));
+        assert!(!editor(&d).ai_running(), "nothing leaves before the answer to the question");
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.prompt_modal.is_none());
+        assert!(!editor(&d).ai_running(), "Cancel sends nothing");
+
+        d.click_label("Auto-resolve with AI");
+        d.settle();
+        d.click_label("Send to AI");
+        d.settle();
+        assert!(editor(&d).ai_running());
+        assert!(d.has("Asking the AI…"), "{:?}", d.visible_labels());
+        d.run_until("the refused request to come back", |app| {
+            app.inspector_state.conflict_editor.as_ref().is_some_and(|editor| !editor.ai_running())
+        });
+        assert!(status_text(&d.app).starts_with("AI resolution failed"), "{}", status_text(&d.app));
+        assert!(d.has("Auto-resolve with AI"), "it can be asked again");
+
+        let answer = AiResolution { number: 1, text: Some("merged\n".into()), summary: "Kept the new line".into(), confidence: AiConfidence::Medium };
+        d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked();
+        d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), Ok(vec![answer]))).expect("send");
+        d.settle();
+        assert_eq!(editor(&d).proposal, "before\nmerged\nafter\n");
+        for label in ["Medium confidence", "Kept the new line", "Reset"] {
+            assert!(d.has(label), "`{label}`: {:?}", d.visible_labels());
+        }
+        assert!(editor(&d).can_save(), "it counts as resolved by hand");
+        assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), working, "nothing was saved");
+        assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]).lines().count(), 3, "nothing was staged");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+
+        d.click_label("Reset");
+        d.settle();
+        assert!(editor(&d).proposal.contains("<<<<<<< A"), "{}", editor(&d).proposal);
+        assert!(!d.has("Kept the new line"));
+    });
+}
+
+#[test]
 fn e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file() {
     run_isolated("e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file", |area| {
         let repo = merge_conflict_repo_with(

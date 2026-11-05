@@ -97,6 +97,14 @@ checkout applies the filters, the line endings and the mode. A conflict without 
 refused with a sentence. Tests: `keeping_the_base_goes_through_the_filters_and_keeps_the_mode`,
 `a_conflict_without_a_base_refuses_to_keep_it`, `e2e_a_file_one_side_deleted_keeps_its_base_version`.
 
+**AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
+for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
+only the conflicts still open. An answer is a proposal: it goes in the Output as if typed, an
+answer with conflict markers is dropped, one to an output that changed is left out, and only
+the user saves. Tests: `e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
+`an_answer_is_read_through_fences_and_keeps_only_what_was_asked`,
+`an_answer_to_an_output_that_changed_is_left_out`.
+
 **Remotes.** Never hard-code `origin`: use `ops::push_remote` (what `git push` picks for the
 branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:
 `tags_go_to_the_remote_the_branch_pushes_to`.
