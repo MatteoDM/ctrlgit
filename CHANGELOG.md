@@ -20,9 +20,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its tools cannot be turned off. Lockfiles and generated files never go, and neither do files
   of credentials or conflicts with a secret unless the model is on this computer. The request can
   be cancelled. The answers go in the Output on lines marked until reviewed, with a summary, a
-  level of confidence, **Accept** and **Discard** per conflict, **Next to review** and **Reset**;
-  saving with low confidence answers not reviewed asks first. Nothing is ever saved or staged
-  by it.
+  level of confidence, **Accept**, **Discard** and **Ask again…** per conflict, **Next to review**
+  and **Reset**; saving with low confidence answers not reviewed asks first. Long files go in
+  several requests, an answer cut off is asked for again in halves, and what came back stays if
+  the rest fails. Settings has a **Model for Conflicts**, by default stronger than the one for
+  commit messages, and **Conflict Instructions** for all repositories and for each one. Nothing
+  is ever saved or staged by it.
 - The Output of the merge tool offers the words of the file as you type, as the file editor does.
 - **Keep base version** in the merge tool, when one side deleted the file: it writes the file as
   it was before either side changed it, with its filters and mode, and stages it.

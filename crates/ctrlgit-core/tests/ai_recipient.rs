@@ -89,6 +89,8 @@ fn settings(provider: AiProvider) -> AiConfig {
         prompt_style: AiPromptStyle::ConventionalCommits,
         max_tokens: 300,
         temperature: 0.2,
+        conflict_model: String::new(),
+        conflict_instructions: String::new(),
     }
 }
 

@@ -107,7 +107,10 @@ credentials, a conflict with a secret (it stays, the others go); lockfiles and g
 refused for any model. A model of Ollama's cloud is not local, whatever its address. A CLI gets
 the prompt on stdin, never as an argument, runs with its tools off in an empty folder of its own
 (`ai::cli_command`), and has a timeout. The tags of the prompt are random for each request, so a
-file cannot fake its structure. An answer is a proposal: it goes in the Output as if typed, an
+file cannot fake its structure. The user's rules go in the system prompt and come from the
+settings, never from the repository, which any branch can change. Long files go in several
+requests (`AiBatch`); an answer that cannot be read is asked for again in halves, always to the
+same recipient and with text the user saw, and what came back stays whatever happens to the rest. An answer is a proposal: it goes in the Output as if typed, an
 answer with conflict markers is dropped, one to an output that changed is left out, one to a
 request cancelled or replaced is ignored, a low confidence answer nobody reviewed asks before the
 save (`PromptModal::SaveLowConfidence`), and only the user saves. Tests:

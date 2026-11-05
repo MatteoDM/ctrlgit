@@ -1351,17 +1351,29 @@ impl CtrlGitApp {
 
     /// Asks before anything leaves the machine, every time and for this file alone. What the
     /// answer to that sends is built here, so that what is shown is exactly what goes.
-    fn confirm_conflicts_for_ai(&mut self) {
+    fn confirm_conflicts_for_ai(&mut self, again: Option<usize>) {
         let Some(editor) = self.inspector_state.conflict_editor.as_ref() else { return };
         if let Some(refusal) = editor.ai_refusal() {
             let refusal = refusal.to_string();
             self.set_status(refusal);
             return;
         }
-        let Some(request) = editor.ai_request() else { return };
+        let request = match again {
+            Some(conflict) => editor.ai_request_again(conflict),
+            None => editor.ai_request(),
+        };
+        let Some(mut request) = request else { return };
+        request.instructions = self.config.ai_repository_instructions.get(&self.repo_root).cloned().unwrap_or_default();
         match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
             Ok(send) => {
-                let text = send.text().lines().map(str::to_string).collect();
+                let requests = send.batches.len();
+                let mut text = Vec::new();
+                for (index, request) in send.texts().iter().enumerate() {
+                    if requests > 1 {
+                        text.push(format!("--- Request {} of {requests} ---", index + 1));
+                    }
+                    text.extend(request.lines().map(str::to_string));
+                }
                 self.prompt_modal = Some(PromptModal::ResolveWithAi { send: Box::new(send), text, show_text: false });
             }
             Err(error) => self.set_status(format!("AI resolution not started: {error}")),
@@ -1373,12 +1385,18 @@ impl CtrlGitApp {
         let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| editor.path == send.path) else { return };
         self.ai_conflicts_request += 1;
         let id = self.ai_conflicts_request;
-        let cancel = editor.ai_asked(id);
+        let (cancel, answered) = editor.ai_asked(id, send.asked.len());
+        editor.ai_hint_taken();
         self.set_status(format!("Asking {} about '{}'...", send.who, send.path));
         let (tx, ai_config, repaint, root) =
             (self.ai_conflicts_tx.clone(), self.config.ai.clone(), self.repaint.clone(), self.repo_root.clone());
         std::thread::spawn(move || {
-            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel);
+            let wake = repaint.clone();
+            let progress = move |count: usize| {
+                answered.store(count, std::sync::atomic::Ordering::Relaxed);
+                wake.request_repaint();
+            };
+            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel, &progress);
             let _ = tx.send((root, send.path.clone(), id, answer));
             repaint.request_repaint();
         });
@@ -9092,7 +9110,8 @@ impl eframe::App for CtrlGitApp {
                             }
                             Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
                             Some(ConflictMergeAction::Close) => close_conflict = true,
-                            Some(ConflictMergeAction::ResolveWithAi) => self.confirm_conflicts_for_ai(),
+                            Some(ConflictMergeAction::ResolveWithAi) => self.confirm_conflicts_for_ai(None),
+                            Some(ConflictMergeAction::AskAiAgain(conflict)) => self.confirm_conflicts_for_ai(Some(conflict)),
                             Some(ConflictMergeAction::CancelAi) => {
                                 if self.inspector_state.conflict_editor.as_mut().is_some_and(|editor| editor.ai_cancel()) {
                                     self.set_status("The request to the AI was cancelled");
@@ -11003,7 +11022,11 @@ fn render_prompt_modal(
                                 .color(text_primary()),
                         );
                         ui.add_space(4.0);
-                        let size = format!("{} lines and a few around them, {:.1} KB in all,", send.lines, send.bytes() as f32 / 1000.0);
+                        let requests = match send.batches.len() {
+                            1 => String::new(),
+                            count => format!(" in {count} requests"),
+                        };
+                        let size = format!("{} lines and a few around them, {:.1} KB in all{requests},", send.lines, send.bytes() as f32 / 1000.0);
                         ui.label(
                             egui::RichText::new(if send.local {
                                 format!("{size} go to the model on this computer.")

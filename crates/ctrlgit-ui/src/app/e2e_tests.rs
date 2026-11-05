@@ -4425,7 +4425,7 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         assert_eq!((send.path.as_str(), send.asked.as_slice(), send.lines, send.local), ("conflict.txt", [1].as_slice(), 2, true));
         assert_eq!(send.who, "Ollama (llama3) at 127.0.0.1:9");
         assert!(d.visible_labels().iter().any(|label| label.contains("Ollama (llama3) at 127.0.0.1:9")), "{:?}", d.visible_labels());
-        let sent = send.user.clone();
+        let sent = send.batches[0].user.clone();
         assert!(sent.contains("side A"), "{sent}");
         d.click_label("Show exactly what is sent");
         d.settle();
@@ -4450,19 +4450,33 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
 
         let answer = |confidence| AiResolution { number: 1, text: Some("merged\n".into()), summary: "Kept the new line".into(), confidence };
         let send_answer = |d: &mut Driver, id: u64, confidence| {
-            let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(id);
+            let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(id, 1);
             d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), id, Ok(vec![answer(confidence)]))).expect("send");
             d.settle();
         };
         send_answer(&mut d, 100, AiConfidence::Medium);
         assert_eq!(editor(&d).proposal, "before\nmerged\nafter\n");
-        for label in ["Medium confidence", "Kept the new line", "Accept", "Discard", "Reset", "Next to review"] {
+        for label in ["Medium confidence", "Kept the new line", "Accept", "Discard", "Ask again…", "Reset", "Next to review"] {
             assert!(d.has(label), "`{label}`: {:?}", d.visible_labels());
         }
         assert!(editor(&d).can_save(), "it counts as resolved by hand");
         assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), working, "nothing was saved");
         assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]).lines().count(), 3, "nothing was staged");
         assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+
+        // Asking again goes through the confirmation too, with what the user wrote.
+        d.click_label("Ask again…");
+        d.settle();
+        d.app.inspector_state.conflict_editor.as_mut().expect("open").set_ai_hint_for_test("Keep the old line");
+        d.settle();
+        d.click_label("Ask");
+        d.settle();
+        let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else { panic!("a confirmation") };
+        assert!(send.system.contains("Keep the old line"), "{}", send.system);
+        assert!(send.batches[0].user.contains("your previous answer\nmerged\n"), "{}", send.batches[0].user);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert_eq!(editor(&d).proposal, "before\nmerged\nafter\n", "Cancel changes nothing");
 
         d.click_label("Reset");
         d.settle();
@@ -4471,7 +4485,7 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
 
         // An answer that comes after Cancel, or for another request, goes nowhere.
         let open = editor(&d).proposal;
-        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(101);
+        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(101, 1);
         d.settle();
         d.click_label("Cancel request");
         d.settle();
@@ -4479,7 +4493,7 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), 101, Ok(vec![answer(AiConfidence::High)]))).expect("send");
         d.settle();
         assert_eq!(editor(&d).proposal, open, "a cancelled request has no say");
-        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(102);
+        let _ = d.app.inspector_state.conflict_editor.as_mut().expect("open").ai_asked(102, 1);
         d.app.ai_conflicts_tx.send((d.app.repo_root.clone(), "conflict.txt".into(), 101, Ok(vec![answer(AiConfidence::High)]))).expect("send");
         d.settle();
         assert_eq!(editor(&d).proposal, open, "nor does it answer the next one");
@@ -4501,6 +4515,31 @@ fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal(
         d.run_until("the file to be staged", |app| app.repo_state.as_ref().is_some_and(|state| state.working.conflicts.is_empty()));
         assert_eq!(fs::read_to_string(repo.join("conflict.txt")).expect("read file"), "before\nmerged\nafter\n");
         assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]).lines().count(), 0);
+    });
+}
+
+#[test]
+fn e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository() {
+    run_isolated("e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+            app.config.ai.model = "stub".into();
+            app.config.ai.endpoint = "http://127.0.0.1:9".into();
+            app.config.ai.conflict_instructions = "Rule for all.".into();
+            let root = app.repo_root.clone();
+            app.config.ai_repository_instructions.insert(root, "Rule for this one.".into());
+            app.config.ai_repository_instructions.insert("/another/repository".into(), "Rule for another.".into());
+        });
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+        d.click_label("C conflict.txt");
+        d.settle();
+        d.click_label("Auto-resolve with AI");
+        d.settle();
+        let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else { panic!("a confirmation") };
+        assert!(send.system.contains("Rule for all.") && send.system.contains("Rule for this one."), "{}", send.system);
+        assert!(!send.system.contains("Rule for another."), "{}", send.system);
     });
 }
 

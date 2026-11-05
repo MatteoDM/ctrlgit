@@ -334,6 +334,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.toolbar.fetchAction": "fetchAll",
   "ctrlgit.sidebar.openSections": { "local": true, "tags": false, "stashes": false },
   "ctrlgit.graph.hiddenRefs": { "/path/to/repo": { "branches": ["origin/old"], "all_tags": true } },
+  "ctrlgit.ai.repositoryInstructions": { "/path/to/repo": "Keep imports sorted." },
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showRefs": true,
   "ctrlgit.graph.refsWidth": 170,

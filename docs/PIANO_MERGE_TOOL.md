@@ -103,9 +103,13 @@ Antigravity è rifiutato. Restano sulla macchina lockfile, file generati, file d
 conflitti con segreti. Le risposte si accettano o scartano una per una, le righe sono marcate fino
 alla revisione, e salvare con risposte a bassa fiducia non riviste chiede conferma.
 
-Fase 3, da fare: invio a lotti, modello separato per i conflitti, `num_ctx` per Ollama, istruzioni
-personalizzate, nuovo tentativo con un suggerimento. Fase 4, da fare: controllo deterministico delle
-risposte (righe inventate, un lato perso, sintassi rotta).
+Fase 3 fatta: richieste a lotti, una risposta illeggibile si richiede a metà e ciò che è arrivato
+resta; un modello per i conflitti, per default più forte di quello dei commit; `num_ctx` per Ollama;
+istruzioni per tutti i repository e per ciascuno, tenute nelle impostazioni e mai nel repository,
+perché un branch potrebbe cambiarle; *Ask again…* con un suggerimento, dopo la stessa conferma.
+
+Fase 4, da fare: controllo deterministico delle risposte (righe inventate, un lato perso, sintassi
+rotta).
 
 In GitKraken: pulsante *Auto-resolve with AI*, riassunto per conflitto con livello di fiducia,
 *Reset*. `crates/ctrlgit-core/src/ai.rs` ha già i fornitori (Claude, Gemini, Codex, Copilot, Ollama e

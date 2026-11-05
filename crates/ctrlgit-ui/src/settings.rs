@@ -737,7 +737,7 @@ pub fn render_settings_content(
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                     changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_confirmations_section(ui, config, Some(&filter_str));
-                    changed |= render_ai_assistant_section(ui, config, state, Some(&filter_str));
+                    changed |= render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
                     render_shortcuts_section(ui, Some(&filter_str));
                 } else {
                     // Category-specific view
@@ -774,7 +774,7 @@ pub fn render_settings_content(
                             changed |= render_confirmations_section(ui, config, None);
                         }
                         SettingsCategory::AiAssistant => {
-                            changed |= render_ai_assistant_section(ui, config, state, None);
+                            changed |= render_ai_assistant_section(ui, config, state, repo_root, None);
                         }
                         SettingsCategory::Shortcuts => {
                             render_shortcuts_section(ui, None);
@@ -3466,13 +3466,15 @@ fn render_ai_assistant_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
     state: &mut SettingsState,
+    repo_root: &str,
     filter: Option<&str>,
 ) -> bool {
     let mut changed = false;
     if !matches_filter(
         filter,
         &[
-            "ai", "assistant", "commit", "copilot", "claude", "gemini", "ollama", "antigravity", "byok", "llm", "model", "token", "key"
+            "ai", "assistant", "commit", "copilot", "claude", "gemini", "ollama", "antigravity", "byok", "llm", "model", "token", "key",
+            "conflict", "merge", "instructions", "rules"
         ],
     ) {
         return false;
@@ -3494,6 +3496,8 @@ fn render_ai_assistant_section(
                         // Each provider has its own key: a key is never sent to another.
                         config.ai.api_key = ctrlgit_core::secrets::ai_key(*p);
                         config.ai.model = p.default_model().to_string();
+                        // A model's name means nothing to another provider.
+                        config.ai.conflict_model = String::new();
                         config.ai.endpoint = p.default_endpoint().to_string();
                         state.ai_test_status = None;
                         changed = true;
@@ -3530,6 +3534,17 @@ fn render_ai_assistant_section(
                 });
                 ui.add_space(4.0);
             }
+
+            // The model for merge conflicts
+            let conflict_model = config.ai.conflict_model_name();
+            changed |= setting_text_row(
+                ui,
+                "Model for Conflicts",
+                "Conflicts are harder than commit messages. Empty: the Model Identifier, or a stronger one if that is the provider's small default",
+                &mut config.ai.conflict_model,
+                &conflict_model,
+            );
+            ui.add_space(4.0);
 
             // Endpoint URL
             changed |= setting_text_row(
@@ -3658,6 +3673,32 @@ fn render_ai_assistant_section(
                     }
                 }
             });
+        },
+    );
+
+    card_frame(
+        ui,
+        "Conflict Instructions",
+        "What Auto-resolve with AI has to keep in mind. They go to the AI with every conflict, and the confirmation shows them",
+        |ui| {
+            let hint = "Prefer the newer API. Keep imports sorted.";
+            setting_label(ui, "All Repositories", "Up to 2000 characters");
+            changed |= ui
+                .add(egui::TextEdit::multiline(&mut config.ai.conflict_instructions).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY))
+                .changed();
+            if !repo_root.is_empty() {
+                ui.add_space(8.0);
+                setting_label(ui, "This Repository", "Added to the ones above. Kept in your settings: no branch can change them");
+                let mut own = config.ai_repository_instructions.get(repo_root).cloned().unwrap_or_default();
+                if ui.add(egui::TextEdit::multiline(&mut own).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY)).changed() {
+                    if own.trim().is_empty() {
+                        config.ai_repository_instructions.remove(repo_root);
+                    } else {
+                        config.ai_repository_instructions.insert(repo_root.to_string(), own);
+                    }
+                    changed = true;
+                }
+            }
         },
     );
 

@@ -521,6 +521,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.ai", default)]
     pub ai: crate::ai::AiConfig,
 
+    /// What the AI has to keep in mind on the conflicts of a repository, by its path. It is kept
+    /// here and not in the repository, where any branch could change it.
+    #[serde(rename = "ctrlgit.ai.repositoryInstructions", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ai_repository_instructions: BTreeMap<String, String>,
+
     #[serde(rename = "ctrlgit.graph.graphWidth", default)]
     pub graph_width: Option<f32>,
 
@@ -1068,6 +1073,7 @@ impl Default for AppConfig {
             show_sidebar: default_true(),
             sidebar_open_sections: BTreeMap::new(),
             graph_hidden_refs: BTreeMap::new(),
+            ai_repository_instructions: BTreeMap::new(),
             inspector_width: default_inspector_width(),
             commit_message_height: default_commit_message_height(),
             show_inspector: default_true(),
@@ -1651,6 +1657,17 @@ mod tests {
         assert!(!config.fetch_auto_prune);
         assert!(config.checkout_autostash);
         assert!(config.graph_hidden_refs.is_empty());
+    }
+
+    #[test]
+    fn instructions_of_a_repository_are_written_only_when_there_are_some() {
+        let mut config: AppConfig = serde_json::from_str("{}").expect("an older file");
+        assert!(config.ai_repository_instructions.is_empty());
+        assert!(!serde_json::to_string(&config).expect("json").contains("repositoryInstructions"));
+        config.ai_repository_instructions.insert("/work/repo".to_string(), "Keep imports sorted".to_string());
+        let json = serde_json::to_string(&config).expect("json");
+        let read: AppConfig = serde_json::from_str(&json).expect("read");
+        assert_eq!(read.ai_repository_instructions.get("/work/repo").map(String::as_str), Some("Keep imports sorted"));
     }
 
     #[test]
