@@ -55,6 +55,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 
 ### Fixed
+- In the merge tool the empty rows of a conflict's shorter side have their full height again. At
+  half height the lines below them slid out of line with the other pane, the end of the pane
+  stayed black, and the coloured band of those rows piled up in patches while scrolling.
 - Keeping both sides of a conflict no longer loses lines. Git moves the lines both sides open or
   close alike out of a conflict, so of two functions added at one place the output kept a single
   closing brace, and a blank line went the same way; a stretch shared by both split the conflict

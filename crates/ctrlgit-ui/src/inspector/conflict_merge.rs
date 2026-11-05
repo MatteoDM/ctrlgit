@@ -1314,8 +1314,8 @@ fn pane_row_height(ui: &Ui) -> f32 {
     monospace_row_height(ui).max(SELECT_WIDTH - 4.0)
 }
 
-/// Allocates a cell of exactly `width` x `height`. `allocate_ui_with_layout` alone
-/// only reserves the width its content uses, which breaks column alignment.
+/// Allocates a cell of exactly `width` x `height`. `allocate_ui_with_layout` alone only reserves
+/// what its content uses: columns would lose their alignment, and an empty row half its height.
 fn fixed_cell<R>(
     ui: &mut Ui,
     width: f32,
@@ -1324,7 +1324,7 @@ fn fixed_cell<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
-        ui.set_min_width(width);
+        ui.set_min_size(vec2(width, height));
         add_contents(ui)
     })
     .inner
@@ -2402,6 +2402,48 @@ mod tests {
                 position.x
             );
         }
+    }
+
+    /// The gaps of the shorter side are rows too: without their full height the lines below them
+    /// slide up, out of line with the other pane, and the bands of the gaps pile up on each other.
+    #[test]
+    fn the_empty_rows_of_the_shorter_side_keep_the_row_height() {
+        let longer: String = (0..8).map(|index| format!("a{index}\n")).collect();
+        let text = format!("top\n<<<<<<< ours\n{longer}=======\nb0\n>>>>>>> theirs\nafter\n");
+        let mut state = ConflictEditorState::new("file.txt".into(), versions(&text));
+        let ctx = egui::Context::default();
+        let mut output = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+                ..Default::default()
+            };
+            let mut rendered = ctx.run_ui(input, |ui| {
+                render_conflict_merge(ui, &mut state);
+            });
+            rendered.textures_delta.clear();
+            output = Some(rendered);
+        }
+        let output = output.expect("rendered at least once");
+        let lines: Vec<egui::Pos2> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == "after" => Some(shape.pos),
+                _ => None,
+            })
+            .collect();
+        // The output below the panes has the line too, further down.
+        let highest = |pane: &dyn Fn(&egui::Pos2) -> bool| {
+            lines.iter().filter(|pos| pane(pos)).map(|pos| pos.y).fold(f32::INFINITY, f32::min)
+        };
+        let left = highest(&|pos| pos.x < 720.0);
+        let right = highest(&|pos| pos.x >= 720.0);
+        assert!(left.is_finite() && right.is_finite(), "both panes show the line: {lines:?}");
+        assert!(
+            (left - right).abs() < 0.5,
+            "a line both panes have must sit at one height: A at {left}, B at {right}"
+        );
     }
 
     #[test]
