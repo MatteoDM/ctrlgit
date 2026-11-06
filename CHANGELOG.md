@@ -111,6 +111,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 
 ### Fixed
+- A clone cancelled on Windows no longer leaves its folder behind when git's files stay locked for
+  a moment after it stops.
 - A renamed file scrolled to in **Compare** is diffed against its old name, where it could show
   as all new.
 - The image diff says why a side couldn't be decoded, where its 2-Up said "File deleted".

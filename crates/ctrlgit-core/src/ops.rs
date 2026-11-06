@@ -5099,6 +5099,20 @@ pub fn clone_repository(
 /// The error a clone stopped with [`clone_repository_with_progress`]'s `cancel` returns.
 pub const CLONE_CANCELLED: &str = "Error: Clone cancelled";
 
+/// Removes what a killed process left. On Windows its files stay locked for a moment, by the
+/// processes it started or an antivirus, so a first failure is tried again for a short while.
+fn remove_after_kill(path: &Path) {
+    for attempt in 0..30 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        if !path.exists() {
+            return;
+        }
+    }
+}
+
 /// Clones like [`clone_repository`], reporting what git prints as it goes ("Receiving objects:
 /// 45% (450/1000)", one line at a time, to `on_progress`) and stopping when `cancel` is set.
 ///
@@ -5250,16 +5264,11 @@ pub fn clone_repository_with_progress(
         if target_existed {
             if let Ok(entries) = std::fs::read_dir(target_path) {
                 for entry in entries.flatten() {
-                    let path = entry.path();
-                    let _ = if path.is_dir() {
-                        std::fs::remove_dir_all(&path)
-                    } else {
-                        std::fs::remove_file(&path)
-                    };
+                    remove_after_kill(&entry.path());
                 }
             }
         } else {
-            let _ = std::fs::remove_dir_all(target_path);
+            remove_after_kill(Path::new(target_path));
         }
         return Err(AppError::General("Clone cancelled".to_string()));
     }

@@ -305,7 +305,8 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     git(path, &["init", "-q", "-b", "main"]);
     git(path, &["config", "user.name", "CtrlGit Test"]);
     git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
-    git(path, &["config", "core.fileMode", "true"]);
+    // As `git init` sets it: where files have no executable bit, git keeps the index's mode.
+    git(path, &["config", "core.fileMode", if cfg!(unix) { "true" } else { "false" }]);
     git(path, &["config", "core.autocrlf", "false"]);
     std::fs::create_dir(path.join("dir")).expect("create a folder");
     std::fs::write(path.join(".gitattributes"), "dir/*.txt text eol=crlf\n").expect("write attributes");
