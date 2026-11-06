@@ -92,6 +92,7 @@ fn repo_with_delete_modify_conflict() -> TestRepo {
         repo.path(),
         &["config", "user.email", "ctrlgit@example.invalid"],
     );
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.path().join("conflict.txt"), "base\n").expect("write base");
     git(repo.path(), &["add", "conflict.txt"]);
     git(repo.path(), &["commit", "-qm", "base"]);
@@ -305,6 +306,7 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     git(path, &["config", "user.name", "CtrlGit Test"]);
     git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
     git(path, &["config", "core.fileMode", "true"]);
+    git(path, &["config", "core.autocrlf", "false"]);
     std::fs::create_dir(path.join("dir")).expect("create a folder");
     std::fs::write(path.join(".gitattributes"), "dir/*.txt text eol=crlf\n").expect("write attributes");
     std::fs::write(path.join("dir/text.txt"), "base\r\n").expect("write base");
@@ -318,7 +320,8 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     git(path, &["add", "-A"]);
     git(path, &["commit", "-qm", "incoming"]);
     git(path, &["checkout", "-q", "main"]);
-    git(path, &["rm", "-qr", "dir"]);
+    // Forced: where files have no executable bit, `run.sh` differs from the index in its mode.
+    git(path, &["rm", "-qrf", "dir"]);
     git(path, &["commit", "-qm", "delete"]);
     let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().expect("start the merge");
     assert!(!merge.status.success(), "the merge stops at the conflicts");

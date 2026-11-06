@@ -12010,8 +12010,12 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
         let active = |d: &Driver| d.app.compare_stream.active_change;
         let mut seen = Vec::new();
         for _ in 0..5 {
+            let before = active(&d);
             d.click_label("Next Change (F7)");
-            d.settle();
+            // A file not read or drawn yet is stepped into once it is: git can take a while.
+            d.run_until("a change stepped to", |app| {
+                app.compare_stream.active_change.is_some() && app.compare_stream.active_change != before
+            });
             seen.push(active(&d).expect("a change stepped to"));
         }
         assert_eq!(seen, [(0, 0), (0, 1), (0, 2), (1, 0), (0, 0)], "on to the next file, and around");
