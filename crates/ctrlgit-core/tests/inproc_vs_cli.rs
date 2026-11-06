@@ -1787,3 +1787,23 @@ fn configuration_booleans_match_git() {
     assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "rerere.enabled"), Some(true));
     assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "commit.gpgSign"), Some(false));
 }
+
+/// `git show <commit>:<path>`, the bytes as stored, whatever the attributes say.
+#[test]
+fn a_file_at_a_commit_matches_git_show() {
+    let fx = Fixture::new("blob_at");
+    fx.write(".gitattributes", "*.txt text eol=crlf\n*.bin -text\n");
+    fx.write("dir/a b.txt", "one\ntwo\n");
+    fx.write("image.bin", [0u8, 159, 146, 150, 13, 10, 0, 255]);
+    fx.write("empty.bin", []);
+    fx.commit("files");
+    let root = fx.path().to_string_lossy().into_owned();
+    let commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    for path in [".gitattributes", "dir/a b.txt", "image.bin", "empty.bin"] {
+        let shown = ctrlgit_core::git_exec_bytes(&root, &["show", &format!("{commit}:{path}")]).expect("git show");
+        assert_eq!(inproc::blob_at(&root, &commit, path).expect("in-process blob"), shown, "{path}");
+    }
+    assert!(inproc::blob_at(&root, &commit, "missing.txt").is_err(), "no such file");
+    assert!(inproc::blob_at(&root, &commit, "dir").is_err(), "git says what a tree shows");
+    assert!(inproc::blob_at(&root, "HEAD", "image.bin").is_err(), "git resolves a name");
+}

@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Compare** shows images: each changed image has its before and after, small, with their
+  sizes, in place of "binary content changed", above the text diff for an SVG. A click opens the
+  image diff (2-Up, Swipe, Onion Skin, Fit / 1:1) in place of the stream; the arrow keys step
+  through the files and Esc goes back. Either side can be the working tree, and a file in Git LFS
+  is read from the local cache. Images past 64 megapixels or 64 MB have no preview but still open.
 - **Auto-resolve with AI** in the merge tool: after a confirmation for each file, which says how
   much is sent and to whom and can show the exact text, the conflicts still open go to that
   recipient alone, never to another one after a failure. CLIs run with their tools off, in an
@@ -104,6 +109,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   there as they were left on coming back, and they end only with the bin or when CtrlGit closes.
 
 ### Fixed
+- A renamed file scrolled to in **Compare** is diffed against its old name, where it could show
+  as all new.
+- The image diff says why a side couldn't be decoded, where its 2-Up said "File deleted".
+- An image opened from **Files** shows as an image, with **Fit** / **1:1**, its size and its
+  weight, where its bytes were shown as text. An SVG shows as an image too, and as text once
+  edited or blamed; Edit and Blame are off for the other formats, which have no text.
+- **File History** shows the image diff (2-Up, Swipe, Onion Skin) of each commit that changed an
+  image, from the file view and from the diff, where it said "Binary content changed".
+- The image diff's toolbar keeps its details from running over its buttons when it is narrow.
 - A rebase stopping on a conflict no longer opens the merge tool, closes it and opens it again: a
   refresh read before git stopped is ignored.
 - In the merge tool the empty rows of a conflict's shorter side have their full height again. At

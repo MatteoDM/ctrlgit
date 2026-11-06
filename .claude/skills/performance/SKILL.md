@@ -246,6 +246,7 @@ machine, after the work that introduced this skill:
 | scroll to the end of a 30 000-commit history, 500 more at a time / worst frame (Linux) | 0.67 s / 5.4 ms (was 11 s / 23 ms: each page a full refresh and every row laid out again) |
 | Compare, 5 000 files: scroll frame / jump until shown | 0.5 ms / 7 ms (was 22 ms / 69 ms) |
 | Compare, scrolling through every file | 0.9 ms (was 172 ms with all loaded) |
+| Compare, 120 changed 12-megapixel PNGs: scroll frame / heap at its peak / after leaving (Linux) | 0.39 ms / 194 MB / 1.7 MB (whole images would hold 11 GB; each preview's decode stays on its worker) |
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |

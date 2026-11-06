@@ -9,9 +9,13 @@
 //!   them all; coming back reads the files in view again;
 //! - the file list draws only its visible rows, in tree mode too;
 //! - the overview ruler beside the stream marks the changes of every file drawn so far, joined
-//!   once per change of the stream's layout, not per frame.
+//!   once per change of the stream's layout, not per frame;
+//! - images are previews: small textures of the files near the view ([`PREVIEW_MEMORY_BUDGET`]),
+//!   decoded by a queue of their own so a large image never holds up the diffs. A click opens
+//!   one image in the image diff, whose whole images are never kept for more than one file.
 
 use super::*;
+use crate::inspector::image_diff::{ImagePreview, decode_preview};
 use crate::inspector::code_view::{
     RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
 };
@@ -25,20 +29,33 @@ use std::sync::{Arc, Mutex};
 /// Threads reading diffs at once: enough to keep up with scrolling, few enough that each finds
 /// a warm repository handle (see `inproc::open`).
 const DIFF_WORKERS: usize = 2;
+/// Threads decoding previews at once: each holds a whole image until it is made small.
+const PREVIEW_WORKERS: usize = 2;
 /// Files read ahead below and above the ones in view, so scrolling finds them ready.
 const PREFETCH_BELOW: usize = 6;
 const PREFETCH_ABOVE: usize = 2;
+/// Previews read ahead on each side of the ones in view: a decode costs far more than a diff.
+const PREFETCH_PREVIEWS: usize = 2;
 /// Diff text the stream keeps. Past it, the diffs farthest from the view are dropped; they are
 /// read again when scrolled back to.
 const DIFF_MEMORY_BUDGET: usize = 48 * 1024 * 1024;
+/// Texture memory of the previews kept. Past it, the ones farthest from the view are dropped.
+const PREVIEW_MEMORY_BUDGET: usize = 32 * 1024 * 1024;
 /// A file's header row, and the space under a collapsed and an expanded file.
 const HEADER_H: f32 = 28.0;
 const COLLAPSED_GAP: f32 = 4.0;
 const EXPANDED_GAP: f32 = 14.0;
 /// Where a diff not read yet will be: its spinner.
 const LOADING_H: f32 = 32.0;
+/// An image's preview, a fixed height whatever the image, so the stream's layout never waits
+/// for it, and the space under it.
+const PREVIEW_H: f32 = 220.0;
+const PREVIEW_GAP: f32 = 6.0;
 /// Rows of the changed files list.
 const LIST_ROW_H: f32 = 22.0;
+
+/// Starts the keys of the images the Compare tab shows in the image diff.
+const COMPARE_IMAGE_KEY: &str = "compare:";
 
 /// The comparison whose diffs a worker reads.
 struct DiffJob {
@@ -50,6 +67,18 @@ struct DiffJob {
     renamed_from: HashMap<String, String>,
     /// Leave out changes that are only whitespace at the start or end of lines.
     hide_trim_whitespace: bool,
+    /// What the comparison did to each of the files wanted.
+    statuses: HashMap<String, String>,
+}
+
+impl DiffJob {
+    fn file(&self, path: &str) -> FileChange {
+        FileChange {
+            status: self.statuses.get(path).cloned().unwrap_or_default(),
+            path: path.to_string(),
+            old_path: self.renamed_from.get(path).cloned(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -67,15 +96,20 @@ pub(super) struct DiffQueue {
     state: Arc<Mutex<QueueState>>,
     tx: Sender<CompareMessage>,
     repaint: egui::Context,
+    /// What a worker does with a path, and how many work at once.
+    read: fn(&DiffJob, &str) -> CompareMessage,
+    workers: usize,
 }
 
 impl DiffQueue {
-    pub(super) fn new(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
-        Self {
-            state: Arc::default(),
-            tx,
-            repaint,
-        }
+    /// The queue of the stream's diffs.
+    pub(super) fn for_diffs(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
+        Self { state: Arc::default(), tx, repaint, read: read_diff, workers: DIFF_WORKERS }
+    }
+
+    /// The queue of its images' previews.
+    pub(super) fn for_previews(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
+        Self { state: Arc::default(), tx, repaint, read: read_preview, workers: PREVIEW_WORKERS }
     }
 
     /// Makes `wanted` what is read next, in this order, for the comparison `job` describes;
@@ -91,23 +125,24 @@ impl DiffQueue {
             .as_ref()
             .is_some_and(|current| current.epoch == job.epoch && current.root == job.root)
         {
-            state.job = Some(Arc::new(job));
             // Reads of the previous comparison still finish, and are ignored.
             state.reading.clear();
         }
+        // Always the new one: what it says of each file is said of the files wanted now.
+        state.job = Some(Arc::new(job));
         state.waiting.clear();
         for path in wanted {
             if !state.reading.contains(&path) && !state.waiting.contains(&path) {
                 state.waiting.push_back(path);
             }
         }
-        while state.workers < DIFF_WORKERS && state.workers < state.waiting.len() {
+        while state.workers < self.workers && state.workers < state.waiting.len() {
             let spawned = std::thread::Builder::new()
                 .name("ctrlgit-compare-diff".into())
                 .spawn({
-                    let (shared, tx, repaint) =
-                        (Arc::clone(&self.state), self.tx.clone(), self.repaint.clone());
-                    move || read_diffs(&shared, &tx, &repaint)
+                    let (shared, tx, repaint, read) =
+                        (Arc::clone(&self.state), self.tx.clone(), self.repaint.clone(), self.read);
+                    move || read_queue(&shared, &tx, &repaint, read)
                 });
             if spawned.is_err() {
                 // Asked again on the next frame.
@@ -128,8 +163,44 @@ impl DiffQueue {
     }
 }
 
-/// A worker: reads the diffs waiting in the queue until there are none.
-fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &egui::Context) {
+/// A file's diff, for the stream. An image with no text has none to read.
+fn read_diff(job: &DiffJob, path: &str) -> CompareMessage {
+    let mut diff = String::new();
+    let mut whitespace_only = false;
+    if !is_raster_image_path(path) {
+        diff = get_compare_change_diff(&job.root, &job.base, &job.target, &job.file(path)).unwrap_or_default();
+        if job.hide_trim_whitespace {
+            let shown = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
+            whitespace_only = shown.trim().is_empty() && !diff.trim().is_empty();
+            diff = shown;
+        }
+    }
+    CompareMessage::Diff {
+        epoch: job.epoch,
+        root: job.root.clone(),
+        path: path.to_string(),
+        diff,
+        whitespace_only,
+    }
+}
+
+/// An image's two versions, small, for the stream.
+fn read_preview(job: &DiffJob, path: &str) -> CompareMessage {
+    let source = DiffSource::Compare { from: job.base.clone(), to: job.target.clone() };
+    let (old, new) = read_diff_images_raw_bytes(&job.root, &source, &job.file(path));
+    let is_svg = is_svg_path(path);
+    let decode = |bytes: Option<Vec<u8>>| bytes.map(|bytes| decode_preview(&bytes, is_svg));
+    let (old, new) = (decode(old), decode(new));
+    CompareMessage::Preview { epoch: job.epoch, root: job.root.clone(), path: path.to_string(), old, new }
+}
+
+/// A worker: reads what waits in the queue until nothing does.
+fn read_queue(
+    state: &Mutex<QueueState>,
+    tx: &Sender<CompareMessage>,
+    repaint: &egui::Context,
+    read: fn(&DiffJob, &str) -> CompareMessage,
+) {
     loop {
         let next = {
             let Ok(mut state) = state.lock() else {
@@ -149,27 +220,7 @@ fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &
         let Some((job, path)) = next else {
             return;
         };
-        let file = FileChange {
-            status: String::new(),
-            path: path.clone(),
-            old_path: job.renamed_from.get(&path).cloned(),
-        };
-        let mut diff = get_compare_change_diff(&job.root, &job.base, &job.target, &file)
-            .unwrap_or_default();
-        let mut whitespace_only = false;
-        if job.hide_trim_whitespace {
-            let shown = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
-            whitespace_only = shown.trim().is_empty() && !diff.trim().is_empty();
-            diff = shown;
-        }
-        let message = CompareMessage::Diff {
-            epoch: job.epoch,
-            root: job.root.clone(),
-            path: path.clone(),
-            diff,
-            whitespace_only,
-        };
-        let sent = tx.send(message).is_ok();
+        let sent = tx.send(read(&job, &path)).is_ok();
         if let Ok(mut state) = state.lock() {
             state.reading.remove(&path);
             if !sent {
@@ -183,9 +234,37 @@ fn read_diffs(state: &Mutex<QueueState>, tx: &Sender<CompareMessage>, repaint: &
     }
 }
 
+/// What the stream shows of a file above its diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Preview {
+    /// Nothing: not an image.
+    #[default]
+    None,
+    /// The image, and under it its diff: an SVG is text.
+    AboveDiff,
+    /// The image and nothing else.
+    Alone,
+}
+
+impl Preview {
+    fn of(path: &str) -> Self {
+        match (is_image_path(path), is_svg_path(path)) {
+            (true, true) => Self::AboveDiff,
+            (true, false) => Self::Alone,
+            _ => Self::None,
+        }
+    }
+
+    fn height(self) -> f32 {
+        if self == Self::None { 0.0 } else { PREVIEW_H + PREVIEW_GAP }
+    }
+}
+
 /// Heights and scroll position of the stream of diffs.
 #[derive(Default)]
 pub(super) struct Stream {
+    /// What each file shows above its diff.
+    previews: Vec<Preview>,
     /// Each file's block height as drawn while expanded in `mode`.
     measured: Vec<Option<f32>>,
     /// Each file's block height worked out from its diff: (unified, side by side).
@@ -259,7 +338,7 @@ impl Stream {
                 if collapsed(idx) {
                     continue;
                 }
-                let body = top + HEADER_H;
+                let body = top + HEADER_H + self.preview(idx).height();
                 for mark in drawn.marks.iter() {
                     push_mark(&mut marks, body + mark.top, body + mark.bottom, mark.kind);
                 }
@@ -278,7 +357,7 @@ impl Stream {
     /// Where a change sits in the stream: its top and its bottom.
     fn change_span(&self, file: usize, block: usize) -> Option<(f32, f32)> {
         let (top, bottom) = *self.blocks(file).get(block)?;
-        let body = self.tops.get(file)? + HEADER_H;
+        let body = self.tops.get(file)? + HEADER_H + self.preview(file).height();
         Some((body + top, body + bottom))
     }
 
@@ -349,6 +428,10 @@ impl Stream {
         }
     }
 
+    fn preview(&self, idx: usize) -> Preview {
+        self.previews.get(idx).copied().unwrap_or_default()
+    }
+
     fn block_height(&self, idx: usize, collapsed: bool, mode: DiffMode) -> f32 {
         if collapsed {
             return HEADER_H + COLLAPSED_GAP;
@@ -356,12 +439,14 @@ impl Stream {
         if let Some(height) = self.measured[idx] {
             return height;
         }
+        let preview = self.preview(idx);
         let body = match (self.computed[idx], mode) {
+            _ if preview == Preview::Alone => 0.0,
             (Some((unified, _)), DiffMode::Unified) => unified,
             (Some((_, split)), DiffMode::SideBySide) => split,
             (None, _) => LOADING_H,
         };
-        HEADER_H + body + EXPANDED_GAP
+        HEADER_H + preview.height() + body + EXPANDED_GAP
     }
 
     /// Lays the files out with these heights. Returns the scroll offset to show this frame,
@@ -565,6 +650,11 @@ impl CtrlGitApp {
         self.compare_diff_cache = HashMap::new();
         self.compare_whitespace_only = HashSet::new();
         self.compare_diff_bytes = 0;
+        self.compare_preview_queue.clear();
+        self.compare_preview_pending.clear();
+        self.compare_preview_wanted.clear();
+        self.compare_previews = HashMap::new();
+        self.compare_preview_bytes = 0;
         let files = self.compare_files.len();
         self.compare_stream.measured = vec![None; files];
         self.compare_stream.computed = vec![None; files];
@@ -574,6 +664,9 @@ impl CtrlGitApp {
     /// core cache keeps of them, and the spare repository handles that read them. The files,
     /// and where the view was, stay for when the tab is shown again.
     pub(super) fn release_compare_memory(&mut self, ctx: &egui::Context) {
+        if self.image_diff_state.is_for_prefix(COMPARE_IMAGE_KEY) {
+            self.image_diff_state.reset_cache();
+        }
         if self.compare_diff_cache.is_empty() && self.compare_diff_pending.is_empty() {
             return;
         }
@@ -597,22 +690,39 @@ impl CtrlGitApp {
         if wanted.is_empty() && self.compare_diff_pending.is_empty() {
             return;
         }
-        let renamed_from = wanted
-            .iter()
-            .filter_map(|path| {
-                let file = self.compare_files.get(*self.compare_index.get(path)?)?;
-                Some((path.clone(), file.old_path.clone()?))
-            })
+        let job = self.compare_job(base, target, &wanted);
+        self.compare_diff_pending = self.compare_queue.replace(job, wanted);
+    }
+
+    /// The same for the previews.
+    pub(super) fn request_compare_previews(&mut self) {
+        let wanted = std::mem::take(&mut self.compare_preview_wanted);
+        if wanted.is_empty() && self.compare_preview_pending.is_empty() {
+            return;
+        }
+        let Some((base, target)) = self.compare_revs.clone() else {
+            return;
+        };
+        let wanted: Vec<String> = wanted
+            .into_iter()
+            .filter(|path| !self.compare_previews.contains_key(path))
             .collect();
-        let job = DiffJob {
+        let job = self.compare_job(base, target, &wanted);
+        self.compare_preview_pending = self.compare_preview_queue.replace(job, wanted);
+    }
+
+    /// What the workers need to read `wanted`.
+    fn compare_job(&self, base: String, target: String, wanted: &[String]) -> DiffJob {
+        let files = || wanted.iter().filter_map(|path| self.compare_files.get(*self.compare_index.get(path)?));
+        DiffJob {
             epoch: self.compare_diff_epoch,
             root: self.repo_root.clone(),
             base,
             target,
-            renamed_from,
+            renamed_from: files().filter_map(|f| Some((f.path.clone(), f.old_path.clone()?))).collect(),
             hide_trim_whitespace: self.config.diff_ignore_trim_whitespace,
-        };
-        self.compare_diff_pending = self.compare_queue.replace(job, wanted);
+            statuses: files().map(|f| (f.path.clone(), f.status.clone())).collect(),
+        }
     }
 
     /// Shows `file` in the stream and brings it to the top, as clicking it in the list does.
@@ -626,6 +736,24 @@ impl CtrlGitApp {
         if self.compare_editing.is_some() {
             self.compare_edit(file.path.clone());
         }
+        // In the image diff the same, as long as it is an image.
+        if self.compare_image.is_some() {
+            self.compare_image = None;
+            if is_image_path(&file.path) {
+                self.compare_open_image(file.path.clone());
+            }
+        }
+    }
+
+    /// Shows an image in the image diff, in place of the stream.
+    pub(crate) fn compare_open_image(&mut self, path: String) {
+        if let Some(file) = self.compare_index.get(&path).map(|&idx| self.compare_files[idx].clone()) {
+            self.compare_selected_file = Some(file);
+        }
+        self.compare_editing = None;
+        // Read again: a side can be the working tree.
+        self.image_diff_state.reset_cache();
+        self.compare_image = Some(path);
     }
 
     /// The files in the order the changed files list shows them: only the ones its filter
@@ -729,6 +857,11 @@ impl CtrlGitApp {
     /// Edits `path` in the working tree in place of the stream (the edit mode), at its first
     /// change when its diff has been read.
     pub(crate) fn compare_edit(&mut self, path: String) {
+        if is_raster_image_path(&path) {
+            // No text to edit.
+            return self.compare_open_image(path);
+        }
+        self.compare_image = None;
         if let Some(file) = self.compare_index.get(&path).map(|&idx| self.compare_files[idx].clone()) {
             self.compare_selected_file = Some(file);
         }
@@ -766,6 +899,7 @@ impl CtrlGitApp {
                 self.compare_files_loading = false;
                 self.compare_list = None;
                 self.compare_editing = None;
+                self.compare_image = None;
                 self.compare_collapsed_files.clear();
                 self.compare_closed_folders.clear();
                 match result {
@@ -779,6 +913,7 @@ impl CtrlGitApp {
                             .map(|(idx, f)| (f.path.clone(), idx))
                             .collect();
                         self.compare_stream = Stream::new(files.len());
+                        self.compare_stream.previews = files.iter().map(|f| Preview::of(&f.path)).collect();
                         self.compare_selected_file = files.first().cloned();
                         self.compare_files = files;
                     }
@@ -810,7 +945,11 @@ impl CtrlGitApp {
                 }
                 self.compare_diff_pending.remove(&path);
                 if let Some(&idx) = self.compare_index.get(&path) {
-                    self.compare_stream.computed[idx] = Some(diff_content_heights(&diff));
+                    self.compare_stream.computed[idx] = Some(if self.compare_stream.preview(idx) == Preview::Alone {
+                        (0.0, 0.0)
+                    } else {
+                        diff_content_heights(&diff)
+                    });
                     self.compare_stream.measured[idx] = None;
                 }
                 self.compare_diff_bytes += diff.len();
@@ -818,14 +957,22 @@ impl CtrlGitApp {
                     self.compare_diff_bytes -= old.len();
                 }
             }
+            CompareMessage::Preview { epoch, root, path, old, new } => {
+                if epoch != self.compare_diff_epoch || root != self.repo_root {
+                    return;
+                }
+                self.compare_preview_pending.remove(&path);
+                let preview = ImagePreview::upload(&self.repaint, old, new);
+                self.compare_preview_bytes += preview.bytes();
+                if let Some(old) = self.compare_previews.insert(path, preview) {
+                    self.compare_preview_bytes -= old.bytes();
+                }
+            }
         }
     }
 
-    /// Drops the diffs farthest from the view once they take more than the budget.
-    fn trim_compare_diffs(&mut self) {
-        if self.compare_diff_bytes <= DIFF_MEMORY_BUDGET {
-            return;
-        }
+    /// Of `paths`, the ones outside the view and what is read around it, the farthest first.
+    fn far_from_view<'a>(&self, paths: impl Iterator<Item = &'a String>) -> Vec<String> {
         let shown = self.compare_stream.shown.clone();
         let keep = shown.start.saturating_sub(PREFETCH_ABOVE)..shown.end + PREFETCH_BELOW;
         let distance = |idx: usize| {
@@ -835,16 +982,42 @@ impl CtrlGitApp {
                 idx.saturating_sub(keep.end - 1)
             }
         };
-        let mut far: Vec<(usize, String)> = self
-            .compare_diff_cache
-            .keys()
+        let mut far: Vec<(usize, String)> = paths
             .filter_map(|path| {
                 let idx = *self.compare_index.get(path)?;
                 (!keep.contains(&idx)).then(|| (distance(idx), path.clone()))
             })
             .collect();
         far.sort_unstable_by_key(|(distance, _)| std::cmp::Reverse(*distance));
-        for (_, path) in far {
+        far.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// Drops the previews farthest from the view once they take more than the budget.
+    fn trim_compare_previews(&mut self) {
+        if self.compare_preview_bytes <= PREVIEW_MEMORY_BUDGET {
+            return;
+        }
+        for path in self.far_from_view(self.compare_previews.keys()) {
+            if self.compare_preview_bytes <= PREVIEW_MEMORY_BUDGET * 3 / 4 {
+                break;
+            }
+            self.compare_drop_preview(&path);
+        }
+        self.compare_previews.shrink_to_fit();
+    }
+
+    fn compare_drop_preview(&mut self, path: &str) {
+        if let Some(preview) = self.compare_previews.remove(path) {
+            self.compare_preview_bytes -= preview.bytes();
+        }
+    }
+
+    /// Drops the diffs farthest from the view once they take more than the budget.
+    fn trim_compare_diffs(&mut self) {
+        if self.compare_diff_bytes <= DIFF_MEMORY_BUDGET {
+            return;
+        }
+        for path in self.far_from_view(self.compare_diff_cache.keys()) {
             if self.compare_diff_bytes <= DIFF_MEMORY_BUDGET * 3 / 4 {
                 break;
             }
@@ -878,7 +1051,8 @@ impl CtrlGitApp {
                 )
             });
             let change_step = ui.input(|i| {
-                let usable = !typing && !editing && !i.modifiers.command && !i.modifiers.ctrl;
+                let stream_shown = !editing && self.compare_image.is_none();
+                let usable = !typing && stream_shown && !i.modifiers.command && !i.modifiers.ctrl;
                 (usable && i.key_pressed(egui::Key::F7)).then_some(!i.modifiers.shift)
             });
             if step_down {
@@ -1049,9 +1223,10 @@ impl CtrlGitApp {
 
                 ui.horizontal(|ui| {
                     ui.allocate_ui(vec2(center_w, total_h), |center_ui| {
-                        center_ui.vertical(|ui| match self.compare_editing.clone() {
-                            Some(path) => self.render_compare_editor(ui, &path),
-                            None => {
+                        center_ui.vertical(|ui| match (self.compare_editing.clone(), self.compare_image.clone()) {
+                            (Some(path), _) => self.render_compare_editor(ui, &path),
+                            (None, Some(path)) => self.render_compare_image(ui, &path),
+                            (None, None) => {
                                 self.render_compare_actions(ui);
                                 ui.separator();
                                 self.render_compare_stream(ui);
@@ -1370,8 +1545,21 @@ impl CtrlGitApp {
         }
         ui.advance_cursor_after_rect(full);
 
-        // Diffs to read: the files in view, then the next ones below, then the ones above.
+        // Previews to read, the same way, a few files around the view only.
         let count = self.compare_files.len();
+        let below = files.end..(files.end + PREFETCH_PREVIEWS).min(count);
+        let above = files.start.saturating_sub(PREFETCH_PREVIEWS)..files.start;
+        for idx in files.clone().chain(below).chain(above.rev()) {
+            let path = &self.compare_files[idx].path;
+            if self.compare_stream.preview(idx) != Preview::None
+                && !self.compare_collapsed_files.contains(path)
+                && !self.compare_previews.contains_key(path)
+            {
+                self.compare_preview_wanted.push(path.clone());
+            }
+        }
+
+        // Diffs to read: the files in view, then the next ones below, then the ones above.
         let below = files.end..(files.end + PREFETCH_BELOW).min(count);
         let above = files.start.saturating_sub(PREFETCH_ABOVE)..files.start;
         for idx in files.chain(below).chain(above.rev()) {
@@ -1381,6 +1569,7 @@ impl CtrlGitApp {
             }
         }
         self.trim_compare_diffs();
+        self.trim_compare_previews();
     }
 
     /// One file of the stream: its header and, unless collapsed, its diff.
@@ -1399,7 +1588,12 @@ impl CtrlGitApp {
                 ui.add_space(COLLAPSED_GAP);
                 return;
             }
+            let preview = self.compare_stream.preview(idx);
+            if preview != Preview::None {
+                self.render_compare_preview(ui, &file);
+            }
             match self.compare_diff_cache.get(file_path) {
+                _ if preview == Preview::Alone => {}
                 Some(diff) => {
                     let options = DiffViewOptions {
                         word_wrap: self.config.diff_word_wrap,
@@ -1436,6 +1630,84 @@ impl CtrlGitApp {
         });
         if let Some(click) = clicked {
             self.apply_header_click(idx, click);
+        }
+    }
+
+    /// An image's before and after, small, or a spinner until they are read. A click opens the
+    /// image diff.
+    fn render_compare_preview(&mut self, ui: &mut egui::Ui, file: &FileChange) {
+        let width = ui.available_width().max(640.0).min(ui.clip_rect().width().max(640.0));
+        let (rect, response) = ui.allocate_exact_size(vec2(width, PREVIEW_H), Sense::click());
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter_at(rect);
+            match self.compare_previews.get(&file.path) {
+                Some(preview) => preview.paint(&painter, rect),
+                None => egui::Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), vec2(18.0, 18.0))),
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, accent()), egui::epaint::StrokeKind::Inside);
+            }
+        }
+        if response.on_hover_text("Open in the Image Diff (Swipe, Onion Skin, 1:1)").clicked() {
+            self.compare_open_image(file.path.clone());
+        }
+        ui.add_space(PREVIEW_GAP);
+    }
+
+    /// An image in the image diff, in place of the stream.
+    fn render_compare_image(&mut self, ui: &mut egui::Ui, path: &str) {
+        let Some(file) = self.compare_index.get(path).map(|&idx| self.compare_files[idx].clone()) else {
+            self.compare_image = None;
+            return;
+        };
+        let Some((from, to)) = self.compare_revs.clone() else {
+            self.compare_image = None;
+            return;
+        };
+        let (mut close, mut filter, mut reveal) = (false, false, false);
+        let (back, file_step) = toolbar::bar(
+            ui,
+            "compare_image_bar",
+            |ui| {
+                close = toolbar::close_button(ui, "Back to the Comparison (Esc)");
+                ui.separator();
+                filter = toolbar::filter_graph_button(ui);
+                reveal = toolbar::reveal_button(ui);
+            },
+            |ui| {
+                let back = render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
+                ui.separator();
+                let step = toolbar::file_steps(ui);
+                let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                paint_file_status(ui.painter(), b_rect, &file.status);
+                let room = (ui.available_width() - 4.0).max(10.0);
+                crate::fit::path_label(ui, path, font_heading(), text_muted(), text_bright(), room);
+                (back, step)
+            },
+        );
+        ui.separator();
+        let key = format!("{COMPARE_IMAGE_KEY}{}:{from}:{to}:{path}", self.repo_root);
+        if !self.image_diff_state.is_for(&key) {
+            let (root, change) = (self.repo_root.clone(), file.clone());
+            self.image_diff_state.load(ui.ctx(), key, is_svg_path(path), move || {
+                read_diff_images_raw_bytes(&root, &DiffSource::Compare { from, to }, &change)
+            });
+        }
+        self.image_diff_state.render(ui, path);
+        if reveal {
+            self.reveal_path_in_folder(path);
+        }
+        if filter {
+            self.set_graph_path_filter(Some(path.to_string()));
+            self.active_tab = AppTab::Graph;
+        }
+        if let Some(forward) = file_step {
+            self.compare_step_file(forward);
+        }
+        if close || back {
+            self.compare_image = None;
+            self.compare_jump_to(&file);
         }
     }
 
@@ -1756,6 +2028,7 @@ impl CtrlGitApp {
                 && let Some(diff) = self.compare_diff_cache.remove(path)
             {
                 self.compare_diff_bytes -= diff.len();
+                self.compare_drop_preview(path);
                 if let Some(&idx) = self.compare_index.get(path) {
                     self.compare_stream.measured[idx] = None;
                     self.compare_stream.computed[idx] = None;

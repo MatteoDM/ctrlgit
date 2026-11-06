@@ -1577,6 +1577,12 @@ pub fn read_file_raw_bytes(
             Ok(bytes)
         }
         Some(rev) => {
+            if crate::git::inproc::enabled() {
+                match crate::git::inproc::blob_at(root, rev, clean_path) {
+                    Ok(bytes) => return Ok(bytes),
+                    Err(e) => log::debug!("in-process blob read fell back to git: {e}"),
+                }
+            }
             let target = if rev == ":" {
                 format!(":{clean_path}")
             } else {
@@ -1623,8 +1629,17 @@ pub fn read_diff_images_raw_bytes(
     source: &DiffSource,
     file: &FileChange,
 ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    let (old, new) = read_diff_sides_raw_bytes(root, source, file);
-    (old.map(|bytes| with_lfs_content(root, bytes)), new.map(|bytes| with_lfs_content(root, bytes)))
+    crate::git::inproc::config_checked_once(|| {
+        let (old, new) = read_diff_sides_raw_bytes(root, source, file);
+        (old.map(|bytes| with_lfs_content(root, bytes)), new.map(|bytes| with_lfs_content(root, bytes)))
+    })
+}
+
+/// The bytes of the image file `path` as the file view shows it: the working tree copy, or the
+/// committed one when it isn't on disk. A file tracked in Git LFS is read from its cache.
+pub fn read_file_image_raw_bytes(root: &str, path: &str) -> Option<Vec<u8>> {
+    let bytes = read_file_raw_bytes(root, None, path).or_else(|_| read_file_raw_bytes(root, Some("HEAD"), path));
+    bytes.ok().map(|bytes| with_lfs_content(root, bytes))
 }
 
 fn read_diff_sides_raw_bytes(
@@ -1655,16 +1670,12 @@ fn read_diff_sides_raw_bytes(
             (old_bytes, new_bytes)
         }
         DiffSource::Compare { from, to } => {
-            let old_bytes = if status == "A" {
-                None
-            } else {
-                read_file_raw_bytes(root, Some(from), old_path).ok()
+            // Either side can be the files on disk, in Compare.
+            let read = |rev: &str, path: &str| {
+                read_file_raw_bytes(root, (rev != crate::ops::WORKING_TREE).then_some(rev), path).ok()
             };
-            let new_bytes = if status == "D" {
-                None
-            } else {
-                read_file_raw_bytes(root, Some(to), new_path).ok()
-            };
+            let old_bytes = if status == "A" { None } else { read(from, old_path) };
+            let new_bytes = if status == "D" { None } else { read(to, new_path) };
             (old_bytes, new_bytes)
         }
         DiffSource::Staged => {

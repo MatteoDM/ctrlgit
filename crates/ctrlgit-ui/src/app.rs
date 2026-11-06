@@ -36,9 +36,9 @@ use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor
 use crate::inspector::history_view::{FileHistoryState, HistoryAction, VIEWED_COMMIT_WAIT, render_file_history};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
-use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_svg_path};
+use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_raster_image_path, is_svg_path};
 use crate::inspector::hex_diff::HexDiffUiState;
-use ctrlgit_core::read_diff_images_raw_bytes;
+use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use crate::inspector::file_tree::TreeNode;
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
@@ -531,6 +531,14 @@ enum CompareMessage {
         /// Empty only because its whitespace changes at the ends of lines are hidden.
         whitespace_only: bool,
     },
+    /// An image's two versions, small; a side is `None` where the file has no such version.
+    Preview {
+        epoch: u64,
+        root: String,
+        path: String,
+        old: Option<Result<crate::inspector::image_diff::DecodedPreview, String>>,
+        new: Option<Result<crate::inspector::image_diff::DecodedPreview, String>>,
+    },
 }
 
 /// The diff mode a `ctrlgit.diff.style` value stands for.
@@ -707,6 +715,15 @@ pub struct CtrlGitApp {
     /// Diffs the Compare view wanted while drawing this frame, most wanted first.
     compare_diff_wanted: Vec<String>,
     compare_queue: compare_view::DiffQueue,
+    /// The images of the stream, small, near the view; the bytes their textures take; the ones
+    /// being read; the ones the view wants, as for the diffs.
+    compare_previews: HashMap<String, crate::inspector::image_diff::ImagePreview>,
+    compare_preview_bytes: usize,
+    compare_preview_pending: HashSet<String>,
+    compare_preview_wanted: Vec<String>,
+    compare_preview_queue: compare_view::DiffQueue,
+    /// The image shown in the image diff in place of the stream.
+    pub compare_image: Option<String>,
     /// Heights and scroll position of the stream of diffs.
     compare_stream: compare_view::Stream,
     pub compare_collapsed_files: HashSet<String>,
@@ -1139,7 +1156,13 @@ impl CtrlGitApp {
             compare_diff_cache: HashMap::new(),
             compare_whitespace_only: HashSet::new(),
             compare_diff_bytes: 0,
-            compare_queue: compare_view::DiffQueue::new(compare_tx.clone(), ctx.clone()),
+            compare_queue: compare_view::DiffQueue::for_diffs(compare_tx.clone(), ctx.clone()),
+            compare_previews: HashMap::new(),
+            compare_preview_bytes: 0,
+            compare_preview_pending: HashSet::new(),
+            compare_preview_wanted: Vec::new(),
+            compare_preview_queue: compare_view::DiffQueue::for_previews(compare_tx.clone(), ctx.clone()),
+            compare_image: None,
             compare_tx,
             compare_rx,
             compare_epoch: 0,
@@ -1629,6 +1652,18 @@ impl CtrlGitApp {
         self.image_diff_state.render(ui, &file.path);
     }
 
+    /// The image of the file view, read again when the file is ([`Self::load_editor_file`]).
+    fn render_file_image(&mut self, ui: &mut egui::Ui, path: &str) {
+        let key = format!("file:{}:{}", self.repo_root, path);
+        if !self.image_diff_state.is_for(&key) {
+            let (root, file) = (self.repo_root.clone(), path.to_string());
+            self.image_diff_state.load(ui.ctx(), key, is_svg_path(path), move || {
+                (None, read_file_image_raw_bytes(&root, &file))
+            });
+        }
+        self.image_diff_state.render_single(ui);
+    }
+
     /// Returns true if hex diff viewer should be displayed for this file change.
     pub fn is_hex_diff_active(&self, diff: &str, path: &str) -> bool {
         if is_image_path(path) {
@@ -2027,6 +2062,10 @@ impl CtrlGitApp {
         history.diff_request = request;
         history.diff = None;
         history.diff_selection.clear();
+        // An image's two versions are read when it is drawn: it has no text diff to wait for.
+        if is_image_path(&entry.path) {
+            return;
+        }
         let (tx, root, ctx) = (self.history_tx.clone(), self.repo_root.clone(), self.repaint.clone());
         let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
             let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
@@ -2072,7 +2111,20 @@ impl CtrlGitApp {
             ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
             whitespace_only_hidden: false,
         };
-        match render_file_history(ui, history, &mut self.inspector_state.diff_mode, options) {
+        let (root, images) = (&self.repo_root, &mut self.image_diff_state);
+        let mut image_diff = |ui: &mut egui::Ui, entry: &ctrlgit_core::types::FileHistoryEntry| {
+            let key = format!("history:{root}:{}:{}", entry.hash, entry.path);
+            if !images.is_for(&key) {
+                let root = root.clone();
+                let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
+                let file = entry.file_change();
+                images.load(ui.ctx(), key, is_svg_path(&entry.path), move || {
+                    read_diff_images_raw_bytes(&root, &source, &file)
+                });
+            }
+            images.render(ui, &entry.path);
+        };
+        match render_file_history(ui, history, &mut self.inspector_state.diff_mode, options, &mut image_diff) {
             Some(HistoryAction::LoadDiff) => self.request_history_diff(),
             Some(HistoryAction::ShowCommit(hash)) => {
                 self.diff_history_active = false;
@@ -4502,6 +4554,14 @@ impl CtrlGitApp {
     /// Reads the open file in the encoding picked for it (UTF-8 unless one was).
     fn load_editor_file(&mut self, path: &str) {
         use ctrlgit_core::encoding;
+        self.image_diff_state.reset_cache();
+        if is_raster_image_path(path) {
+            // No text: the image is read on a thread when it is drawn.
+            self.editor_has_invalid_text = false;
+            self.editor_encoding = encoding::UTF8;
+            self.editor_file_content = Some("".into());
+            return;
+        }
         match ctrlgit_core::ops::get_file_bytes(&self.repo_root, path) {
             Ok(bytes) => {
                 let choice = self.file_encodings.get(path).map_or(encoding::UTF8, String::as_str);
@@ -4580,6 +4640,7 @@ impl CtrlGitApp {
         self.editor_view = CodeViewState::default();
         self.load_editor_file(&path);
         self.editor_blame_result = None;
+        self.editor_blame_active &= !is_raster_image_path(&path);
         if self.editor_blame_active {
             self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
         }
@@ -4587,6 +4648,9 @@ impl CtrlGitApp {
 
     pub fn open_file_in_editor(&mut self, path: String) {
         self.open_editor_file(path.clone());
+        if is_raster_image_path(&path) {
+            return;
+        }
         self.editor_edit_mode = true;
         self.editor_blame_active = false;
         self.editor_history_active = false;
@@ -5688,6 +5752,7 @@ impl CtrlGitApp {
         self.compare_epoch += 1;
         self.compare_files_loading = false;
         self.clear_compare_diffs();
+        self.compare_image = None;
         self.compare_stream = compare_view::Stream::default();
         self.editor_file_path = None;
         self.editor_file_content = None;
@@ -7108,6 +7173,7 @@ impl eframe::App for CtrlGitApp {
         }
         if self.active_tab == AppTab::Compare {
             self.request_compare_diffs();
+            self.request_compare_previews();
         } else {
             self.release_compare_memory(ctx);
         }
@@ -7117,6 +7183,10 @@ impl eframe::App for CtrlGitApp {
         }
         if self.views_open.1 && !views_open.1 {
             crate::inspector::blame_view::release_file_layouts(ctx);
+        }
+        // Their history shows images too, in the textures of the view that closed.
+        if self.views_open != views_open && views_open == (false, false) {
+            self.image_diff_state.reset_cache();
         }
         self.views_open = views_open;
 
@@ -7904,6 +7974,7 @@ impl eframe::App for CtrlGitApp {
                 if self.compare_editing.is_some() && !ui.ctx().egui_wants_keyboard_input() {
                     self.compare_editing = None;
                 }
+                self.compare_image = None;
             } else if self.graph_search_open {
                 self.close_graph_search();
             } else if self.graph_path_filter.is_some() {
@@ -9698,13 +9769,18 @@ impl eframe::App for CtrlGitApp {
                             encoding_guessed: self.file_encodings.get(file_path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS),
                             invalid_text: self.editor_has_invalid_text,
                             history_active: self.editor_history_active,
+                            image_shown: is_image_path(file_path)
+                                && !self.editor_blame_active
+                                && !self.editor_edit_mode
+                                && !self.editor_history_active,
                         };
+                        let image_shown = text_options.image_shown;
                         let mut text_requests = TextRequests {
                             edit_active: self.editor_edit_mode,
                             edit_dirty: self.editors.get(file_path).is_some_and(|e| e.is_dirty()),
                             ..Default::default()
                         };
-                        let mut history_ui = None;
+                        let mut other_body = None;
 
                         // Esc is handled with the other keys: it closes the search and drops the
                         // selection before it closes the file.
@@ -9741,15 +9817,17 @@ impl eframe::App for CtrlGitApp {
                             &text_options,
                             &mut text_requests,
                             &mut self.editor_view,
-                            &mut |ui| history_ui = Some(ui.available_rect_before_wrap()),
+                            &mut |ui| other_body = Some(ui.available_rect_before_wrap()),
                         );
-                        if let Some(rect) = history_ui {
+                        if let Some(rect) = other_body {
                             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                                 if self.editor_history_active {
                                     self.keep_file_history_on(file_path, None);
                                     self.render_history_body(ui);
                                 } else if self.editor_edit_mode {
                                     self.render_editor_file_body(ui, file_path);
+                                } else if image_shown {
+                                    self.render_file_image(ui, file_path);
                                 }
                             });
                         }

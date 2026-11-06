@@ -2,6 +2,8 @@
 //! way round, as `git diff <rev>` (and `-R`) shows it.
 
 use ctrlgit_core::ops::{WORKING_TREE, get_compare_change_diff, get_compare_files};
+use ctrlgit_core::read_diff_images_raw_bytes;
+use ctrlgit_core::types::{DiffSource, FileChange};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +45,19 @@ fn repo() -> (Area, String) {
     git(&dir, &["add", "new.txt"]);
     let root = dir.to_string_lossy().into_owned();
     (Area(dir), root)
+}
+
+#[test]
+fn a_files_two_versions_are_read_from_the_side_on_disk_too() {
+    let (_area, root) = repo();
+    let file = FileChange { status: "M".into(), path: "a.txt".into(), old_path: None };
+    let read = |from: &str, to: &str| {
+        let source = DiffSource::Compare { from: from.to_string(), to: to.to_string() };
+        read_diff_images_raw_bytes(&root, &source, &file)
+    };
+    let (committed, on_disk) = (Some(b"one\n".to_vec()), Some(b"one\ntwo\n".to_vec()));
+    assert_eq!(read("HEAD", WORKING_TREE), (committed.clone(), on_disk.clone()));
+    assert_eq!(read(WORKING_TREE, "HEAD"), (on_disk, committed));
 }
 
 #[test]

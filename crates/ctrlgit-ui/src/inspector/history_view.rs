@@ -3,6 +3,7 @@
 
 use super::commit_info::avatar;
 use super::diff_view::{DiffMode, DiffSelectionState, DiffViewOptions, render_diff_viewer};
+use super::image_diff::is_image_path;
 use crate::theme::*;
 use ctrlgit_core::types::{FileHistoryEntry, FileHistoryStart};
 use egui::{Key, Modifiers, Sense, Ui, vec2};
@@ -217,6 +218,7 @@ pub fn render_file_history(
     state: &mut FileHistoryState,
     mode: &mut DiffMode,
     options: DiffViewOptions,
+    image_diff: &mut dyn FnMut(&mut Ui, &FileHistoryEntry),
 ) -> Option<HistoryAction> {
     let mut action = None;
     let entries = match &state.entries {
@@ -331,6 +333,14 @@ pub fn render_file_history(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(diff_rect), |ui| {
         let Some(entry) = entries.get(state.selected) else { return };
+        if is_image_path(&entry.path) {
+            if state.waits_for_viewed() {
+                ui.centered_and_justified(|ui| ui.spinner());
+            } else {
+                image_diff(ui, entry);
+            }
+            return;
+        }
         match &state.diff {
             Some((hash, Ok(diff))) if *hash == entry.hash => {
                 let diff = diff.clone();

@@ -9303,6 +9303,338 @@ fn e2e_context_menu_filter_graph_by_file() {
     });
 }
 
+/// A PNG of one color.
+fn png(size: (u32, u32), color: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(size.0, size.1, image::Rgb(color));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).expect("encode png");
+    bytes.into_inner()
+}
+
+/// The widths of the image viewer's two sides, once the images are decoded.
+fn image_widths(app: &CtrlGitApp) -> (Option<usize>, Option<usize>) {
+    let width = |side: &Option<Result<crate::inspector::ImageEntry, String>>| {
+        side.as_ref().and_then(|image| image.as_ref().ok()).map(|image| image.width)
+    };
+    (width(&app.image_diff_state.old_image), width(&app.image_diff_state.new_image))
+}
+
+#[test]
+fn e2e_an_image_opened_as_a_file_shows_as_one_and_its_history_as_image_diffs() {
+    run_isolated("e2e_an_image_opened_as_a_file_shows_as_one_and_its_history_as_image_diffs", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("pic.png"), png((40, 20), [200, 30, 30])).expect("write pic.png");
+        git(&repo, &["add", "pic.png"]);
+        git(&repo, &["commit", "-qm", "add pic"]);
+        fs::write(repo.join("pic.png"), png((80, 40), [30, 30, 200])).expect("write pic.png");
+        git(&repo, &["commit", "-qam", "bigger pic"]);
+        fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository", |app| app.repo_state.is_some());
+
+        // The file: the image, alone, and not its bytes as text.
+        d.app.open_editor_file("pic.png".into());
+        d.run_until("the image of the file", |app| image_widths(app) == (None, Some(80)));
+        d.settle();
+        assert_eq!(d.app.editor_file_content.as_deref(), Some(""));
+        assert!(d.has("Fit"), "the image can be shown at 1:1");
+        assert!(d.has("80×40 px · ") || d.has_text_starting_with("80×40 px"), "its size is shown");
+        assert!(!d.has("2-Up"), "there is nothing to compare it with");
+
+        // Its history: each commit's image diff, with no text diff to read.
+        d.app.editor_history_active = true;
+        d.app.open_file_history("pic.png", None);
+        d.run_until("the newest commit's two images", |app| image_widths(app) == (Some(40), Some(80)));
+        d.settle();
+        assert!(d.has("2-Up") && d.has("Swipe") && d.has("Onion Skin"), "the whole image diff");
+        assert!(d.app.file_history.as_ref().unwrap().diff.is_none());
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.run_until("the first commit, with nothing before it", |app| image_widths(app) == (None, Some(40)));
+
+        // Back to the file, which is read again when opened again.
+        d.app.editor_history_active = false;
+        d.run_until("the image of the file again", |app| {
+            image_widths(app) == (None, Some(80)) && app.image_diff_state.current_key.as_deref().is_some_and(|k| k.starts_with("file:"))
+        });
+        fs::write(repo.join("pic.png"), png((60, 30), [30, 200, 30])).expect("write pic.png");
+        d.app.open_editor_file("pic.png".into());
+        d.run_until("the file as it is now", |app| image_widths(app) == (None, Some(60)));
+
+        // Not on disk, it is the committed one.
+        fs::remove_file(repo.join("pic.png")).expect("remove pic.png");
+        d.app.open_editor_file("pic.png".into());
+        d.run_until("the file as committed", |app| image_widths(app) == (None, Some(80)));
+
+        // Closed, its textures go.
+        d.app.editor_file_path = None;
+        d.app.editor_file_content = None;
+        d.run_until("the textures freed", |app| app.image_diff_state.new_image.is_none());
+    });
+}
+
+#[test]
+fn e2e_only_an_image_with_text_can_be_edited_or_blamed() {
+    run_isolated("e2e_only_an_image_with_text_can_be_edited_or_blamed", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
+        fs::write(repo.join("icon.svg"), svg).expect("write icon.svg");
+        fs::write(repo.join("pic.png"), png((20, 20), [200, 30, 30])).expect("write pic.png");
+        fs::write(repo.join("a.txt"), "text\n").expect("write a.txt");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "files"]);
+        fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("the repository", |app| app.repo_state.is_some());
+
+        // An SVG shows as an image until it is edited, and keeps its text for that.
+        d.app.open_editor_file("icon.svg".into());
+        d.run_until("the image of the SVG", |app| image_widths(app).1.is_some());
+        assert!(d.app.editor_file_content.as_deref().is_some_and(|text| text.contains("<svg")));
+        d.settle();
+        assert!(d.has("Fit"));
+        d.app.editor_edit_mode = true;
+        d.settle();
+        assert!(!d.has("Fit"), "the editor takes the image's place");
+        assert!(d.app.editors.contains_key("icon.svg"));
+
+        // Another image has no text to edit, and blame on doesn't stay on for it.
+        d.app.editor_edit_mode = false;
+        d.app.open_file_in_editor("pic.png".into());
+        assert!(!d.app.editor_edit_mode);
+        d.run_until("the image of the PNG", |app| image_widths(app).1 == Some(20));
+        d.app.open_editor_file("a.txt".into());
+        d.app.editor_blame_active = true;
+        d.app.open_editor_file("pic.png".into());
+        assert!(!d.app.editor_blame_active);
+        d.run_until("the image of the PNG again", |app| image_widths(app).1 == Some(20));
+    });
+}
+
+/// A repository with `git` set up and a change in the working tree, as `Driver::open` waits for.
+fn image_repo(area: &Path) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    repo
+}
+
+/// Compares the last commit with the one before it.
+fn compare_last_commit(d: &mut Driver, files: usize) {
+    d.app.compare_base = "HEAD~1".to_string();
+    d.app.compare_target = "HEAD".to_string();
+    d.click_label("Compare");
+    assert_eq!(d.app.active_tab, AppTab::Compare);
+    d.run_until("the comparison", |app| !app.compare_files_loading && app.compare_files.len() == files);
+    d.settle();
+}
+
+/// Brings a file of the comparison into view and waits for its preview.
+fn preview_of<'a>(d: &'a mut Driver, path: &str) -> &'a crate::inspector::image_diff::ImagePreview {
+    let file = d.app.compare_files.iter().find(|f| f.path == path).expect("a file of the comparison").clone();
+    d.app.compare_jump_to(&file);
+    d.run_until("the file's preview", |app| app.compare_previews.contains_key(path));
+    &d.app.compare_previews[path]
+}
+
+/// The widths of an image preview's two sides, the images' own, and what each side says instead.
+fn preview_sides(preview: &crate::inspector::image_diff::ImagePreview) -> [Option<Result<usize, String>>; 2] {
+    [&preview.old, &preview.new].map(|side| side.as_ref().map(|s| s.as_ref().map(|i| i.width).map_err(Clone::clone)))
+}
+
+#[test]
+fn e2e_compare_shows_images_as_previews_and_opens_one_in_the_image_diff() {
+    run_isolated("e2e_compare_shows_images_as_previews_and_opens_one_in_the_image_diff", |area| {
+        let repo = image_repo(area);
+        let svg = |fill: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="{fill}"/></svg>"#);
+        fs::write(repo.join("a.png"), png((400, 200), [200, 30, 30])).expect("write a.png");
+        fs::write(repo.join("broken.png"), "a text").expect("write broken.png");
+        fs::write(repo.join("gone.png"), png((30, 30), [30, 200, 30])).expect("write gone.png");
+        fs::write(repo.join("icon.svg"), svg("red")).expect("write icon.svg");
+        fs::write(repo.join("moved.png"), png((50, 50), [30, 30, 200])).expect("write moved.png");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "images"]);
+        fs::write(repo.join("a.png"), png((900, 600), [30, 30, 200])).expect("write a.png");
+        fs::write(repo.join("broken.png"), "another text").expect("write broken.png");
+        fs::remove_file(repo.join("gone.png")).expect("remove gone.png");
+        fs::write(repo.join("icon.svg"), svg("blue")).expect("write icon.svg");
+        fs::write(repo.join("new.png"), png((60, 60), [30, 200, 200])).expect("write new.png");
+        git(&repo, &["mv", "moved.png", "renamed.png"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "changes"]);
+        fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+        let mut d = Driver::open(&repo);
+        let after = last_git_command_id();
+        compare_last_commit(&mut d, 6);
+
+        // What each image came to, small, with its own size.
+        let sides = preview_sides(preview_of(&mut d, "a.png"));
+        assert_eq!(sides, [Some(Ok(400)), Some(Ok(900))]);
+        let preview = &d.app.compare_previews["a.png"];
+        let new = preview.new.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(new.texture.size(), [640, 426], "a large image is kept small");
+        assert_eq!(preview_sides(preview_of(&mut d, "new.png")), [None, Some(Ok(60))]);
+        assert_eq!(preview_sides(preview_of(&mut d, "gone.png")), [Some(Ok(30)), None]);
+        assert_eq!(preview_sides(preview_of(&mut d, "renamed.png")), [Some(Ok(50)), Some(Ok(50))]);
+        let [old, new] = preview_sides(preview_of(&mut d, "broken.png"));
+        assert!(old.is_some_and(|side| side.is_err()) && new.is_some_and(|side| side.is_err()));
+
+        // An SVG keeps its text diff under its preview; the others have none to read.
+        assert_eq!(preview_sides(preview_of(&mut d, "icon.svg")), [Some(Ok(40)), Some(Ok(40))]);
+        d.run_until("the SVG's diff", |app| app.compare_diff_cache.get("icon.svg").is_some_and(|diff| diff.contains("+<svg")));
+        d.run_until("the PNG's place", |app| app.compare_diff_cache.get("broken.png").is_some_and(|diff| diff.is_empty()));
+        let shows = git_commands_since(&repo, after).into_iter().filter(|c| c.contains(" show ")).collect::<Vec<_>>();
+        assert!(shows.is_empty(), "the versions are read in process: {shows:?}");
+
+        // A click on a preview opens the whole image, in place of the stream.
+        let file = d.app.compare_files[0].clone();
+        d.app.compare_jump_to(&file);
+        d.settle_until_still();
+        let stream = d.app.compare_stream.ruler_rect.expect("the stream was drawn");
+        d.click(pos2(stream.left() - 100.0, stream.top() + 28.0 + 110.0));
+        d.settle();
+        assert_eq!(d.app.compare_image.as_deref(), Some("a.png"));
+        d.run_until("the whole images", |app| image_widths(app) == (Some(400), Some(900)));
+        d.settle();
+        assert!(d.has("2-Up") && d.has("Swipe") && d.has("Onion Skin"), "{:?}", d.visible_labels());
+
+        // The keys step through the files: the next image, then out of it at a text.
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.compare_image.as_deref(), Some("broken.png"));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.compare_image, None);
+        assert_eq!(d.app.active_tab, AppTab::Compare);
+
+        // An image with no text opens that way from "Edit" too.
+        d.app.compare_edit("a.png".into());
+        assert_eq!((d.app.compare_editing.as_deref(), d.app.compare_image.as_deref()), (None, Some("a.png")));
+
+        // Leaving the tab frees the previews and the whole images, and coming back reads them.
+        d.run_until("the whole images", |app| image_widths(app) == (Some(400), Some(900)));
+        d.click_label("Graph");
+        d.run_until("the memory freed", |app| {
+            app.compare_previews.is_empty() && app.compare_preview_bytes == 0 && app.image_diff_state.new_image.is_none()
+        });
+        d.click_label("Compare");
+        d.run_until("the whole images again", |app| image_widths(app) == (Some(400), Some(900)));
+    });
+}
+
+#[test]
+fn e2e_compare_keeps_few_previews_however_many_images_it_scrolls_through() {
+    run_isolated("e2e_compare_keeps_few_previews_however_many_images_it_scrolls_through", |area| {
+        let repo = image_repo(area);
+        let name = |i: usize| format!("{i:02}.png");
+        for i in 0..24 {
+            fs::write(repo.join(name(i)), png((640, 440), [i as u8, 30, 30])).expect("write image");
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "images"]);
+        for i in 0..24 {
+            fs::write(repo.join(name(i)), png((640, 440), [30, i as u8, 30])).expect("write image");
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "changes"]);
+        fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+        let mut d = Driver::open(&repo);
+        compare_last_commit(&mut d, 24);
+        let mut most = 0;
+        for i in 0..24 {
+            preview_of(&mut d, &name(i));
+            d.settle();
+            most = most.max(d.app.compare_preview_bytes);
+        }
+        assert!(most <= 34 * 1024 * 1024, "{most} bytes of previews");
+        assert!(d.app.compare_previews.len() < 24, "{} previews", d.app.compare_previews.len());
+        let counted: usize = d.app.compare_previews.values().map(|p| p.bytes()).sum();
+        assert_eq!(d.app.compare_preview_bytes, counted);
+
+        // One dropped comes back when it is in view again.
+        preview_of(&mut d, &name(0));
+    });
+}
+
+#[test]
+fn e2e_compare_shows_an_image_on_disk_on_either_side() {
+    run_isolated("e2e_compare_shows_an_image_on_disk_on_either_side", |area| {
+        let repo = image_repo(area);
+        fs::write(repo.join("pic.png"), png((40, 20), [200, 30, 30])).expect("write pic.png");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "image"]);
+        fs::write(repo.join("pic.png"), png((80, 40), [30, 30, 200])).expect("write pic.png");
+
+        let mut d = Driver::open(&repo);
+        let working_tree = ctrlgit_core::ops::WORKING_TREE.to_string();
+        for (base, target, sides) in [
+            ("HEAD".to_string(), working_tree.clone(), [40, 80]),
+            (working_tree.clone(), "HEAD".to_string(), [80, 40]),
+        ] {
+            d.app.compare_base = base;
+            d.app.compare_target = target;
+            d.click_label("Compare");
+            d.run_until("the comparison", |app| {
+                !app.compare_files_loading && app.compare_files.len() == 1 && app.compare_last_key.is_some()
+            });
+            d.settle();
+            let [old, new] = sides.map(|width| Some(Ok(width)));
+            d.run_until("the two versions", |app| {
+                app.compare_previews.get("pic.png").is_some_and(|p| preview_sides(p) == [old.clone(), new.clone()])
+            });
+        }
+    });
+}
+
+/// A file renamed far from the first view is read against its old name, as one near it is.
+#[test]
+fn e2e_compare_reads_a_rename_scrolled_to_against_its_old_name() {
+    run_isolated("e2e_compare_reads_a_rename_scrolled_to_against_its_old_name", |area| {
+        let repo = image_repo(area);
+        let text: String = (0..30).map(|i| format!("line {i}\n")).collect();
+        for i in 0..40 {
+            fs::write(repo.join(format!("{i:02}.txt")), format!("{i}\n{text}")).expect("write file");
+        }
+        fs::write(repo.join("zz_old.txt"), &text).expect("write zz_old.txt");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "files"]);
+        for i in 0..40 {
+            fs::write(repo.join(format!("{i:02}.txt")), format!("{i}\nchanged\n{text}")).expect("write file");
+        }
+        git(&repo, &["mv", "zz_old.txt", "zz_new.txt"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "changes"]);
+        fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+        let mut d = Driver::open(&repo);
+        compare_last_commit(&mut d, 41);
+        d.run_until("the first diffs", |app| !app.compare_diff_cache.is_empty());
+        assert!(!d.app.compare_diff_cache.contains_key("zz_new.txt"), "far from the view");
+        let file = d.app.compare_files.iter().find(|f| f.path == "zz_new.txt").expect("the rename").clone();
+        assert_eq!(file.old_path.as_deref(), Some("zz_old.txt"));
+        d.app.compare_jump_to(&file);
+        d.run_until("its diff", |app| app.compare_diff_cache.contains_key("zz_new.txt"));
+        let diff = d.app.compare_diff_cache["zz_new.txt"].clone();
+        assert!(!diff.contains("+line 1"), "not all new: {diff}");
+    });
+}
+
 #[test]
 fn e2e_visual_image_diffing_modes_and_interactions() {
     run_isolated("e2e_visual_image_diffing_modes_and_interactions", |area| {

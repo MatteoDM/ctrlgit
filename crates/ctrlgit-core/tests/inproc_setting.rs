@@ -518,3 +518,33 @@ fn configuration_booleans_go_through_git_when_in_process_reads_are_off() {
     assert_eq!(with_git, in_process);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reading_a_file_at_a_commit_follows_the_setting() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_file_at_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "user.name", "CtrlGit Test"]);
+    git(&dir, &["config", "user.email", "ctrlgit-test@example.invalid"]);
+    fs::write(dir.join("pic.png"), [1u8, 0, 2]).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "pic"]);
+    let root = dir.to_str().unwrap();
+    let commit = git(&dir, &["rev-parse", "HEAD"]);
+
+    inproc::set_enabled(true);
+    clear_git_command_log();
+    let read = ctrlgit_core::read_file_raw_bytes(root, Some(commit.trim()), "pic.png").unwrap();
+    assert_eq!(read, [1, 0, 2]);
+    assert!(!ran(&["show"]), "{:?}", get_git_command_log());
+
+    inproc::set_enabled(false);
+    let read = ctrlgit_core::read_file_raw_bytes(root, Some(commit.trim()), "pic.png").unwrap();
+    assert_eq!(read, [1, 0, 2]);
+    assert!(ran(&["show"]), "{:?}", get_git_command_log());
+
+    inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&dir);
+}

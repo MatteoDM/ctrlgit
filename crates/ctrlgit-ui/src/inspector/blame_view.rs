@@ -1,5 +1,6 @@
 use crate::theme::*;
 use crate::inspector::code_view::*;
+use crate::inspector::image_diff::is_raster_image_path;
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::borrow::Cow;
 use ctrlgit_core::config::CtrlGitConfig;
@@ -17,6 +18,8 @@ pub struct TextOptions<'a> {
     pub invalid_text: bool,
     /// The file's history is shown instead of its text.
     pub history_active: bool,
+    /// The file is an image and shown as one, in place of its text.
+    pub image_shown: bool,
 }
 
 /// What the file view's toolbar asked for.
@@ -51,15 +54,16 @@ pub fn render_file_editor_view(
     text: &TextOptions,
     requests: &mut TextRequests,
     view_state: &mut CodeViewState,
-    history_body: &mut dyn FnMut(&mut Ui),
+    other_body: &mut dyn FnMut(&mut Ui),
 ) -> Option<String> {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = line_count(ui, content);
     let mut external_open_error = None;
+    let has_text = !is_raster_image_path(file_path);
 
     ui.vertical(|ui| {
         // Top Toolbar
-        let can_find = !is_blame_active && !requests.edit_active && !text.history_active;
+        let can_find = !is_blame_active && !requests.edit_active && !text.history_active && !text.image_shown;
         let (back, file_step) = crate::toolbar::bar(
             ui,
             "file_bar",
@@ -68,7 +72,7 @@ pub fn render_file_editor_view(
                     *on_close = true;
                 }
                 ui.separator();
-                if crate::toolbar::wrap_toggle(ui, text.word_wrap, !is_blame_active && !text.history_active) {
+                if crate::toolbar::wrap_toggle(ui, text.word_wrap, !is_blame_active && !text.history_active && !text.image_shown) {
                     requests.toggle_wrap = true;
                 }
                 requests.encoding = ui
@@ -81,10 +85,10 @@ pub fn render_file_editor_view(
                     view_state.find.request_open();
                 }
                 // Hidden when blame is turned off in Settings.
-                if blame_allowed && crate::toolbar::blame_toggle(ui, is_blame_active, true) {
+                if blame_allowed && crate::toolbar::blame_toggle(ui, is_blame_active, has_text) {
                     *on_toggle_blame = true;
                 }
-                if crate::toolbar::edit_toggle(ui, requests.edit_active, true) {
+                if crate::toolbar::edit_toggle(ui, requests.edit_active, has_text) {
                     requests.toggle_edit = true;
                 }
                 if crate::toolbar::history_toggle(ui, text.history_active) {
@@ -117,12 +121,13 @@ pub fn render_file_editor_view(
                 crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
                 let lines_str = format!("({} lines)", total_lines);
+                let show_lines = has_text && !narrow;
                 let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
-                let path_room = (ui.available_width() - if narrow { 0.0 } else { lines_w } - 4.0).max(20.0);
+                let path_room = (ui.available_width() - if show_lines { lines_w } else { 0.0 } - 4.0).max(20.0);
                 let p_resp = crate::fit::path_label(ui, file_path, font_heading(), text_muted(), text_bright(), path_room);
-                p_resp.on_hover_text(format!("{file_path} {lines_str}"));
+                p_resp.on_hover_text(if has_text { format!("{file_path} {lines_str}") } else { file_path.to_string() });
 
-                if !narrow {
+                if show_lines {
                     ui.label(
                         egui::RichText::new(lines_str)
                             .font(font_small())
@@ -140,8 +145,8 @@ pub fn render_file_editor_view(
         ui.separator();
 
         // Editor Body
-        if text.history_active || requests.edit_active {
-            history_body(ui);
+        if text.history_active || requests.edit_active || text.image_shown {
+            other_body(ui);
         } else if is_blame_active {
             if let Some(blame) = blame_result {
                 render_interactive_blame(ui, file_path, blame, blame_heat, on_select_commit);

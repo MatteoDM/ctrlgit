@@ -298,6 +298,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                     encoding_guessed: false,
                     invalid_text: false,
                     history_active: false,
+                    image_shown: false,
                 },
                 &mut TextRequests::default(),
                 &mut CodeViewState::default(),

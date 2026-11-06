@@ -697,6 +697,19 @@ pub fn blob_texts(root: &str, ids: &[&str]) -> InprocResult<Vec<String>> {
         .collect()
 }
 
+/// `git show <commit>:<path>` for a full commit id: the file's bytes as stored, no filters or
+/// text conversion. Anything else (a reference, a tag, a path that isn't a blob) is left to git.
+pub fn blob_at(root: &str, commit: &str, path: &str) -> InprocResult<Vec<u8>> {
+    let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+    let repo = open(root)?;
+    let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
+    let Some(entry) = tree.lookup_entry_by_path(path).map_err(err)? else {
+        return Err(format!("no '{path}' in {commit}"));
+    };
+    let mut blob = entry.object().map_err(err)?.try_into_blob().map_err(err)?;
+    Ok(blob.take_data())
+}
+
 /// `git rev-parse --verify --quiet --short <rev>` for a reference name (`HEAD`, `MERGE_HEAD`,
 /// ...) or a full object id: `None` when there is no such reference. A reference that doesn't
 /// resolve to an object, or an id the object database lacks, is left to git.

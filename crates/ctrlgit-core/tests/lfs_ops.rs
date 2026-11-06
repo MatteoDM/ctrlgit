@@ -4,7 +4,7 @@
 
 use ctrlgit_core::lfs_pointer_oid;
 use ctrlgit_core::ops::{get_lfs_state, is_lfs_installed, lfs_locks, lfs_prune, lfs_pull};
-use ctrlgit_core::read_diff_images_raw_bytes;
+use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use ctrlgit_core::types::{DiffSource, FileChange};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -132,6 +132,31 @@ fn prune_keeps_the_objects_of_the_retention_period() {
     lfs_prune(&root, 5).expect("prune keeping 5 days");
     assert_eq!(local_objects(&work), 2, "5 days keep the last change only");
     assert_eq!(std::fs::read_to_string(work.join("a.bin")).unwrap(), "version 2\n");
+}
+
+/// Needs no git-lfs: git stores the pointer as any text, and the file is put in the LFS cache.
+#[test]
+fn the_file_view_reads_an_image_in_lfs_from_its_cache() {
+    let area = area();
+    let root = area.0.to_string_lossy().into_owned();
+    git(&area.0, &["init", "-q", "-b", "main"]);
+    git(&area.0, &["config", "user.name", "CtrlGit Test"]);
+    git(&area.0, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(&area.0, &["config", "core.autocrlf", "false"]);
+    let oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 5\n");
+    std::fs::write(area.0.join("pic.png"), &pointer).unwrap();
+    git(&area.0, &["add", "pic.png"]);
+    git(&area.0, &["commit", "-qm", "pic"]);
+    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(pointer.as_bytes()), "not in the cache");
+
+    let cached = area.0.join(".git").join("lfs").join("objects").join(&oid[0..2]).join(&oid[2..4]);
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(cached.join(oid), "image").unwrap();
+    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(&b"image"[..]), "the pointer on disk");
+    std::fs::remove_file(area.0.join("pic.png")).unwrap();
+    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(&b"image"[..]), "the committed pointer");
+    assert_eq!(read_file_image_raw_bytes(&root, "gone.png"), None);
 }
 
 #[test]
