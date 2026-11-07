@@ -150,7 +150,7 @@ codice che coprono è cambiato.
 | 3. Robustezza e panic | fatta e corretta (2026-11-07): 2 punti alti, 2 medi, 4 bassi |
 | 4. Correttezza del core | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 5. Layer UI | fatta e corretta (2026-11-07): 1 punto alto, 5 medi, 2 bassi |
-| 6. Prestazioni | fatta (2026-11-07): 3 punti medi, 3 bassi; correzioni in corso |
+| 6. Prestazioni | fatta e corretta (2026-11-07): 3 punti medi, 3 bassi |
 | 7. Piattaforme | da fare |
 | 8. Test e CI | da fare |
 | 9. Manutenibilità | da fare |

@@ -63,7 +63,19 @@ somebody's repository.
 - **Lists**: `ScrollArea::show_rows` for fixed-height rows; for trees, flatten the visible rows
   once (rebuilt when the tree, the filter or a fold changes) and `show_rows` them
   (`app/compare_view.rs`, `FileList`). `panel_kit::skip_offscreen_row` still walks every row —
-  fine for hundreds, not for 50 000.
+  fine for hundreds, not for 50 000: a list inside a larger scroll area (the working changes,
+  a commit's files) uses `panel_kit::rows_in_view`, which draws the rows in view and takes the
+  others' place in two steps, with the step the drawn rows really take (a button allocated
+  inside a row moves the cursor less than its height). A tree drawn with egui's collapsing
+  folders passes over a folder wholly out of view with the height it measured
+  (`file_tree::FolderHeights`, keyed by folder id and by which folders are open, drawn whole
+  while folders animate). Nothing per row that is O(list): a row's context menu makes the
+  selection it acts on when it opens, not on every frame (it was a pass over 50 000 files per
+  row drawn).
+- **Checks over the whole text belong to the text, not the frame**: deciding whether a diff is
+  binary or a Git LFS pointer read the whole diff three times a frame (10 ms of a frame on the
+  100k-line diff, found in the code review's phase 6); `CtrlGitApp::diff_text_is_binary` keeps
+  the answer behind a `Weak` of the text.
 - **Variable heights** (the Compare stream): `ScrollArea::show_viewport`, prefix sums of
   measured or computed heights, draw only the items in the viewport, and keep an anchor (the
   item at the top and its offset) so items above changing height don't move what is on screen
@@ -250,7 +262,9 @@ machine, after the work that introduced this skill:
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
-| 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 2.3 ms / 2.7 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line, then 5.3 / 5.8 ms parsing the diff every frame) |
+| 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 1.0 ms / 1.5 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line, then 5.3 / 5.8 ms parsing the diff every frame, then 11.6 / 12.1 ms checking the whole diff for binary content three times a frame) |
+| idle graph frame with 9 399 refs and 50 001 changes (`big-wide`, Linux) | 3.45 ms (was 35 ms: every sidebar row and every changed file walked each frame) |
+| working changes, 50 001 files as a tree / flat; Files tab, 80 001 files all open (Linux) | 0.85 / 0.13 ms; 0.2 ms (was 13.2 / 7.5 ms; 12.4 ms) |
 | 100k-line diff, side by side: idle / scroll frame (Linux dev machine) | 2.2 ms / 2.9 ms (was 5.4 / 6.7 ms parsing the diff every frame) |
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
@@ -287,7 +301,11 @@ prints before committing.
   Measure with `cargo run --release -p ctrlgit-ui --example bench_syntax [files]`, not a test:
   the test binary's counting allocator makes allocating threads wait on one atomic.
 
-Known remaining costs worth attacking next: the graph keeps a line of each commit's description (at most 200 bytes), read with the log: 4% on loading 30 000 commits (565 → 590 ms) and 0.8 MB more without bodies, what the rows show; selecting a commit walks the loaded rows once to tell whether it is
+Known remaining costs worth attacking next: the sidebar still visits every row of its open
+sections, builds the branch trees and (with a filter) lowercases every name each frame (1.8 ms
+with 9 400 refs); the working changes as a tree compare the whole list each frame to know
+whether to build the tree again (0.7 ms with 50 000 files); Ctrl+P searches all the files on each
+key (33 ms with 80 000); the graph keeps a line of each commit's description (at most 200 bytes), read with the log: 4% on loading 30 000 commits (565 → 590 ms) and 0.8 MB more without bodies, what the rows show; selecting a commit walks the loaded rows once to tell whether it is
 on HEAD's branch (`branch_menu::is_ancestor`, a map of every row: one 17 ms frame per newly
 selected commit on 50 000 rows, cached after it; the branch menus and drop menu still ask it
 every frame they are open); syntax colours cost about 0.9 s of a core per

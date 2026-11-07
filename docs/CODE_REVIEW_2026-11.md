@@ -64,12 +64,12 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | **Corretto** |
 | 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | **Corretto** |
 | 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto) |
-| 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 (il controllo "binario o LFS" rilegge tutto il diff) | Da correggere |
-| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | Da correggere |
-| 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms con 50.001 file | Da correggere |
-| 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | Da correggere |
-| 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | Da correggere |
-| 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | Da correggere |
+| 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 (il controllo "binario o LFS" rilegge tutto il diff) | **Corretto** |
+| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | **Corretto in parte** (vedi sotto) |
+| 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms con 50.001 file | **Corretto** |
+| 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | **Corretto** |
+| 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | **Corretto in parte** (la ricerca resta) |
+| 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | **Corretto** |
 
 ---
 
@@ -1950,3 +1950,56 @@ disco una volta (contatore della cache).
 - **La ricerca nel grafo** filtra le righe caricate solo quando cambia la query o arrivano
   righe; su 30.001 commit resta dentro un frame per tasto.
 - **Avvio**: `big-wide` si apre in 0,63 s fino al grafo; `big-history` in 0,13 s.
+
+### Correzioni applicate (fase 6)
+
+Sei commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa: alla
+fine 1013 superati, 0 falliti, 9 ignorati). Misure in release su questo portatile, con i
+benchmark della suite (`bench_workflows`, `bench_graph`) e il benchmark temporaneo della
+review; "prima" è il commit `c31d02a`.
+
+| Punto | Cosa è cambiato | Prima → dopo | Test |
+| :--- | :--- | :--- | :--- |
+| 6.1 | `CtrlGitApp::diff_text_is_binary`: la risposta "binario o puntatore LFS" si tiene per testo, dietro un `Weak<str>` del diff (lo stesso indirizzo è lo stesso testo), e si lascia quando il diff si chiude. | diff da 100.000 righe, fermo / scorrendo: 11,64 / 12,11 ms → 1,03 / 1,51 ms (unified), 11,62 / 12,25 → 1,09 / 1,58 ms (side by side); Ctrl+F 22,4 → 7,9 ms a tasto | `a_diff_is_checked_for_binary_content_once_per_text` (1.000 domande sullo stesso diff da 3,6 MB in meno di 300 ms; un altro testo è riletto; l'override Hex vince; alla chiusura il testo non resta allocato) |
+| 6.2 | `show_branch_tree` e le righe dei tag saltano le righe fuori dalla vista (`skip_offscreen_row`); una cartella conta i suoi branch (`branch_count`) e fa i nomi solo al clic sull'occhio; `branch_tree::build` guarda prima l'ultima cartella (git dà i nomi in ordine), non cerca fra tutti i fratelli. | barra laterale con 9.399 ref: 17,6 → 1,8 ms; con un filtro 4,7 → 1,1 ms; tassellazione del frame 3,2 → 0,55 ms (22.148 → 3.489 forme) | `thousands_of_refs_draw_only_the_rows_in_view` (5.000 branch e 5.000 tag: meno di 600 forme; fallisce senza la correzione) |
+| 6.3 | `panel_kit::rows_in_view`: le righe in vista si disegnano, le altre prendono il loro posto in due passi, con il passo che le righe disegnate fanno davvero (misurato e tenuto per lista); la riga da portare in vista si disegna dov'è. Liste piatte delle modifiche, dei conflitti, dei file di un commit e del confronto fra commit. Negli alberi `file_tree::FolderHeights`: una cartella tutta fuori dalla vista si salta con l'altezza misurata quando è stata disegnata (per id di cartella, nuovo a ogni albero ricostruito, e per stato delle cartelle aperte; tutto disegnato mentre le cartelle si animano). La selezione dei menu contestuali e i path di *Stage/Unstage All* si fanno quando servono, non a ogni riga e a ogni frame. | modifiche ad albero / piatte (50.001 file): 13,2 / 7,5 → 0,85 / 0,13 ms; un commit da 50.000 file: 11,2 / 5,4 → 1,1 / 0,9 ms; frame fermo del grafo su `big-wide`: 35 → 3,45 ms | e2e `e2e_thousands_of_changed_files_draw_only_the_rows_in_view` (3.000 file, piatto e albero, modifiche e commit: poche decine di righe, meno di 10 cartelle su 30, il file raggiunto con le frecce entra in vista); `a_long_list_draws_the_rows_in_view_where_they_belong`; `rows_that_step_less_than_their_height_still_fill_the_view` |
+| 6.4 | La scheda Files usa `FolderHeights` con la forma delle cartelle aperte (`expanded_shape`). | 80.001 file, tutte le cartelle aperte: 12,4 → 0,2 ms | lo stesso e2e (scheda Files: meno di 10 cartelle su 30 disegnate) |
+| 6.5 | La palette elenca i file su un thread a ogni apertura (prima: sul thread UI e solo la prima volta), cerca nell'elenco precedente intanto e dice "Loading files…" la prima volta. | apertura sul thread UI con 80.001 file: 36,9 ms → 45 µs; un file aggiunto dopo ora si trova | e2e `e2e_the_file_palette_lists_files_on_a_thread_at_every_opening` |
+| 6.6 | `editor_display_name` tiene i nomi degli ultimi 8 comandi. | due `stat` per frame con un editor impostato → nessuno | `an_editor_name_is_looked_up_once_per_command` |
+
+**Regola 0** (niente peggiora): gli altri benchmark sono uguali o migliori. `bench_compare` su
+`big-compare` identico (scroll 0,64 ms, salto 4,49 ms, heap dopo Compare 11,5 MB);
+`bench_graph` su `big-history` fermo 2,46 → 0,85 ms, scroll fino alla fine 580 → 508 ms; heap
+alla fine di `bench_workflows` 36,6 → 36,2 MB; `bench_conflicts` su `big-conflicts` confrontato
+con il commit `c31d02a` compilato a parte: uguale o meglio su ogni riga.
+
+**Trovato durante le prove nella finestra reale e corretto** (commit `285f06f`): la prima
+versione di `rows_in_view` supponeva che ogni riga avanzasse della sua altezza più lo spazio;
+le righe delle modifiche finiscono con i bottoni *Discard* e *Stage*, allocati dentro la riga, e
+avanzano meno (23,5 punti invece di 28 con l'interfaccia al 125%). Dopo uno scroll lungo la lista
+si fermava qualche riga prima del fondo. Il vecchio codice aveva la stessa incoerenza (le righe
+saltate avanzavano 28, quelle disegnate 23,5), che lì non si vedeva.
+
+**Restano**:
+- 6.2: la barra laterale visita ancora tutte le righe delle sezioni aperte, ricostruisce gli
+  alberi dei branch e, con un filtro, mette in minuscolo ogni nome a ogni frame: 1,8 ms con 9.399
+  ref. La versione completa (righe appiattite, alberi tenuti fra un frame e l'altro) tocca
+  sezioni, cartelle e drag and drop: non vale il costo adesso.
+- 6.3: ad albero la lista delle modifiche confronta ancora a ogni frame tutta la lista per sapere
+  se ricostruire l'albero (0,7 ms con 50.001 file); servirebbe un'epoca dello stato di lavoro
+  data dal refresh. I file di un commit da 50.000 costano ancora 0,9 ms in qualche passo O(n) del
+  dettaglio non trovato. Per 0,2 secondi dopo l'apertura o la chiusura di una cartella l'albero
+  si disegna tutto (13 ms con 50.001 file).
+- 6.5: la ricerca della palette resta su tutti i file a ogni tasto: ~33 ms con 80.001 file, un
+  frame per tasto.
+- **Conflitti** (visto con i benchmark, non introdotto da questa fase: uguale al commit
+  `c31d02a`): il conflitto da 20.000 righe costa 3,1 ms fermo (la skill dice 1,3), 11–13 ms
+  fermo con tutti i conflitti risolti, *Take all* 28 ms (la skill dice 15). Da guardare in una
+  fase successiva.
+- Un commit con migliaia di ref sulla stessa riga del grafo costa 10 ms a frame (vedi Note).
+- Provate nella finestra reale (build di debug su Xvfb `:99`, `big-wide` nello scratchpad,
+  `XDG_CONFIG_HOME` temporanea): la barra laterale con 3.200 branch locali scorre con righe
+  contigue e il tooltip giusto; le modifiche ad albero e piatte scorrono fino a decine di migliaia
+  di righe senza buchi e il clic su `w07667.txt` apre quel file; la scheda Files con tutte le
+  cartelle aperte scorre dentro `src/m15`. Nessuna prova su Windows o macOS.
+
