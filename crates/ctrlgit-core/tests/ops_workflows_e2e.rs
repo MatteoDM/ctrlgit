@@ -14,11 +14,11 @@ use ctrlgit_core::ops::{
     discard_selected_patch, discard_unstaged_files, extract_repo_name_from_url, fast_forward,
     fetch, get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
     get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
-    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved, merge, open_in_editor,
-    open_terminal, push_tag, rebase, rebase_abort, rebase_continue, rename_branch, reset, revert,
-    revert_multiple, reword_commit, search_commits, stage_all, stage_files, stage_hunk,
-    stage_selected_patch, stash_apply, stash_branch, stash_clear, stash_drop, stash_pop,
-    stash_push, stash_push_with_options, undo, unstage_all, unstage_files, unstage_hunk,
+    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved, merge, push_tag,
+    rebase, rebase_abort, rebase_continue, rename_branch, reset, revert, revert_multiple,
+    reword_commit, search_commits, stage_all, stage_files, stage_hunk, stage_selected_patch,
+    stash_apply, stash_branch, stash_clear, stash_drop, stash_pop, stash_push,
+    stash_push_with_options, undo, unstage_all, unstage_files, unstage_hunk,
     unstage_selected_patch, update_submodules, worktree_add, worktree_lock, worktree_prune,
     worktree_remove, worktree_unlock,
 };
@@ -561,6 +561,7 @@ fn discard_operations_work_before_the_first_commit() {
 #[cfg(unix)]
 #[test]
 fn configured_editor_launches_with_repository_as_argument() {
+    use ctrlgit_core::ops::open_in_editor;
     use std::os::unix::fs::PermissionsExt;
 
     let area = TestArea::new("editor_launch");
@@ -595,6 +596,7 @@ fn configured_editor_launches_with_repository_as_argument() {
 #[cfg(target_os = "linux")]
 #[test]
 fn terminal_launcher_receives_the_requested_repository_directory() {
+    use ctrlgit_core::ops::open_terminal;
     const CHILD_MARKER: &str = "CTRLGIT_TERMINAL_API_E2E_CHILD";
     const TEST_ROOT: &str = "CTRLGIT_TERMINAL_API_E2E_ROOT";
     const MARKER_PATH: &str = "CTRLGIT_TERMINAL_API_E2E_MARKER";

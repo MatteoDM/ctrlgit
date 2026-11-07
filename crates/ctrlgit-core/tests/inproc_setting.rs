@@ -488,6 +488,7 @@ fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
 }
 
 /// The output of a `git` command that may fail (a config key that is not set).
+#[cfg(unix)]
 fn git_status_ok(dir: &PathBuf, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)

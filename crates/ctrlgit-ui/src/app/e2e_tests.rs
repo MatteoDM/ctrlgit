@@ -12705,6 +12705,7 @@ fn e2e_the_refs_and_files_filters_keep_their_own_text() {
 }
 
 /// The status bar's Terminal, not the toolbar's one that opens the system terminal.
+#[cfg(unix)]
 fn open_terminal_drawer(d: &mut Driver) {
     let status_bar_terminal = d
         .widget_matches("Terminal")
@@ -12720,6 +12721,7 @@ fn open_terminal_drawer(d: &mut Driver) {
 
 /// Types `command` in the shell in view and waits for what it prints: `marker` on a line of its
 /// own, which the echo of the command line does not give.
+#[cfg(unix)]
 fn run_in_terminal(d: &mut Driver, command: &str, marker: &'static str) {
     d.type_text(command);
     d.key(Key::Enter, Modifiers::NONE);
@@ -13100,6 +13102,9 @@ fn e2e_command_palette_and_quick_file_open() {
             "Command palette should open on Ctrl+P"
         );
         assert_eq!(d.app.command_palette.mode, PaletteMode::Files);
+        // The files come from a thread: on Windows git takes longer than the frames of a key.
+        d.run_until("the files", |app| !app.command_palette.files_loading());
+        d.settle();
         assert!(
             d.has("a.txt"),
             "Should show tracked file a.txt: {:?}",

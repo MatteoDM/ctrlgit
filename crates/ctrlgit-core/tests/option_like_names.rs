@@ -22,8 +22,10 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A clone of a repository whose remote has a tag `--output=<marker>` and a branch `-f`.
-fn victim(base: &Path, marker: &Path) -> (PathBuf, String) {
+/// A clone of a repository whose remote has a tag `--output=<marker>` and a branch `-f`. The
+/// marker is a name, not a path: git writes it in the folder it runs in, the clone, and a ref name
+/// can't hold the `:` and `\` of a Windows path.
+fn victim(base: &Path, marker: &str) -> (PathBuf, String) {
     let upstream = base.join("upstream");
     std::fs::create_dir_all(&upstream).unwrap();
     git(&upstream, &["init", "-q", "-b", "main"]);
@@ -31,7 +33,7 @@ fn victim(base: &Path, marker: &Path) -> (PathBuf, String) {
     std::fs::write(upstream.join("f.txt"), "content\n").unwrap();
     git(&upstream, &["add", "f.txt"]);
     git(&upstream, &["commit", "-q", "-m", "two"]);
-    let tag = format!("--output={}", marker.display());
+    let tag = format!("--output={marker}");
     git(
         &upstream,
         &["update-ref", &format!("refs/tags/{tag}"), "HEAD"],
@@ -47,8 +49,8 @@ fn victim(base: &Path, marker: &Path) -> (PathBuf, String) {
 #[test]
 fn a_tag_named_like_an_option_writes_no_file_and_is_refused() {
     let base = scratch("option_tag");
-    let marker = base.join("written-by-git.txt");
-    let (victim, tag) = victim(&base, &marker);
+    let (victim, tag) = victim(&base, "written-by-git.txt");
+    let marker = victim.join("written-by-git.txt");
     let root = victim.to_str().unwrap();
 
     let refused = |what: &str, result: Result<(), String>| {
@@ -117,7 +119,7 @@ fn a_tag_named_like_an_option_writes_no_file_and_is_refused() {
 #[test]
 fn a_branch_named_like_an_option_does_not_throw_changes_away() {
     let base = scratch("option_branch");
-    let (victim, _) = victim(&base, &base.join("unused"));
+    let (victim, _) = victim(&base, "unused");
     let root = victim.to_str().unwrap();
     std::fs::write(victim.join("f.txt"), "work in progress\n").unwrap();
 

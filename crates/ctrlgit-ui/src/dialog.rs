@@ -42,6 +42,8 @@ enum FolderPickerResult {
     Unavailable,
 }
 
+// Zenity and kdialog answer on Linux; elsewhere only the tests read an answer.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_folder_picker_result(
     success: bool,
     exit_code: Option<i32>,
