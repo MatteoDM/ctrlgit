@@ -5032,9 +5032,26 @@ fn copy_link_with(
 /// The folder name of a worktree for `name` (a branch or a ref): `feature/login` becomes
 /// `feature-login`, one folder rather than two, as VS Code names them.
 pub fn worktree_folder_name(name: &str) -> String {
-    name.trim()
+    // git allows `<>:"|?*` in branch names, Windows not in file names.
+    let folder = name
+        .trim()
         .trim_start_matches("refs/heads/")
-        .replace(['/', '\\'], "-")
+        .replace(['/', '\\', '<', '>', ':', '"', '|', '?', '*'], "-");
+    // Windows' device names, with any extension (`nul`, `aux.txt`, `com1`), are no folders there.
+    let stem = folder
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    match folder.split_once('.') {
+        Some((stem, rest)) if device => format!("{stem}-.{rest}"),
+        _ if device => format!("{folder}-"),
+        _ => folder,
+    }
 }
 
 /// Where a new worktree goes when the user names no folder: in the folder `template`
@@ -5928,11 +5945,12 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
 /// Extracts the base repository name from a git clone URL.
 /// Handles https, ssh, git@, and local file URLs.
 pub fn extract_repo_name_from_url(url: &str) -> String {
-    let trimmed = url.trim().trim_end_matches('/');
+    let trimmed = url.trim().trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         return String::new();
     }
-    let last_segment = if let Some(slash_idx) = trimmed.rfind('/') {
+    // `\`: a repository on a disk or a share, written as Windows writes it (`C:\work\proj`).
+    let last_segment = if let Some(slash_idx) = trimmed.rfind(['/', '\\']) {
         &trimmed[slash_idx + 1..]
     } else if let Some(colon_idx) = trimmed.rfind(':') {
         &trimmed[colon_idx + 1..]
@@ -6348,6 +6366,49 @@ mod platform_tests {
         let given = std::fs::read_to_string(&marker).expect("the editor ran");
         assert!(given.starts_with("--flag "), "{given}");
         std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+    }
+
+    /// A repository written as Windows writes it has no `/`: the folder was named after what
+    /// follows the drive's `:`, or the whole path (7.7).
+    #[test]
+    fn a_clone_from_a_windows_path_is_named_after_its_last_folder() {
+        for (url, name) in [
+            (r"C:\work\proj.git", "proj"),
+            (r"C:\work\proj\", "proj"),
+            (r"\\server\share\repo.git", "repo"),
+            ("C:/work/proj", "proj"),
+            ("file:///C:/work/proj.git", "proj"),
+            ("git@host:group/example.git", "example"),
+            ("git@host:example.git", "example"),
+        ] {
+            assert_eq!(extract_repo_name_from_url(url), name, "{url}");
+        }
+    }
+
+    /// git takes `nul`, `aux.txt` or `fix|bug` as branch names; Windows cannot make those
+    /// folders (7.8).
+    #[test]
+    fn a_worktree_folder_has_a_name_windows_can_make() {
+        for (branch, folder) in [
+            ("feature/login", "feature-login"),
+            ("fix|bug", "fix-bug"),
+            ("a<b>", "a-b-"),
+            ("q\"x", "q-x"),
+            ("nul", "nul-"),
+            ("aux.txt", "aux-.txt"),
+            ("COM1", "COM1-"),
+            ("lpt9.old", "lpt9-.old"),
+            ("com0", "com0"),
+            ("console", "console"),
+            ("nullable", "nullable"),
+            ("refs/heads/release/1.0", "release-1.0"),
+        ] {
+            assert_eq!(worktree_folder_name(branch), folder, "{branch}");
+        }
+        assert_eq!(
+            default_worktree_path(Path::new("/w/app"), "", "nul"),
+            Path::new("/w/app.worktrees").join("nul-")
+        );
     }
 
     /// `code.cmd` runs through `cmd.exe`, whose console is hidden for the editor and, now, the

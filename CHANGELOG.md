@@ -47,6 +47,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Clone**: a repository on a disk or a share written as Windows writes it (`C:\work\proj`,
+  `\\server\share\repo.git`) proposes the folder `proj` or `repo`, not the path after the drive.
+- The folder proposed for a new worktree is one Windows can make: the characters git allows in
+  branch names but Windows refuses in file names (`<>:"|?*`) become `-`, and a device name such as
+  `nul` or `aux.txt` gets a `-`.
 - An editor command with spaces in the program's path and arguments starts: write the path in
   quotes, as in a shell (`"C:\Program Files\Sublime Text\subl.exe" -n`). It was split at
   every space, so *Open in Editor* failed and Settings said the editor was not found.
