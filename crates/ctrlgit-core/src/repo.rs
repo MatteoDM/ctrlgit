@@ -1079,7 +1079,19 @@ pub fn working_status(root: &str) -> AppResult<String> {
             Err(e) => log::debug!("in-process status fell back to git: {e}"),
         }
     }
-    git_exec(root, STATUS_ARGS)
+    working_status_with_git(root)
+}
+
+/// [`working_status`] from `git status`, following `status.showUntrackedFiles=no` as the
+/// in-process read does: `--untracked-files=all` would override the user's setting.
+pub fn working_status_with_git(root: &str) -> AppResult<String> {
+    let setting = git_exec(root, &["config", "--get", "status.showUntrackedFiles"]).ok();
+    let args = if crate::git::parse::hides_untracked_files(setting.as_deref()) {
+        crate::git::parse::STATUS_ARGS_NO_UNTRACKED
+    } else {
+        STATUS_ARGS
+    };
+    git_exec(root, args)
 }
 
 /// A commit's details and changed files. Commits named by full id are remembered, so going

@@ -168,7 +168,8 @@ quotes for tabs, newlines, control characters, `"` and `\`). Test:
 `lines_of_a_file_with_a_tab_in_its_name_are_staged`.
 
 **User configuration wins.** Don't pass flags that override what the user configured in git
-(`pull.rebase`, `pull.ff`, `push.default`, `submodule.recurse`) unless the user chose so in
+(`pull.rebase`, `pull.ff`, `push.default`, `submodule.recurse`, `status.showUntrackedFiles=no`,
+followed by both status reads: `repo::working_status_with_git` and `inproc::status_porcelain`) unless the user chose so in
 CtrlGit and the label says it. Every pull goes through `ops::pull_args` / `PullMode` (default:
 what git is configured to do); its label comes from `PullMode::label`. Submodules are left to
 git's `submodule.recurse` unless *Update submodules after checkout* is on, and even then never

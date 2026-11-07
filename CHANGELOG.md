@@ -104,6 +104,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Add to .gitignore** writes a pattern for exactly the file or folder chosen: for
   `pages/[id].tsx` it wrote `/pages/[id].tsx`, which left that file visible and silently ignored
   `pages/i.tsx` and `pages/d.tsx`. Brackets, `*`, `?`, `!`, `#` and spaces at the end are escaped.
+- With `status.showUntrackedFiles=no` in your Git configuration, untracked files are hidden as
+  `git status` hides them, whether CtrlGit reads the status in process or with Git; the two ways
+  used to disagree, so new files appeared and disappeared from the list on their own.
+- A file added with `git add -N` in place of one deleted (Git shows it as renamed in the working
+  tree) no longer adds rows with a broken name and status to the list of changes.
 
 ## [0.14.0] - 2026-11-06
 

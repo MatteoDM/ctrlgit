@@ -597,6 +597,30 @@ fn working_tree_status_matches_git() {
 }
 
 #[test]
+fn status_follows_show_untracked_files_in_process_and_with_git() {
+    // In process gix hid the untracked files under `status.showUntrackedFiles=no` while
+    // `git status --untracked-files=all` listed them (docs/CODE_REVIEW_2026-11.md, 4.7).
+    let fx = Fixture::new("show_untracked");
+    fx.write("tracked.txt", "t\n");
+    fx.commit("base");
+    fx.write("tracked.txt", "changed\n");
+    fx.write("deep/new.txt", "n\n");
+    for (value, listed) in [
+        ("no", false),
+        ("normal", true),
+        ("all", true),
+        ("false", false),
+    ] {
+        fx.git(&["config", "status.showUntrackedFiles", value]);
+        let git = ctrlgit_core::repo::working_status_with_git(fx.root()).expect("git status");
+        assert_eq!(git.contains("?? deep/new.txt"), listed, "{value}: {git:?}");
+        assert!(git.contains(" M tracked.txt"), "{value}: {git:?}");
+        let ours = inproc::status_porcelain(fx.root()).expect("in process");
+        assert_eq!(ours, git, "{value}: in process (left) vs git (right)");
+    }
+}
+
+#[test]
 fn conflicted_status_matches_git() {
     let fx = Fixture::new("status_conflicts");
     fx.write("both.txt", "base\n");

@@ -1432,6 +1432,19 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     if renames.as_deref().is_some_and(|v| v.starts_with(b"cop")) {
         return Err("status.renames detects copies".into());
     }
+    // `status.showUntrackedFiles=no` hides them, as `git status` does; any other value lists
+    // every file, as `--untracked-files=all`. Said to gix either way, which reads the setting
+    // on its own and would otherwise hide them while git listed them.
+    let untracked_files = if crate::git::parse::hides_untracked_files(
+        repo.config_snapshot()
+            .string("status.showUntrackedFiles")
+            .map(|value| value.to_string())
+            .as_deref(),
+    ) {
+        gix::status::UntrackedFiles::None
+    } else {
+        gix::status::UntrackedFiles::Files
+    };
     let index = repo.index_or_empty().map_err(err)?;
     if index.is_sparse() {
         return Err("sparse index".into());
@@ -1446,7 +1459,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         .status(gix::progress::Discard)
         .map_err(err)?
         .index(gix::worktree::IndexPersistedOrInMemory::Persisted(index))
-        .untracked_files(gix::status::UntrackedFiles::Files)
+        .untracked_files(untracked_files)
         .index_worktree_submodules(gix::status::Submodule::Given {
             ignore: gix::submodule::config::Ignore::Dirty,
             check_dirty: false,

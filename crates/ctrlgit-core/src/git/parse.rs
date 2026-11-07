@@ -165,8 +165,11 @@ pub fn parse_status(output: &str) -> WorkingState {
             continue;
         };
 
+        // A rename or copy is followed by its old path, in either column: git pairs an
+        // intent-to-add file with a deleted one in the working tree (` R new\0old`).
         let mut old_path = None;
-        if (index_char == 'R' || index_char == 'C') && i + 1 < tokens.len() {
+        let renamed = |c: char| c == 'R' || c == 'C';
+        if (renamed(index_char) || renamed(worktree_char)) && i + 1 < tokens.len() {
             i += 1;
             old_path = Some(tokens[i].to_string());
         }
@@ -186,18 +189,24 @@ pub fn parse_status(output: &str) -> WorkingState {
                 old_path: None,
             });
         } else {
+            // The old path belongs to the column that renamed.
+            let (staged_old, unstaged_old) = if renamed(index_char) {
+                (old_path, None)
+            } else {
+                (None, old_path)
+            };
             if index_char != ' ' {
                 staged.push(FileChange {
                     status: index_char.to_string(),
                     path: path.clone(),
-                    old_path,
+                    old_path: staged_old,
                 });
             }
             if worktree_char != ' ' {
                 unstaged.push(FileChange {
                     status: worktree_char.to_string(),
                     path,
-                    old_path: None,
+                    old_path: unstaged_old,
                 });
             }
         }
@@ -731,6 +740,27 @@ fn extract_number(text: &str, keyword: &str) -> i32 {
 }
 
 /// Arguments of the `git status` call that feeds the working-tree view.
+/// Whether a `status.showUntrackedFiles` value hides the untracked files: `no`, or a false
+/// boolean (git 2.46 takes booleans there). `normal` and `all` list them; CtrlGit always lists
+/// them file by file.
+pub fn hides_untracked_files(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "no" | "false" | "off" | "0"
+        )
+    })
+}
+
+/// [`STATUS_ARGS`] with the untracked files hidden, for `status.showUntrackedFiles=no`.
+pub const STATUS_ARGS_NO_UNTRACKED: &[&str] = &[
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=no",
+    "--ignore-submodules=dirty",
+];
+
 pub const STATUS_ARGS: &[&str] = &[
     "status",
     "--porcelain=v1",
@@ -1096,6 +1126,24 @@ mod tests {
         );
         assert_eq!(detail.key.as_deref(), Some("KEY123456"));
         assert_eq!(detail.subject, "Commit subject");
+    }
+
+    #[test]
+    fn a_rename_in_the_working_tree_keeps_its_old_path_out_of_the_list() {
+        // `git add -N` of a moved file: git 2.56 pairs it with the deleted one in the working
+        // tree. The old path was read as a status line of its own (CODE_REVIEW_2026-11, 4.8).
+        let state = parse_status(" R b.txt\0a.txt\0?? new.txt\0");
+        assert!(state.staged.is_empty(), "{:?}", state.staged);
+        assert_eq!(state.unstaged.len(), 2, "{:?}", state.unstaged);
+        assert_eq!(state.unstaged[0].status, "R");
+        assert_eq!(state.unstaged[0].path, "b.txt");
+        assert_eq!(state.unstaged[0].old_path.as_deref(), Some("a.txt"));
+        assert_eq!(state.unstaged[1].path, "new.txt");
+        // A staged rename keeps its old path on the staged side.
+        let state = parse_status("RM c.txt\0d.txt\0");
+        assert_eq!(state.staged[0].old_path.as_deref(), Some("d.txt"));
+        assert_eq!(state.unstaged[0].old_path, None);
+        assert_eq!(state.unstaged[0].path, "c.txt");
     }
 
     #[test]
