@@ -182,7 +182,51 @@ fn is_lfs_filter(name: &str, value: &str) -> bool {
     }
 }
 
-/// The hooks in `dir` git would run: files not ending in `.sample` (executable ones, on Unix),
+/// The hooks git runs, by name (githooks(5)). A file with another name in the hooks folder (a
+/// `pre-commit.bak`, a `README`, husky 4's `husky.sh`) is never run by git.
+const HOOK_NAMES: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
+/// Whether git runs the file `name` of the hooks folder: a hook's name, or on Windows also that
+/// name with `.exe`, which Git for Windows tries when the plain name is missing.
+fn is_hook_name(name: &str) -> bool {
+    let name = if cfg!(windows) {
+        name.strip_suffix(".exe").unwrap_or(name)
+    } else {
+        name
+    };
+    HOOK_NAMES.contains(&name)
+}
+
+/// The hooks in `dir` git would run: files with a hook's name (executable ones, on Unix),
 /// leaving out Git LFS's and those identical to the user's template.
 fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand> {
     let Ok(read) = std::fs::read_dir(dir) else {
@@ -197,7 +241,7 @@ fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand
         })
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".sample") || name.starts_with('.') {
+            if !is_hook_name(&name) {
                 return None;
             }
             let path = entry.path();

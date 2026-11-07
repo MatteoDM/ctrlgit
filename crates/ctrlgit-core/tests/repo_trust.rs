@@ -110,3 +110,21 @@ fn worktrees_share_the_trust_of_their_repository() {
     assert!(is_trusted(std::slice::from_ref(&main_key), &linked_key));
     assert!(!is_trusted(&[], &main_key));
 }
+
+/// git runs only the files named after a hook; every other file of the folder counted (on
+/// Windows always, there being no executable bit), and asked for trust for nothing
+/// (docs/CODE_REVIEW_2026-11.md, 7.9).
+#[test]
+fn only_files_named_after_a_hook_count_as_hooks() {
+    let repo = repo("names");
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let hooks = repo.join(".git/hooks");
+    for name in ["husky.sh", "pre-commit.bak", "README", "pre-commit.sample"] {
+        write_hook(&hooks.join(name), "#!/bin/sh\necho not a hook\n");
+    }
+    assert_eq!(sources(&repo), Vec::<String>::new());
+
+    write_hook(&hooks.join("pre-commit"), "#!/bin/sh\necho checking\n");
+    assert_eq!(sources(&repo), vec!["hook pre-commit".to_string()]);
+    let _ = std::fs::remove_dir_all(repo.parent().expect("base"));
+}

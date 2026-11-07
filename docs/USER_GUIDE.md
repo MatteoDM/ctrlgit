@@ -386,7 +386,8 @@ When a repository has such settings in its `.git/config` (or the files it includ
 **Trust and Open** opens it and remembers the answer (for all its worktrees), **Don't Open** leaves
 it closed and the repository you had open stays. Ordinary repositories open directly, and so do
 the Git LFS filters and hooks as `git lfs install` writes them, hooks identical to those of your
-own `init.templateDir`, and credential helpers named without `!` or a path. Your global and
+own `init.templateDir`, files of `.git/hooks` that are not named after a hook (Git never runs
+a `pre-commit.bak`), and credential helpers named without `!` or a path. Your global and
 system settings are yours and never count. *Settings → Git & Identity → Trusted Repositories*
 lists the trusted ones; **Forget** asks again next time (`ctrlgit.security.trustedRepositories`).
 
