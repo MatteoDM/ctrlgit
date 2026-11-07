@@ -64,6 +64,12 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | **Corretto** |
 | 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | **Corretto** |
 | 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto) |
+| 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 (il controllo "binario o LFS" rilegge tutto il diff) | Da correggere |
+| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | Da correggere |
+| 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms con 50.001 file | Da correggere |
+| 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | Da correggere |
+| 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | Da correggere |
+| 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | Da correggere |
 
 ---
 
@@ -1740,3 +1746,207 @@ fine 1006 superati, 0 falliti, 9 ignorati).
   Tag* crea il tag, il messaggio "half" resta e nessun commit), 5.3 (dialogo *Force Remove
   Worktree*, Cancel lascia `work.txt`), 5.5 (la domanda appare; la conferma rimette lo zoom a 100%).
   Gli altri punti sono coperti solo dai test; nessuna prova su Windows o macOS.
+
+## Fase 6 — Prestazioni
+
+Review sul commit `c31d02a`; le correzioni sono in fondo alla sezione. Checklist: la skill
+`performance` (budget, regole 0–6, benchmark). Misure in release su questo portatile Linux (6
+core, git 2.56.0), con i benchmark ignorati della suite e un benchmark temporaneo per le viste che
+nessuno misura (barra laterale, scheda Files, palette, console), cancellato dopo l'uso. Il tempo
+di ogni pannello è stato preso con stampe temporanee di `Instant::now()` in `ui()` e in
+`render_scrolled_diff`, tolte dopo.
+
+### Repository di prova
+
+Costruiti nello scratchpad con `scripts/bench_repos.py` (mai repository reali):
+
+| Repository | Contenuto |
+| :--- | :--- |
+| `big-history` | 30.001 commit, 35.000 file, 200 branch e 200 tag, 5.000 modifiche, un diff da 100.000 righe (`huge.txt`) |
+| `big-compare` | due commit con 5.000 file cambiati |
+| `big-conflicts` | 30.000 commit e un merge fermo su 300 conflitti |
+| `big-wide` | 30.001 commit, **80.001 file**, **50.001 modifiche**, **9.399 ref** (3.000 branch locali in 50 cartelle, 3.000 tag, 3.000 branch remoti, su commit diversi) |
+
+### Censimento
+
+- **Benchmark esistenti** (`bench_graph`, `bench_workflows`, `bench_compare`) su `big-history` e
+  `big-compare`: grafo, Compare e conflitti restano nei numeri della skill (scroll di Compare 0,64
+  ms, salto fino al diff 4,5 ms, heap dopo Compare 11,5 MB; scroll fino alla fine della storia 0,58
+  s, frame peggiore 6,7 ms). **Il diff da 100.000 righe no**: 11,6 ms per frame invece di 2,3
+  (6.1).
+- **Processi git**: tutto `bench_workflows` su `big-wide` (apertura, 3 refresh completi, 5 refresh
+  periodici, dettagli, diff) avvia **un** processo (`git config --list`, il controllo di fiducia
+  all'apertura). Le letture in process coprono refresh, stato, dettagli e diff; il controllo della
+  configurazione resta a 7 accessi per richiesta.
+- **Regola 1 (niente disco né processi per frame)**: gli accessi al disco del layer UI sono nei
+  gestori dei clic o degli eventi (cartelle scelte, sottomoduli, clone), tranne la toolbar e la
+  barra di stato (6.6) e lo stato LFS letto da `.gitattributes` al massimo ogni 2 secondi
+  (`lfs_local_state_cached`, accettabile). I risultati di `which` sono in cache
+  (`is_lfs_installed`, `is_editor_available`).
+- **Regola 2 (frame O(visibile))**: grafo, Compare (lista e stream), diff, editor dei conflitti,
+  reflog, cronologia del file, diff esadecimale e palette usano `show_rows`/`show_viewport`. Non
+  lo fanno la barra laterale dei ref (6.2), le liste dei file cambiati (6.3) e la scheda Files
+  (6.4), che passano su tutte le righe a ogni frame. Su `big-wide` il frame inattivo del grafo è
+  di **35 ms**: barra laterale 17,6, lista delle modifiche 13,3, grafo 0,6, tassellazione 3,2.
+- **Cache**: limiti e proprietari già verificati nella fase 2; nessuna cache nuova da allora. La
+  console copia a ogni frame il suo log (al massimo 120 voci da 12 KB): limitato, accettato.
+- **Lavoro in background**: il refresh periodico con 50.001 modifiche costa 158 ms, su un thread
+  (lineare: 70 ms con 5.000).
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3; il controllo "binario o LFS" scorre tutto il diff tre volte a frame |
+| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref |
+| 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms ad albero e 7,5 ms piatte con 50.001 file |
+| 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file |
+| 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI alla prima apertura, la ricerca su tutti i file a ogni tasto |
+| 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame quando c'è un editor impostato |
+
+### 6.1 — Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 · Medio
+
+**Dove**: `app.rs:1957` (`is_hex_diff_active`), chiamata da `app.rs:11031` (barra del diff),
+`11167` (bottoni *Stage/Discard Binary*) e `11286` (scelta della vista); dentro,
+`hex_diff.rs:143` (`is_binary_diff_text`: tre `contains` su tutto il testo) e `hex_diff.rs:153`
+(`is_lfs_pointer_diff`: `lines().any(...)` su tutte le righe), aggiunta con il commit `8fe57c1`
+(LFS), dopo i numeri della skill.
+
+**Cosa succede**: per decidere se mostrare il diff esadecimale, ogni frame cerca "Binary files",
+"GIT binary patch", " differ" e le righe di un puntatore LFS in tutto il testo del diff, fino a
+tre volte. Su un diff di 4 MB (100.000 righe) ogni controllo costa 3,4 ms: 10 ms dei 11,6 di un
+frame fermo, e la stessa cosa a ogni movimento del mouse. La vista del diff da sola costa 0,6 ms
+(1,1 ms scorrendo). Su `big-wide` (con la barra laterale) lo stesso frame è di 18,7 ms.
+
+**Riproduzione**: `bench_workflows` su `big-history`: "huge diff (Unified), idle: median 11.64
+ms" e "(SideBySide) 11.62 ms" (la skill dice 2,3 / 2,2 ms); Ctrl+F 22,4 ms a tasto (la skill dice
+9). Una stampa temporanea intorno alla chiamata della riga 11031 misura 3,37 ms.
+
+**Correzione proposta**: decidere una volta per diff: tenere il risultato legato al testo
+(`Weak<str>` del diff come `DiffLayout::is_for`, più il path e l'override) e ricalcolarlo solo
+quando il testo cambia. Il controllo LFS può fermarsi alle prime righe del primo hunk: un
+puntatore è di tre righe.
+
+**Test**: unit test che `is_hex_diff_active` su un diff già visto non lo rilegge (contatore o
+tempo su un diff da 4 MB); `bench_workflows` di nuovo intorno ai 2–3 ms.
+
+### 6.2 — La barra laterale disegna tutti i ref a ogni frame · Medio
+
+**Dove**: `sidebar/mod.rs:1705` (lo `ScrollArea` dei ref, con `show` e non `show_rows`),
+`sidebar/mod.rs:1763` (`branch_tree::build` e `to_lowercase` di ogni nome a ogni frame),
+`show_branch_tree` (`sidebar/mod.rs:606`: per ogni cartella i nomi completi di tutti i branch che
+contiene, a ogni frame), le righe dei branch remoti (`2180`) e dei tag (`2904`).
+
+**Cosa succede**: ogni frame la barra laterale ricostruisce gli alberi dei branch, disegna ogni
+riga di ogni sezione aperta (con area cliccabile, menu contestuale, trascinamento, testo) anche
+fuori dalla vista. Il costo cresce con i ref: 0,77 ms con i 400 di `big-history`, **17,6 ms** con
+i 9.399 di `big-wide` (sezioni aperte per default: LOCAL e REMOTE), più 3 ms di tassellazione per
+22.000 forme. Con un filtro scritto resta 4,7 ms. Repository aziendali con migliaia di branch
+remoti e tag non sono rari; ogni movimento del mouse sul grafo paga questo costo.
+
+**Riproduzione**: benchmark temporaneo su `big-wide`: frame inattivo del grafo 35 ms, di cui
+barra laterale 17,6 ms (stampe per pannello).
+
+**Correzione proposta**: saltare le righe fuori dalla vista come fanno le liste dei file
+(`panel_kit::skip_offscreen_row`) dentro `show_branch_tree` e nelle sezioni piatte; calcolare i
+nomi di una cartella solo quando servono (clic sull'occhio) e lo stato "tutti nascosti" solo se
+qualcosa è nascosto. La versione completa (righe appiattite e `show_rows`) costa molto di più:
+sezioni comprimibili, cartelle, intestazioni con drag and drop.
+
+**Test**: un test che conta le forme disegnate dalla barra laterale con 5.000 branch (poche
+decine, non migliaia); il benchmark della barra laterale.
+
+### 6.3 — Le liste dei file cambiati passano su tutte le righe · Medio
+
+**Dove**: `inspector/mod.rs:1185` (lista *Unstaged* ad albero: confronta a ogni frame
+`cached_unstaged_files != repo.working.unstaged`, 50.001 path), `1216` (lista piatta: per ogni
+riga `selected_files.contains` e `skip_offscreen_row`), le stesse per *Staged* e per i file di un
+commit; negli alberi (`inspector/file_tree.rs:539` `render_commit_tree_node`, `:717`
+`render_working_tree_node`) le cartelle (`CollapsingState` di egui) si disegnano sempre, anche
+fuori dalla vista.
+
+**Cosa succede**: `skip_offscreen_row` evita di disegnare le righe fuori dalla vista ma le visita
+tutte (lo dice la skill: "fine for hundreds, not for 50 000"). Con 50.001 modifiche (un
+`npm install` senza `.gitignore`, una cartella generata, un rename di massa) la lista costa
+**13,3 ms** per frame ad albero (il default) e **7,5 ms** piatta; i file di un commit da 50.000
+file 11,2 / 5,4 ms. Con 5.000 file erano 1,3 ms.
+
+**Riproduzione**: `bench_workflows` su `big-wide`: "working changes (tree), idle: median 34.88
+ms", "(flat) 29.49 ms", "wide commit (tree) 33.32 ms"; le stampe per pannello attribuiscono
+13,2 / 7,5 / 11,2 ms all'inspector.
+
+**Correzione proposta**: per le liste piatte, calcolare dalla clip rect l'intervallo delle righe
+visibili e prendere con un solo `allocate_space` lo spazio delle righe prima e dopo (righe di
+altezza fissa), con la riga scelta disegnata quando va portata in vista. Per gli alberi, saltare
+in blocco una cartella intera fuori dalla vista con l'altezza misurata quando è stata disegnata,
+legata a una generazione dell'albero e delle cartelle aperte (che cambia quando cambiano i file o
+si apre o chiude una cartella); il confronto della lista a ogni frame diventa un confronto della
+generazione dello stato.
+
+**Test**: unit test di `panel_kit` sull'intervallo visibile; un e2e con 20.000 file che conta le
+righe disegnate (poche decine) e controlla che lo Shift+clic e le frecce scelgano ancora i file
+giusti fuori dalla vista; `bench_workflows` su `big-wide`.
+
+### 6.4 — Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file · Basso
+
+**Dove**: `inspector/file_tree.rs:204` (`render_repo_tree_node_actions`): le cartelle si
+disegnano sempre, i file passano da `skip_offscreen_row`.
+
+**Cosa succede**: con le sole cartelle di primo livello aperte (il default) la scheda costa 1,1
+ms; con *Expand All* su 80.001 file **12,4 ms** per frame. Basso perché serve aprire tutto, ma è
+la stessa causa di 6.3.
+
+**Riproduzione**: benchmark temporaneo su `big-wide`: "files tab idle (all open): median 27.36
+ms", di cui 12,4 ms la barra laterale.
+
+**Correzione proposta**: la stessa degli alberi di 6.3 (cartelle intere fuori dalla vista saltate
+con l'altezza misurata).
+
+**Test**: lo stesso conteggio di righe disegnate di 6.3, sulla scheda Files.
+
+### 6.5 — Palette dei file: `git ls-files` sul thread UI e ricerca su tutti i file a ogni tasto · Basso
+
+**Dove**: `modals/command_palette.rs:324` (`open` → `get_repo_files`) e `:383`
+(`fuzzy_search` su tutti i file quando cambia la query).
+
+**Cosa succede**: la prima apertura di Ctrl+P in un repository avvia `git ls-files` sul thread
+dell'interfaccia: 37 ms con 80.001 file qui, molto di più sotto un antivirus. Poi ogni tasto
+cerca fra tutti i file e li ordina: ~33 ms a tasto con 80.001 file (frame di 68 ms contro 35).
+La lista non si aggiorna più finché non si cambia repository (un file nuovo non si trova).
+
+**Riproduzione**: benchmark temporaneo su `big-wide`: "palette open (UI thread): 36.9ms, 80001
+files", "palette typing: median 68.42 ms".
+
+**Correzione proposta**: leggere i file su un thread all'apertura (la palette mostra "Loading
+files…" finché non arrivano) e rileggerli a ogni apertura dopo un refresh; la ricerca può restare
+per tasto (un frame per tasto, sotto i 100 ms del budget di un clic).
+
+**Test**: e2e che apre la palette e controlla che il frame dell'apertura non avvii processi git
+(`git_commands_since`), poi che il file cercato compare.
+
+### 6.6 — Toolbar e barra di stato guardano il disco a ogni frame quando c'è un editor impostato · Basso
+
+**Dove**: `app.rs:3645` (bottone *Editor* della toolbar) e `app.rs:10048` (barra di stato) →
+`ops::editor_display_name` (`ops.rs:5783`), che fa `Path::new(command).is_file()`.
+
+**Cosa succede**: con un comando dell'editor impostato in Settings (per esempio `code --wait` o
+il path di un eseguibile) ogni frame fa due `stat` sul disco solo per scrivere il nome
+dell'editor nel tooltip e nella barra di stato. È la regola 1 della skill, lo stesso tipo di
+costo di `is_editor_available` (36 ms per frame prima della cache): qui un `stat` per volta, ma su
+Windows ogni apertura passa dall'antivirus, e un path di rete che non risponde blocca il frame.
+Con il comando vuoto (il default) non succede.
+
+**Correzione proposta**: tenere il nome in cache per comando (come `is_editor_available`), o
+calcolarlo quando cambia l'impostazione.
+
+**Test**: unit test che `editor_display_name` chiamato due volte con lo stesso comando guarda il
+disco una volta (contatore della cache).
+
+### Note
+
+- **Un commit con migliaia di ref**: con 9.000 ref sullo stesso commit (non realistico, ma
+  capitato preparando `big-wide`) il grafo costa 10 ms a frame per quella riga. Spostati i ref su
+  commit diversi, il grafo torna a 0,6 ms. Non è un punto.
+- **Settings → core.autocrlf** avvia due `git config` sul thread UI la prima volta che la scheda
+  si mostra per un repository (2.8, accettato lì).
+- **La ricerca nel grafo** filtra le righe caricate solo quando cambia la query o arrivano
+  righe; su 30.001 commit resta dentro un frame per tasto.
+- **Avvio**: `big-wide` si apre in 0,63 s fino al grafo; `big-history` in 0,13 s.
