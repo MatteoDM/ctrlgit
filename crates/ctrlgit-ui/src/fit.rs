@@ -297,8 +297,20 @@ const CHIP_GAP: f32 = 3.0;
 /// whole row its name is shortened with "…" (the full name shows on hover).
 pub fn chip(ui: &mut Ui, icon: Codicon, text: &str, color: Color32, font: FontId) -> Response {
     let row_width = ui.max_rect().width().max(40.0);
-    chip_within(ui, Some(icon), text, color, font, row_width)
-        .expect("a row is wide enough for a chip")
+    if let Some(response) = chip_within(ui, Some(icon), text, color, font, row_width) {
+        return response;
+    }
+    // No room for even a short name: the icon alone, the name on hover.
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(CHIP_ICON + CHIP_PAD_X * 2.0, CHIP_ICON + 2.0),
+        Sense::hover(),
+    );
+    if ui.is_rect_visible(rect) {
+        let icon_rect = egui::Rect::from_center_size(rect.center(), vec2(CHIP_ICON, CHIP_ICON));
+        paint_codicon(ui.painter(), icon_rect, icon, color);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    response.on_hover_text(text)
 }
 
 /// A chip no wider than `max_width`, its name shortened to fit; `None` (nothing drawn) when
@@ -417,6 +429,26 @@ pub fn row_with_trailing<R>(
 #[cfg(test)]
 mod tests {
     use super::split_path;
+
+    #[test]
+    fn a_chip_in_a_row_too_narrow_for_its_name_shows_its_icon() {
+        let ctx = egui::Context::default();
+        let mut width = None;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(30.0);
+            let response = super::chip(
+                ui,
+                crate::icons::Codicon::GitBranch,
+                "a-branch-name-much-wider-than-the-row",
+                egui::Color32::WHITE,
+                egui::FontId::proportional(12.0),
+            );
+            width = Some(response.rect.width());
+        });
+        output.textures_delta.clear();
+        let width = width.expect("drawn");
+        assert!(width < 30.0, "{width}");
+    }
 
     #[test]
     fn a_path_splits_at_its_last_folder() {

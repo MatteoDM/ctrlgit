@@ -69,6 +69,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The repository watcher no longer wakes up ten times a second while nothing changes.
 - Shift+click in the **Staged** list shown as a flat list (not as a tree) selects the files in
   between, as it does in the Unstaged list; it used to keep only the first file selected.
+- CtrlGit no longer closes when the file of the open diff changes on disk (saved by an editor)
+  while the caret or a selection is in the diff: the diff read again has no selection.
+- *Go to file* no longer closes CtrlGit when a folder of the repository has a Chinese, Japanese
+  or Korean name; a file's name after a folder in non-Latin letters ranks as a file name.
 
 ## [0.14.0] - 2026-11-06
 

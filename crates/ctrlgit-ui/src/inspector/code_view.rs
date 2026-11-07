@@ -896,6 +896,37 @@ pub struct CodeViewState {
     pub find: FindState,
 }
 
+impl CodeViewState {
+    /// Keeps the selection and the search scope inside `doc`, before anything uses them: a
+    /// document read again (a refresh, a file saved by an editor) can be shorter, or have other
+    /// characters where the caret was. A place past the last line drops the selection; a byte
+    /// inside a character moves back to its start.
+    pub fn fit_to(&mut self, doc: &dyn CodeDocument) {
+        let fit = |selection: TextSelection| {
+            Some(TextSelection {
+                anchor: fit_pos(doc, selection.anchor)?,
+                caret: fit_pos(doc, selection.caret)?,
+                ..selection
+            })
+        };
+        self.selection = self.selection.and_then(fit);
+        self.find.in_selection = self.find.in_selection.and_then(fit);
+    }
+}
+
+/// `at` in `doc`: `None` past its last line, else on a character boundary of its line.
+fn fit_pos(doc: &dyn CodeDocument, at: TextPos) -> Option<TextPos> {
+    if at.line >= doc.line_count() {
+        return None;
+    }
+    let text = doc.text(at.line);
+    let mut col = at.col.min(text.len());
+    while !text.is_char_boundary(col) {
+        col -= 1;
+    }
+    Some(TextPos::new(at.line, col))
+}
+
 /// A document a code view shows, as the selection and the search see it.
 pub trait CodeDocument {
     fn line_count(&self) -> u32;
@@ -1860,6 +1891,33 @@ mod tests {
         fn home_side(&self, _line: u32) -> u8 {
             0
         }
+    }
+
+    #[test]
+    fn a_selection_left_from_another_text_is_fitted_to_this_one() {
+        let doc = Lines(vec!["èèèè", "ascii"]);
+        let mut view = CodeViewState {
+            selection: Some(TextSelection {
+                side: 0,
+                anchor: TextPos::new(0, 3),
+                caret: TextPos::new(1, 40),
+            }),
+            ..Default::default()
+        };
+        view.fit_to(&doc);
+        let fitted = view.selection.expect("still inside");
+        assert_eq!(
+            fitted.anchor,
+            TextPos::new(0, 2),
+            "back to the start of 'è'"
+        );
+        assert_eq!(fitted.caret, TextPos::new(1, 5), "the end of the line");
+
+        view.selection = Some(TextSelection::caret(0, TextPos::new(2, 0)));
+        view.find.in_selection = Some(TextSelection::caret(0, TextPos::new(9, 1)));
+        view.fit_to(&doc);
+        assert_eq!(view.selection, None, "past the last line");
+        assert_eq!(view.find.in_selection, None);
     }
 
     #[test]

@@ -10677,6 +10677,119 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
 }
 
 #[test]
+fn e2e_a_caret_in_a_diff_that_gets_shorter_on_disk_is_dropped() {
+    run_isolated(
+        "e2e_a_caret_in_a_diff_that_gets_shorter_on_disk_is_dropped",
+        |area| {
+            let repo = fixture_repo(area);
+            let base: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+            fs::write(repo.join("notes.txt"), &base).expect("write notes.txt");
+            git(&repo, &["add", "notes.txt"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            let edited = base
+                .replace("line 1\n", "first changed\n")
+                .replace("line 30\n", "last line changed here\n");
+            fs::write(repo.join("notes.txt"), edited).expect("edit notes.txt");
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "notes.txt", "+last line changed here");
+            let last = text_rect(&d, "last line changed here");
+            d.click(pos2(last.right() - 2.0, last.center().y));
+            let caret = d.app.inspector_state.diff_selection.view.selection;
+            assert!(caret.is_some_and(|c| c.caret.line > 8), "{caret:?}");
+
+            // An editor saves the file with one change left: the diff the refresh reads is
+            // shorter than the line the caret was on.
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 1\n", "first changed\n"),
+            )
+            .expect("edit notes.txt again");
+            d.app.refresh_state();
+            d.run_until("the shorter diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| !t.contains("last line changed here"))
+            });
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_none()
+            );
+            // The keys find no caret to move, and the diff stays open.
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_some());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped() {
+    run_isolated(
+        "e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped",
+        |area| {
+            let repo = fixture_repo(area);
+            let base: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+            fs::write(repo.join("notes.txt"), &base).expect("write notes.txt");
+            git(&repo, &["add", "notes.txt"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 5\n", "abcdefghijklmnop\n"),
+            )
+            .expect("edit notes.txt");
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "notes.txt", "+abcdefghijklmnop");
+            let changed = text_rect(&d, "abcdefghijklmnop");
+            d.click(pos2(
+                changed.left() + changed.width() * 7.0 / 16.0,
+                changed.center().y,
+            ));
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_some()
+            );
+
+            // The same line, as many letters, now two bytes each: the caret's byte would be
+            // inside one.
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 5\n", "èèèèèèèèèèèèèèèè\n"),
+            )
+            .expect("edit notes.txt again");
+            d.app.refresh_state();
+            d.run_until("the new diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("èèèè"))
+            });
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_none()
+            );
+            d.key(Key::ArrowLeft, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_some());
+        },
+    );
+}
+
+#[test]
 fn e2e_a_diff_of_only_hidden_whitespace_changes_says_so() {
     run_isolated(
         "e2e_a_diff_of_only_hidden_whitespace_changes_says_so",

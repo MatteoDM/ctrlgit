@@ -423,6 +423,7 @@ pub fn render_clean_code(
                 .collect()
         },
     );
+    state.fit_to(&doc);
     if let Some(text) = state.handle_keys(ui, &doc) {
         ui.ctx().copy_text(text);
     }

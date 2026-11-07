@@ -2582,6 +2582,7 @@ fn render_scrolled_diff(
     );
 
     // The keyboard moves the caret before anything is drawn.
+    state.view.fit_to(&doc);
     if let Some(text) = state.view.handle_keys(ui, &doc) {
         ui.ctx().copy_text(text);
     }

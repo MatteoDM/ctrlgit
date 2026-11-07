@@ -13,9 +13,13 @@ pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
         return None;
     }
 
-    let pat_lower: Vec<char> = pattern.to_lowercase().chars().collect();
+    // Every position below counts characters, in `text_chars` and `text_lower` alike: one
+    // lowercase character per character (`str::to_lowercase` can make a text longer, 'İ'
+    // becoming two).
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let pat_lower: Vec<char> = pattern.chars().map(lower).collect();
     let text_chars: Vec<char> = text.chars().collect();
-    let text_lower: Vec<char> = text.to_lowercase().chars().collect();
+    let text_lower: Vec<char> = text_chars.iter().copied().map(lower).collect();
 
     // Fast check: does text contain all pattern characters in order?
     let mut pat_idx = 0;
@@ -34,7 +38,10 @@ pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
     let mut score = 0i32;
 
     // Basename identification (after last '/' or '\')
-    let basename_idx = text.rfind(['/', '\\']).map(|i| i + 1).unwrap_or(0);
+    let basename_idx = text_chars
+        .iter()
+        .rposition(|c| matches!(c, '/' | '\\'))
+        .map_or(0, |i| i + 1);
     let basename_lower: String = text_lower[basename_idx..].iter().collect();
     let pat_str: String = pat_lower.iter().collect();
     let text_str: String = text_lower.iter().collect();
@@ -117,7 +124,7 @@ pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
     }
 
     // Length penalty: prefer shorter paths when matching similar names
-    let len_penalty = (text.len() as i32).min(50);
+    let len_penalty = (text_chars.len() as i32).min(50);
     score += match_score - len_penalty;
 
     Some(score)
@@ -196,5 +203,19 @@ mod tests {
         let score_upper = fuzzy_match("README", "README.md");
         assert!(score_lower.is_some());
         assert!(score_upper.is_some());
+    }
+
+    #[test]
+    fn paths_in_any_script_match_by_characters() {
+        // The folder's name takes more bytes than the whole path has characters.
+        assert!(fuzzy_match("a", "日本語/a.rs").is_some());
+        assert!(fuzzy_match("日本", "日本語/a.rs").is_some());
+        // The file's name counts as such after a folder of non-Latin letters too.
+        let files = ["readme/документы.md", "документы/readme.md"];
+        let results = fuzzy_search(&files, "readme", |s| *s);
+        assert_eq!(*results[0].1, "документы/readme.md");
+        // Lowercase 'İ' is two characters: positions stay those of the text.
+        assert!(fuzzy_match("t", "İİİİİİİİt").is_some());
+        assert!(fuzzy_match("it", "dirİt").is_some());
     }
 }

@@ -8419,6 +8419,16 @@ impl eframe::App for CtrlGitApp {
                         self.diff_whitespace_hidden = None;
                         diff.into()
                     };
+                    // Another text (the file changed on disk): the selection and the lines
+                    // picked were places in the old one.
+                    if self
+                        .inspector_state
+                        .diff_content
+                        .as_deref()
+                        .is_some_and(|old| old != &*diff)
+                    {
+                        self.inspector_state.diff_selection.clear_selection();
+                    }
                     self.inspector_state.diff_content = Some(diff);
                 }
                 Err(error) => {
