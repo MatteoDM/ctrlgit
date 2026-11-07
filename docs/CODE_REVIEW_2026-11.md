@@ -70,17 +70,17 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | **Corretto** |
 | 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | **Corretto in parte** (la ricerca resta) |
 | 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | **Corretto** |
-| 7.1 | Medio | Verificato sul codice | Windows: con Git for Windows Git LFS risulta "non installato" e le funzioni LFS restano spente | Da correggere |
-| 7.2 | Medio | Dedotto | macOS: aperta dal Dock, l'app non trova i programmi di Homebrew (git-lfs, node degli hook) | Da correggere |
-| 7.3 | Medio | Riprodotto | Un editor con spazi nel path e degli argomenti, o tra virgolette, non parte | Da correggere |
-| 7.4 | Basso | Verificato sul codice | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta | Da correggere |
-| 7.5 | Basso | Verificato sul codice | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta | Da correggere |
-| 7.6 | Basso | Verificato sul codice | README: per macOS 15+ l'istruzione per aprire l'app la prima volta non vale più | Da correggere |
-| 7.7 | Basso | Riprodotto | Clone da un path Windows (`C:\work\proj`): il nome della cartella è sbagliato | Da correggere |
-| 7.8 | Basso | Riprodotto | Worktree di un branch `nul` o `fix\|bug`: su Windows la cartella proposta non si può creare | Da correggere |
-| 7.9 | Basso | Riprodotto | Fiducia: ogni file della cartella degli hook conta come hook (su Windows sempre) | Da correggere |
-| 7.10 | Basso | Verificato sul codice | Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 | Da correggere |
-| 7.11 | Basso | Dedotto | macOS: aperta dal Dock, il terminale integrato parte senza `LANG` | Da correggere |
+| 7.1 | Medio | Verificato sul codice | Windows: con Git for Windows Git LFS risulta "non installato" e le funzioni LFS restano spente | **Corretto** (da confermare su Windows) |
+| 7.2 | Medio | Dedotto | macOS: aperta dal Dock, l'app non trova i programmi di Homebrew (git-lfs, node degli hook) | **Corretto** (da confermare su macOS) |
+| 7.3 | Medio | Riprodotto | Un editor con spazi nel path e degli argomenti, o tra virgolette, non parte | **Corretto** |
+| 7.4 | Basso | Verificato sul codice | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta | **Corretto in parte** (il merge tool; il terminale no) |
+| 7.5 | Basso | Verificato sul codice | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta | Rimandato: da provare su Windows |
+| 7.6 | Basso | Verificato sul codice | README: per macOS 15+ l'istruzione per aprire l'app la prima volta non vale più | **Corretto** |
+| 7.7 | Basso | Riprodotto | Clone da un path Windows (`C:\work\proj`): il nome della cartella è sbagliato | **Corretto** |
+| 7.8 | Basso | Riprodotto | Worktree di un branch `nul` o `fix\|bug`: su Windows la cartella proposta non si può creare | **Corretto** |
+| 7.9 | Basso | Riprodotto | Fiducia: ogni file della cartella degli hook conta come hook (su Windows sempre) | **Corretto** |
+| 7.10 | Basso | Verificato sul codice | Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 | **Corretto** |
+| 7.11 | Basso | Dedotto | macOS: aperta dal Dock, il terminale integrato parte senza `LANG` | **Corretto** (da confermare su macOS) |
 
 ---
 
@@ -2334,3 +2334,51 @@ i messaggi restano in inglese (`english_messages`).
   `explorer /select,`, `open -R`). Una proposta di interfaccia, non di piattaforma.
 - `open_in_editor` su Windows ripete l'avvio se l'errore è 26: è `ETXTBSY` di Linux copiato, su
   Windows è un altro errore (`ERROR_NOT_DOS_DISK`). Innocuo.
+
+### Correzioni applicate (fase 7)
+
+Sei commit di codice, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite
+completa: alla fine 1024 superati, 0 falliti, 9 ignorati), più uno del README. I test nuovi non
+dipendono dalla piattaforma: girano anche nella CI di Windows e macOS, dove controllano proprio il
+caso di quella piattaforma (path con `\`, `EXE_SUFFIX`, `;` nel PATH).
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 7.1 | `is_lfs_installed` guarda il PATH e poi `lfs_next_to_git`: `git-lfs` accanto al git in uso, e per Git for Windows in `mingw64\bin` e `clangarm64\bin` dell'installazione (git in `cmd`, `bin` o `mingw64\bin`). Solo controlli sul disco, una volta per processo. *Settings* dice "git-lfs is installed", non più "on system PATH". | `git_lfs_is_found_where_git_for_windows_keeps_it` (finta installazione di Git for Windows, con `EXE_SUFFIX`) |
+| 7.2, 7.11 | Modulo nuovo `launch_env`: su macOS `main` chiama `complete_for_an_app_opened_from_the_dock` prima di ogni thread. Aggiunge **in coda** al PATH le cartelle di Homebrew (`/opt/homebrew`, `/usr/local`: `bin`, `sbin`) e quelle di `/etc/paths` e `/etc/paths.d`, se esistono e mancano; imposta `LANG=en_US.UTF-8` se nessun locale è indicato. Da un terminale non cambia niente. | `missing_folders_go_at_the_end_once_and_the_order_already_there_stays`, `shell_folders_are_homebrew_then_path_helper_lists_among_those_that_exist`, `lang_is_set_only_when_no_locale_is_named` |
+| 7.3 | `editor_program_and_args`: il testo intero se è un file, altrimenti `mergetool::split_command` (virgolette, `\` lasciato com'è). La usano apertura, rilevamento in Settings e nome nella toolbar. Il suggerimento in Settings dice di mettere tra virgolette un path con spazi. | `an_editor_command_is_split_as_a_shell_would`; `an_editor_with_spaces_in_its_path_and_arguments_starts` (Unix: lo script parte e riceve `--flag`) |
+| 7.4 | `git::exec::runs_through_cmd` (`.cmd`, `.bat`); il merge tool nasconde la console di `cmd.exe` come già faceva l'editor. | `shims_that_run_through_cmd_are_told_apart` |
+| 7.6 | README: *Privacy e sicurezza → Apri comunque* da macOS 15, clic destro → *Apri* fino a macOS 14, `xattr -dr com.apple.quarantine`. | nessuno (documentazione) |
+| 7.7 | `extract_repo_name_from_url` usa anche `\` come separatore. | `a_clone_from_a_windows_path_is_named_after_its_last_folder` |
+| 7.8 | `worktree_folder_name` sostituisce anche `<>:"\|?*` con `-` e aggiunge `-` a un nome di dispositivo di Windows (`nul-`, `aux-.txt`, `COM1-`). Su tutte le piattaforme. | `a_worktree_folder_has_a_name_windows_can_make` |
+| 7.9 | `hooks_in` conta solo i nomi di githooks(5) (su Windows anche con `.exe`, che Git for Windows prova). | `only_files_named_after_a_hook_count_as_hooks` (`tests/repo_trust.rs`; fallisce senza la correzione) |
+| 7.10 | `needs_newer_git`: il rifiuto di `--staged` da un git vecchio dice "Stashing only the staged changes needs Git 2.35 or newer; this is git version …". README: Git 2.35+. | `an_option_an_old_git_does_not_know_says_the_version_needed` |
+
+**Provate nella finestra reale** (build di debug su Xvfb `:99`, repository di prova nello
+scratchpad, `XDG_CONFIG_HOME` temporanea): 7.9 (un repository con `husky.sh` e `pre-commit.bak`
+eseguibili in `.git/hooks` si apre senza chiedere fiducia); 7.3 (comando `'…/My Editor/edit'
+--flag`: la barra di stato lo chiama "edit", il clic lo avvia con `--flag` e il path del
+repository); 7.7 (*Clone Repository* con `C:\work\proj.git` propone `proj`); 7.8 (*Add
+Worktree* con il branch `fix|nul` propone `demo.worktrees/fix-nul`). Gli altri punti riguardano
+solo Windows o macOS: coperti dai test, nessuna prova su quelle macchine.
+
+**Restano**:
+- **Da confermare su Windows o macOS** (solo la CI o una macchina vera): 7.1 (che CtrlGit dica
+  "git-lfs is installed" con Git for Windows senza l'installer di Git LFS, e che lo stato LFS si
+  riempia), 7.2 e 7.11 (aprire CtrlGit.app dal Dock in un repository LFS con git-lfs di Homebrew;
+  `echo $LANG` nel terminale integrato), 7.4 (nessuna console accanto a VS Code come merge tool).
+  E prima di tutto che il codice compili ancora su Windows e macOS: vedi la prima Nota. Il modo
+  più economico è un *Run workflow* manuale di *CI and Release* su `code-review-fase-4`.
+- 7.2: la versione minima prende le cartelle di sistema e di Homebrew, non l'ambiente della shell
+  di login dell'utente: `node` di nvm, mise o asdf, `~/.local/bin` restano fuori per gli hook.
+  Leggerlo vorrebbe dire avviare la shell con un timeout a ogni apertura.
+- 7.4: il `cmd.exe /c start cmd.exe` che apre il terminale quando Windows Terminal non c'è fa
+  ancora lampeggiare una console. Nasconderla rischia di nascondere anche quella vera, e non si
+  può provare qui.
+- 7.5: non corretto. La feature `shellexecute-on-windows` della crate `open` toglierebbe PowerShell,
+  ma apre le cartelle con `SHOpenFolderAndSelectItems`, e dal codice non è chiaro se *Open Folder*
+  aprirebbe la cartella o quella sopra con la cartella selezionata. Da provare su Windows.
+- 7.10: l'app continua a non controllare la versione di git; con git 2.30 il credential helper
+  della sessione non si installa, senza errori (la password si chiede a ogni comando).
+- Le Note restano come sono: `--version` su Windows, smoke test che non avviano il binario (fase
+  8), Terminal.app fisso su macOS, *Reveal* che non seleziona il file.
