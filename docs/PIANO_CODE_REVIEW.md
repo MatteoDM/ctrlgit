@@ -80,9 +80,11 @@ L'app gestisce credenziali ed esegue comandi esterni.
 
 ### 3. Robustezza e panic
 
-- Classificare gli `unwrap`/`expect` fuori dai test: 131 in `ops.rs`, 61 in `app.rs`, 42 in
-  `ai.rs`, 29 in `inspector/conflict_merge.rs`, 18 in `config.rs` e gli altri. Quelli
-  dimostrabilmente sicuri restano, gli altri diventano errori.
+- Classificare gli `unwrap`/`expect` fuori dai test. Il primo conteggio (131 in `ops.rs`, 61 in
+  `app.rs`...) includeva i moduli di test: al commit `adb9bf0` fuori dai test sono **31** in
+  tutto. Quelli dimostrabilmente sicuri restano, gli altri diventano errori.
+- Un panic in un thread in background, dopo la fase 2, diventa un errore nella barra di stato;
+  un panic sul thread dell'interfaccia chiude ancora l'app. La fase cerca soprattutto questi.
 - Slicing per byte su stringhe UTF-8 (`git/parse.rs`, `inline_diff.rs`, `conflict_text.rs`,
   `hex_diff.rs`, `text_diff.rs`), overflow negli indici, path non UTF-8, output di git inatteso
   o troncato, file enormi o binari.
@@ -145,7 +147,7 @@ codice che coprono è cambiato.
 | 0. Baseline automatica | fatta (2026-11-07): 2 punti medi, 7 bassi, nessun bug |
 | 1. Sicurezza | fatta e corretta (2026-11-07): 4 punti medi, 3 bassi |
 | 2. Concorrenza e ciclo di vita | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
-| 3. Robustezza e panic | da fare |
+| 3. Robustezza e panic | fatta e corretta (2026-11-07): 2 punti alti, 2 medi, 4 bassi |
 | 4. Correttezza del core | da fare |
 | 5. Layer UI | da fare |
 | 6. Prestazioni | da fare |

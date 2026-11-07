@@ -36,6 +36,14 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 2.10 | Basso | Verificato sul codice | Un refresh partito prima di un lavoro locale viene mostrato dopo | **Corretto** |
 | 2.11 | Basso | Verificato sul codice | Lock avvelenati: alcune funzioni si spengono in silenzio per la sessione | **Corretto** (i lock del core e di Compare) |
 | 2.12 | Basso | Verificato sul codice | Il watcher si sveglia ogni 100 ms per sempre | **Corretto** |
+| 3.1 | Alto | Riprodotto | Il cursore nel diff resta dopo che il refresh rilegge il file: l'app va in panic | **Corretto** |
+| 3.2 | Alto | Riprodotto | *Go to file* va in panic con cartelle dal nome non latino (`日本語/a.rs`) | **Corretto** |
+| 3.3 | Medio | Riprodotto | `config.json` illeggibile: impostazioni azzerate senza avviso; se non è UTF-8, senza backup | **Corretto** |
+| 3.4 | Medio | Riprodotto (core) | Nessun limite alla dimensione di un diff: un file di testo da 300 MB costa più di 600 MB | **Corretto** |
+| 3.5 | Basso | Riprodotto | Un nome di file non UTF-8 si vede come `caf�.txt` e le azioni sul file falliscono | **Corretto in parte** (messaggio chiaro) |
+| 3.6 | Basso | Riprodotto | `parse_status` e `parse_diff_stat` tagliano per byte: panic con output malformato | **Corretto** |
+| 3.7 | Basso | Riprodotto | `config.json` di una versione futura: al salvataggio torna alla versione 3 | **Corretto** |
+| 3.8 | Basso | Verificato sul codice | `fit::chip` va in panic se un giorno la riga è stretta | **Corretto** |
 
 ---
 
@@ -840,3 +848,267 @@ lo stato preso in prestito dal dialogo non permette `try_lock` lì), le letture 
 (`taskkill /F`): un git fermato lì può lasciare un lock, che l'app poi propone di rimuovere. Gli
 altri lock dell'interfaccia (avatar, layout, avanzamento del clone) ignorano ancora un
 avvelenamento, senza conseguenze oltre la funzione stessa.
+
+## Fase 3 — Robustezza e panic
+
+Review sul commit `adb9bf0`; le correzioni sono in fondo alla sezione. Le riproduzioni sono test temporanei
+(quattro in `crates/ctrlgit-core/tests/` e due e2e in `app/e2e_tests.rs`), cancellati dopo l'uso.
+
+Da ricordare: dopo la fase 2 (2.4) un panic in un thread in background diventa un errore nella
+barra di stato. Un panic **sul thread dell'interfaccia** invece chiude l'app: per questo i punti
+3.1 e 3.2 sono alti.
+
+### Censimento
+
+- **`unwrap`/`expect`/`panic!`/`unreachable!` fuori dai test: 31.** Il piano ne contava centinaia
+  (131 solo in `ops.rs`), ma quasi tutti erano nei moduli di test. Tutti e 31 sono sicuri:
+  - 11 `join().unwrap()` in `repo.rs:365` e 1 in `git/parse.rs:951`, dentro `thread::scope`:
+    riportano al thread del refresh il panic di un thread figlio, e lì lo prende `run_caught`
+    (2.4);
+  - invarianti scritte accanto: `exec.rs:238` (il ciclo finisce solo con lo stato),
+    `inproc.rs:88` (l'handle c'è fino al drop), `ops.rs:5828` (stderr è in pipe),
+    `repo_work.rs:102` (appena creato), 8 `expect("not empty")` in `inline_diff.rs` (vettori che
+    partono con un elemento), `app.rs:8042` e `file_tree.rs:885` (dopo un controllo sulla
+    lunghezza), `branch_tree.rs:67` (la cartella appena trovata o inserita);
+  - `unreachable!` dopo un `match` che ha già escluso il caso: `repo.rs:412`, `forge.rs:1365`;
+  - `fit.rs:301` (`chip`): andrebbe in panic in una riga larga meno di 48 px; l'unico chiamante è
+    l'inspector, largo almeno 200 px (`app.rs:10385`). Sicuro oggi, fragile domani (3.8);
+  - `apps/ctrlgit/build.rs:16`: solo in compilazione.
+- **Slicing**: 253 righe con `[a..b]` fuori dai test, lette una per una. Quasi tutte tagliano su
+  un carattere ASCII trovato con `find` o su un hash esadecimale (`hash[..7]`). Il cursore dei
+  diff e dei file si muove sempre carattere per carattere (`code_view.rs:1194–1222`). I problemi
+  sono un indice in byte usato come indice in caratteri (3.2), uno stato vecchio applicato a un
+  testo nuovo (3.1) e l'output di git malformato (3.6).
+- **Sottrazioni** (`len() - 1` e simili, 50): tutte con un controllo prima.
+- **Parser**: 39 funzioni pubbliche che leggono testo (output di git, diff, conflitti, ricerca,
+  config, risposte AI) provate con 40.000 input casuali, più gli stessi input troncati. Tre vanno
+  in panic: `fuzzy_match` (3.2), `parse_status` e `parse_diff_stat` (3.6).
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 3.1 | Alto | Riprodotto | Il cursore nel diff resta dopo che il refresh rilegge il file: l'app va in panic |
+| 3.2 | Alto | Riprodotto | *Go to file* va in panic con cartelle dal nome non latino (`日本語/a.rs`) |
+| 3.3 | Medio | Riprodotto | `config.json` illeggibile: impostazioni azzerate senza avviso; se non è UTF-8, senza backup |
+| 3.4 | Medio | Riprodotto (core) | Nessun limite alla dimensione di un diff: un file di testo da 300 MB costa più di 600 MB |
+| 3.5 | Basso | Riprodotto | Un nome di file non UTF-8 si vede come `caf�.txt` e le azioni sul file falliscono |
+| 3.6 | Basso | Riprodotto | `parse_status` e `parse_diff_stat` tagliano per byte: panic con output malformato |
+| 3.7 | Basso | Riprodotto | `config.json` di una versione futura: al salvataggio torna alla versione 3 |
+| 3.8 | Basso | Verificato sul codice | `fit::chip` va in panic se un giorno la riga è stretta |
+
+### 3.1 — Il cursore nel diff resta dopo che il refresh rilegge il file: l'app va in panic · Alto
+
+**Dove**: `app.rs:6084` (`refresh_selected_working_diff`: rilegge il diff del file selezionato e
+azzera la selezione solo se il file è passato fra Staged e Unstaged, riga 6140);
+`inspector/diff_view.rs:1224` (`span`: indice senza controllo); `inspector/code_view.rs:1195` e
+`1210` (frecce); `diff_view.rs:2630` e `2658` (cursore tenuto in vista).
+
+**Cosa succede**: la selezione del testo (`TextPos`: riga e byte) appartiene al diff su cui è stata
+fatta. Quando il file cambia sul disco (un editor lo salva, il watcher fa partire il refresh), il
+refresh rilegge il diff ma la selezione resta. Se il diff nuovo ha meno righe, il frame dopo va in
+panic mentre disegna (`index out of bounds: the len is 7 but the index is 13`): **l'app si chiude
+senza che l'utente tocchi niente**. Se la riga ha lo stesso indice ma caratteri diversi, il byte
+del cursore può cadere a metà di un carattere: il primo tasto freccia va in panic (`end byte index
+7 is not a char boundary; it is inside 'è'`). Lo scenario è comune: si clicca nel diff per leggere,
+si corregge il file nell'editor, si salva.
+
+Le righe scelte per lo stage (`selected_lines`) restano allo stesso modo: dopo il cambiamento
+indicano altre righe (Dedotto; l'evidenziazione si sposta, quindi si vede).
+
+**Riproduzione** (e2e temporanei):
+1. file di 30 righe, modificate la prima e l'ultima; diff aperto, clic sull'ultima riga
+   (cursore riga 13, byte 22); il file viene riscritto con una sola modifica nella prima riga;
+   `refresh_state()`: panic in `paint_rows` → `span` appena arriva il diff nuovo;
+2. cursore al byte 7 di `+abcdefghijklmnop`; la riga diventa `+èèèèèèèèèèèèèèèè`; refresh,
+   freccia a sinistra: panic in `handle_keys`.
+
+**Correzione proposta**: due livelli.
+1. In `refresh_selected_working_diff` (e dovunque arrivi un testo diverso per la stessa vista)
+   azzerare la selezione quando il testo nuovo è diverso dal vecchio, come fa già
+   `reload_open_diff`.
+2. Difesa in `code_view`: prima di usarla, una selezione viene portata dentro il documento (riga
+   minore di `line_count`, byte al più la lunghezza e su un confine di carattere). Così anche
+   blame, storia e Compare, che usano lo stesso codice, sono protetti.
+
+**Test**: i due e2e qui sopra, che non vanno più in panic (il primo: la selezione è vuota dopo il
+refresh); un unit test della funzione che porta la selezione dentro il documento.
+
+### 3.2 — *Go to file* va in panic con cartelle dal nome non latino · Alto
+
+**Dove**: `fuzzy.rs:37` (`basename_idx` è un indice in **byte** di `text`), usato alle righe 38,
+58 e 99 come indice in **caratteri** di `text_lower`; `fuzzy.rs:102` e `110` (`text_chars`
+indicizzato con la posizione in `text_lower`). Chiamante: `modals/command_palette.rs:383`, sul
+thread dell'interfaccia, con i path di `ls-files -z` (UTF-8 vero, `ops.rs:5008`).
+
+**Cosa succede**: per `日本語/a.rs` l'ultimo `/` è al byte 9, ma il testo ha 7 caratteri:
+`text_lower[10..]` va oltre la fine e l'app si chiude mentre si scrive nella palette. Basta una
+cartella con nome cinese, giapponese o coreano e un nome di file corto. Con nomi cirillici o
+accentati non va in panic ma calcola male il nome del file (il punteggio "nel nome del file" è
+sbagliato). Un secondo caso più raro: `to_lowercase` può allungare il testo (`İ` diventa due
+caratteri), e allora `text_chars[t_idx]` va oltre la fine.
+
+**Riproduzione**: `fuzzy_match("a", "日本語/a.rs")` → panic a `fuzzy.rs:38`.
+`fuzzy_match("rea", "документы/readme.md")` → nessun panic, ma il nome del file non viene
+riconosciuto.
+
+**Correzione proposta**: lavorare solo su caratteri: calcolare `basename_idx` come numero di
+caratteri prima dell'ultimo separatore, e confrontare `pat_lower` con un `text_lower` costruito
+carattere per carattere (`c.to_lowercase().next()`) così che abbia la stessa lunghezza di
+`text_chars`.
+
+**Test**: unit test in `fuzzy.rs` con `日本語/a.rs`, `документы/readme.md` (il nome del file vince
+sul path) e `İİİİİİİİt`; nessun panic, punteggi coerenti con i casi ASCII.
+
+### 3.3 — `config.json` illeggibile: impostazioni azzerate senza avviso · Medio
+
+**Dove**: `config.rs:1405` (`load_config`), `config.rs:1425`.
+
+**Cosa succede**:
+- un file che non è JSON valido (troncato, modificato a mano) viene letto come impostazioni di
+  default. Il file originale va in `config.json.bak`, ma l'utente non lo sa: si ritrova senza
+  repository recenti, temi, repository fidati, e nessun messaggio;
+- un file che **non è UTF-8** (per esempio salvato da un editor in Latin-1 con un path accentato)
+  fa fallire `read_to_string`: si passa a `AppConfig::default()` **senza backup**. Al primo
+  salvataggio il file viene sovrascritto e le impostazioni sono perse.
+
+**Riproduzione** (test temporaneo con `CTRLGIT_CONFIG_DIR`): config con un repository recente e
+un byte `0xE9` dentro una stringa → `recent_repos` vuoto, nella cartella solo `config.json`.
+Config troncato a metà → `recent_repos` vuoto, `config.json.bak` presente.
+
+**Correzione proposta**: leggere i byte e convertirli con `from_utf8_lossy` (si perde solo il
+carattere sbagliato); in ogni caso di file illeggibile scrivere il backup prima di tutto. Far
+sapere all'interfaccia che le impostazioni sono state ripristinate (un valore restituito da
+`load_config`) e mostrare una volta un messaggio con il path del backup.
+
+**Test**: unit test in `config.rs`: un file non UTF-8 mantiene le altre impostazioni; un file
+troncato lascia il backup e segnala il ripristino; e2e: il messaggio compare all'avvio.
+
+### 3.4 — Nessun limite alla dimensione di un diff · Medio
+
+**Dove**: `ops.rs:3160` (`change_diff`) e la vista del diff. I limiti esistono per l'editor
+(`MAX_EDITABLE_BYTES`, 1 MB), le immagini (64 MB), il diff esadecimale (4 MB), la sintassi
+(16 MB), ma non per un diff di testo.
+
+**Cosa succede**: selezionare un file di testo enorme (un log o un dump finito nella cartella di
+lavoro) legge tutto il diff in memoria, poi la vista lo divide in righe e lo impagina. In
+`ctrlgit-core` da solo, per un file non tracciato da 300 MB: stringa di 318 MB, picco di memoria
+da 303 a 913 MB, 0,6 s (in release). La vista aggiunge le sue strutture per riga. Con un file di
+qualche GB il sistema può finire la memoria, e un'allocazione fallita chiude il processo (non è
+un panic, `run_caught` non lo prende).
+
+**Riproduzione** (test temporaneo): repository con un file `huge.log` non tracciato di 300 MB,
+`get_file_diff(..., Unstaged, "huge.log", "?")`, misura di `VmHWM`. La parte dell'interfaccia è
+Dedotta.
+
+**Correzione proposta**: un limite (per esempio 50 MB di diff) controllato prima di leggere: la
+dimensione del file sul disco per i file della cartella di lavoro, `git cat-file -s` (o gix) per i
+blob. Oltre il limite, un messaggio "file too large to show (N MB)" con un bottone *Show anyway* e
+*Open in editor*, come fanno VS Code e GitHub Desktop.
+
+**Test**: unit test con un file sparso oltre il limite (risponde subito, senza leggerlo); e2e: il
+messaggio compare e *Show anyway* carica il diff.
+
+### 3.5 — Un nome di file non UTF-8 si vede come `caf�.txt` e le azioni sul file falliscono · Basso
+
+**Dove**: `git/exec.rs:350` (l'output di git passa da `from_utf8_lossy`); le azioni sul file
+(`ops.rs:2682`, `git_exec_paths` con `:(literal)<path>`).
+
+**Cosa succede**: su Linux un nome di file può non essere UTF-8 (per esempio `caf\xe9.txt`, Latin-1).
+CtrlGit lo mostra come `caf�.txt`; Stage, Discard, il diff del file falliscono con `pathspec
+':(literal)caf�.txt' did not match any files`. L'errore si vede e non si perde niente; *Stage all*
+funziona. Windows e macOS non producono nomi così.
+
+**Riproduzione** (test temporaneo): file `caf\xe9.txt` non tracciato → `parse_status` dà
+`caf�.txt`, `stage_files` restituisce l'errore, `git status` lo mostra ancora non tracciato.
+
+**Correzione proposta**: portare i path come byte in tutto il core è un lavoro grande per un caso
+raro. Proposta minima: riconoscere i path con `�` che non esistono sul disco e mostrare un
+messaggio chiaro ("this file name is not valid UTF-8: rename it, or use Stage All") invece
+dell'errore di git.
+
+**Test**: test in `ctrlgit-core` (`cfg(unix)`): lo stage del file dà il messaggio nuovo.
+
+### 3.6 — `parse_status` e `parse_diff_stat` tagliano per byte: panic con output malformato · Basso
+
+**Dove**: `git/parse.rs:162` (`entry[3..]`), `git/parse.rs:463`, `487` e `493` (`status[..1]`).
+Simile: `ops.rs:7071` (`rev[..8]` nel nome di ripiego di un patch, solo se `rev` non è ASCII).
+
+**Cosa succede**: le funzioni suppongono che il codice di stato sia ASCII. Con l'output vero di
+git è sempre così, quindi non succede; ma un output inatteso (un wrapper di git, un git modificato)
+fa andare in panic il refresh, che dopo la fase 2 diventa un errore nella barra di stato.
+
+**Riproduzione**: input casuali, per esempio `parse_diff_stat("\u{feff}abc=2 R. ...")` → panic a
+`parse.rs:493`.
+
+**Correzione proposta**: `status.chars().next()` invece di `status[..1]`, `entry.get(3..)` con
+`continue` se manca.
+
+**Test**: unit test con i due input che vanno in panic.
+
+### 3.7 — `config.json` di una versione futura: al salvataggio torna alla versione 3 · Basso
+
+**Dove**: `config.rs` (`export_config_to_string` scrive sempre `CONFIG_SCHEMA_VERSION`).
+
+**Cosa succede**: aprire un config scritto da una CtrlGit più nuova funziona bene: le chiavi
+sconosciute restano (`unknown_settings`), e un valore di tipo nuovo torna al default con il
+backup del file. Però al salvataggio il file dice `ctrlgit.configVersion: 3`. Se la versione più
+nuova ha una migrazione che cambia il significato di un valore (come la 3 per `zoomFactor`), al
+ritorno la rifarebbe su un valore già migrato (Dedotto: oggi non esiste una versione 4).
+
+**Riproduzione** (test temporaneo): config con versione 99, una chiave sconosciuta e
+`ctrlgit.diff.style` di tipo oggetto → dopo `load_config` + `save_config`: versione 3, chiave
+sconosciuta presente, `diff.style` al default, `config.json.bak` presente.
+
+**Correzione proposta**: salvare la versione più alta fra quella letta e quella attuale, così una
+versione futura non rifà le sue migrazioni.
+
+**Test**: unit test: un config con versione 99 resta 99 dopo il salvataggio.
+
+### 3.8 — `fit::chip` va in panic se un giorno la riga è stretta · Basso
+
+**Dove**: `fit.rs:301`.
+
+**Cosa succede**: `chip_within` restituisce `None` se la riga è larga meno di circa 48 px, e
+`chip` fa `expect`. Oggi l'inspector è largo almeno 200 px, quindi non succede; un chiamante
+nuovo in un pannello stretto chiuderebbe l'app.
+
+**Correzione proposta**: in `chip`, se non c'è spazio, disegnare solo l'icona con il nome nel
+tooltip, senza `expect`.
+
+**Test**: unit test di `chip` in una `Ui` larga 30 px.
+
+### Note
+
+- **Output di git troncato**: un comando fermato (Cancel, timeout) restituisce un errore, non un
+  output parziale; `parse_log` scarta i record con meno di 5 campi. Non ho trovato casi in cui un
+  output tagliato venga preso per buono.
+- **Versione minima di git**: il README chiede Git 2.30+, ma l'app non lo controlla; con un git
+  più vecchio gli errori arrivano da git. Da guardare nella fase 7 (piattaforme).
+- **Overflow**: il profilo release non controlla gli overflow, ma le sottrazioni su `usize`
+  hanno tutte un controllo prima. Gli offset del diff sono `u32` (`diff_view.rs:393`): un diff
+  oltre 4 GB sbaglierebbe, ma la memoria finisce prima (3.4).
+
+### Correzioni applicate (fase 3)
+
+Quattro commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa:
+alla fine 984 superati, 0 falliti, 9 ignorati).
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 3.1 | Quando arriva un diff con un testo diverso per lo stesso file, la selezione e le righe scelte si azzerano (`app.rs`, ricezione dei diff). In più `CodeViewState::fit_to` porta selezione e ambito della ricerca dentro il documento prima di ogni uso (diff e vista file/blame): una riga oltre la fine fa cadere la selezione, un byte a metà carattere torna all'inizio del carattere. | e2e `e2e_a_caret_in_a_diff_that_gets_shorter_on_disk_is_dropped`, `e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped`; `a_selection_left_from_another_text_is_fitted_to_this_one` |
+| 3.2 | `fuzzy_match` conta solo caratteri: `basename_idx` è una posizione in caratteri e il testo minuscolo ha un carattere per ogni carattere del testo. La lunghezza che penalizza i path lunghi conta caratteri, non byte. | `paths_in_any_script_match_by_characters` (`日本語/a.rs`, il nome del file dopo una cartella cirillica vince, `İİİİİİİİt`) |
+| 3.3 | `load_config_checked` legge i byte: un file non UTF-8 perde solo i caratteri sbagliati e va nel backup così com'era. Ogni file letto non per intero restituisce un `ConfigProblem`; all'avvio la barra di stato dice cosa è tornato al default e dov'è il backup (15 s, come un errore). Un file illeggibile riceve comunque i segreti del portachiavi. | `a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`, `a_file_cut_short_is_kept_and_said_to_be_unreadable`, `a_setting_of_the_wrong_type_is_named`, `a_config_file_not_read_in_full_is_said_as_a_failure_with_its_backup` |
+| 3.4 | `ops::change_diff_size` stima il diff senza leggerlo (dimensione sul disco per la cartella di lavoro, header dei due blob in process per i commit; nessun limite per i binari). Oltre `DIFF_SIZE_LIMIT` (50 MB) il lettore risponde `TooLarge` e il pannello mostra la dimensione con **Show Anyway**, che legge il diff di quel file per tutta la sessione. | `the_size_of_a_diff_is_known_before_it_is_read`; e2e `e2e_a_diff_too_large_is_read_only_when_asked` |
+| 3.5 | `git_exec_paths` (stage, unstage, discard, mark resolved) riconosce un path con `�` che non esiste sul disco e risponde "'…' has a name that is not valid UTF-8 … Rename the file, or use Stage All". Un nome che contiene davvero `�` funziona come prima. | `a_file_name_not_in_utf8_gets_a_clear_message_and_stage_all_takes_it` (solo Linux) |
+| 3.6 | `parse_status` salta una riga senza un confine di carattere al byte 3; `parse_diff_stat` prende la prima lettera del codice con `chars()`; il nome di ripiego di un patch esportato prende 8 caratteri. | `status_codes_that_are_not_ascii_are_not_cut_inside_a_character` |
+| 3.7 | `sanitize` e l'esportazione tengono la versione più alta fra quella letta e quella attuale. | `a_file_of_a_newer_version_keeps_its_version_when_saved` |
+| 3.8 | `fit::chip` senza `expect`: senza spazio disegna solo l'icona, con il nome nel tooltip. | `a_chip_in_a_row_too_narrow_for_its_name_shows_its_icon` |
+
+**Restano** (accettati):
+- 3.5: i path restano stringhe UTF-8 in tutto il core. Un file con nome non UTF-8 si vede con `�`,
+  le azioni sul singolo file danno il messaggio (il diff del file non l'ho provato: con ogni probabilità fallisce come prima); *Stage All* lo prende.
+- 3.4: il limite non vale per la tab Compare (ha già il suo budget di memoria,
+  `DIFF_MEMORY_BUDGET`, ma legge comunque ogni diff per intero), e per i commit quando le letture in
+  process sono spente (la dimensione non si conosce senza un processo git in più). Per un file in
+  stage la stima è la dimensione nella cartella di lavoro, quasi sempre la stessa.
+- Nessuna correzione è stata provata nella finestra reale: e2e headless e test del core.
+
