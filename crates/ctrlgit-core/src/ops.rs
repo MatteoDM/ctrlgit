@@ -4899,8 +4899,17 @@ pub fn worktree_bring_files(
     copy: &[String],
     link: &[String],
 ) -> Result<String, String> {
+    // A link is copied as a link, as `cp -R` does: following one to a folder above would copy
+    // the folder into itself until the system stops at 40 links.
     fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
-        if from.is_dir() {
+        let meta = std::fs::symlink_metadata(from)?;
+        if meta.file_type().is_symlink() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            return copy_link(from, to);
+        }
+        if meta.is_dir() {
             std::fs::create_dir_all(to)?;
             for entry in std::fs::read_dir(from)? {
                 let entry = entry?;
@@ -4913,6 +4922,24 @@ pub fn worktree_bring_files(
             }
             std::fs::copy(from, to).map(|_| ())
         }
+    }
+    #[cfg(unix)]
+    fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    }
+    #[cfg(windows)]
+    fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+        let target = std::fs::read_link(from)?;
+        // Windows tells a link to a folder from a link to a file.
+        if std::fs::metadata(from).is_ok_and(|meta| meta.is_dir()) {
+            std::os::windows::fs::symlink_dir(target, to)
+        } else {
+            std::os::windows::fs::symlink_file(target, to)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("links are not supported here"))
     }
     #[cfg(unix)]
     fn link_folder(from: &Path, to: &Path) -> std::io::Result<()> {

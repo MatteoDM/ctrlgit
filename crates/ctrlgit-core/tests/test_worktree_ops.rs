@@ -198,3 +198,40 @@ fn a_new_worktree_gets_the_files_and_folders_named_in_settings() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[cfg(unix)]
+#[test]
+fn links_inside_a_copied_folder_are_copied_as_links() {
+    // `cfg/up -> ..` was followed: the main worktree was copied into itself 40 levels deep
+    // before the system said "Too many levels of symbolic links" (docs/CODE_REVIEW_2026-11.md,
+    // 4.10).
+    let base = std::env::temp_dir().join(format!("ctrlgit_copy_links_{}", std::process::id()));
+    let (main, new) = (base.join("main"), base.join("new"));
+    std::fs::create_dir_all(main.join("cfg")).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(main.join("cfg/a.txt"), "a\n").unwrap();
+    std::os::unix::fs::symlink("..", main.join("cfg/up")).unwrap();
+    std::os::unix::fs::symlink("a.txt", main.join("cfg/alias.txt")).unwrap();
+    let (m, n) = (
+        main.to_string_lossy().into_owned(),
+        new.to_string_lossy().into_owned(),
+    );
+
+    let said = ctrlgit_core::ops::worktree_bring_files(&m, &n, &["cfg".to_string()], &[])
+        .expect("bring the folder");
+    assert!(said.contains("copied cfg"), "{said}");
+    assert_eq!(
+        std::fs::read_link(new.join("cfg/up")).unwrap(),
+        Path::new("..")
+    );
+    assert_eq!(
+        std::fs::read_link(new.join("cfg/alias.txt")).unwrap(),
+        Path::new("a.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(new.join("cfg/a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(std::fs::read_dir(new.join("cfg")).unwrap().count(), 3);
+    let _ = std::fs::remove_dir_all(&base);
+}

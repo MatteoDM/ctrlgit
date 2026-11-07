@@ -113,6 +113,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   through the repository's filters: a Git LFS file shows its content instead of its pointer, and
   line endings match the file being merged instead of making every line look changed. Leftover
   conflict markers are found after the tool also in a file that is not UTF-8.
+- The files a new worktree copies from the main one (*Settings → Submodules & Worktrees → Copy files and folders*) keep
+  their symbolic links as links: a link to a folder above was followed, and the repository was
+  copied into the new worktree many times over before the copy failed.
 
 ## [0.14.0] - 2026-11-06
 
