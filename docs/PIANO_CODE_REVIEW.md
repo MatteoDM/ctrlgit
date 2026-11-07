@@ -148,7 +148,7 @@ codice che coprono è cambiato.
 | 1. Sicurezza | fatta e corretta (2026-11-07): 4 punti medi, 3 bassi |
 | 2. Concorrenza e ciclo di vita | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 3. Robustezza e panic | fatta e corretta (2026-11-07): 2 punti alti, 2 medi, 4 bassi |
-| 4. Correttezza del core | da fare |
+| 4. Correttezza del core | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 5. Layer UI | da fare |
 | 6. Prestazioni | da fare |
 | 7. Piattaforme | da fare |

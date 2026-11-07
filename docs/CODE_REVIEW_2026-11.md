@@ -44,6 +44,18 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 3.6 | Basso | Riprodotto | `parse_status` e `parse_diff_stat` tagliano per byte: panic con output malformato | **Corretto** |
 | 3.7 | Basso | Riprodotto | `config.json` di una versione futura: al salvataggio torna alla versione 3 | **Corretto** |
 | 3.8 | Basso | Verificato sul codice | `fit::chip` va in panic se un giorno la riga è stretta | **Corretto** |
+| 4.1 | Alto | Riprodotto | *Force with lease* di un branch senza upstream cancella dal remoto i commit di un altro | **Corretto** |
+| 4.2 | Medio | Riprodotto | Il reword dell'ultimo commit ci mette dentro anche quello che è in stage | **Corretto** |
+| 4.3 | Medio | Riprodotto | Undo dopo Stash, Unstage All o Discard All dice "Undid the reset" e non fa niente | **Corretto** |
+| 4.4 | Medio | Riprodotto | Il revert di più commit con la stessa data li applica in un ordine a caso | **Corretto** |
+| 4.5 | Medio | Riprodotto | Lo stash dei file selezionati legge i nomi come pattern | **Corretto** |
+| 4.6 | Medio | Riprodotto | *Ignore file* su `pages/[id].tsx` nasconde altri file, non il file scelto | **Corretto** |
+| 4.7 | Medio | Riprodotto | Con `status.showUntrackedFiles=no` lo stato in process e quello di git sono diversi | **Corretto** |
+| 4.8 | Basso | Riprodotto | Un rename nella cartella di lavoro (` R`) produce righe senza senso nella lista | **Corretto** |
+| 4.9 | Basso | Verificato sul codice | Il merge tool esterno riceve le versioni senza i filtri di git | **Corretto** |
+| 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link simbolici | **Corretto** (su Windows serve la modalità sviluppatore) |
+| 4.11 | Basso | Verificato sul codice | L'autosquash sceglie il primo commit che inizia con il soggetto | **Corretto** (`amend!` resta fuori) |
+| 4.12 | Basso | Verificato sul codice | "Skip hooks when replaying commits" non vale per un continue con il messaggio | **Corretto** |
 
 ---
 
@@ -1112,3 +1124,342 @@ alla fine 984 superati, 0 falliti, 9 ignorati).
   stage la stima è la dimensione nella cartella di lavoro, quasi sempre la stessa.
 - Nessuna correzione è stata provata nella finestra reale: e2e headless e test del core.
 
+
+---
+
+## Fase 4 — Correttezza del core
+
+Review sul commit `f61471c`; le correzioni sono in fondo alla sezione. Le riproduzioni sono due test
+temporanei in `crates/ctrlgit-core/tests/` (uno per lo stato in process contro la CLI, uno per le
+azioni), con git 2.56.0, cancellati dopo l'uso.
+
+### Censimento
+
+Ambito: `git diff cf88e2b..HEAD -- crates/ctrlgit-core` (56 file, circa 27.000 righe aggiunte).
+`bisect.rs` ed `encoding.rs` non sono cambiati dopo gli audit: restano fuori.
+
+- **Azioni che riscrivono la storia o possono perdere dati**, lette con la checklist della skill
+  `git-semantics` (stato in corso, staged e unstaged insieme, HEAD staccato, niente upstream,
+  branch già pubblicato, merge nell'intervallo): push e force push (`push`, `push_to`,
+  `push_branch_to`, `lease_on_integrated_tip`), checkout con autostash, fast-forward di un altro
+  branch, reset, cherry-pick e revert (anche di merge), Undo/Redo, reword, rebase interattivo e
+  autosquash, continue/skip/abort delle operazioni, restart dei conflitti, stash (anche di un
+  solo file), discard (file, unstaged, tutto), patch di righe e di hunk, worktree (add, copia dei
+  file, remove), clone annullato, LFS (prune, lock), `.gitignore`.
+- **Letture in process (gix) contro la CLI**: `tests/inproc_vs_cli.rs` confronta già commit,
+  diff, stato, log del grafo, refs, stash, conflitti e submodule. Ho aggiunto in un test
+  temporaneo 17 stati che lì mancano: `core.fileMode=false`, `info/exclude`, `core.excludesFile`,
+  pattern negati, `core.autocrlf`, `eol` in `.gitattributes`, file tracciato e ignorato,
+  `status.showUntrackedFiles` (`no`, `normal`, `false`), cartella con soli file ignorati, link a
+  una cartella, file diventato cartella, `core.ignoreCase`, `AD`, `MM` tornato uguale a `HEAD`,
+  `.gitignore` annidato. Uno solo dà un risultato diverso (4.7).
+- **`git/exec.rs`**: classificazione dei "no" di git, ambiente (prompt, lingua, lock opzionali),
+  hook saltati nei replay (4.12). **`git/parse.rs`**: stato, refs, worktree (4.8).
+- **Cosa è a posto** (letto e, dove serve, provato): il force with lease *con* upstream e
+  `push_branch_to` (reflog del branch, lease esplicito); il checkout con autostash (non applica
+  uno stash dell'utente se git non ne crea uno, rimette le modifiche se il checkout fallisce);
+  Undo/Redo di commit, amend, reset e checkout; il reword di un commit vecchio (`commit-tree` con
+  gli stessi alberi, `update-ref` con il valore vecchio); il rebase interattivo (todo, `edit`,
+  `exec`, file dei messaggi tenuti finché serve); discard dalla lista Unstaged (`restore
+  --worktree`); stash di un solo file (`diff-tree` + `apply --3way`); restart dei conflitti
+  (`checkout --conflict=merge`, poi `REUC`); il clone annullato (cancella solo una cartella
+  creata da lui o vuota prima); lo stato in process negli stati sopra; la copia di cartelle nei
+  worktree non va in loop infinito (il sistema si ferma a 40 link, ma prima copia, 4.10).
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 4.1 | Alto | Riprodotto | *Force with lease* di un branch senza upstream cancella dal remoto i commit di un altro |
+| 4.2 | Medio | Riprodotto | Il reword dell'ultimo commit ci mette dentro anche quello che è in stage |
+| 4.3 | Medio | Riprodotto | Undo dopo Stash, Unstage All o Discard All dice "Undid the reset" e non fa niente, poi blocca l'Undo del commit |
+| 4.4 | Medio | Riprodotto | Il revert di più commit con la stessa data li applica in un ordine a caso: conflitti che git non darebbe |
+| 4.5 | Medio | Riprodotto | Lo stash dei file selezionati legge i nomi come pattern: `a[1].txt` mette nello stash anche `a1.txt` |
+| 4.6 | Medio | Riprodotto | *Ignore file* su `pages/[id].tsx` nasconde `pages/i.tsx` e `pages/d.tsx`, non il file scelto |
+| 4.7 | Medio | Riprodotto | Con `status.showUntrackedFiles=no` lo stato in process e quello di git danno elenchi diversi |
+| 4.8 | Basso | Riprodotto | Un rename nella cartella di lavoro (` R`, dopo `git add -N`) produce righe senza senso nella lista |
+| 4.9 | Basso | Verificato sul codice | Il merge tool esterno riceve le versioni senza i filtri di git (LFS, fine riga) |
+| 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link: un link alla cartella sopra copia il repository 40 volte |
+| 4.11 | Basso | Verificato sul codice | L'autosquash sceglie il primo commit che inizia con il soggetto, anche se un altro è uguale |
+| 4.12 | Basso | Verificato sul codice | "Skip hooks when replaying commits" non vale per un continue con il messaggio scritto nel box |
+
+### 4.1 — *Force with lease* di un branch senza upstream cancella dal remoto i commit di un altro · Alto
+
+**Dove**: `ops.rs:308` (`push`): quando il branch non ha upstream, `force_args` resta il
+`--force-with-lease` nudo e il push va con `--set-upstream <remote> <branch>`.
+
+**Cosa succede**: un `--force-with-lease` senza valore confronta il remoto con
+`refs/remotes/<remote>/<branch>`, che il fetch in background tiene aggiornato: il controllo passa
+sempre. È proprio il caso che il punto 3 di `GIT_SEMANTICS_AUDIT.md` ha chiuso, ma solo per i
+branch con upstream. Scenario: creo `feat` in locale senza upstream, un collega ha già pubblicato
+un suo `feat` sul remoto, il fetch in background porta `origin/feat`. Push: rifiutato
+(non-fast-forward), il dialogo **Push Rejected** offre *Force Push…* con lease, che passa e
+**cancella dal remoto il commit del collega** che io non ho mai visto.
+
+**Riproduzione** (test temporaneo): remoto nudo; `other` pubblica `feat` con il commit X; io creo
+`feat` senza upstream, faccio un commit, `git fetch`, poi `ops::push(root, Some("forceWithLease"))`
+→ `Ok(())` e sul remoto `feat` non è più X.
+
+**Correzione proposta**: senza upstream, calcolare il lease come fa già `push_branch_to`
+(`lease_on_integrated_tip` con `refs/remotes/<remote>/<branch>` e `refs/heads/<branch>`). E dove
+non c'è un ramo remoto conosciuto, mai un lease nudo: `--force-with-lease=refs/heads/<b>:` (valore
+vuoto: il ref non deve esistere sul remoto).
+
+**Test**: lo scenario sopra rifiuta il push e lascia X sul remoto; un branch nuovo che il remoto
+non ha va su con il lease.
+
+### 4.2 — Il reword dell'ultimo commit ci mette dentro anche quello che è in stage · Medio
+
+**Dove**: `ops.rs:4500` (`reword_commit`, caso `target == head`): `git commit --amend -F -`.
+
+**Cosa succede**: `commit --amend` fa il commit dell'indice. Se c'è qualcosa in stage, il
+"reword" dell'ultimo commit (dialogo **Save Message**) cambia anche i file del commit. La regola
+della skill `git-semantics` dice: cambiare un messaggio non cambia mai un albero. Per i commit più
+vecchi è già così (`commit-tree` con gli stessi alberi). Non si perde niente, ma i file spariscono
+dalla lista Staged e finiscono in un commit che l'utente non voleva toccare.
+
+**Riproduzione**: commit, `staged.txt` in stage, `reword_commit(HEAD, "new message")` → l'albero di
+HEAD è cambiato e `git status` è vuoto.
+
+**Correzione proposta**: `git commit --amend --only -F -`: con `--amend` e senza path, `--only`
+cambia solo il messaggio e lascia l'indice com'è (documentato in `git commit`).
+
+**Test**: reword di HEAD con un file in stage: albero uguale, file ancora in stage, messaggio
+nuovo.
+
+### 4.3 — Undo dopo Stash, Unstage All o Discard All dice "Undid the reset" e non fa niente · Medio
+
+**Dove**: `ops.rs:4378` (`undo`), `ops.rs:4251` (`last_head_action`).
+
+**Cosa succede**: Stash (`git stash` fa un `reset --hard` interno), Unstage All (`git reset`) e
+Discard All (`git reset HEAD`) scrivono nel reflog di HEAD `reset: moving to HEAD`, senza
+spostarlo. L'Undo legge l'ultima voce, la prende per un reset e fa `reset --keep HEAD@{1}`, cioè
+verso lo stesso commit: niente cambia, ma la barra di stato dice **"Undid the reset"**. Dopo
+Discard All questo messaggio può far credere che le modifiche siano tornate. Poi l'Undo
+successivo risponde "The last action was an undo": il commit fatto prima non si può più annullare
+finché HEAD non si muove.
+
+**Riproduzione**: due commit, un file in stage, `unstage_all` → `undo` = `Ok("Undid the reset")`,
+HEAD uguale, file ancora non in stage; secondo `undo` → errore. Uguale dopo `stash_push` e dopo
+`discard_all`.
+
+**Correzione proposta**: per Undo e Redo una voce `reset: moving to HEAD` che non ha spostato HEAD
+(stesso commit della voce prima) non è un'azione da annullare: si salta e si guarda quella prima,
+con `HEAD@{n}` al posto di `HEAD@{1}`. Così dopo uno Stash l'Undo annulla il commit, come se lo
+stash non ci fosse, e il messaggio dice cosa ha fatto.
+
+**Test**: dopo Unstage All, Stash e Discard All l'Undo annulla l'ultimo commit (modifiche in
+stage) e il Redo lo rimette; un reset vero si annulla come prima.
+
+### 4.4 — Il revert di più commit con la stessa data li applica in un ordine a caso · Medio
+
+**Dove**: `ops.rs:1108` (`replay_commits`, `rev-list --no-walk=sorted`); la selezione arriva da un
+`HashSet` (`graph/canvas.rs:2920`), quindi in un ordine qualsiasi.
+
+**Cosa succede**: `--no-walk=sorted` ordina per data del committer. Un rebase, un `commit --amend`
+fatto in serie o uno script danno spesso la stessa data (al secondo) a più commit; allora l'ordine
+resta quello della selezione, cioè a caso. *Revert N commits* li annulla in un ordine sbagliato e
+si ferma con un conflitto che `git revert` dei commit dal più nuovo non darebbe. Lo stesso per
+il cherry-pick di una selezione che contiene un merge (`cherry_pick_with_mainline`). Il
+cherry-pick normale passa da `cherry_pick_plan`, che usa già `--topo-order`.
+
+**Riproduzione**: tre commit sullo stesso file con la stessa data; `cherry_pick_multiple` con
+`[c2, c1, c3]` → conflitto su `add 4`; con `[c3, c2, c1]` → riesce.
+
+**Correzione proposta**: ordinare in ordine topologico (genitori prima dei figli) con
+`rev-list --topo-order` limitato alla parte di storia della selezione, e la data solo per i commit
+che il cammino non trova.
+
+**Test**: revert di tre commit con la stessa data in ogni ordine di selezione: riesce sempre e
+toglie dal più nuovo; cherry-pick con `-m` nello stesso ordine.
+
+### 4.5 — Lo stash dei file selezionati legge i nomi come pattern · Medio
+
+**Dove**: `ops.rs:1185` (`stash_push_with_options`): i path vanno dopo `--` così come sono.
+
+**Cosa succede**: per git un path è un pattern: `a[1].txt` vale anche per `a1.txt`, `*.rs` per tutti
+i file `.rs`. *Stash selected files* su `pages/[id].tsx` mette nello stash anche `pages/i.tsx`. Le
+altre azioni sui file usano già `:(literal)` (`literal_pathspecs`), lo stash no. Le modifiche non
+si perdono (sono nello stash), ma spariscono file che l'utente non ha scelto.
+
+**Riproduzione**: `a[1].txt` e `a1.txt` modificati, stash del solo `a[1].txt` → `git status` vuoto.
+
+**Correzione proposta**: `literal_pathspecs(paths)` anche qui.
+
+**Test**: lo scenario sopra lascia `a1.txt` modificato e mette nello stash solo `a[1].txt`.
+
+### 4.6 — *Ignore file* su `pages/[id].tsx` nasconde altri file, non il file scelto · Medio
+
+**Dove**: `ops.rs:3920` (`GitignoreOptions::for_path`): `file_pattern = "/" + path`, senza escape;
+`ops.rs:3963` (`add_patterns_to_gitignore`) toglie anche gli spazi alla fine.
+
+**Cosa succede**: in `.gitignore` `[`, `*`, `?` e `\` sono caratteri speciali, e gli spazi alla
+fine si ignorano. Per un file di Next.js come `pages/[id].tsx` CtrlGit scrive `/pages/[id].tsx`:
+il file scelto **resta visibile** e vengono ignorati `pages/i.tsx` e `pages/d.tsx`, senza che nessuno lo veda.
+Un file nuovo con quel nome non apparirà mai fra i cambiamenti e non verrà mai committato. Un file
+che finisce con uno spazio, o inizia con `#` o `!` dentro una cartella, ha lo stesso problema.
+
+**Riproduzione** (git): `pages/[id].tsx`, `pages/i.tsx`, `pages/d.tsx` non tracciati,
+`.gitignore` = `/pages/[id].tsx` → `git status` mostra solo `pages/[id].tsx`. Con
+`/pages/\[id\].tsx` mostra gli altri due.
+
+**Correzione proposta**: in `file_pattern` (e nelle cartelle) un `\` davanti a `[ ] * ? \ ! #` e
+agli spazi finali; `add_patterns_to_gitignore` non toglie più uno spazio preceduto da `\`.
+
+**Test**: `for_path("pages/[id].tsx")` dà `/pages/\[id\].tsx`, e in un repository vero ignora solo
+quel file (`git check-ignore`).
+
+### 4.7 — Con `status.showUntrackedFiles=no` le due strade dello stato danno elenchi diversi · Medio
+
+**Dove**: `repo.rs:1075` (`working_status`), `git/parse.rs:734` (`STATUS_ARGS` con
+`--untracked-files=all`), `git/inproc.rs:1419` (`status_porcelain`).
+
+**Cosa succede**: la CLI passa `--untracked-files=all`, che vince sulla configurazione: i file non
+tracciati si vedono. In process gix legge `status.showUntrackedFiles=no` e non li mostra, anche se
+il codice chiede `UntrackedFiles::Files`. Quale delle due vale dipende da *Settings → In-process
+reads* e da quando gix decide di tornare a git (per esempio con un file in `skip-worktree`): la
+lista dei cambiamenti cambia da sola. Chi usa `no` lo fa di solito per un albero enorme, dove
+`--untracked-files=all` costa molto.
+
+**Riproduzione** (test temporaneo): `status.showUntrackedFiles=no`, un file nuovo → in process
+`" M tracked.o"`, git `" M tracked.o", "?? newfile.txt"`. Con `normal` e `false` le due strade
+danno lo stesso risultato.
+
+**Correzione proposta**: seguire la configurazione dell'utente, come chiede la skill
+`git-semantics`: con `no` (o `false`/`off`/`0`) niente file non tracciati in entrambe le strade
+(`--untracked-files=no` per la CLI, `UntrackedFiles::None` detto esplicitamente a gix); con ogni
+altro valore tutti i file, come oggi.
+
+**Test**: nel confronto `inproc_vs_cli`, lo stato con `no`, `normal` e `false` è uguale nelle due
+strade, e con `no` il file nuovo non c'è.
+
+### 4.8 — Un rename nella cartella di lavoro produce righe senza senso nella lista · Basso
+
+**Dove**: `git/parse.rs:142` (`parse_status`): il path vecchio dopo il `\0` viene letto solo
+quando la **prima** colonna è `R` o `C`.
+
+**Cosa succede**: dopo `git add -N` (intent-to-add, usato da `git add -p` e da altri strumenti) git
+2.56 riconosce un rename anche fra indice e cartella di lavoro e scrive ` R new\0old\0`. Il path
+`old` viene letto come una riga di stato: nella lista compaiono un file in stage `txt` con stato
+`a` e uno non in stage `txt` con stato `.`, e la cancellazione di `old` non si vede. Le azioni su
+quelle righe falliscono. Lo stato in process non c'entra: con un intent-to-add torna a git.
+
+**Riproduzione**: `git mv a.txt b.txt; git reset; git add -N b.txt; git status --porcelain=v1 -z
+-uall` → ` R b.txt\0a.txt\0`.
+
+**Correzione proposta**: leggere il path vecchio quando una delle due colonne è `R` o `C`.
+
+**Test**: unit test di `parse_status` con ` R b.txt\0a.txt\0`: una riga non in stage `b.txt` con il
+path vecchio, nessuna riga `txt`.
+
+### 4.9 — Il merge tool esterno riceve le versioni senza i filtri di git · Basso
+
+**Dove**: `mergetool.rs:261` (`prepare_merge_files`): `git cat-file blob <id>`, lanciato con un
+`Command` suo; `mergetool.rs:400`: `read_to_string(...).unwrap_or_default()`.
+
+**Cosa succede**: `git mergetool` scrive BASE, LOCAL e REMOTE con `git checkout-index --temp
+--stage=N`, che applica smudge, `eol` e `core.autocrlf`, come la regola "Keeping the base" della
+skill. CtrlGit scrive il blob crudo: per un file LFS il tool mostra il **puntatore** al posto del
+contenuto; con `core.autocrlf=true` le tre versioni hanno LF e il file da scrivere ha CRLF, e
+molti tool segnano ogni riga come cambiata. In più il comando non passa da `git_exec` (niente
+trace nella Git Console, messaggi non in inglese). Dopo il tool, un file non UTF-8 viene letto
+come vuoto: "nessun marker rimasto" anche se ci sono.
+
+**Correzione proposta**: le tre versioni con `git checkout-index --temp --stage=N -- <path>`
+attraverso `git_exec` (la cartella privata resta, il file viene spostato lì con il nome di
+adesso); la lettura dopo il tool con `from_utf8_lossy`.
+
+**Test**: conflitto in un repository con `* text eol=crlf`: le tre versioni hanno CRLF come il
+file nella cartella di lavoro; un file Latin-1 con marker dopo il tool dà `markers_remain`.
+
+### 4.10 — La copia dei file in un worktree nuovo segue i link · Basso
+
+**Dove**: `ops.rs:4785` (`worktree_bring_files`, `copy_all`): `is_dir()` e `fs::copy` seguono i
+link simbolici.
+
+**Cosa succede**: una cartella in *Copy files* (`ctrlgit.worktrees.copyFiles`) con dentro un link
+alla cartella sopra viene copiata dentro sé stessa finché il sistema non si ferma (40 link, "Too
+many levels of symbolic links"): prima dell'errore il repository è stato copiato più volte nel
+worktree nuovo, `.git` compreso. Un link a un file fuori diventa una copia del file.
+
+**Riproduzione** (test temporaneo): `cfg/a.txt` e `cfg/up -> ..`, copia di `cfg` → `Err("could not
+bring cfg: Too many levels of symbolic links")`, dopo aver scritto i livelli intermedi.
+
+**Correzione proposta**: copiare un link come link (`symlink_metadata`, `read_link`), come fa
+`cp -R`.
+
+**Test**: la copia di `cfg` dà `cfg/up` come link a `..` e nient'altro.
+
+### 4.11 — L'autosquash sceglie il primo commit che inizia con il soggetto · Basso
+
+**Dove**: `interactive_rebase.rs:428` (`apply_autosquash`): nello stesso giro accetta il soggetto
+uguale **o** che inizia con il testo.
+
+**Cosa succede**: git (`todo_list_rearrange_squash`) cerca prima un commit con il soggetto uguale,
+poi un hash, poi l'inizio del soggetto. CtrlGit prende il primo commit che va bene in uno dei due
+modi: `fixup! Add login` va dopo `Add login page` se questo viene prima di `Add login`. Non
+riconosce `fixup! <hash>` né `amend!`. Il piano si vede nell'editor prima di partire.
+
+**Correzione proposta**: tre passate come git: soggetto uguale, hash (prefisso dell'id), inizio
+del soggetto; `amend!` come `fixup`.
+
+**Test**: unit test con `Add login page`, `Add login`, `fixup! Add login` → il fixup va dopo
+`Add login`; `fixup! <hash corto>` va dopo quel commit.
+
+### 4.12 — "Skip hooks when replaying commits" non vale per un continue con il messaggio · Basso
+
+**Dove**: `git/exec.rs:466` (`git_command`): l'impostazione guarda solo il **primo** argomento;
+`ops.rs:1701` e `1712` (`continue_operation_with`) iniziano con `-c commit.cleanup=scissors` o con
+`commit`.
+
+**Cosa succede**: con l'impostazione accesa, un rebase continuato con il messaggio scritto nel box
+(`-c commit.cleanup=scissors rebase --continue`) e un cherry-pick o revert continuato con il
+messaggio (`git commit --no-edit`, poi `--continue`) fanno girare gli hook che l'utente ha chiesto
+di saltare. Un hook che legge il nome del branch ferma il rebase di nuovo.
+
+**Correzione proposta**: in `git_command` cercare il comando dopo le coppie `-c <valore>`; in
+`continue_operation_with` passare per il commit del passo fermato lo stesso `core.hooksPath` quando
+l'impostazione è accesa.
+
+**Test**: con l'impostazione accesa e un `commit-msg` che fallisce sempre, un cherry-pick fermato
+da un conflitto si continua con un messaggio scritto.
+
+### Note
+
+- **Il punto 4.1 completa il punto 3 di `GIT_SEMANTICS_AUDIT.md`**, che aveva chiuso il lease
+  nudo solo per un branch con upstream. Ora non c'è più nessun `--force-with-lease` senza valore
+  nel core.
+- **Undo e operazioni che toccano solo i file** (4.3): l'Undo resta quello di prima per commit,
+  amend, reset e checkout; uno stash, *Unstage All* o *Discard All* non si annullano (le
+  modifiche scartate non tornano), ma non fermano più l'Undo del commit fatto prima.
+- **Lo stato in process** coincide con `git status` in 17 stati in più di quelli già nel confronto
+  `inproc_vs_cli`; da qui viene solo il punto 4.7.
+
+### Correzioni applicate (fase 4)
+
+Sette commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa: alla
+fine 998 superati, 0 falliti, 9 ignorati).
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 4.1 | `push` senza upstream calcola il lease con `lease_on_integrated_tip` su `refs/remotes/<remote>/<branch>`, come `push_branch_to`. Senza un ramo remoto conosciuto `lease_on_integrated_tip` dà `--force-with-lease=<ref>:` (il ref non deve esistere sul remoto), mai il lease nudo. | `force_with_lease_protects_a_branch_without_an_upstream` (rifiuta dopo il fetch, rifiuta senza fetch, un branch nuovo va su con l'upstream) |
+| 4.2 | Il reword di HEAD usa `git commit --amend --only`. | `reword_of_the_last_commit_changes_only_its_message` (albero uguale, file in stage e modifica non in stage restano) |
+| 4.3 | `last_head_action` legge le ultime 50 voci del reflog di HEAD e salta i `reset: moving to HEAD` che non l'hanno spostato; Undo e Redo tornano a `HEAD@{n+1}` della voce trovata. | `undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was` (per ognuno dei tre: Undo annulla il commit, Redo lo rimette e lo stato torna uguale) |
+| 4.4 | `in_graph_order`: `rev-list --topo-order` dei commit scelti, fermo ai genitori del loro antenato comune (`merge-base --octopus`); la data solo per quelli che il cammino non trova. Usato da revert e cherry-pick con `-m`. | `commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection` (tre ordini di selezione) |
+| 4.5 | `stash_push_with_options` passa i path come `:(literal)`. | `stashing_selected_files_takes_exactly_those_files` |
+| 4.6 | `gitignore_escape` e `gitignore_path_pattern` nel core, usati per file, cartella, estensione e più file (anche nei due menu della UI che costruivano il pattern a mano); `add_patterns_to_gitignore` tiene uno spazio finale preceduto da `\`. | `gitignore_patterns_name_one_file_literally`; `ignoring_a_file_ignores_that_file_and_no_other` (con `git ls-files --others --exclude-standard`) |
+| 4.7 | `parse::hides_untracked_files` (`no`, `false`, `off`, `0`): in process si dice a gix `UntrackedFiles::None` o `Files`; con git `repo::working_status_with_git` legge l'impostazione e usa `--untracked-files=no` o `all`. | `status_follows_show_untracked_files_in_process_and_with_git` (`no`, `normal`, `all`, `false`: le due strade uguali) |
+| 4.8 | `parse_status` legge il path vecchio quando una delle due colonne è `R` o `C`, e lo dà alla colonna che ha il rename. | `a_rename_in_the_working_tree_keeps_its_old_path_out_of_the_list` |
+| 4.9 | `prepare_merge_files` scrive ogni versione con `git checkout-index --stage=N --prefix=<cartella privata>/` attraverso `git_exec`, poi la rinomina accanto alle altre; dopo il tool il file si legge con `from_utf8_lossy`. | `the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding` (CRLF di `eol=crlf` nelle tre versioni, marker trovati in un file Latin-1) |
+| 4.10 | `copy_all` copia un link come link (`read_link`, poi `symlink`; su Windows `symlink_dir` o `symlink_file`). | `links_inside_a_copied_folder_are_copied_as_links` (solo Unix) |
+| 4.11 | `apply_autosquash` cerca in tre passate: soggetto uguale, prefisso dell'id, inizio del soggetto. | `autosquash_finds_the_target_as_git_does` |
+| 4.12 | `exec::git_subcommand` trova il comando dopo `-c`/`-C` (anche per `GIT_OPTIONAL_LOCKS`); `continue_operation_with` passa `core.hooksPath` vuoto anche quando l'impostazione è accesa. | `the_command_is_found_after_the_options_git_takes_first`; `a_continue_with_a_typed_message_skips_the_hooks_when_the_setting_says_so` (cherry-pick e rebase continuati con hook che falliscono sempre; con l'impostazione spenta l'hook ferma il commit) |
+
+**Restano** (accettati):
+- 4.11: `amend!` non è riconosciuto. Per git sostituisce anche il messaggio (`fixup -C`), cosa che
+  il piano dell'editor oggi non sa dire; un commit `amend!` resta un *Pick* che si sposta a mano.
+- 4.10: su Windows creare un link chiede la modalità sviluppatore. Senza, una cartella che contiene
+  link non viene copiata e il dialogo lo dice (prima veniva copiato il contenuto dei link).
+- 4.7: la strada con git costa un `git config --get` in più a ogni refresh, solo quando le
+  letture in process sono spente o tornano a git.
+- 4.4: con commit di storie senza antenato comune l'ordine resta quello delle date.
+- Nessuna correzione è stata provata nella finestra reale: test del core e suite completa (gli e2e
+  della UI passano, ma nessuno è nuovo in questa fase).
