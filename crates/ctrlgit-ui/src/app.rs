@@ -270,6 +270,13 @@ pub enum PromptModal {
     AbortOperationConfirm {
         operation: String,
     },
+    /// The repository at `path` has settings or hooks of its own that run commands (`trust.rs`):
+    /// it opens only if the user trusts it, under `key`.
+    TrustRepository {
+        path: String,
+        key: String,
+        commands: Vec<ctrlgit_core::trust::RepoCommand>,
+    },
     /// A lock file left by an interrupted Git command blocks the repository.
     RemoveStaleLock {
         path: String,
@@ -425,6 +432,11 @@ enum DialogRun {
     ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
+    /// Trust the repository at `path` (under `key`) and open it.
+    TrustRepository {
+        path: String,
+        key: String,
+    },
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -1019,6 +1031,9 @@ pub struct CtrlGitApp {
     /// The commit message edited in the operation panel of a repository left meanwhile, by root:
     /// the operation's key, summary and description, given back on return.
     operation_messages: HashMap<String, (String, String, String)>,
+    /// The repositories (by `trust::trust_key`) found this session to run no command of their
+    /// own: not looked at again until CtrlGit restarts.
+    trust_checked: HashSet<String>,
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the conflict editor after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
@@ -1415,6 +1430,7 @@ impl CtrlGitApp {
             quit_confirmed: false,
             quit_when_idle: false,
             operation_messages: HashMap::new(),
+            trust_checked: HashSet::new(),
             last_auto_opened_conflict_key: None,
             conflict_sidebar_override: None,
             code_sidebar_override: None,
@@ -1458,7 +1474,14 @@ impl CtrlGitApp {
             tag_detail_rx,
         };
 
-        if !root_str.is_empty() {
+        // A repository that runs commands of its own opens once the user trusts it.
+        if !root_str.is_empty()
+            && let Some(ask) = app.trust_needed(&root_str)
+        {
+            app.repo_root.clear();
+            app.open_repo_tabs.clear();
+            app.prompt_modal = Some(ask);
+        } else if !root_str.is_empty() {
             app.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root_str);
             app.inspector_state.gpg_sign_toggled = false;
             app.restore_hidden_refs();
@@ -6370,6 +6393,27 @@ impl CtrlGitApp {
             )
     }
 
+    /// The question to ask before opening the repository at `path`, when its own settings or
+    /// hooks run commands (`trust.rs`) and the user has not trusted it yet.
+    fn trust_needed(&mut self, path: &str) -> Option<PromptModal> {
+        let key = ctrlgit_core::trust::trust_key(path)?;
+        if self.trust_checked.contains(&key)
+            || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key)
+        {
+            return None;
+        }
+        let commands = ctrlgit_core::trust::commands_run_by(path);
+        if commands.is_empty() {
+            self.trust_checked.insert(key);
+            return None;
+        }
+        Some(PromptModal::TrustRepository {
+            path: path.to_string(),
+            key,
+            commands,
+        })
+    }
+
     fn open_repository_now(&mut self, path: String) {
         // A repository deleted or moved since it was listed: forget it and stay on the current
         // one, or, if that is gone too, open the first listed repository that still exists.
@@ -6403,6 +6447,15 @@ impl CtrlGitApp {
         let path = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(path);
+
+        // Nothing of a repository that runs commands of its own is read before the user trusts
+        // it: the current repository stays open meanwhile.
+        if path != self.repo_root
+            && let Some(ask) = self.trust_needed(&path)
+        {
+            self.prompt_modal = Some(ask);
+            return;
+        }
 
         if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
             self.open_repo_tabs.push(path.clone());
@@ -7124,7 +7177,9 @@ impl CtrlGitApp {
                 }
             }
             SidebarAction::ViewPullRequestWeb(url) => {
-                if let Err(e) = open::that_detached(&url) {
+                if !ctrlgit_core::forge::is_web_url(&url) {
+                    self.set_status(format!("Not opened: '{url}' is not a web address"));
+                } else if let Err(e) = open::that_detached(&url) {
                     self.set_status(format!("Could not open the browser for {url}: {e}"));
                 }
             }
@@ -11621,6 +11676,13 @@ impl eframe::App for CtrlGitApp {
                 self.refresh_after_git_action();
             }
             Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(send),
+            Some(DialogRun::TrustRepository { path, key }) => {
+                if !ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key) {
+                    self.config.trusted_repositories.push(key);
+                    let _ = ctrlgit_core::config::save_config(&self.config);
+                }
+                self.open_repository_now(path);
+            }
             Some(DialogRun::SaveLowConfidence(path)) => {
                 if let Some(editor) = self
                     .inspector_state
@@ -12266,6 +12328,7 @@ fn render_prompt_modal(
             PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
             PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
             PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
+            PromptModal::TrustRepository { .. } => "Trust This Repository?",
             PromptModal::StashSave { .. } => "Stash Changes",
             PromptModal::BranchFromStash { .. } => "Branch from Stash",
             PromptModal::DeleteBranchConfirm { unmerged, .. } => {
@@ -12298,9 +12361,11 @@ fn render_prompt_modal(
         let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
         let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
+        // The commands of an untrusted repository are long lines of code.
+        let is_trust = matches!(m, PromptModal::TrustRepository { .. });
         let prompt_w = if is_pr_modal {
             640.0
-        } else if is_locally_ignored {
+        } else if is_locally_ignored || is_trust {
             560.0
         } else {
             440.0
@@ -12390,6 +12455,61 @@ fn render_prompt_modal(
                                     }
                                 },
                             );
+                        });
+                    }
+                    PromptModal::TrustRepository { path, key, commands } => {
+                        let name = std::path::Path::new(path.as_str())
+                            .file_name()
+                            .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "The settings or hooks of '{name}' itself run these commands, and Git runs them while CtrlGit only reads the repository (when it opens, on every refresh):"
+                                ))
+                                .color(text_primary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                            for command in commands.iter() {
+                                let text: String = command.command.chars().take(200).collect();
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("{}   {text}", command.source))
+                                            .font(font_code())
+                                            .color(text_dim()),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_small()).color(text_muted())).wrap());
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("Open it only if you know where it comes from: a repository downloaded as an archive or copied from someone else could run anything. Trusted repositories are listed in Settings > Git & Identity.")
+                                    .font(font_small())
+                                    .color(text_muted()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Don't Open").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                status_update = Some(format!("Not opened: {path}"));
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Trust and Open", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::TrustRepository {
+                                        path: path.clone(),
+                                        key: key.clone(),
+                                    });
+                                    close = true;
+                                }
+                            });
                         });
                     }
                     PromptModal::RemoveStaleLock { path, minutes } => {
@@ -14340,7 +14460,10 @@ Commits on your local branches will not be affected."
 
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 if !pr.url.is_empty() {
-                                                    if ui.small_button("Web").on_hover_text("Open in Web Browser").clicked() {
+                                                    // Only a web address: the server chose it.
+                                                    if ctrlgit_core::forge::is_web_url(&pr.url)
+                                                        && ui.small_button("Web").on_hover_text("Open in Web Browser").clicked()
+                                                    {
                                                         let _ = open::that_detached(&pr.url);
                                                     }
                                                     if ui.small_button("Copy").on_hover_text("Copy URL").clicked() {

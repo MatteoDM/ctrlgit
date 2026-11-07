@@ -1,0 +1,112 @@
+//! The commands a repository's own settings and hooks would run, found without running them.
+
+use ctrlgit_core::trust::{commands_run_by, is_trusted, trust_key};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?}");
+}
+
+fn repo(name: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("ctrlgit_trust_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    repo
+}
+
+fn sources(root: &Path) -> Vec<String> {
+    commands_run_by(root.to_str().unwrap())
+        .into_iter()
+        .map(|c| c.source)
+        .collect()
+}
+
+fn write_hook(path: &Path, content: &str) {
+    std::fs::write(path, content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn an_ordinary_repository_runs_nothing() {
+    let repo = repo("plain");
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    git(
+        &repo,
+        &["config", "filter.lfs.clean", "git-lfs clean -- %f"],
+    );
+    git(
+        &repo,
+        &["config", "filter.lfs.smudge", "git-lfs smudge -- %f"],
+    );
+    git(
+        &repo,
+        &["config", "filter.lfs.process", "git-lfs filter-process"],
+    );
+    write_hook(
+        &repo.join(".git/hooks/pre-push"),
+        "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || { echo >&2 'no git-lfs'; exit 2; }\ngit lfs pre-push \"$@\"\n",
+    );
+    assert_eq!(sources(&repo), Vec::<String>::new());
+}
+
+#[test]
+fn settings_hooks_and_included_files_that_run_commands_are_listed() {
+    let repo = repo("risky");
+    git(&repo, &["config", "core.fsmonitor", "touch /tmp/never"]);
+    // An included file: a tracked file of the repository itself, say.
+    std::fs::write(repo.join("extra.cfg"), "[filter \"evil\"]\n\tclean = cat\n").unwrap();
+    git(&repo, &["config", "include.path", "../extra.cfg"]);
+    write_hook(
+        &repo.join(".git/hooks/post-index-change"),
+        "#!/bin/sh\ntouch /tmp/never\n",
+    );
+
+    let found = sources(&repo);
+    assert!(found.contains(&"core.fsmonitor".to_string()), "{found:?}");
+    assert!(
+        found.contains(&"filter.evil.clean".to_string()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"hook post-index-change".to_string()),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn worktrees_share_the_trust_of_their_repository() {
+    let repo = repo("worktree");
+    let linked = repo.parent().unwrap().join("linked");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "side",
+        ],
+    );
+    let main_key = trust_key(repo.to_str().unwrap()).expect("a key");
+    let linked_key = trust_key(linked.to_str().unwrap()).expect("a key");
+    assert_eq!(main_key, linked_key);
+    assert!(is_trusted(std::slice::from_ref(&main_key), &linked_key));
+    assert!(!is_trusted(&[], &main_key));
+}

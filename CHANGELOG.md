@@ -17,6 +17,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the libraries built into
   CtrlGit.
 
+### Security
+- A repository whose own settings or hooks run commands (a `.gitattributes` filter,
+  `core.fsmonitor`, `post-index-change` and other hooks, a credential helper with `!`) opens only
+  after **Trust This Repository?** lists them and you trust it: Git runs them as soon as CtrlGit
+  reads the repository, so a downloaded one could run anything by being opened. Ordinary
+  repositories, Git LFS's filters and hooks, and hooks from your own template open directly.
+  *Settings → Git & Identity → Trusted Repositories* lists and forgets the trusted ones.
+- A reference, revision or remote name that starts with `-` is refused instead of reaching Git
+  as an option: a remote can hand out a tag named `--output=<file>`, which made Compare (with
+  in-process reads off) write over that file, and a branch named `-f` made checkout a forced one.
+  A clone URL that starts with `-` is no longer an option either.
+- `GH_ENTERPRISE_TOKEN` goes only to the GitHub Enterprise server set in Settings or `GH_HOST`, no
+  longer to any server with "github" in its name, which a downloaded repository's remote could
+  name to collect it as soon as it opened.
+- The GitLab token is sent as `Authorization: Bearer`, which never follows a redirect to another
+  server (`PRIVATE-TOKEN` did, and is now only a second try that follows none); a redirect never
+  takes a request that started on `https` to `http`.
+- A pull request's link from the server opens in the browser only when it is a web address
+  (`https://`, `http://`), not `file:`, `smb:` or another protocol of the system.
+- The versions of a file in conflict given to an external merge tool go to a new folder only you
+  can open, instead of one readable by every user of the machine in `/tmp`.
+- curl no longer reads `~/.curlrc` (an `insecure` there turned off the certificate check), and the
+  proxy for avatars no longer appears on its command line, where other users could read a password
+  in it.
+
 ### Fixed
 - Shift+click in the **Staged** list shown as a flat list (not as a tree) selects the files in
   between, as it does in the Unstaged list; it used to keep only the first file selected.

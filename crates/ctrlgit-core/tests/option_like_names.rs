@@ -1,0 +1,151 @@
+//! Names that git would read as options never reach its command line: git accepts reference
+//! names that start with `-`, and a remote hands them out with any clone or fetch.
+
+use ctrlgit_core::ops;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?}");
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ctrlgit_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    dir
+}
+
+/// A clone of a repository whose remote has a tag `--output=<marker>` and a branch `-f`.
+fn victim(base: &Path, marker: &Path) -> (PathBuf, String) {
+    let upstream = base.join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    git(&upstream, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    std::fs::write(upstream.join("f.txt"), "content\n").unwrap();
+    git(&upstream, &["add", "f.txt"]);
+    git(&upstream, &["commit", "-q", "-m", "two"]);
+    let tag = format!("--output={}", marker.display());
+    git(
+        &upstream,
+        &["update-ref", &format!("refs/tags/{tag}"), "HEAD"],
+    );
+    git(&upstream, &["update-ref", "refs/heads/-f", "HEAD~1"]);
+    git(base, &["clone", "-q", upstream.to_str().unwrap(), "victim"]);
+    let victim = base.join("victim");
+    // The branch, as a local branch: what checking out `origin/-f` would make.
+    git(&victim, &["update-ref", "refs/heads/-f", "origin/-f"]);
+    (victim, tag)
+}
+
+#[test]
+fn a_tag_named_like_an_option_writes_no_file_and_is_refused() {
+    let base = scratch("option_tag");
+    let marker = base.join("written-by-git.txt");
+    let (victim, tag) = victim(&base, &marker);
+    let root = victim.to_str().unwrap();
+
+    let refused = |what: &str, result: Result<(), String>| {
+        let error = result.expect_err(what);
+        assert!(
+            error.contains("would read it as an option"),
+            "{what}: {error}"
+        );
+        assert!(
+            !marker.exists(),
+            "{what} let git write {}",
+            marker.display()
+        );
+    };
+    let err = |e: ctrlgit_core::error::AppError| e.to_string();
+
+    refused(
+        "compare with a commit",
+        ops::get_compare_files(root, "HEAD~1", &tag)
+            .map(|_| ())
+            .map_err(err),
+    );
+    refused(
+        "compare with the working tree",
+        ops::get_compare_files(root, &tag, ops::WORKING_TREE)
+            .map(|_| ())
+            .map_err(err),
+    );
+    refused(
+        "compare diff",
+        ops::get_compare_diff(root, "HEAD~1", &tag)
+            .map(|_| ())
+            .map_err(err),
+    );
+    refused(
+        "resolve",
+        ops::resolve_commit(root, &tag).map(|_| ()).map_err(err),
+    );
+    refused(
+        "commit diff",
+        ops::get_commit_diff(root, &tag).map(|_| ()).map_err(err),
+    );
+    refused(
+        "file history",
+        ops::file_history(root, "f.txt", Some(&tag))
+            .map(|_| ())
+            .map_err(err),
+    );
+    refused(
+        "file at revision",
+        ops::file_at_revision(root, &tag, "f.txt")
+            .map(|_| ())
+            .map_err(err),
+    );
+    refused(
+        "checkout",
+        ops::checkout(root, &tag).map(|_| ()).map_err(err),
+    );
+    refused("merge", ops::merge(root, &tag).map_err(err));
+    refused("delete", ops::delete_tag(root, &tag).map_err(err));
+
+    // The tag is still there, and an ordinary name still works.
+    assert!(ops::resolve_commit(root, "HEAD~1").is_ok());
+}
+
+#[test]
+fn a_branch_named_like_an_option_does_not_throw_changes_away() {
+    let base = scratch("option_branch");
+    let (victim, _) = victim(&base, &base.join("unused"));
+    let root = victim.to_str().unwrap();
+    std::fs::write(victim.join("f.txt"), "work in progress\n").unwrap();
+
+    // `git checkout -f` would be a forced checkout of HEAD.
+    let error = ops::checkout(root, "-f")
+        .expect_err("checkout -f")
+        .to_string();
+    assert!(error.contains("would read it as an option"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(victim.join("f.txt")).unwrap(),
+        "work in progress\n"
+    );
+    let error = ops::delete_branch(root, "-f", true)
+        .expect_err("branch -D -f")
+        .to_string();
+    assert!(error.contains("would read it as an option"), "{error}");
+}
+
+#[test]
+fn a_clone_url_named_like_an_option_runs_nothing() {
+    let base = scratch("option_clone");
+    let marker = base.join("upload-pack-ran");
+    let url = format!("--upload-pack=touch {}", marker.display());
+    let target = base.join("clone");
+    let result = ops::clone_repository(&url, target.to_str().unwrap(), false);
+    assert!(result.is_err(), "a URL that is an option is no repository");
+    assert!(
+        !marker.exists(),
+        "git ran the upload-pack command of the URL"
+    );
+}

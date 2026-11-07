@@ -404,6 +404,12 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.git.saveCredentials", default = "default_true")]
     pub git_save_credentials: bool,
 
+    /// The repositories whose own settings or hooks run commands that the user trusted
+    /// (`trust.rs`): their shared Git folder, canonical. A repository with such commands opens
+    /// only once it is here; one without opens directly and is not listed.
+    #[serde(rename = "ctrlgit.security.trustedRepositories", default)]
+    pub trusted_repositories: Vec<String>,
+
     /// Run the `git` at `git_executable_path` instead of the one found on PATH.
     #[serde(rename = "ctrlgit.git.useCustomExecutable", default = "default_false")]
     pub git_use_custom_executable: bool,
@@ -1103,6 +1109,7 @@ impl Default for AppConfig {
             submodules_update_after_checkout: default_false(),
             git_skip_hooks_when_replaying: default_false(),
             git_save_credentials: default_true(),
+            trusted_repositories: Vec::new(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
             clone_recurse_submodules: default_true(),
@@ -1614,6 +1621,10 @@ mod tests {
         assert_eq!(config.pull_mode, "gitConfig");
         assert!(!config.git_skip_hooks_when_replaying);
         assert!(config.git_save_credentials);
+        assert!(
+            config.trusted_repositories.is_empty(),
+            "no repository trusted before asking"
+        );
         // The old updateOnCheckout default (true) no longer turns submodule updates on.
         assert!(!config.submodules_update_after_checkout);
         assert_eq!(config.repository_refresh_interval_seconds, 5);

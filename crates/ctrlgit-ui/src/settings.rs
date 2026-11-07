@@ -2419,6 +2419,60 @@ fn render_git_identity_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &[
+            "trust",
+            "trusted",
+            "security",
+            "hooks",
+            "hook",
+            "filter",
+            "fsmonitor",
+            "untrusted",
+            "repositories",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Trusted Repositories",
+            "A repository whose own settings or hooks run commands (a filter, core.fsmonitor, a hook) opens only once you trust it: Git would run them as soon as CtrlGit reads it",
+            |ui| {
+                if config.trusted_repositories.is_empty() {
+                    setting_status(
+                        ui,
+                        true,
+                        "None yet. Repositories without such commands open directly and are not listed.",
+                    );
+                }
+                let mut forget = None;
+                for (index, key) in config.trusted_repositories.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("Forget")
+                            .on_hover_text("Ask again before opening this repository")
+                            .clicked()
+                        {
+                            forget = Some(index);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(key.as_str())
+                                    .font(font_small())
+                                    .color(text_primary()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+                if let Some(index) = forget {
+                    config.trusted_repositories.remove(index);
+                    changed = true;
+                }
+            },
+        );
+    }
+
     changed
 }
 

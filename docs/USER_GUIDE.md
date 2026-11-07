@@ -371,6 +371,24 @@ CtrlGit supports working across multiple repositories simultaneously via horizon
 - **Switch Tabs**: `Ctrl+Tab` cycles forward through tabs, and `Ctrl+Shift+Tab` cycles backward.
 - **Status Indicators**: Each tab shows the repository name, current branch chip, and a dirty indicator badge (`*`) when uncommitted changes exist.
 
+### Repositories that run commands of their own
+
+A repository's own settings and hooks can name programs that Git runs while it only reads: a
+`.gitattributes` filter (`filter.<name>.clean`) on every status, `core.fsmonitor` on every command
+that looks at the files, the `post-index-change` hook whenever Git refreshes the index. In a
+terminal that happens when you type a command; CtrlGit reads a repository as soon as it opens it.
+So a repository downloaded as an archive, or copied from someone else, could run anything just by
+being opened.
+
+When a repository has such settings in its `.git/config` (or the files it includes) or hooks in
+`.git/hooks`, CtrlGit lists them in **Trust This Repository?** before reading anything of it:
+**Trust and Open** opens it and remembers the answer (for all its worktrees), **Don't Open** leaves
+it closed and the repository you had open stays. Ordinary repositories open directly, and so do
+the Git LFS filters and hooks as `git lfs install` writes them, hooks identical to those of your
+own `init.templateDir`, and credential helpers named without `!` or a path. Your global and
+system settings are yours and never count. *Settings → Git & Identity → Trusted Repositories*
+lists the trusted ones; **Forget** asks again next time (`ctrlgit.security.trustedRepositories`).
+
 ---
 
 ## 13. AI Assistant & CLI Bridges
@@ -465,7 +483,7 @@ Perform branch operations fluidly by dragging branches directly in the sidebar o
 
 Manage remote forge authentication and code review credentials under *Settings → Cloud & Forge Integrations*:
 - **Supported Providers**: First-class support for GitHub (`github.com` and GitHub Enterprise), GitLab (`gitlab.com` and self-hosted CE/EE), and Azure DevOps (`dev.azure.com`, legacy `visualstudio.com`, and on-premise Azure DevOps Server / TFS).
-- **Personal Access Tokens (PAT)**: Save a token per host, with password masking. A token is sent only to the server it was saved for (the exact host name: never to `github.com.example.net`), and `GITHUB_TOKEN` / `GH_TOKEN` from the environment only to github.com (`GH_ENTERPRISE_TOKEN` to other GitHub servers), as `gh` does. Without one, the password CtrlGit saved in the system keychain for the server's HTTPS remotes is used. Tokens never appear on a command line: curl reads the request from its standard input. Saved tokens are kept in the system's keychain (Secret Service, Keychain or Credential Manager, under *CtrlGit* as `forge:<host>`), never in `config.json`; one an older version left in `config.json` is moved there at startup. When the keychain can't be reached (no Secret Service running, a locked keyring), the page says so and tokens are kept in memory until CtrlGit closes: use the environment variables above instead.
+- **Personal Access Tokens (PAT)**: Save a token per host, with password masking. A token is sent only to the server it was saved for (the exact host name: never to `github.com.example.net`), and `GITHUB_TOKEN` / `GH_TOKEN` from the environment only to github.com, `GH_ENTERPRISE_TOKEN` only to the GitHub Enterprise server set as the GitHub host in Settings or in `GH_HOST` (never to any server whose name merely contains "github"), `GITLAB_TOKEN` only to gitlab.com or the server set in Settings or `GITLAB_HOST`. Without one, the password CtrlGit saved in the system keychain for the server's HTTPS remotes is used. Tokens never appear on a command line: curl reads the request from its standard input. Saved tokens are kept in the system's keychain (Secret Service, Keychain or Credential Manager, under *CtrlGit* as `forge:<host>`), never in `config.json`; one an older version left in `config.json` is moved there at startup. When the keychain can't be reached (no Secret Service running, a locked keyring), the page says so and tokens are kept in memory until CtrlGit closes: use the environment variables above instead.
 - **Asynchronous Connection Test**: Click `⚡ Test Connection` on any provider tab to run an authenticated ping (`/user`, `/_apis/connectionData`) that validates scopes and displays your authenticated username with live feedback.
 - **Enterprise servers and certificates**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories and TFS collections. The server's certificate is always checked, so a token is never sent to a server pretending to be yours: for a company certificate authority, add it to the system's trusted certificates (or point `CURL_CA_BUNDLE` to it).
 - **Pull requests in the sidebar**: a click shows the pull request in the *Pull Requests* dialog, a double click checks it out. Without `gh`/`glab`, the checkout fetches `refs/pull/<n>/head` (GitLab: `refs/merge-requests/<n>/head`) into a `pr-<n>` (`mr-<n>`) branch, which is only created or moved forward: commits you made on it are never reset. Azure DevOps keeps no ref for a pull request's own commits: without `az`, its source branch is checked out, tracking the remote one, as `az repos pr checkout` does; when a completed pull request's branch was deleted, the status bar says so. On GitLab the section, menus and messages say *merge request* and number them `!<n>`. Public projects are listed without a token (GitLab and Azure DevOps REST APIs).

@@ -143,7 +143,7 @@ codice che coprono è cambiato.
 | Fase | Stato |
 | :--- | :--- |
 | 0. Baseline automatica | fatta (2026-11-07): 2 punti medi, 7 bassi, nessun bug |
-| 1. Sicurezza | da fare |
+| 1. Sicurezza | fatta e corretta (2026-11-07): 4 punti medi, 3 bassi |
 | 2. Concorrenza e ciclo di vita | da fare |
 | 3. Robustezza e panic | da fare |
 | 4. Correttezza del core | da fare |

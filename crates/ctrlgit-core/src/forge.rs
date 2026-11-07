@@ -365,8 +365,9 @@ fn env_token(names: &[&str]) -> Option<String> {
 /// [`crate::secrets`], or from memory for this session when the keychain can't be reached), then the environment variable the
 /// provider's own CLI reads for that server, then the password CtrlGit saved for it in the
 /// system keychain. A token meant for one server is never sent to another: the environment's
-/// `GITHUB_TOKEN` goes to github.com only (`GH_ENTERPRISE_TOKEN` to other GitHub servers, as
-/// `gh` does), `GITLAB_TOKEN` to gitlab.com or the server named by `GITLAB_HOST` or Settings.
+/// `GITHUB_TOKEN` goes to github.com only, `GH_ENTERPRISE_TOKEN` to the GitHub server named by
+/// `GH_HOST` or Settings, `GITLAB_TOKEN` to gitlab.com or the server named by `GITLAB_HOST` or
+/// Settings.
 pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<String> {
     let name = crate::config::forge_host_name(host);
     if name.is_empty() {
@@ -383,7 +384,15 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
     };
     let from_env = match provider {
         ForgeProvider::GitHub if name == "github.com" => env_token(&["GH_TOKEN", "GITHUB_TOKEN"]),
-        ForgeProvider::GitHub => env_token(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"]),
+        // Only to the enterprise server named in Settings or `GH_HOST`: any remote whose host
+        // has "github" in it is taken for GitHub, and the pull requests are read as soon as a
+        // repository opens, so a downloaded repository could otherwise collect the token.
+        ForgeProvider::GitHub
+            if configured(&cfg.integrations.github.host)
+                || std::env::var("GH_HOST").is_ok_and(|h| configured(&h)) =>
+        {
+            env_token(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"])
+        }
         ForgeProvider::GitLab
             if name == "gitlab.com"
                 || configured(&cfg.integrations.gitlab.host)
@@ -704,6 +713,13 @@ fn curl_config(
     let mut config = String::from("silent\nshow-error\n");
     if follow_redirects {
         config.push_str("location\n");
+        // A redirect never takes a request that started on https (and its token) to http.
+        if url
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        {
+            config.push_str("proto-redir = \"=https\"\n");
+        }
     }
     config.push_str(&format!("max-time = \"{timeout_secs}\"\n"));
     config.push_str(&format!(
@@ -758,7 +774,8 @@ pub fn curl_request_stoppable(
     let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
     let mut cmd = Command::new(&curl_bin);
     crate::git::exec::hide_console_window(&mut cmd);
-    cmd.args(["--config", "-"]);
+    // `-q` first: not `~/.curlrc`, whose `insecure` would turn off the certificate check.
+    cmd.args(["-q", "--config", "-"]);
     let config = curl_config(url, headers, body, follow_redirects, timeout_secs);
     // curl stops at `timeout_secs`, with its own message: this is only for one that hangs.
     let patience = std::time::Duration::from_secs(u64::from(timeout_secs) + 10);
@@ -788,12 +805,48 @@ pub fn curl_request_stoppable(
     Ok((body.to_vec(), status, eff_url))
 }
 
+/// Whether `url`, which came from a forge server (a pull request's page), is a web page to open
+/// in the browser: `https://` or `http://` only. Anything else (`file:`, `smb:`, a protocol an
+/// application registered) would make the system open whatever the server chose.
+pub fn is_web_url(url: &str) -> bool {
+    let url = url.trim();
+    ["https://", "http://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+            && url.len() > scheme.len()
+    })
+}
+
 /// A `GET` of a forge's REST API, following redirects.
 pub fn run_forge_curl(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<(Vec<u8>, u16, String), String> {
     curl_request(url, headers, None, true, 12)
+}
+
+/// A `GET` of GitLab's REST API with `token`: as `Authorization: Bearer`, which GitLab takes for
+/// personal, project and OAuth tokens alike and curl never carries to another host on a
+/// redirect; on a 401, once more as `PRIVATE-TOKEN` (older servers), which curl would carry,
+/// so that request follows no redirect.
+fn gitlab_request(
+    url: &str,
+    headers: &[(&str, &str)],
+    token: &str,
+) -> Result<(Vec<u8>, u16, String), String> {
+    let bearer = format!("Bearer {token}");
+    let mut with_token = headers.to_vec();
+    with_token.push(("Authorization", &bearer));
+    let res = run_forge_curl(url, &with_token)?;
+    if res.1 != 401 {
+        return Ok(res);
+    }
+    let mut with_token = headers.to_vec();
+    with_token.push(("PRIVATE-TOKEN", token));
+    match curl_request(url, &with_token, None, false, 12) {
+        Ok(retry) if retry.1 < 400 && !is_html_response(&retry.0) => Ok(retry),
+        _ => Ok(res),
+    }
 }
 
 fn fetch_github_prs_via_rest(
@@ -868,14 +921,11 @@ fn fetch_gitlab_mrs_via_rest(
     let env_token = get_saved_forge_token(ForgeProvider::GitLab, host);
 
     let run_curl_gl = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
-        let mut headers = vec![("Accept", "application/json"), ("User-Agent", "CtrlGit")];
-        let tok_str;
-        if let Some(t) = token {
-            tok_str = t.to_string();
-            headers.push(("PRIVATE-TOKEN", &tok_str));
+        let headers = [("Accept", "application/json"), ("User-Agent", "CtrlGit")];
+        match token {
+            Some(token) => gitlab_request(&url, &headers, token),
+            None => run_forge_curl(&url, &headers),
         }
-
-        run_forge_curl(&url, &headers)
     };
 
     let (body, status, eff_url) = if let Some(ref tok) = env_token {
@@ -957,31 +1007,8 @@ pub fn test_forge_connection(
         ForgeProvider::GitLab => {
             let (_, _, _, base_url) = normalize_forge_endpoint(host, "gitlab.com");
             let url = format!("{base_url}/api/v4/user");
-            let mut headers = vec![
-                ("Accept", "application/json"),
-                ("User-Agent", "CtrlGit"),
-                ("PRIVATE-TOKEN", clean_token),
-            ];
-
-            let mut res = run_forge_curl(&url, &headers)?;
-
-            // If 401 with PRIVATE-TOKEN, retry with Bearer token (supports OAuth / project access tokens)
-            if res.1 == 401 {
-                let bearer_hdr = format!("Bearer {clean_token}");
-                headers = vec![
-                    ("Accept", "application/json"),
-                    ("User-Agent", "CtrlGit"),
-                    ("Authorization", &bearer_hdr),
-                ];
-                if let Ok(retry_res) = run_forge_curl(&url, &headers)
-                    && retry_res.1 < 400
-                    && !is_html_response(&retry_res.0)
-                {
-                    res = retry_res;
-                }
-            }
-
-            let (body, status, eff_url) = res;
+            let headers = [("Accept", "application/json"), ("User-Agent", "CtrlGit")];
+            let (body, status, eff_url) = gitlab_request(&url, &headers, clean_token)?;
             if is_html_response(&body) || status >= 400 {
                 return Err(format_http_or_html_error("GitLab", status, &eff_url, &body));
             }
@@ -1695,6 +1722,36 @@ pub fn parse_azure_devops_pr_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_from_a_server_are_opened() {
+        for url in [
+            "https://gitlab.com/a/b/-/merge_requests/1",
+            "HTTP://host/pr/2",
+            " https://x ",
+        ] {
+            assert!(is_web_url(url), "{url}");
+        }
+        for url in [
+            "file:///home/me/evil.desktop",
+            "smb://attacker/share/x.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "javascript:alert(1)",
+            "https://",
+            "",
+        ] {
+            assert!(!is_web_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_from_https_stays_on_https() {
+        assert!(
+            curl_config("https://h/x", &[], None, true, 5).contains("proto-redir = \"=https\"\n")
+        );
+        assert!(!curl_config("http://h/x", &[], None, true, 5).contains("proto-redir"));
+        assert!(!curl_config("https://h/x", &[], None, false, 5).contains("proto-redir"));
+    }
 
     #[test]
     fn a_request_reaches_curl_as_a_config_with_its_secrets_quoted() {

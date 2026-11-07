@@ -157,6 +157,19 @@ pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
     Ok(())
 }
 
+/// Refuses a revision, reference or remote name that git would read as an option. git accepts
+/// reference names that start with `-` (`refs/tags/--output=<file>`), and a remote hands them out
+/// with any fetch; passed on a command line, `--output=<file>` makes `git diff` or `git log`
+/// write over that file, and a branch named `-f` makes `git checkout` throw changes away.
+pub(crate) fn not_an_option<'a>(value: &'a str, what: &str) -> AppResult<&'a str> {
+    if value.starts_with('-') {
+        return Err(AppError::General(format!(
+            "'{value}' is not a valid {what}: git would read it as an option."
+        )));
+    }
+    Ok(value)
+}
+
 /// `git pull <remote> <branch>`: what `mode` says, with `remote`'s `branch` instead of the
 /// upstream. The upstream is left as it is.
 pub fn pull_from(
@@ -350,6 +363,9 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
 /// `origin`. Without a branch (detached HEAD) only `remote.pushDefault` applies. An error when
 /// none of those gives one: no remote, or several and none chosen.
 pub fn push_remote(root: &str, branch: Option<&str>) -> AppResult<String> {
+    if let Some(value) = branch {
+        not_an_option(value, "branch")?;
+    }
     let mut keys = vec!["remote.pushDefault".to_string()];
     if let Some(branch) = branch {
         keys.insert(0, format!("branch.{branch}.pushRemote"));
@@ -479,6 +495,7 @@ fn reference_exists(root: &str, name: &str) -> bool {
 /// fast-forwarded only when it tracks that remote branch and has no commits of its own; when it
 /// has diverged, or tracks another remote, it is left where it is and the line says so.
 pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
+    not_an_option(ref_name, "reference")?;
     let is_remote_ref = !reference_exists(root, &format!("refs/heads/{ref_name}"))
         && reference_exists(root, &format!("refs/remotes/{ref_name}"));
     if !is_remote_ref {
@@ -550,6 +567,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
 }
 
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
+    not_an_option(target, "reference")?;
     git_exec(root, &["merge", "--ff-only", target])?;
     Ok(())
 }
@@ -559,6 +577,8 @@ pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
 /// fetch from the repository itself, which refuses non-fast-forward updates and branches checked
 /// out in another worktree.
 pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> {
+    not_an_option(branch, "branch")?;
+    not_an_option(to, "reference")?;
     let current = git_exec(root, &["branch", "--show-current"])?;
     if current.trim() == branch {
         return fast_forward(root, to);
@@ -590,6 +610,8 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
 }
 
 pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
+    not_an_option(name, "branch name")?;
+    not_an_option(at, "revision")?;
     if checkout_after {
         git_exec(root, &["checkout", "-b", name, at])?;
     } else {
@@ -617,6 +639,7 @@ pub fn checkout_with_autostash<T>(
     target: &str,
     checkout: impl Fn() -> AppResult<T>,
 ) -> AppResult<(T, Option<String>)> {
+    not_an_option(target, "reference")?;
     let refused = match checkout() {
         Ok(done) => return Ok((done, None)),
         Err(error) if is_checkout_blocked_by_changes(&error.to_string()) => error,
@@ -684,17 +707,21 @@ fn pop_autostash(root: &str) -> Result<(), String> {
 }
 
 pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {
+    not_an_option(name, "branch name")?;
     let flag = if force { "-D" } else { "-d" };
     git_exec(root, &["branch", flag, name])?;
     Ok(())
 }
 
 pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
+    not_an_option(old_name, "branch name")?;
+    not_an_option(new_name, "branch name")?;
     git_exec(root, &["branch", "-m", old_name, new_name])?;
     Ok(())
 }
 
 pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
+    not_an_option(remote_branch, "remote branch")?;
     let clean = remote_branch
         .strip_prefix("refs/remotes/")
         .or_else(|| remote_branch.strip_prefix("remotes/"))
@@ -719,6 +746,8 @@ pub fn create_tag(
     message: Option<&str>,
     sign: bool,
 ) -> AppResult<()> {
+    not_an_option(name, "tag name")?;
+    not_an_option(at, "revision")?;
     let mut args = vec!["tag"];
     if sign {
         args.push("-s");
@@ -740,15 +769,20 @@ pub fn create_tag(
 }
 
 pub fn create_tag_annotated(root: &str, name: &str, at: &str, message: &str) -> AppResult<()> {
+    not_an_option(name, "tag name")?;
+    not_an_option(at, "revision")?;
     create_tag(root, name, at, Some(message), false)
 }
 
 pub fn create_tag_signed(root: &str, name: &str, at: &str, message: Option<&str>) -> AppResult<()> {
+    not_an_option(name, "tag name")?;
+    not_an_option(at, "revision")?;
     create_tag(root, name, at, message, true)
 }
 
 /// Reads detailed information for a local tag, including annotation and cryptographic signature.
 pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
+    not_an_option(tag_name, "tag name")?;
     let format = "%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(taggername)%00%(taggeremail)%00%(taggerdate:iso)%00%(contents:subject)%00%(contents:body)%00%(contents:signature)";
     let ref_spec = format!("refs/tags/{tag_name}");
     let output = git_exec(
@@ -941,12 +975,14 @@ fn parse_verify_tag_output(output: &str) -> (Option<String>, Option<String>) {
 }
 
 pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
+    not_an_option(name, "tag name")?;
     git_exec(root, &["tag", "-d", name])?;
     Ok(())
 }
 
 /// Pushes tag `name` to [`tag_remote`]; returns that remote.
 pub fn push_tag(root: &str, name: &str) -> AppResult<String> {
+    not_an_option(name, "tag name")?;
     let remote = tag_remote(root)?;
     git_exec(root, &["push", &remote, &format!("refs/tags/{name}")])?;
     if let Ok(commit) = git_exec(root, &["rev-parse", &format!("{name}^{{commit}}")]) {
@@ -957,6 +993,8 @@ pub fn push_tag(root: &str, name: &str) -> AppResult<String> {
 
 /// Recreates a local tag from a remote, e.g. one that was deleted only locally.
 pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
+    not_an_option(remote, "remote")?;
+    not_an_option(tag, "tag name")?;
     let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
     git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])?;
     Ok(())
@@ -964,6 +1002,8 @@ pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
 
 /// Deletes tag `tag_name` from `remote`, or from [`tag_remote`] when `remote` is empty.
 pub fn delete_remote_tag(root: &str, remote: &str, tag_name: &str) -> AppResult<()> {
+    not_an_option(remote, "remote")?;
+    not_an_option(tag_name, "tag name")?;
     let remote = match remote.trim() {
         "" => tag_remote(root)?,
         remote => remote.to_string(),
@@ -980,11 +1020,16 @@ pub fn delete_remote_tag(root: &str, remote: &str, tag_name: &str) -> AppResult<
 }
 
 pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
+    not_an_option(ref_name, "reference")?;
     git_exec(root, &["merge", ref_name])?;
     Ok(())
 }
 
 pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<()> {
+    not_an_option(onto, "reference")?;
+    if let Some(value) = branch {
+        not_an_option(value, "branch")?;
+    }
     let mut args = vec!["rebase", onto];
     if let Some(b) = branch {
         args.push(b);
@@ -994,12 +1039,14 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<()> {
 }
 
 pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {
+    not_an_option(hash, "revision")?;
     let mode_flag = format!("--{}", mode);
     git_exec(root, &["reset", &mode_flag, hash])?;
     Ok(())
 }
 
 pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
+    not_an_option(hash, "revision")?;
     git_exec(root, &["cherry-pick", hash])?;
     Ok(())
 }
@@ -1021,6 +1068,7 @@ pub fn cherry_pick_with_mainline(
 }
 
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
+    not_an_option(hash, "revision")?;
     git_exec(root, &["revert", "--no-edit", hash])?;
     Ok(())
 }
@@ -2493,11 +2541,13 @@ fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections:
 }
 
 pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
+    not_an_option(ref_name, "stash")?;
     git_exec(root, &["stash", "apply", ref_name])?;
     Ok(())
 }
 
 pub fn stash_pop(root: &str, ref_name: &str) -> AppResult<()> {
+    not_an_option(ref_name, "stash")?;
     git_exec(root, &["stash", "pop", ref_name])?;
     Ok(())
 }
@@ -2514,6 +2564,7 @@ pub fn stash_apply_file(
     file: &FileChange,
     untracked: bool,
 ) -> AppResult<bool> {
+    not_an_option(stash, "stash")?;
     // Plumbing: the patch git apply reads, whatever the user's diff settings (prefixes, external
     // diffs). A rename is its old path's deletion and its new path's creation.
     let (from, to) = (format!("{stash}^1"), format!("{stash}^3"));
@@ -2585,11 +2636,14 @@ fn latest_stash(root: &str) -> AppResult<String> {
 }
 
 pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
+    not_an_option(ref_name, "stash")?;
     git_exec(root, &["stash", "drop", ref_name])?;
     Ok(())
 }
 
 pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
+    not_an_option(branch_name, "branch name")?;
+    not_an_option(ref_name, "stash")?;
     git_exec(root, &["stash", "branch", branch_name, ref_name])?;
     Ok(())
 }
@@ -2918,6 +2972,7 @@ fn has_staged_changes(root: &str) -> bool {
 /// staged is refused with a sentence instead of committing every tracked change behind the
 /// user's back.
 pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
+    not_an_option(target_hash, "revision")?;
     if !has_staged_changes(root) {
         return Err(AppError::General(
             "Nothing is staged: stage the changes that belong in the fixup commit first."
@@ -2937,6 +2992,7 @@ pub fn create_squash_commit(
     target_hash: &str,
     custom_message: Option<&str>,
 ) -> AppResult<String> {
+    not_an_option(target_hash, "revision")?;
     if !has_staged_changes(root) {
         return Err(AppError::General(
             "Nothing is staged: stage the changes that belong in the squash commit first."
@@ -2981,6 +3037,9 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
 /// it is allowed here only when the URL the user typed is itself a local repository, never
 /// for a remote one whose own content could point there.
 pub fn add_submodule(root: &str, url: &str, path: &str, branch: Option<&str>) -> AppResult<()> {
+    if let Some(value) = branch {
+        not_an_option(value, "branch")?;
+    }
     let url = url.trim();
     let is_local = url.starts_with("file://")
         || url.starts_with('/')
@@ -3354,6 +3413,7 @@ fn renamed_file_diff_cli_bytes(
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
+    not_an_option(hash, "revision")?;
     let context_arg = context_flag();
     let files_out = git_exec(
         root,
@@ -3890,6 +3950,8 @@ pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
 }
 
 pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<String> {
+    not_an_option(base, "revision")?;
+    not_an_option(target, "revision")?;
     let context_arg = context_flag();
     let output = git_exec(
         root,
@@ -3912,6 +3974,7 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
 /// diff of each file neither looks them up again nor shows a branch that moved meanwhile, and
 /// its results are cached by commit (see `inproc_cache`).
 pub fn resolve_commit(root: &str, rev: &str) -> AppResult<String> {
+    not_an_option(rev, "revision")?;
     if crate::git::inproc::enabled() {
         match crate::git::inproc::resolve_commit(root, rev) {
             Ok(id) => return Ok(id),
@@ -3942,6 +4005,8 @@ fn working_tree_side<'a>(base: &'a str, target: &'a str) -> Option<(&'a str, boo
 }
 
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
+    not_an_option(base, "revision")?;
+    not_an_option(target, "revision")?;
     if let Some((rev, reverse)) = working_tree_side(base, target) {
         // Tracked files only, as `git diff <rev>`: the files on disk change, nothing is cached.
         if rev == WORKING_TREE {
@@ -4005,6 +4070,8 @@ pub fn get_compare_change_diff(
     target: &str,
     file: &FileChange,
 ) -> AppResult<String> {
+    not_an_option(base, "revision")?;
+    not_an_option(target, "revision")?;
     if let Some((rev, reverse)) = working_tree_side(base, target) {
         return working_tree_change_diff(root, rev, reverse, file);
     }
@@ -4027,6 +4094,8 @@ pub fn get_compare_file_diff(
     target: &str,
     path: &str,
 ) -> AppResult<String> {
+    not_an_option(base, "revision")?;
+    not_an_option(target, "revision")?;
     crate::git::inproc::config_checked_once(|| compare_file_diff(root, base, target, path))
 }
 
@@ -4315,6 +4384,7 @@ pub fn redo(root: &str) -> AppResult<String> {
 
 /// The full message of a commit (subject and body).
 pub fn commit_message(root: &str, hash: &str) -> AppResult<String> {
+    not_an_option(hash, "revision")?;
     Ok(git_exec(root, &["log", "-1", "--format=%B", hash])?
         .trim_end()
         .to_string())
@@ -4329,6 +4399,7 @@ pub struct RewordImpact {
 }
 
 pub fn reword_impact(root: &str, hash: &str) -> AppResult<RewordImpact> {
+    not_an_option(hash, "revision")?;
     let commits_after = git_exec(root, &["rev-list", "--count", &format!("{hash}..HEAD")])?
         .trim()
         .parse()
@@ -4351,6 +4422,7 @@ pub fn reword_impact(root: &str, hash: &str) -> AppResult<RewordImpact> {
 /// a merge fixed by hand). No tree changes, so the working tree and the index are left as they
 /// are and uncommitted changes need no stash.
 pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
+    not_an_option(hash, "revision")?;
     let message = message.trim();
     if message.is_empty() {
         return Err(AppError::General(
@@ -4625,6 +4697,10 @@ pub fn worktree_add(
     reference: &str,
     new_branch: Option<&str>,
 ) -> AppResult<()> {
+    not_an_option(reference, "reference")?;
+    if let Some(value) = new_branch {
+        not_an_option(value, "branch name")?;
+    }
     let path = path.trim();
     if path.is_empty() {
         return Err(AppError::GitError(
@@ -4883,6 +4959,7 @@ pub fn get_file_blame_at(
     file_path: &str,
     ignore_whitespace_and_moves: bool,
 ) -> AppResult<FileBlameResult> {
+    not_an_option(rev, "revision")?;
     use crate::git::inproc_cache;
     crate::git::inproc::config_checked_once(|| {
         let commit = checked_commit(root, rev)?;
@@ -4953,10 +5030,7 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
 
 /// The commit `rev` names, after refusing what git would take for an option.
 fn checked_commit(root: &str, rev: &str) -> AppResult<String> {
-    if rev.starts_with('-') {
-        return Err(AppError::General(format!("'{rev}' is not a revision")));
-    }
-    resolve_commit(root, rev)
+    resolve_commit(root, not_an_option(rev, "revision")?)
 }
 
 /// Where to read a file's history from, for the commit `at` on screen, `None` for the working
@@ -4965,6 +5039,9 @@ fn checked_commit(root: &str, rev: &str) -> AppResult<String> {
 /// A file only another branch has has no history from `HEAD`, and `at` alone would leave out
 /// the commits after it. The other branches that hold it are given to choose from.
 pub fn file_history_start(root: &str, at: Option<&str>) -> AppResult<FileHistoryStart> {
+    if let Some(value) = at {
+        not_an_option(value, "revision")?;
+    }
     let head = || FileHistoryStart {
         rev: "HEAD".to_string(),
         branches: Vec::new(),
@@ -5053,6 +5130,7 @@ pub fn read_file_history(
     cancel: &AtomicBool,
     on_entries: &mut dyn FnMut(Vec<FileHistoryEntry>),
 ) -> AppResult<()> {
+    not_an_option(rev, "revision")?;
     let mut parser = FileHistoryParser::new(path);
     git_exec_stream(
         root,
@@ -5092,6 +5170,9 @@ pub fn read_file_history(
 
 /// [`read_file_history`] from [`file_history_start`], all of it at once.
 pub fn file_history(root: &str, path: &str, at: Option<&str>) -> AppResult<Vec<FileHistoryEntry>> {
+    if let Some(value) = at {
+        not_an_option(value, "revision")?;
+    }
     let start = file_history_start(root, at)?;
     let mut history = Vec::new();
     read_file_history(
@@ -5200,6 +5281,7 @@ fn next_file_history_record(bytes: &[u8]) -> Option<(usize, usize)> {
 
 /// A file's bytes as committed in `rev` (`git show <rev>:<path>`).
 pub fn file_at_revision(root: &str, rev: &str, file_path: &str) -> AppResult<Vec<u8>> {
+    not_an_option(rev, "revision")?;
     if rev.starts_with('-') {
         return Err(AppError::General(format!("'{rev}' is not a revision")));
     }
@@ -5713,6 +5795,8 @@ pub fn clone_repository_with_progress(
     if recurse_submodules {
         args.push("--recurse-submodules".to_string());
     }
+    // `--`: a URL that starts with `-` (`--upload-pack=<command>`) is not an option.
+    args.push("--".to_string());
     args.push(clean_url.to_string());
     args.push(clean_target.to_string());
     let str_args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -6860,6 +6944,7 @@ pub fn set_remote_url(
 
 /// Removes a git remote: `git remote remove <name>`.
 pub fn remove_remote(root: &str, name: &str) -> AppResult<()> {
+    not_an_option(name, "remote")?;
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::General("Remote name cannot be empty".to_string()));
@@ -6870,6 +6955,7 @@ pub fn remove_remote(root: &str, name: &str) -> AppResult<()> {
 
 /// Prunes stale remote-tracking branches: `git remote prune <name>`.
 pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
+    not_an_option(name, "remote")?;
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::General("Remote name cannot be empty".to_string()));
@@ -6880,6 +6966,7 @@ pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
 /// Fetches a specific remote, optionally pruning stale branches:
 /// `git fetch [--prune] <name>`.
 pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<String> {
+    not_an_option(name, "remote")?;
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::General("Remote name cannot be empty".to_string()));
@@ -6953,6 +7040,7 @@ pub fn read_reflog(
 /// Exports a commit as a formatted patch file (`git format-patch -1 <rev>`).
 /// If `output_path` is a directory, writes into that directory; if it is a file path, writes to that file.
 pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResult<PathBuf> {
+    not_an_option(rev, "revision")?;
     let rev = rev.trim();
     if rev.is_empty() {
         return Err(AppError::General(

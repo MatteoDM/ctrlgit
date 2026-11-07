@@ -239,6 +239,8 @@ fn run_curl(jobs: &[(String, PathBuf)], proxy: Option<&str>, parallel: bool) -> 
     let mut cmd = Command::new("curl");
     crate::git::exec::hide_console_window(&mut cmd);
     cmd.args([
+        // First: not `~/.curlrc`, whose options would change these.
+        "-q",
         "--silent",
         "--show-error",
         "--fail",
@@ -260,8 +262,12 @@ fn run_curl(jobs: &[(String, PathBuf)], proxy: Option<&str>, parallel: bool) -> 
     if parallel {
         cmd.args(["--parallel", "--parallel-max", "8"]);
     }
+    // In the environment, not on the command line, which any user of the machine can read: a
+    // proxy URL may hold a password. Only https is fetched (`--proto =https`).
+    // Both spellings: curl reads `https_proxy` first, and the one git uses must win as
+    // `--proxy` did.
     if let Some(proxy) = proxy {
-        cmd.args(["--proxy", proxy]);
+        cmd.env("https_proxy", proxy).env("HTTPS_PROXY", proxy);
     }
     // Files by their bare name from their folder: curl writes the names back in the console's
     // encoding, which on Windows can't spell every user folder.

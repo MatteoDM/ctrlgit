@@ -230,16 +230,34 @@ impl Drop for MergeFiles {
     }
 }
 
+/// A new folder in the temporary folder that only this user can open: the versions of a file
+/// in conflict are the user's code, and on Linux `/tmp` is shared by every user of the machine.
+/// Its name has random bytes, and `create` refuses one that is already there (planted by
+/// someone else, or a link to elsewhere).
+fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| AppError::General(format!("Could not get random bytes: {error}")))?;
+    let dir = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{:016x}",
+        std::process::id(),
+        u64::from_ne_bytes(bytes)
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    Ok(dir)
+}
+
 /// Writes the base, ours and theirs versions of a conflicted file to a temporary folder, named
 /// after the file so tools show the right syntax highlighting. A missing stage is an empty file.
 pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
     let stages = crate::ops::conflict_stage_entries(root, path)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!("ctrlgit-merge-{}-{nonce}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = private_temp_dir("ctrlgit-merge")?;
     let file_name = Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -394,6 +412,21 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_versions_in_conflict_go_to_a_new_folder_only_the_user_opens() {
+        let first = private_temp_dir("ctrlgit-merge-test").expect("a folder");
+        let second = private_temp_dir("ctrlgit-merge-test").expect("another folder");
+        assert_ne!(first, second);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        }
+        let _ = std::fs::remove_dir(first);
+        let _ = std::fs::remove_dir(second);
+    }
 
     #[test]
     fn markers_are_read_as_git_diff_check_reads_them() {

@@ -266,6 +266,18 @@ impl Driver {
     }
 
     /// Opens the repository with `config`, as the app does at startup with the saved one.
+    /// Opens a repository whose own hooks or settings run commands, trusted beforehand
+    /// (`trust.rs`): otherwise it would wait for the user to trust it.
+    fn open_trusted(repo: &Path) -> Self {
+        let key = ctrlgit_core::trust::trust_key(repo.to_str().expect("UTF-8 path"))
+            .expect("a repository");
+        let config = CtrlGitConfig {
+            trusted_repositories: vec![key],
+            ..CtrlGitConfig::default()
+        };
+        Self::open_with_config(repo, config)
+    }
+
     fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
         Self::open_with(repo, |app| {
             *app = CtrlGitApp::from_context(&app.repaint, Some(repo.to_path_buf()), config);
@@ -1955,6 +1967,111 @@ fn e2e_commit_box_controls_signoff_and_gpg_toggles() {
     });
 }
 
+/// A repository whose own settings run commands is not read before the user trusts it: git
+/// would run them on the first `git status`. Trusting it opens it and is remembered.
+#[test]
+fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
+    run_isolated(
+        "e2e_a_repository_that_runs_commands_opens_only_once_trusted",
+        |area| {
+            let repo = fixture_repo(area);
+            let marker = area.join("filter-ran");
+            fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").expect("attributes");
+            let clean = format!("touch '{}'; cat", marker.display());
+            git(&repo, &["config", "filter.evil.clean", &clean]);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("other repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            // Driver::open waits for a change in the working tree.
+            fs::write(other.join("new.txt"), "new\n").expect("untracked file");
+            let other = canonical_path(&other).expect("canonical");
+            let mut d = Driver::open(&other);
+
+            d.app.open_repository(repo.display().to_string());
+            d.settle();
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::TrustRepository { commands, .. })
+                if commands.iter().any(|c| c.source == "filter.evil.clean")),
+                "{:?}",
+                d.app.prompt_modal.is_some()
+            );
+            assert_eq!(
+                d.app.repo_root,
+                other.display().to_string(),
+                "the open repository stays"
+            );
+            assert!(d.has("Trust This Repository?"), "{:?}", d.visible_labels());
+
+            d.click_label("Don't Open");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(d.app.repo_root, other.display().to_string());
+            assert!(
+                !marker.exists(),
+                "the filter ran before the repository was trusted"
+            );
+            assert!(d.app.config.trusted_repositories.is_empty());
+
+            d.app.open_repository(repo.display().to_string());
+            d.settle();
+            d.click_label("Trust and Open");
+            d.run_until("the trusted repository to load", |app| {
+                app.repo_root == repo.display().to_string() && app.repo_state.is_some()
+            });
+            assert_eq!(d.app.config.trusted_repositories.len(), 1);
+            assert!(
+                d.app.trust_needed(&repo.display().to_string()).is_none(),
+                "trusted once, not asked again"
+            );
+
+            // Settings list it, and can forget it.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Git & Identity");
+            assert!(d.has("Trusted Repositories"), "{:?}", d.visible_labels());
+            d.click_label("Forget");
+            assert!(d.app.config.trusted_repositories.is_empty());
+            assert!(
+                d.app.trust_needed(&repo.display().to_string()).is_some(),
+                "asked again"
+            );
+        },
+    );
+}
+
+/// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
+/// read meanwhile.
+#[test]
+fn e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted() {
+    run_isolated(
+        "e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted",
+        |area| {
+            let repo = fixture_repo(area);
+            let hook = repo.join(".git/hooks/post-index-change");
+            fs::write(
+                &hook,
+                format!("#!/bin/sh\ntouch '{}'\n", area.join("hook-ran").display()),
+            )
+            .expect("write hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
+            }
+            let ctx = egui::Context::default();
+            let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+            assert!(app.repo_root.is_empty(), "not opened: {}", app.repo_root);
+            assert!(app.open_repo_tabs.is_empty());
+            assert!(matches!(
+                &app.prompt_modal,
+                Some(PromptModal::TrustRepository { commands, .. })
+                    if commands.iter().any(|c| c.source == "hook post-index-change")
+            ));
+        },
+    );
+}
+
 #[test]
 fn e2e_a_refused_commit_keeps_its_message() {
     run_isolated("e2e_a_refused_commit_keeps_its_message", |area| {
@@ -1974,7 +2091,7 @@ fn e2e_a_refused_commit_keeps_its_message() {
                 .expect("make hook executable");
         }
         let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
-        let mut d = Driver::open(&repo);
+        let mut d = Driver::open_trusted(&repo);
         d.click_label("Changes");
         d.click_label("Stage all");
         d.run_until("the change to be staged", |app| {
@@ -7032,7 +7149,7 @@ fn e2e_a_rebase_stopped_by_a_hook_continues_without_hooks() {
                     .success()
             );
 
-            let mut d = Driver::open(&repo);
+            let mut d = Driver::open_trusted(&repo);
             d.run_until("the rebase to be detected", |app| {
                 app.repo_state
                     .as_ref()

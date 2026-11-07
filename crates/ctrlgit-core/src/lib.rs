@@ -22,6 +22,7 @@ pub mod remote_tags;
 pub mod repo;
 pub mod secrets;
 pub mod text_diff;
+pub mod trust;
 pub mod types;
 pub mod watcher;
 
