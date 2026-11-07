@@ -47,6 +47,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- The sidebar stays quick with thousands of branches and tags: it drew every row of every open
+  section each frame, on screen or not (17.6 ms a frame with 9 400 refs, now 1.8 ms).
 - A very long diff scrolls smoothly again: every frame read the whole diff up to three times to
   tell whether it was binary or a Git LFS pointer (10 ms of each frame on a 100 000-line diff,
   now 1.8 ms in all).

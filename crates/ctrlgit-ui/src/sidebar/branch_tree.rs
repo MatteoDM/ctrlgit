@@ -25,6 +25,14 @@ impl<'a, T> Node<'a, T> {
         found
     }
 
+    /// How many branches this node holds, at any depth.
+    pub fn branch_count(&self) -> usize {
+        match self {
+            Node::Folder { children, .. } => children.iter().map(Node::branch_count).sum(),
+            Node::Branch { .. } => 1,
+        }
+    }
+
     fn collect(&self, found: &mut Vec<&'a T>) {
         match self {
             Node::Folder { children, .. } => children.iter().for_each(|child| child.collect(found)),
@@ -52,9 +60,13 @@ pub fn build<'a, T>(
                 path.push('/');
             }
             path.push_str(part);
-            let index = level
-                .iter()
-                .position(|node| matches!(node, Node::Folder { name, .. } if *name == part))
+            let is_part =
+                |node: &Node<'a, T>| matches!(node, Node::Folder { name, .. } if *name == part);
+            // Git lists names sorted, so the folder is almost always the last node: looking
+            // there first keeps building a folder of thousands of branches linear.
+            let index = (level.last().is_some_and(is_part))
+                .then(|| level.len() - 1)
+                .or_else(|| level.iter().position(is_part))
                 .unwrap_or_else(|| {
                     level.push(Node::Folder {
                         name: part,

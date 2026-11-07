@@ -619,7 +619,11 @@ fn show_branch_tree<'a, T>(
     for node in nodes {
         let (name, path, children) = match node {
             branch_tree::Node::Branch { label, item } => {
-                branch(ui, item, label, indent);
+                // Every branch row is 22 points tall: one out of view only takes its place, so
+                // thousands of branches cost what the rows on screen cost.
+                if !crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                    branch(ui, item, label, indent);
+                }
                 continue;
             }
             branch_tree::Node::Folder {
@@ -633,8 +637,14 @@ fn show_branch_tree<'a, T>(
         if let Some(open) = open {
             is_open = open;
         }
-        let names: Vec<String> = node.branches().into_iter().map(full_name).collect();
-        let all_muted = names.iter().all(|n| muted.contains(n));
+        // The names of every branch inside are made only when they are needed (a folder of
+        // thousands of branches is drawn every frame).
+        let count = node.branch_count();
+        let all_muted = !muted.is_empty()
+            && node
+                .branches()
+                .into_iter()
+                .all(|b| muted.contains(&full_name(b)));
 
         let (row_rect, resp) =
             ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
@@ -650,7 +660,8 @@ fn show_branch_tree<'a, T>(
         );
         let eye_resp = ui.interact(eye_rect, id.with("eye"), Sense::click());
         if eye_resp.clicked() {
-            eye_clicked = Some((path.clone(), names.clone()));
+            let names = node.branches().into_iter().map(full_name).collect();
+            eye_clicked = Some((path.clone(), names));
         } else if resp.clicked() && !eye_resp.hovered() {
             is_open = !is_open;
         }
@@ -690,7 +701,7 @@ fn show_branch_tree<'a, T>(
         };
         paint_codicon(painter, icon_rect, folder, color);
 
-        let count_text = names.len().to_string();
+        let count_text = count.to_string();
         let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
         painter.text(
             pos2(row_rect.right() - 26.0, row_rect.center().y),
@@ -748,7 +759,7 @@ fn show_branch_tree<'a, T>(
             );
             eye_resp.on_hover_text(tooltip);
         }
-        resp.on_hover_text(format!("{path}/ — {} branch(es)", names.len()));
+        resp.on_hover_text(format!("{path}/ — {count} branch(es)"));
 
         if shown_open
             && let Some(clicked) = show_branch_tree(
@@ -2905,6 +2916,9 @@ Right-click for options",
                         continue;
                     }
 
+                    if crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                        continue;
+                    }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
@@ -3052,6 +3066,9 @@ Right-click for options",
                         continue;
                     }
 
+                    if crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                        continue;
+                    }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
@@ -3801,6 +3818,69 @@ mod tests {
             narrow.iter().any(|(text, _, _)| text == "✓"),
             "compact badge on a narrow row"
         );
+    }
+
+    /// The sidebar drew every branch and tag row every frame, on screen or not: 17.6 ms a frame
+    /// with 9 399 refs. Rows out of view only take their place now, so a frame draws what fits
+    /// in the panel, however many refs the repository has.
+    #[test]
+    fn thousands_of_refs_draw_only_the_rows_in_view() {
+        let mut repo = RepoState {
+            root: "/repo".into(),
+            branch: Some("main".into()),
+            ..Default::default()
+        };
+        let hash = "0123456789abcdef0123456789abcdef01234567".to_string();
+        repo.branches = (0..5_000)
+            .map(|i| ctrlgit_core::types::Branch {
+                name: format!("team/user{}/topic-{i:05}", i % 50),
+                hash: hash.clone(),
+                current: false,
+                upstream: None,
+            })
+            .collect();
+        repo.tags = (0..5_000)
+            .map(|i| ctrlgit_core::types::NamedRef {
+                name: format!("release-{i:05}"),
+                hash: hash.clone(),
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        let mut state = SidebarState {
+            tags_open: true,
+            ..Default::default()
+        };
+        let mut config = CtrlGitConfig::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 900.0))),
+            ..Default::default()
+        };
+        let mut shapes = 0;
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input(), |ui| {
+                render_sidebar(ui, &mut state, &repo, &mut config);
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes.len();
+            labels = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(
+            labels.iter().any(|label| label.starts_with("topic-")),
+            "the first branches are drawn: {labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label == "release-04999"),
+            "the last tag is far out of view"
+        );
+        assert!(shapes < 600, "{shapes} shapes for 10 000 refs");
     }
 
     #[test]
