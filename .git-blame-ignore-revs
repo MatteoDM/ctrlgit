@@ -1,0 +1,6 @@
+# Commits that only reformat code, skipped by `git blame` once you run
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# (GitHub's blame view reads this file by itself).
+
+# style: format the whole workspace with cargo fmt
+b6122a5b28fd337b887adb48a3530f9364cdf0d3
