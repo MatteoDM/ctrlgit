@@ -6226,6 +6226,62 @@ mod editor_name_tests {
     }
 }
 
+/// What depends on Windows or macOS, checked on every platform (docs/CODE_REVIEW_2026-11.md,
+/// phase 7).
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit-platform-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch folder");
+        dir
+    }
+
+    /// Git for Windows keeps `git-lfs.exe` in `mingw64\bin`, off `PATH`; `PATH` alone took
+    /// Git LFS for missing (7.1).
+    #[test]
+    fn git_lfs_is_found_where_git_for_windows_keeps_it() {
+        let installation = scratch("lfs");
+        let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        for dir in ["cmd", "bin", "mingw64/bin"] {
+            std::fs::create_dir_all(installation.join(dir)).expect("folder");
+            std::fs::write(installation.join(dir).join(exe("git")), "").expect("git");
+        }
+        assert_eq!(
+            lfs_next_to_git(&installation.join("cmd").join(exe("git"))),
+            None
+        );
+
+        let lfs = installation.join("mingw64/bin").join(exe("git-lfs"));
+        std::fs::write(&lfs, "").expect("git-lfs");
+        for git in ["cmd", "bin", "mingw64/bin"] {
+            assert_eq!(
+                lfs_next_to_git(&installation.join(git).join(exe("git"))),
+                Some(lfs.clone()),
+                "git in {git}"
+            );
+        }
+        std::fs::remove_dir_all(&installation).expect("remove scratch folder");
+
+        // Elsewhere, next to git.
+        let dir = scratch("lfs-next");
+        std::fs::write(dir.join(exe("git-lfs")), "").expect("git-lfs");
+        assert_eq!(
+            lfs_next_to_git(&dir.join(exe("git"))),
+            Some(dir.join(exe("git-lfs")))
+        );
+        std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7676,10 +7732,29 @@ pub struct LfsState {
     pub files_not_downloaded: usize,
 }
 
-/// Checks once per process whether `git-lfs` is available in `PATH`.
+/// Checks once per process whether `git-lfs` is available: on `PATH`, or next to the git
+/// CtrlGit runs ([`lfs_next_to_git`]), where Git for Windows keeps it.
 pub fn is_lfs_installed() -> bool {
     static LFS_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LFS_INSTALLED.get_or_init(|| which::which("git-lfs").is_ok())
+    *LFS_INSTALLED.get_or_init(|| {
+        which::which("git-lfs").is_ok()
+            || crate::git::exec::find_git().is_ok_and(|git| lfs_next_to_git(&git).is_some())
+    })
+}
+
+/// `git-lfs` next to the executable `git`: in its folder or, for Git for Windows (`git.exe` in
+/// `cmd`, `bin` or `mingw64\bin` of the installation), in the installation's `mingw64\bin` or
+/// `clangarm64\bin`. Those are not on `PATH`, and git finds `git lfs` there by itself, so a
+/// look at `PATH` alone takes Git LFS for missing. Only looks at the disk.
+pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
+    let name = format!("git-lfs{}", std::env::consts::EXE_SUFFIX);
+    let dir = git.parent()?;
+    let installation_roots = [dir.parent(), dir.parent().and_then(Path::parent)];
+    std::iter::once(dir.join(&name))
+        .chain(installation_roots.into_iter().flatten().flat_map(|root| {
+            ["mingw64", "clangarm64"].map(|tools| root.join(tools).join("bin").join(&name))
+        }))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Reads LFS configuration from `.gitattributes` without spawning any subprocess or network call.

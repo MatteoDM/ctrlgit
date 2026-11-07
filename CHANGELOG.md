@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- Windows: Git LFS installed with Git for Windows is found. Git for Windows keeps `git-lfs.exe`
+  outside `PATH`, so CtrlGit said Git LFS was not installed and left its files, locks and
+  auto-prune off; it now also looks next to the `git` it runs.
 - **Ctrl+P** opens at once and finds files added since it was last opened: it listed the
   repository's files with Git before showing (37 ms with 80 000 files, far longer under an
   antivirus), and only the first time. It now lists them in the background at every opening,

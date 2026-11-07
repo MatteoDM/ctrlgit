@@ -3109,7 +3109,7 @@ fn render_git_lfs_section(
                 let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
                 ui.horizontal_wrapped(|ui| {
                     if lfs_installed {
-                        ui.label(egui::RichText::new("✓ git-lfs binary is installed on system PATH").color(success()).strong());
+                        ui.label(egui::RichText::new("✓ git-lfs is installed").color(success()).strong());
                     } else {
                         ui.label(egui::RichText::new("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files.").color(warning()).strong());
                     }
