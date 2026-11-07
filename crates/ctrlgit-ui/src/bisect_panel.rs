@@ -20,11 +20,13 @@ pub enum BisectAction {
     Select(String),
 }
 
-/// `busy` while a git command runs: the answers wait for it.
+/// `busy` while a git command runs: the answers wait for it. `keys_free` when no dialog, menu
+/// or palette is on top: G, B and S answer only then.
 pub fn render_bisect_view(
     ui: &mut egui::Ui,
     view: Option<&BisectView>,
     busy: bool,
+    keys_free: bool,
     selected: Option<&str>,
 ) -> Option<BisectAction> {
     let mut action = None;
@@ -78,9 +80,11 @@ pub fn render_bisect_view(
     ui.add_space(10.0);
     commit_list(ui, view, busy, selected, now, &mut action);
 
-    // G / B / S answer for the commit checked out, as long as no text field has the keyboard.
+    // G / B / S answer for the commit checked out, as long as no text field, dialog or menu has
+    // the keyboard.
     if matches!(view.phase, BisectPhase::Testing { .. })
         && !busy
+        && keys_free
         && !ui.ctx().egui_wants_keyboard_input()
     {
         let verdict = ui.input(|i| {

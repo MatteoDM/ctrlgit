@@ -5296,6 +5296,104 @@ fn e2e_toolbar_undo_then_redo_restores_the_commit() {
 }
 
 #[test]
+fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
+    run_isolated(
+        "e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written",
+        |area| {
+            // The tag dialog creates its tag with Ctrl+Enter; the commit box took the same key
+            // and committed the half-written message (docs/CODE_REVIEW_2026-11.md, 5.2).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.click_label("Summary (Ctrl+Enter to commit)");
+            d.type_text("half written");
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            d.context_click_label("base");
+            d.click_label("🏷 Create Tag Here...");
+            d.type_text("v1");
+            d.key(Key::Enter, Modifiers::COMMAND);
+            d.run_until("the tag", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "v1"))
+                    && app.local_jobs_pending == 0
+            });
+            d.settle_until_still();
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+            assert_eq!(d.app.inspector_state.commit_message, "half written");
+
+            // From the message itself Ctrl+Enter still commits.
+            // The summary is the upper of the two message fields in the inspector.
+            let summary = d
+                .inputs
+                .iter()
+                .filter(|field| field.left() > VIEWPORT.x / 2.0)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .map(|field| field.right_center() - vec2(8.0, 0.0))
+                .expect("the summary field");
+            d.click(summary);
+            assert!(
+                d.ctx.egui_wants_keyboard_input(),
+                "the summary has the keyboard"
+            );
+            d.type_text(" message");
+            d.key(Key::Enter, Modifiers::COMMAND);
+            d.run_until("the commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.is_empty())
+                    && app.local_jobs_pending == 0
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "half written message"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open() {
+    run_isolated(
+        "e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open",
+        |area| {
+            // Alt+← is a word back in a text field (Option+← on macOS); it closed the file being
+            // edited (docs/CODE_REVIEW_2026-11.md, 5.7).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.open_file_in_editor("a.txt".into());
+            d.settle_until_still();
+            let text = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("two"))
+                .map(|hit| hit.rect.center())
+                .expect("the file's text is shown");
+            d.click(text);
+            d.settle();
+            assert!(
+                d.ctx.egui_wants_keyboard_input(),
+                "the editor has the keyboard"
+            );
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
+
+            // Outside the text it still goes back.
+            d.ctx.memory_mut(|memory| memory.stop_text_input());
+            d.settle();
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            assert_eq!(d.app.editor_file_path, None);
+        },
+    );
+}
+
+#[test]
 fn e2e_ctrl_z_while_typing_does_not_undo_a_commit() {
     run_isolated("e2e_ctrl_z_while_typing_does_not_undo_a_commit", |area| {
         // Ctrl+Z in the commit message undoes the typing, as in every text field. It used to

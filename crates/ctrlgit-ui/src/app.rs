@@ -9310,8 +9310,9 @@ impl eframe::App for CtrlGitApp {
                 next_open_repo = Some(parent.root.clone());
             }
         }
-        let return_to_parent_key =
-            ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
+        // In a text field Alt+← moves a word back (Option+← on macOS).
+        let return_to_parent_key = !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
         if return_to_parent_key
             && let Some(parent) = self
                 .repo_state
@@ -10478,6 +10479,10 @@ impl eframe::App for CtrlGitApp {
                             } else if let Some(ref repo) = self.repo_state {
                                 self.inspector_state.message_height = self.config.commit_message_height;
                                 self.inspector_state.rows_epoch = self.graph_rows_epoch;
+                                self.inspector_state.keys_free = self.prompt_modal.is_none()
+                                    && !self.command_palette.is_open
+                                    && !self.clone_repo_modal.is_open
+                                    && !egui::Popup::is_any_open(ui.ctx());
                                 let action = render_inspector(
                                     ui,
                                     &mut self.inspector_state,
@@ -10828,10 +10833,15 @@ impl eframe::App for CtrlGitApp {
                         let selected = (self.selected_hashes.len() == 1)
                             .then(|| self.selected_hashes.iter().next().cloned())
                             .flatten();
+                        let keys_free = self.prompt_modal.is_none()
+                            && !self.command_palette.is_open
+                            && !self.clone_repo_modal.is_open
+                            && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) = crate::bisect_panel::render_bisect_view(
                             ui,
                             self.bisect_view.as_ref(),
                             busy,
+                            keys_free,
                             selected.as_deref(),
                         ) {
                             self.handle_bisect_action(action);
@@ -11473,9 +11483,11 @@ impl eframe::App for CtrlGitApp {
 
                         // Esc is handled with the other keys: it closes the search and drops the
                         // selection before it closes the file.
+                        // Alt+← moves a word back while the file is being edited.
+                        let typing = ui.ctx().egui_wants_keyboard_input();
                         let editor_back = ui.input(|i| {
                             i.pointer.button_clicked(egui::PointerButton::Extra1)
-                                || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
+                                || (!typing && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft))
                                 || i.raw.events.iter().any(|e| {
                                     matches!(
                                         e,

@@ -52,28 +52,30 @@ pub fn danger_button(ui: &mut Ui, label: &str, width: f32) -> Response {
 }
 
 /// "Commit Message" with a one-line summary and a multi-line description, shared by the
-/// working-changes commit box and the merge commit of the conflicts panel.
+/// working-changes commit box and the merge commit of the conflicts panel. Returns whether
+/// either field has the keyboard.
 pub fn message_editor(
     ui: &mut Ui,
     id: &str,
     summary: &mut String,
     description: &mut String,
     summary_hint: &str,
-) {
-    ui.add_sized(
+) -> bool {
+    let summary = ui.add_sized(
         vec2(ui.available_width(), 30.0),
         egui::TextEdit::singleline(summary)
             .id_salt((id, "summary"))
             .hint_text(summary_hint),
     );
     ui.add_space(3.0);
-    ui.add(
+    let description = ui.add(
         egui::TextEdit::multiline(description)
             .id_salt((id, "description"))
             .desired_rows(4)
             .desired_width(f32::INFINITY)
             .hint_text("Description"),
     );
+    summary.has_focus() || description.has_focus()
 }
 
 /// Joins a summary and a description into a commit message.

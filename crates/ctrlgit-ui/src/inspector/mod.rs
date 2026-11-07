@@ -168,6 +168,11 @@ pub struct InspectorState {
     /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`):
     /// finding it walks the loaded rows, 8 ms a frame on 50 000 commits.
     pub cached_on_head: Option<(String, String, u64, bool)>,
+    /// The commit message's summary or description had the keyboard last frame.
+    pub message_focused: bool,
+    /// No dialog, menu or palette is on top, set by the app before each frame: Ctrl+Enter
+    /// commits from outside the message only then, and only when no text field has the keyboard.
+    pub keys_free: bool,
 }
 
 impl Default for InspectorState {
@@ -213,6 +218,8 @@ impl Default for InspectorState {
             message_height_changed: false,
             rows_epoch: 0,
             cached_on_head: None,
+            message_focused: false,
+            keys_free: true,
         }
     }
 }
@@ -1906,10 +1913,16 @@ pub fn render_inspector(
                 let full_msg =
                     panel_kit::full_message(&state.commit_message, &state.commit_description);
 
-                // Ctrl+Enter to commit shortcut
-                if commit_ui.input(|i| {
-                    (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Enter)
-                }) && can_commit
+                // Ctrl+Enter commits from the message, or from nowhere in particular; never from
+                // another text field or a dialog, whose own Enter it is.
+                let keys_here = state.message_focused
+                    || (state.keys_free && !commit_ui.ctx().egui_wants_keyboard_input());
+                if keys_here
+                    && commit_ui.input(|i| {
+                        (i.modifiers.command || i.modifiers.ctrl)
+                            && i.key_pressed(egui::Key::Enter)
+                    })
+                    && can_commit
                 {
                     requested_action = Some(InspectorAction::Commit {
                         message: full_msg.clone(),
@@ -1953,7 +1966,7 @@ pub fn render_inspector(
 
                 commit_ui.add_space(2.0);
 
-                panel_kit::message_editor(
+                state.message_focused = panel_kit::message_editor(
                     commit_ui,
                     "wip_commit_message",
                     &mut state.commit_message,

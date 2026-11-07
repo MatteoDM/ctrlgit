@@ -30,7 +30,11 @@ confirmation. Then check the edge states, which is where the bugs were:
 (`ui.ctx().egui_wants_keyboard_input()`): Ctrl+Z in the commit message or in the conflict editor
 is text undo. Test: `e2e_ctrl_z_while_typing_does_not_undo_a_commit`. Only a key that types
 nothing and belongs to that field's view may pass: `F7` in the merge tool's Output and find bar
-(`e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`).
+(`e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`). A key a dialog or field
+uses itself is not taken by a panel behind it: Ctrl+Enter commits only from the commit message or
+when nothing else has the keys (`InspectorState::keys_free`), and Alt+← (a word back in a field)
+goes back only outside text. Tests: `e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written`,
+`e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open`.
 
 **Undo/Redo** (`ops::undo`, `ops::redo`). Undo only what CtrlGit can invert exactly — a commit
 (`reset --soft`, the staging area is kept), an amend, a branch checkout — and refuses everything

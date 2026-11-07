@@ -47,6 +47,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- `Ctrl+Enter` in a dialog or another text field (creating a tag, a search box) no longer also
+  commits the message being written in the commit box: it commits from the message, or when no
+  text field or dialog has the keys. `Alt+←` while typing moves a word back instead of closing
+  the file being edited or opening a submodule's parent repository, and `G`, `B`, `S` of the
+  bisect no longer answer under a dialog or menu.
 - **Start Rebase** no longer drops the commits made, pulled or checked out after the interactive
   rebase editor opened: a plan that no longer matches the branch is refused with a sentence
   (git drops what the todo leaves out, and the status bar said "completed"). An interactive
