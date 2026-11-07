@@ -624,9 +624,18 @@ type DiffMessage = (
     u64,
     String,
     String,
-    Result<String, String>,
+    Result<String, DiffFailure>,
     Option<&'static str>,
 );
+
+/// Why a diff from the worker isn't shown.
+#[derive(Debug)]
+pub enum DiffFailure {
+    /// Git could not give it.
+    Git(String),
+    /// It would read this many bytes, over `ops::DIFF_SIZE_LIMIT`: shown only when asked.
+    TooLarge(u64),
+}
 
 /// (request id, repository root, base, target, changed files or error) from a background read
 /// of a multi-commit selection.
@@ -906,6 +915,10 @@ pub struct CtrlGitApp {
     /// Why git could not give the diff of the file named first, shown in the diff panel in place
     /// of "no differences".
     pub diff_error: Option<(String, String)>,
+    /// The file named first has a diff too large to read unasked, of this many bytes.
+    pub diff_too_large: Option<(String, u64)>,
+    /// The files (repository, path) whose large diff the user asked to see anyway.
+    large_diffs_shown: HashSet<(String, String)>,
     /// When the open diff is shown without its whitespace-only changes: the diff shown, the
     /// diff as git gave it and where each shown line is in it, so selected lines are staged,
     /// unstaged or discarded from the real diff.
@@ -1360,6 +1373,8 @@ impl CtrlGitApp {
             diff_encoding: None,
             diff_has_invalid_utf8: false,
             diff_error: None,
+            diff_too_large: None,
+            large_diffs_shown: HashSet::new(),
             diff_whitespace_hidden: None,
             views_open: (false, false),
             editor_view: CodeViewState::default(),
@@ -5070,19 +5085,31 @@ impl CtrlGitApp {
         let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
         let file = file.clone();
+        let size_checked = !self
+            .large_diffs_shown
+            .contains(&(root.clone(), file.path.clone()));
         // On the diff reader: a newer click replaces this one if it hasn't started yet.
         let spawned = self.diff_reader.submit(move || {
+            if size_checked
+                && let Some(size) = ctrlgit_core::ops::change_diff_size(&root, &source, &file)
+                    .filter(|size| *size > ctrlgit_core::ops::DIFF_SIZE_LIMIT)
+            {
+                let _ = tx.send((id, root, file.path, Err(DiffFailure::TooLarge(size)), None));
+                repaint.request_repaint();
+                return;
+            }
             let (result, read_in) = match encoding {
                 Some(encoding) => {
                     match ctrlgit_core::ops::get_change_diff_in_encoding(
                         &root, &source, &file, &encoding,
                     ) {
                         Ok((diff, name)) => (Ok(diff), Some(name)),
-                        Err(e) => (Err(e.to_string()), None),
+                        Err(e) => (Err(DiffFailure::Git(e.to_string())), None),
                     }
                 }
                 None => (
-                    get_change_diff(&root, &source, &file).map_err(|e| e.to_string()),
+                    get_change_diff(&root, &source, &file)
+                        .map_err(|e| DiffFailure::Git(e.to_string())),
                     None,
                 ),
             };
@@ -5633,6 +5660,19 @@ impl CtrlGitApp {
         self.reload_open_diff();
         // The whole file or only the changes: the line at the top of the view stays there
         // when the new diff arrives (`DiffSelectionState`'s anchor).
+    }
+
+    /// Reads the open diff, too large to read unasked, now that the user asked: this file's
+    /// diff is read whatever its size until CtrlGit closes.
+    fn show_large_diff(&mut self) {
+        let Some(file) = self.inspector_state.selected_file.as_ref() else {
+            return;
+        };
+        self.large_diffs_shown
+            .insert((self.repo_root.clone(), file.path.clone()));
+        self.diff_too_large = None;
+        self.diff_loading = true;
+        self.reload_open_diff();
     }
 
     /// Reads the open diff again (another context, another encoding), keeping it on screen
@@ -8403,11 +8443,13 @@ impl eframe::App for CtrlGitApp {
             match result {
                 Ok(diff) if close_if_empty && diff.trim().is_empty() => {
                     self.diff_error = None;
+                    self.diff_too_large = None;
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
                 }
                 Ok(diff) => {
                     self.diff_error = None;
+                    self.diff_too_large = None;
                     self.diff_encoding = read_in;
                     self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
                     let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace
@@ -8434,9 +8476,16 @@ impl eframe::App for CtrlGitApp {
                     }
                     self.inspector_state.diff_content = Some(diff);
                 }
-                Err(error) => {
+                Err(DiffFailure::TooLarge(size)) => {
+                    self.inspector_state.diff_content = Some("".into());
+                    self.inspector_state.diff_selection.clear_selection();
+                    self.diff_error = None;
+                    self.diff_too_large = Some((path.clone(), size));
+                }
+                Err(DiffFailure::Git(error)) => {
                     self.inspector_state.diff_content = Some("".into());
                     self.set_status(format!("Could not load the diff of {}: {}", path, error));
+                    self.diff_too_large = None;
                     self.diff_error = Some((path.clone(), error));
                 }
             }
@@ -10927,6 +10976,7 @@ impl eframe::App for CtrlGitApp {
                         let mut close_diff = false;
                         let mut diff_action = None;
                         let mut encoding_choice = None;
+                        let mut large_diff_wanted = false;
                         let mut save_file = false;
                         ui.vertical(|ui| {
                             // Center-Stage Diff Top Bar (tabbed editor)
@@ -11194,6 +11244,13 @@ impl eframe::App for CtrlGitApp {
                                 ui.centered_and_justified(|ui| {
                                     ui.spinner();
                                 });
+                            } else if let Some(size) = self
+                                .diff_too_large
+                                .as_ref()
+                                .filter(|(path, _)| *path == file.path && diff.trim().is_empty())
+                                .map(|(_, size)| *size)
+                            {
+                                large_diff_wanted = render_too_large_diff(ui, size);
                             } else if let Some((_, error)) = self
                                 .diff_error
                                 .as_ref()
@@ -11235,6 +11292,9 @@ impl eframe::App for CtrlGitApp {
                             }
                         });
 
+                        if large_diff_wanted {
+                            self.show_large_diff();
+                        }
                         if let Some(choice) = encoding_choice {
                             self.set_file_encoding(&file.path, choice);
                         }
@@ -15241,6 +15301,35 @@ fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String
 
 /// Whether a status-bar message says that something failed: shown in red, longer, and a click
 /// on it opens the Git Console with the command's whole output.
+/// The diff panel's place for a diff too large to read unasked (`size` bytes); `true` when the
+/// user asks to see it anyway.
+fn render_too_large_diff(ui: &mut egui::Ui, size: u64) -> bool {
+    let mut show = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(40.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "This diff is too large to show ({}).",
+                ctrlgit_core::hex_diff::format_byte_size(size as usize)
+            ))
+            .font(font_heading())
+            .color(text_primary()),
+        );
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(
+                "Its lines would take several times that in memory, and the window would stall \
+                 while they are laid out.",
+            )
+            .font(font_small())
+            .color(text_muted()),
+        );
+        ui.add_space(12.0);
+        show = ui.button("Show Anyway").clicked();
+    });
+    show
+}
+
 /// What the status bar says once when `config.json` was not read in full: what was lost and
 /// where the file as it was is kept.
 fn config_problem_message(problem: &ConfigProblem) -> String {

@@ -3182,6 +3182,46 @@ fn change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<
     Ok(diff)
 }
 
+/// A diff reading more than this is not read unless asked ([`change_diff_size`]): its lines
+/// take several times their size in memory, in the reader and again in the view.
+pub const DIFF_SIZE_LIMIT: u64 = 50 * 1024 * 1024;
+
+/// What the diff of `file` would read, as far as it can be known without reading it: the file
+/// in the working tree for a diff against it (the staged version is the same file most of the
+/// time), the two versions in the commits otherwise. `None` when it can't be known cheaply, and
+/// for a binary file, whose diff git sums up in a line (the hex view has its own limit).
+pub fn change_diff_size(root: &str, source: &DiffSource, file: &FileChange) -> Option<u64> {
+    if crate::hex_diff::is_binary_path(&file.path) {
+        return None;
+    }
+    let in_commits = |from: Option<&str>, to: &str| {
+        let path = file.path.as_str();
+        crate::git::inproc::enabled()
+            .then(|| crate::git::inproc::tree_file_sizes(root, from, to, path).ok())
+            .flatten()
+    };
+    match source {
+        DiffSource::Commit { hash, parent } => in_commits(parent.as_deref(), hash),
+        DiffSource::Compare { from, to } => in_commits(Some(from), to),
+        DiffSource::Worktree | DiffSource::Unstaged | DiffSource::Staged | DiffSource::Conflict => {
+            let path = Path::new(root).join(&file.path);
+            let size = std::fs::metadata(&path)
+                .ok()
+                .filter(|metadata| metadata.is_file())?
+                .len();
+            // Its first bytes tell a binary file, as git tells it.
+            use std::io::Read;
+            let mut head = Vec::with_capacity(8192);
+            std::fs::File::open(&path)
+                .ok()?
+                .take(8192)
+                .read_to_end(&mut head)
+                .ok()?;
+            (!crate::hex_diff::is_binary_content(&head)).then_some(size)
+        }
+    }
+}
+
 /// The diff of a file between two commits if it is already cached; never reads the repository.
 pub fn cached_file_diff(root: &str, source: &DiffSource, file_path: &str) -> Option<String> {
     let (from, to) = fixed_revisions(source)?;

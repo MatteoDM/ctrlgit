@@ -959,6 +959,22 @@ fn modification_status(before: EntryMode, after: EntryMode) -> &'static str {
     }
 }
 
+/// The bytes of `path` in `from` and in `to` together, read from the objects' headers without
+/// their content: what [`tree_file_diff`] would read. A side without the file counts 0.
+pub fn tree_file_sizes(root: &str, from: Option<&str>, to: &str, path: &str) -> InprocResult<u64> {
+    let repo = open(root)?;
+    let mut total = 0;
+    for spec in [from, Some(to)] {
+        let tree = tree_of(&repo, spec)?;
+        if let Some(entry) = tree.lookup_entry_by_path(path).map_err(err)?
+            && entry.mode().is_blob()
+        {
+            total += repo.find_header(entry.object_id()).map_err(err)?.size();
+        }
+    }
+    Ok(total)
+}
+
 /// The unified diff of one path between two revisions (`None` is the empty tree), as
 /// `git diff -U5 --no-color --no-ext-diff --submodule=short <from> <to> -- <path>` prints it.
 pub fn tree_file_diff(

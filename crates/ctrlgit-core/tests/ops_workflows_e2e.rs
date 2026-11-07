@@ -3621,3 +3621,55 @@ fn stage_and_unstage_individual_hunk_workflow() {
     assert!(content_after_discard.contains("block1_a")); // Reverted back to original
     assert!(content_after_discard.contains("BLOCK2_A")); // Hunk 1 still modified
 }
+
+#[test]
+fn the_size_of_a_diff_is_known_before_it_is_read() {
+    use ctrlgit_core::ops::{DIFF_SIZE_LIMIT, change_diff_size};
+    use ctrlgit_core::types::FileChange;
+    let area = TestArea::new("diff_size");
+    let repo = area.repo("repo");
+    let change = |path: &str, status: &str| FileChange {
+        status: status.to_string(),
+        path: path.to_string(),
+        old_path: None,
+    };
+
+    // Between two commits: both versions, from the objects' headers.
+    let parent = commit_file(&repo, "notes.txt", "hello\n", "first");
+    let hash = commit_file(&repo, "notes.txt", "hello world\n", "second");
+    let source = DiffSource::Commit {
+        hash: hash.clone(),
+        parent: Some(parent),
+    };
+    assert_eq!(
+        change_diff_size(root(&repo), &source, &change("notes.txt", "M")),
+        Some(6 + 12)
+    );
+    let first = DiffSource::Commit { hash, parent: None };
+    assert_eq!(
+        change_diff_size(root(&repo), &first, &change("notes.txt", "A")),
+        Some(12)
+    );
+
+    // In the working tree: the file's size, read without its content (sparse here).
+    let huge = fs::File::create(repo.join("huge.log")).expect("create huge.log");
+    std::io::Write::write_all(&mut &huge, &b"a line of a log\n".repeat(600)).expect("write");
+    huge.set_len(DIFF_SIZE_LIMIT + 1).expect("grow huge.log");
+    drop(huge);
+    assert_eq!(
+        change_diff_size(root(&repo), &DiffSource::Unstaged, &change("huge.log", "?")),
+        Some(DIFF_SIZE_LIMIT + 1)
+    );
+
+    // A binary file has no limit: git sums its diff up in a line.
+    fs::write(repo.join("data.bin"), b"\0\x01\x02 binary").expect("write data.bin");
+    fs::write(repo.join("picture.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        .expect("write picture.png");
+    for path in ["data.bin", "picture.png"] {
+        assert_eq!(
+            change_diff_size(root(&repo), &DiffSource::Unstaged, &change(path, "?")),
+            None,
+            "{path}"
+        );
+    }
+}

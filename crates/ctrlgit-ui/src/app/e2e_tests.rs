@@ -10790,6 +10790,56 @@ fn e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped() {
 }
 
 #[test]
+fn e2e_a_diff_too_large_is_read_only_when_asked() {
+    run_isolated("e2e_a_diff_too_large_is_read_only_when_asked", |area| {
+        let repo = fixture_repo(area);
+        // Text at its start, sparse after: over the limit without writing 50 MB.
+        let huge = fs::File::create(repo.join("huge.log")).expect("create huge.log");
+        std::io::Write::write_all(&mut &huge, &b"a line of a log\n".repeat(600))
+            .expect("write huge.log");
+        huge.set_len(ctrlgit_core::ops::DIFF_SIZE_LIMIT + 1)
+            .expect("grow huge.log");
+        drop(huge);
+        let mut d = Driver::open(&repo);
+        let file = FileChange {
+            status: "?".into(),
+            path: "huge.log".into(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = false;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the size said", |app| app.diff_too_large.is_some());
+        d.settle();
+        assert!(
+            d.has("This diff is too large to show (50.00 MB)."),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(d.app.diff_error.is_none(), "not a failure of git");
+        assert!(
+            d.app
+                .status_message
+                .as_ref()
+                .is_none_or(|(message, _)| !message.contains("Could not load")),
+            "{:?}",
+            d.app.status_message
+        );
+
+        let asked = d.app.diff_request_id;
+        d.click_label("Show Anyway");
+        assert!(d.app.diff_too_large.is_none());
+        assert!(d.app.diff_request_id > asked, "read again");
+        assert!(
+            d.app
+                .large_diffs_shown
+                .contains(&(d.app.repo_root.clone(), "huge.log".to_string()))
+        );
+    });
+}
+
+#[test]
 fn e2e_a_diff_of_only_hidden_whitespace_changes_says_so() {
     run_isolated(
         "e2e_a_diff_of_only_hidden_whitespace_changes_says_so",

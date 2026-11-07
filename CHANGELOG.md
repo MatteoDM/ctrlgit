@@ -78,6 +78,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`config.json.bak`). A file saved in another encoding than UTF-8 keeps all its settings (only
   the wrong characters are replaced) and is kept byte for byte, where every setting used to be
   lost at the next save.
+- A text file of more than 50 MB (a log or a dump left in the working tree) no longer makes the
+  diff panel read it whole, which took several times its size in memory and could run the
+  machine out of it: the panel says how large the diff is and reads it on **Show Anyway**.
+  Binary files and images are shown as before.
 - A `config.json` written by a newer CtrlGit keeps its version number when this one saves it, so
   the newer version doesn't migrate its values a second time.
 
