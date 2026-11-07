@@ -126,6 +126,9 @@ Limitata al codice cambiato dopo gli audit (`git diff cf88e2b..HEAD`).
 - Le lacune di copertura trovate nella fase 0, i test lenti o instabili.
 - Organizzazione di `app/e2e_tests.rs` (12.400 righe).
 - Aggiungere alla CI clippy, `fmt --check` e `cargo audit`.
+- Dalla verifica su Windows: clippy solo su Linux ha lasciato 8 errori sotto `cfg(windows)` (un
+  job di lint anche su Windows?); il test del portachiavi che cancella tutte le credenziali di
+  CtrlGit; la CI che non parte sul ramo della review.
 
 ### 9. Manutenibilità
 

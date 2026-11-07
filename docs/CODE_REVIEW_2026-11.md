@@ -2533,7 +2533,68 @@ il valore del blocco, come già faceva il ramo Linux.
   locale con token), stage di righe con CRLF, richiesta di fiducia per gli hook, *Open in
   Editor* e merge tool con VS Code.
 - 7.5 come sopra.
+- Dai benchmark e dai test ignorati (sotto): heap dopo Compare, conflitto risolto a 5,7 ms,
+  `status` in process più lento di git, il test del portachiavi che cancella le credenziali vere.
 - Nuova nota, tutte le piattaforme: `git_exec_stream` su *Cancel* ferma solo git
   (`child.kill()`), non quello che ha avviato, e non mette git in un gruppo di processi.
 
 Suite con Git 2.56.0.4: clippy pulito, **1005 superati, 0 falliti, 9 ignorati**.
+
+### Test ignorati, su Windows
+
+Otto dei nove, in release dove servono (benchmark sotto):
+
+- `curl_downloads_pictures_and_tells_a_missing_one` (rete) e
+  `every_grammar_runs_with_the_pure_rust_regex_engine` (2 s): passano.
+- `existing_repository_matches_git` su un clone di questo repository (200 commit): 1480 diff in
+  process identici a git, 0 diversi, 0 lasciati a git; 5 s contro 120 s di git. Log di 364
+  commit 11 ms contro 67. Unica lettura più lenta di git: **`status` in process 160 ms, git
+  137 ms**. Da guardare con la fase 6: lo `status` è quello del tick di refresh.
+- **Non eseguito**: `a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart`.
+  Finisce con `forget_credentials`, cioè `CredentialCache::forget_all`, che cancella **tutte**
+  le credenziali che CtrlGit ha salvato nel portachiavi del sistema, non solo quella del suo
+  host di prova: su questa macchina ci sono quelle vere di github.com (`cmdkey /list`, solo i
+  nomi). Il test va riscritto prima di farlo girare su una macchina usata davvero: un nome di
+  servizio suo per il portachiavi, o la cancellazione del solo host di prova. Punto per la
+  fase 8.
+
+### Benchmark su Windows
+
+Release, repository di `scripts/bench_repos.py` (`compare`, `history`, `conflicts`) e, per
+`bench_code_diff`, un clone di questo repository con una modifica a `ops.rs`
+(`CTRLGIT_BENCH_BASE=HEAD~15`). Configurazione di git isolata, Git 2.56. Macchina personale:
+**senza antivirus aziendale**, che moltiplica ogni avvio di processo e ogni apertura di file.
+Confronto con la tabella della skill `performance` (sua macchina Windows 11, "Linux" dove la
+tabella lo dice).
+
+| Benchmark | Qui | Tabella |
+| :--- | :--- | :--- |
+| Grafo, frame fermo | 0,24 ms | 0,2 ms |
+| Storia di 30 000 commit fino in fondo / frame peggiore | 0,40 s / 5,6 ms | 0,67 s / 5,4 ms (Linux) |
+| Compare 5 000 file: frame di scroll / salto fino al diff | 0,46 / 6,2 ms | 0,5 / 7 ms |
+| Compare, scorrendo tutti i file | 0,86 ms | 0,9 ms |
+| **Heap dopo aver lasciato Compare** | **11,6 MB** | 5 MB |
+| Tick di refresh con 5 000 modifiche / refresh completo | 46,6 / 94,9 ms | 44 / 92 ms |
+| Diff di 100k righe, side by side: fermo / scroll | 0,74 / 1,08 ms | 2,2 / 2,9 ms (Linux) |
+| Diff di 100k righe, unified: fermo / scroll | 0,67 / 1,01 ms | 1,0 / 1,5 ms (Linux) |
+| Ctrl+F nel diff di 100k righe, un tasto (mediana) | 6,9 ms | 9 ms (Linux) |
+| Heap alla fine di `bench_workflows` | 36,1 MB | 33 MB (Linux) |
+| Aprire un conflitto di 200 righe fino al disegno | 14 ms, 0 processi | 11 ms, 0 |
+| Salvare e aprire il conflitto dopo | 102 ms, 1 processo | 82 ms, 1 |
+| Conflitto di 20 000 righe: fermo / scroll | 1,5 / 1,75 ms | 1,3 / 1,6 ms |
+| Conflitto di 20 000 righe: Take all | 18,3 ms | 15 ms |
+| Clic su un file Rust fino al diff, peggiore di 40 | 10,0 ms | 10 ms (Linux, peggiore di 39) |
+| Probe della configurazione: refresh completo / tick | 7 / 7 | 7 / 7 |
+
+Quasi tutto è dentro i budget e in linea con la tabella. Da guardare:
+
+- **Heap dopo aver lasciato Compare: 11,6 MB contro 5.** Il benchmark parte da 1,9 MB e mostra
+  i primi diff con 11,3 MB: resta quanto serve per i primi diff, come se una parte non venisse
+  liberata da `release_compare_memory`. Da capire se è cambiato il codice o il numero di
+  riferimento è vecchio.
+- **Conflitto di 20 000 righe tutto risolto, frame fermo: 5,7 ms**, sopra i 4 ms del budget (non
+  è nella tabella). Con i conflitti aperti è 1,5 ms.
+- Un frame da 11,3 ms nello scroll del diff di 100k righe side by side (p90 1,2 ms), uno da
+  10 ms nel clic su un file: picchi isolati, come in tabella.
+- Conflitti un po' più lenti della tabella (+20–25% su apertura, salvataggio, Take all): senza
+  un numero di prima su questa macchina non si può dire se è il codice o la macchina.
