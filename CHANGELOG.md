@@ -99,6 +99,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   first in the graph's order, as `git revert` does, instead of in the order they were selected,
   which stopped with conflicts git would not have. The same for a cherry-pick of a selection with
   a merge.
+- **Stash selected files** stashes exactly those files: a name such as `pages/[id].tsx` was read as
+  a pattern and stashed `pages/i.tsx` too.
+- **Add to .gitignore** writes a pattern for exactly the file or folder chosen: for
+  `pages/[id].tsx` it wrote `/pages/[id].tsx`, which left that file visible and silently ignored
+  `pages/i.tsx` and `pages/d.tsx`. Brackets, `*`, `?`, `!`, `#` and spaces at the end are escaped.
 
 ## [0.14.0] - 2026-11-06
 

@@ -805,7 +805,7 @@ pub fn render_working_tree_node(
                         if !is_staged {
                             ui.separator();
                             ui.menu_button("Add to .gitignore", |ui| {
-                                let dir_pattern = format!("/{}/", p.trim_matches('/'));
+                                let dir_pattern = ctrlgit_core::gitignore_path_pattern(&p, true);
                                 if ui.button(format!("Directory '{}'", dir_pattern)).clicked() {
                                     action = Some(InspectorAction::AddToGitignore(dir_pattern));
                                     ui.close();

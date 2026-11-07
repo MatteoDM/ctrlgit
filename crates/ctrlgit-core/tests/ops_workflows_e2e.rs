@@ -1381,6 +1381,64 @@ fn commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selec
 }
 
 #[test]
+fn stashing_selected_files_takes_exactly_those_files() {
+    // Paths went to git as patterns: `a[1].txt` stashed `a1.txt` too
+    // (docs/CODE_REVIEW_2026-11.md, 4.5).
+    let area = TestArea::new("stash_literal");
+    let repo = area.repo("repo");
+    fs::write(repo.join("a[1].txt"), "x\n").expect("write");
+    fs::write(repo.join("a1.txt"), "y\n").expect("write");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    fs::write(repo.join("a[1].txt"), "x2\n").expect("write");
+    fs::write(repo.join("a1.txt"), "y2\n").expect("write");
+
+    stash_push_with_options(
+        root(&repo),
+        Some(&["a[1].txt".to_string()]),
+        false,
+        true,
+        None,
+    )
+    .expect("stash one file");
+    assert_eq!(status(&repo), "M a1.txt");
+    assert_eq!(
+        git(&repo, &["stash", "show", "--name-only", "stash@{0}"]),
+        "a[1].txt"
+    );
+}
+
+#[test]
+fn ignoring_a_file_ignores_that_file_and_no_other() {
+    // `/pages/[id].tsx` ignored `pages/i.tsx` and `pages/d.tsx` and not the file itself
+    // (docs/CODE_REVIEW_2026-11.md, 4.6).
+    let area = TestArea::new("gitignore_literal");
+    let repo = area.repo("repo");
+    let mut names = vec!["pages/[id].tsx", "pages/i.tsx", "pages/d.tsx", "trailing"];
+    // Windows has no file names ending with a space.
+    if cfg!(unix) {
+        names.push("trailing ");
+    }
+    for name in names {
+        let path = repo.join(name);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, "x\n").expect("write");
+    }
+    let options = ctrlgit_core::GitignoreOptions::for_path("pages/[id].tsx");
+    assert_eq!(options.file_pattern, "/pages/\\[id\\].tsx");
+    let mut patterns = vec![options.file_pattern];
+    if cfg!(unix) {
+        patterns.push(ctrlgit_core::gitignore_path_pattern("trailing ", false));
+    }
+    ctrlgit_core::ops::add_patterns_to_gitignore(root(&repo), &patterns).expect("ignore");
+    let untracked = git(&repo, &["ls-files", "--others", "--exclude-standard"]);
+    assert_eq!(
+        untracked.lines().collect::<Vec<_>>(),
+        [".gitignore", "pages/d.tsx", "pages/i.tsx", "trailing"]
+    );
+}
+
+#[test]
 fn undo_of_an_amend_brings_back_the_amended_changes_staged() {
     let area = TestArea::new("undo_amend");
     let repo = area.repo("repo");

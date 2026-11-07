@@ -1260,13 +1260,11 @@ pub fn stash_push_with_options(
         args.push(msg);
     }
 
-    if let Some(p) = paths
-        && !p.is_empty()
-    {
+    // `:(literal)`: `a[1].txt` names that file, not `a1.txt` too.
+    let literal = paths.map(literal_pathspecs).unwrap_or_default();
+    if !literal.is_empty() {
         args.push("--");
-        for path in p {
-            args.push(path.as_str());
-        }
+        args.extend(literal.iter().map(String::as_str));
     }
 
     let previous_stash = latest_stash(root)?;
@@ -3967,15 +3965,39 @@ pub struct GitignoreOptions {
     pub top_dir_pattern: Option<String>,
 }
 
+/// `text` as `.gitignore` reads it literally: `[`, `]`, `*`, `?`, `\`, `!` and `#` escaped, and
+/// so are spaces at the end, which git would drop. `/` is left as the separator it is.
+pub fn gitignore_escape(text: &str) -> String {
+    let kept = text.trim_end_matches(' ');
+    let mut out = String::with_capacity(text.len() + 4);
+    for ch in kept.chars() {
+        if matches!(ch, '[' | ']' | '*' | '?' | '\\' | '!' | '#') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    for _ in kept.len()..text.len() {
+        out.push_str("\\ ");
+    }
+    out
+}
+
+/// The `.gitignore` pattern for exactly the file (or, with `dir`, the folder) at `path` from
+/// the repository's root: `/pages/\[id\].tsx`, never a pattern that matches other names too.
+pub fn gitignore_path_pattern(path: &str, dir: bool) -> String {
+    let clean = path.trim_matches('/');
+    format!("/{}{}", gitignore_escape(clean), if dir { "/" } else { "" })
+}
+
 impl GitignoreOptions {
     pub fn for_path(path: &str) -> Self {
         let clean = path.trim_start_matches('/');
-        let file_pattern = format!("/{clean}");
+        let file_pattern = gitignore_path_pattern(clean, false);
 
         let file_name = clean.rsplit('/').next().unwrap_or(clean);
         let ext_pattern = if let Some(dot_idx) = file_name.rfind('.') {
             if dot_idx > 0 && dot_idx < file_name.len() - 1 {
-                Some(format!("*.{}", &file_name[dot_idx + 1..]))
+                Some(format!("*.{}", gitignore_escape(&file_name[dot_idx + 1..])))
             } else {
                 None
             }
@@ -3984,10 +4006,10 @@ impl GitignoreOptions {
         };
 
         let (dir_pattern, top_dir_pattern) = if let Some(last_slash) = clean.rfind('/') {
-            let immediate = format!("/{}/", &clean[..last_slash]);
+            let immediate = gitignore_path_pattern(&clean[..last_slash], true);
             let top = if let Some(first_slash) = clean.find('/') {
                 if first_slash < last_slash {
-                    Some(format!("/{}/", &clean[..first_slash]))
+                    Some(gitignore_path_pattern(&clean[..first_slash], true))
                 } else {
                     None
                 }
@@ -4026,7 +4048,12 @@ pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<(
     let mut modified = false;
 
     for pattern in patterns {
-        let trimmed = pattern.trim();
+        // Spaces at the end go, but not one escaped with `\` (a name that ends with a space).
+        let pattern = pattern.trim_start();
+        let mut trimmed = pattern.trim_end();
+        if trimmed.ends_with('\\') && trimmed.len() < pattern.len() {
+            trimmed = &pattern[..trimmed.len() + 1];
+        }
         if trimmed.is_empty() {
             continue;
         }
@@ -6300,6 +6327,21 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
             !reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"),
             "{reworded}"
         );
+    }
+
+    #[test]
+    fn gitignore_patterns_name_one_file_literally() {
+        assert_eq!(gitignore_escape("a[1]*?.txt"), r"a\[1\]\*\?.txt");
+        assert_eq!(gitignore_escape("#x!y\\z"), r"\#x\!y\\z");
+        assert_eq!(gitignore_escape("end  "), r"end\ \ ");
+        assert_eq!(
+            gitignore_path_pattern("/src/[slug]/", true),
+            r"/src/\[slug\]/"
+        );
+        let options = GitignoreOptions::for_path("app/[id]/page.t?x");
+        assert_eq!(options.file_pattern, r"/app/\[id\]/page.t\?x");
+        assert_eq!(options.ext_pattern.as_deref(), Some(r"*.t\?x"));
+        assert_eq!(options.dir_pattern.as_deref(), Some(r"/app/\[id\]/"));
     }
 
     #[test]

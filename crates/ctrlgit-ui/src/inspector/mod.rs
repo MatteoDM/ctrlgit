@@ -2260,7 +2260,7 @@ pub fn render_gitignore_menu(
             {
                 let patterns: Vec<String> = selected_files
                     .iter()
-                    .map(|p| format!("/{}", p.trim_start_matches('/')))
+                    .map(|p| ctrlgit_core::gitignore_path_pattern(p, false))
                     .collect();
                 *requested_action = Some(InspectorAction::AddToGitignoreMultiple(patterns));
                 ui.close();
