@@ -8762,6 +8762,53 @@ fn e2e_thousands_of_changed_files_draw_only_the_rows_in_view() {
     );
 }
 
+/// Ctrl+P listed the repository's files with git on the interface's thread at its first
+/// opening (37 ms with 80 000 files here, seconds under an antivirus) and never again, so a
+/// file added later could not be found. The files are listed on a thread at every opening now.
+#[test]
+fn e2e_the_file_palette_lists_files_on_a_thread_at_every_opening() {
+    run_isolated(
+        "e2e_the_file_palette_lists_files_on_a_thread_at_every_opening",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let root = d.app.repo_root.clone();
+            let search = |d: &mut Driver, query: &str| {
+                d.app.command_palette.query = query.into();
+                d.settle();
+                d.app.command_palette.matching_files.clone()
+            };
+
+            d.app.command_palette.open(PaletteMode::Files, &root);
+            assert!(
+                d.app.command_palette.cached_files.is_empty()
+                    && d.app.command_palette.files_loading(),
+                "the opening does not wait for git"
+            );
+            d.step(Vec::new());
+            d.run_until("the files", |app| !app.command_palette.files_loading());
+            assert_eq!(search(&mut d, "c.txt"), vec!["dir/c.txt".to_string()]);
+            d.app.command_palette.close();
+
+            fs::write(repo.join("added_later.txt"), "new\n").expect("write file");
+            git(&repo, &["add", "added_later.txt"]);
+            d.app.command_palette.open(PaletteMode::Files, &root);
+            assert!(
+                !d.app.command_palette.cached_files.is_empty(),
+                "the last list is searched meanwhile"
+            );
+            d.run_until("the files again", |app| {
+                !app.command_palette.files_loading()
+            });
+            assert_eq!(
+                search(&mut d, "added_later"),
+                vec!["added_later.txt".to_string()]
+            );
+        },
+    );
+}
+
 /// The benchmarks read the repositories with no user or system git configuration, so their
 /// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
 /// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set

@@ -47,6 +47,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Ctrl+P** opens at once and finds files added since it was last opened: it listed the
+  repository's files with Git before showing (37 ms with 80 000 files, far longer under an
+  antivirus), and only the first time. It now lists them in the background at every opening,
+  showing "Loading files…" the first time.
 - Thousands of changed files no longer slow every frame down: the lists of the working changes
   and of a commit, flat or as a tree, and the sidebar's Files tab now draw the rows on screen
   instead of going through all of them (50 000 changes as a tree: 13 ms a frame, now under 1 ms;

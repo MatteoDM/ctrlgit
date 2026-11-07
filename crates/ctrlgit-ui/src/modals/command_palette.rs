@@ -296,6 +296,8 @@ pub struct CommandPaletteModal {
     pub matching_files: Vec<String>,
     pub filter_dirty: bool,
     last_query: String,
+    /// The repository's files being listed on a thread, for `last_repo_root`.
+    files_rx: Option<crossbeam_channel::Receiver<(String, Vec<String>)>>,
 }
 
 impl Default for CommandPaletteModal {
@@ -318,16 +320,28 @@ impl CommandPaletteModal {
             matching_files: Vec::new(),
             filter_dirty: true,
             last_query: String::new(),
+            files_rx: None,
         }
     }
 
     pub fn open(&mut self, mode: PaletteMode, repo_root: &str) {
-        if (self.last_repo_root != repo_root || self.cached_files.is_empty())
-            && !repo_root.is_empty()
-            && let Ok(files) = ctrlgit_core::ops::get_repo_files(repo_root)
-        {
-            self.cached_files = files;
-            self.last_repo_root = repo_root.to_string();
+        // Listed again at every opening, so files added since are found, and on a thread: a
+        // repository of 80 000 files takes 37 ms here, far more under an antivirus. The list of
+        // the last opening is searched meanwhile.
+        if !repo_root.is_empty() {
+            if self.last_repo_root != repo_root {
+                self.cached_files.clear();
+                self.last_repo_root = repo_root.to_string();
+            }
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let root = repo_root.to_string();
+            let spawned = std::thread::Builder::new()
+                .name("ctrlgit-palette-files".into())
+                .spawn(move || {
+                    let files = ctrlgit_core::ops::get_repo_files(&root).unwrap_or_default();
+                    let _ = tx.send((root, files));
+                });
+            self.files_rx = spawned.is_ok().then_some(rx);
         }
         self.mode = mode;
         match mode {
@@ -341,8 +355,14 @@ impl CommandPaletteModal {
         self.is_open = true;
     }
 
+    /// Whether the repository's files are still being listed.
+    pub fn files_loading(&self) -> bool {
+        self.files_rx.is_some()
+    }
+
     pub fn close(&mut self) {
         self.is_open = false;
+        self.files_rx = None;
         self.query.clear();
         self.last_query.clear();
         self.matching_commands.clear();
@@ -355,6 +375,22 @@ impl CommandPaletteModal {
     pub fn render(&mut self, ctx: &egui::Context) -> Option<PaletteAction> {
         if !self.is_open {
             return None;
+        }
+
+        if let Some(rx) = &self.files_rx {
+            match rx.try_recv() {
+                Ok((root, files)) => {
+                    if root == self.last_repo_root {
+                        self.cached_files = files;
+                        self.filter_dirty = true;
+                    }
+                    self.files_rx = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.files_rx = None,
+            }
         }
 
         // Determine effective mode based on query prefix
@@ -489,7 +525,12 @@ impl CommandPaletteModal {
                 if total_items == 0 {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No matching results").color(text_muted()));
+                        let empty = if !is_commands_mode && self.files_rx.is_some() {
+                            "Loading files…"
+                        } else {
+                            "No matching results"
+                        };
+                        ui.label(RichText::new(empty).color(text_muted()));
                     });
                     ui.add_space(12.0);
                 } else {
