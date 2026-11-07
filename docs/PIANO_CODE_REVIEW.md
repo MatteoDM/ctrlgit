@@ -149,7 +149,7 @@ codice che coprono è cambiato.
 | 2. Concorrenza e ciclo di vita | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 3. Robustezza e panic | fatta e corretta (2026-11-07): 2 punti alti, 2 medi, 4 bassi |
 | 4. Correttezza del core | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
-| 5. Layer UI | fatta (2026-11-07): 1 punto alto, 5 medi, 2 bassi; correzioni in corso |
+| 5. Layer UI | fatta e corretta (2026-11-07): 1 punto alto, 5 medi, 2 bassi |
 | 6. Prestazioni | da fare |
 | 7. Piattaforme | da fare |
 | 8. Test e CI | da fare |

@@ -56,14 +56,14 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link simbolici | **Corretto** |
 | 4.11 | Basso | Verificato sul codice | L'autosquash sceglie il primo commit che inizia con il soggetto | **Corretto** (`amend!` resta fuori) |
 | 4.12 | Basso | Verificato sul codice | "Skip hooks when replaying commits" non vale per un continue con il messaggio | **Corretto** |
-| 5.1 | Alto | Riprodotto | *Start Rebase* con un piano preparato prima di un commit nuovo toglie quel commit dal branch | Da correggere |
-| 5.2 | Medio | Riprodotto | Ctrl+Enter in un dialogo (per esempio *Create Tag*) fa anche il commit del messaggio a metà | Da correggere |
-| 5.3 | Medio | Verificato sul codice | *Force Remove Worktree* cancella le modifiche non committate del worktree senza chiedere | Da correggere |
-| 5.4 | Medio | Riprodotto | *Restart Conflicts* butta le risoluzioni fatte a mano senza chiedere | Da correggere |
-| 5.5 | Medio | Verificato sul codice | *Reset Defaults* azzera senza chiedere anche repository, categorie e repository fidati | Da correggere |
-| 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | Da correggere |
-| 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | Da correggere |
-| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | Da correggere |
+| 5.1 | Alto | Riprodotto | *Start Rebase* con un piano preparato prima di un commit nuovo toglie quel commit dal branch | **Corretto** |
+| 5.2 | Medio | Riprodotto | Ctrl+Enter in un dialogo (per esempio *Create Tag*) fa anche il commit del messaggio a metà | **Corretto** |
+| 5.3 | Medio | Verificato sul codice | *Force Remove Worktree* cancella le modifiche non committate del worktree senza chiedere | **Corretto** |
+| 5.4 | Medio | Riprodotto | *Restart Conflicts* butta le risoluzioni fatte a mano senza chiedere | **Corretto** |
+| 5.5 | Medio | Verificato sul codice | *Reset Defaults* azzera senza chiedere anche repository, categorie e repository fidati | **Corretto** |
+| 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | **Corretto** |
+| 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | **Corretto** |
+| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto) |
 
 ---
 
@@ -1626,7 +1626,9 @@ Repositories*).
 sono preferenze: la lista dei repository e le categorie della barra laterale, i repository fidati
 (`trusted_repositories`: ognuno chiederà di nuovo), i ref nascosti per repository, le istruzioni
 AI per repository, i colori dei temi personalizzati. Non si annulla. *Clear All Recent
-Repositories* cancella senza chiedere anche tutte le categorie.
+Repositories* cancella senza chiedere anche tutte le categorie. In più, al salvataggio
+`secrets::save` vede che non ci sono più account delle forge e **cancella i loro token dal
+portachiavi di sistema** (trovato durante la correzione).
 
 **Correzione proposta**: una conferma nella pagina (il pulsante diventa "Reset all settings?" con
 *Reset* e *Cancel*), e il reset tiene i repository: lista, categorie, fiducia, ref nascosti e
@@ -1703,3 +1705,38 @@ conosce; il push trascinato con "Push of '<branch>' failed: …". Separare del t
 - **Le conferme mancanti** (5.3, 5.4, 5.5) sono azioni che il codice di `DestructiveAction` non
   conosceva: non c'è un posto unico che elenca le azioni che buttano lavoro. La fase 9 può
   proporlo.
+
+### Correzioni applicate (fase 5)
+
+Sei commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa: alla
+fine 1006 superati, 0 falliti, 9 ignorati).
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 5.1 | `run_interactive_rebase` controlla, prima di scrivere il todo, che i commit di `base..HEAD` (o di tutta la storia) siano esattamente quelli del piano (`plan_out_of_date`); se no rifiuta e dice quanti commit andrebbero persi. Il cherry-pick interattivo si rifiuta nella UI se il branch in checkout non è quello che l'editor nomina (*onto*). | `a_rebase_plan_made_before_the_branch_changed_is_refused` (commit nuovo, altro branch, piano giusto); `e2e_a_plan_made_before_the_branch_changed_is_not_applied` (rebase e cherry-pick) |
+| 5.2 | Ctrl+Enter fa il commit solo se il Summary o la Description avevano la tastiera, oppure se nessun campo ce l'ha e nessun dialogo, menu, palette o Clone è aperto (`InspectorState::message_focused`, `keys_free`). `panel_kit::message_editor` dice se i suoi campi hanno la tastiera. | `e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written` (tag creato, nessun commit, messaggio intatto; dal Summary fa ancora il commit) |
+| 5.3 | `DestructiveAction::ForceRemoveWorktree`, sempre chiesta, con la frase sui file modificati e nuovi. *Remove Worktree* senza force resta diretto: git rifiuta un worktree con modifiche. | `e2e_force_removing_a_worktree_asks_first` (Cancel lascia il file, la conferma toglie il worktree) |
+| 5.4 | `PromptModal::RestartConflictsConfirm` per il pulsante del banner e per quelli del pannello (tutti e un file): *Keep resolutions* / *Put markers back*. | `e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts` (ora passa dal dialogo: Keep non cambia lo stato, la conferma rimette i marker) |
+| 5.5 | *Reset Defaults* chiede nella pagina e usa `config::preferences_reset`, che tiene lista dei repository, categorie, ultimo repository, fiducia, ref nascosti, istruzioni AI per repository e account delle forge (quindi i loro token); poi `secrets::fill` rimette la chiave del provider AI predefinito, se salvata. *Clear All Recent Repositories* chiede e nomina le categorie. | `a_reset_to_defaults_keeps_what_belongs_to_the_repositories`; `e2e_settings_three_theme_slots_and_export_import_portability` (Cancel non cambia il tema; la conferma tiene lista, categorie e fiducia) |
+| 5.6 | `GraphState::last_clicked_hash` al posto di `last_clicked_index`: la riga si cerca al momento dello Shift+clic; se il commit non c'è più, è scelto solo quello cliccato. | `e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive` |
+| 5.7 | Alt+← chiude il file o torna al repository padre solo se nessun campo di testo ha la tastiera; G/B/S del bisect solo senza dialoghi, menu e palette (`render_bisect_view` riceve `keys_free`). | `e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open` (il file resta aperto; fuori dal testo Alt+← lo chiude) |
+| 5.8 | Il push trascinato su un branch remoto dice "Push of '<branch>' to <remote>/<branch> failed: …"; `is_failure_status` riconosce anche "; not done:", " not started:", " stopped short:", "… failed)", "… is not a Git repository", "Not opened:" e il worktree creato "but …". | `failures_are_told_apart_from_other_status_news` (otto messaggi in più, e due notizie che restano notizie) |
+
+**Restano** (accettati):
+- 5.8: l'errore si riconosce ancora dal testo. Una `set_error` separata da `set_status` toccherebbe
+  circa 300 chiamate: è una proposta per la fase 9.
+- 5.1: dopo il rifiuto il piano modificato non si tiene: l'editor si riapre da capo, sui commit
+  di adesso.
+- 5.7: le lettere del bisect non hanno un e2e con un dialogo aperto; il caso è verificato sul
+  codice.
+- Visto nella finestra e fuori dall'ambito: nell'editor del rebase interattivo, a 1280 px di
+  larghezza, i pulsanti in basso (*Autosquash*, *Reset*, *Cancel*, *Start Rebase*) coprono la riga
+  delle scorciatoie; nella colonna di Settings, in una finestra alta 820 px, *Reset Defaults* è
+  tagliato sotto *Import Settings…* finché non si riduce lo zoom. Da riprendere con le prove di
+  layout (`e2e_layout_survives_very_long_names`).
+- Provate nella finestra reale (build di debug su Xvfb `:99`, repository di prova nello
+  scratchpad con un worktree, `XDG_CONFIG_HOME` temporanea): 5.1 (commit fatto da fuori con
+  l'editor aperto: *Start Rebase* rifiutato in rosso, il commit resta), 5.2 (Ctrl+Enter in *Create
+  Tag* crea il tag, il messaggio "half" resta e nessun commit), 5.3 (dialogo *Force Remove
+  Worktree*, Cancel lascia `work.txt`), 5.5 (la domanda appare; la conferma rimette lo zoom a 100%).
+  Gli altri punti sono coperti solo dai test; nessuna prova su Windows o macOS.
