@@ -705,12 +705,14 @@ impl AppConfig {
     }
 
     /// Clamps numeric settings to safe bounds, normalizes enum strings and repository paths,
-    /// and stamps the current schema version. Returns `true` if any out-of-bounds or invalid
+    /// and stamps the current schema version (or keeps a newer one). Returns `true` if any out-of-bounds or invalid
     /// setting value had to be repaired.
     pub fn sanitize(&mut self) -> bool {
         let mut repaired = false;
 
-        self.config_version = CONFIG_SCHEMA_VERSION;
+        // A file of a newer version keeps its number: that version must not migrate its own
+        // values again when it reads the file back.
+        self.config_version = self.config_version.max(CONFIG_SCHEMA_VERSION);
         if self.app_version.trim().is_empty() {
             self.app_version = default_app_version();
         }
@@ -1269,10 +1271,35 @@ fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) 
 /// by hand, or written by another version) resets only that setting, not all of them. The
 /// second value says whether anything was dropped or clamped.
 pub fn parse_config(content: &str) -> (AppConfig, bool) {
+    let (config, parsed) = parse_config_checked(content);
+    (
+        config,
+        parsed.unreadable || !parsed.lost.is_empty() || parsed.repaired,
+    )
+}
+
+/// What [`parse_config_checked`] could not keep of a config file.
+#[derive(Debug, Default)]
+struct Parsed {
+    /// Not a JSON object: every setting is its default.
+    unreadable: bool,
+    /// The settings whose values could not be read, back to their defaults.
+    lost: Vec<String>,
+    /// A value out of bounds was clamped, or an invalid one normalized.
+    repaired: bool,
+}
+
+fn parse_config_checked(content: &str) -> (AppConfig, Parsed) {
     let Ok(serde_json::Value::Object(mut file)) =
         serde_json::from_str::<serde_json::Value>(content)
     else {
-        return (AppConfig::default(), true);
+        let mut config = AppConfig::default();
+        with_secrets(&mut config);
+        let parsed = Parsed {
+            unreadable: true,
+            ..Parsed::default()
+        };
+        return (config, parsed);
     };
 
     migrate_config_object(&mut file);
@@ -1281,26 +1308,47 @@ pub fn parse_config(content: &str) -> (AppConfig, bool) {
         serde_json::from_value::<AppConfig>(serde_json::Value::Object(file.clone()))
     {
         let repaired = with_secrets(&mut config);
-        return (config, repaired);
+        let parsed = Parsed {
+            repaired,
+            ..Parsed::default()
+        };
+        return (config, parsed);
     }
 
-    let Ok(mut merged) = serde_json::to_value(AppConfig::default()) else {
-        return (AppConfig::default(), true);
-    };
-    let mut dropped = false;
+    let mut merged = serde_json::to_value(AppConfig::default()).unwrap_or_default();
+    let mut lost = Vec::new();
     for (key, value) in file {
         let mut candidate = merged.clone();
         candidate[key.as_str()] = value;
         if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
             merged = candidate;
         } else {
-            dropped = true;
             log::warn!("ignoring unreadable setting `{key}` in config.json");
+            lost.push(key);
         }
     }
     let mut config: AppConfig = serde_json::from_value(merged).unwrap_or_default();
     let repaired = with_secrets(&mut config);
-    (config, dropped || repaired)
+    let parsed = Parsed {
+        lost,
+        repaired,
+        ..Parsed::default()
+    };
+    (config, parsed)
+}
+
+/// What reading `config.json` gave up, for the app to say once: the settings it shows are not
+/// all the ones the file held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigProblem {
+    /// The whole file could not be read (cut short, not JSON): every setting is its default.
+    pub unreadable: bool,
+    /// The settings whose values could not be read, back to their defaults.
+    pub lost: Vec<String>,
+    /// Bytes that are not UTF-8 (a file saved in another encoding) were replaced by `�`.
+    pub not_utf8: bool,
+    /// The file as it was, kept next to it; `None` when it could not be written.
+    pub backup: Option<PathBuf>,
 }
 
 /// Gives `config` the secrets saved in the keychain, then sanitizes it (whether it repaired
@@ -1400,40 +1448,79 @@ fn inspect_raw_versions(content: &str) -> Option<(u32, Option<String>)> {
 }
 
 pub fn load_config() -> AppConfig {
-    let path = get_config_path();
-    let mut config = if path.exists() {
-        if let Ok(content) = fs::read_to_string(&path) {
-            let raw_schema = inspect_raw_versions(&content).map(|(v, _)| v).unwrap_or(1);
-            let (config, dropped) = parse_config(&content);
-            // Backups never copy a secret: an older version's go to the keychain.
-            let stripped = without_secrets(&content);
-            let backup = stripped.as_deref().unwrap_or(&content);
-            if dropped {
-                // The next save rewrites the file: keep the original for the values lost.
-                let _ = fs::write(path.with_extension("json.bak"), backup);
-            } else if raw_schema != CONFIG_SCHEMA_VERSION {
-                // Keep a versioned backup when migrating across schema versions.
-                let backup_ext = format!("v{raw_schema}.json.bak");
-                let _ = fs::write(path.with_extension(backup_ext), backup);
-            }
-            if stripped.is_some() {
-                let path = path.clone();
-                crate::secrets::migrate(&config, move || remove_secrets_from_files(&path));
-            }
-            config
-        } else {
-            AppConfig::default()
-        }
-    } else {
-        let mut default = AppConfig::default();
-        // Settings reset by removing the file keep the tokens saved for their servers.
-        with_secrets(&mut default);
-        let _ = save_config(&default);
-        default
-    };
+    load_config_checked().0
+}
 
+/// [`load_config`], and what it could not keep of the file, if anything. The file as it was
+/// goes to a backup next to it before the next save rewrites it.
+pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
+    let path = get_config_path();
+    let (mut config, problem) = match fs::read(&path) {
+        Ok(bytes) => read_config_file(&path, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut default = AppConfig::default();
+            // Settings reset by removing the file keep the tokens saved for their servers.
+            with_secrets(&mut default);
+            let _ = save_config(&default);
+            (default, None)
+        }
+        Err(error) => {
+            log::warn!("could not read {}: {error}", path.display());
+            let mut default = AppConfig::default();
+            with_secrets(&mut default);
+            let problem = ConfigProblem {
+                unreadable: true,
+                lost: Vec::new(),
+                not_utf8: false,
+                backup: None,
+            };
+            (default, Some(problem))
+        }
+    };
     config.sanitize();
-    config
+    (config, problem)
+}
+
+/// The settings in `bytes`, read from the config file at `path`, with what was lost of them.
+fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigProblem>) {
+    let (content, not_utf8) = match String::from_utf8(bytes) {
+        Ok(content) => (content, false),
+        // One character in another encoding (a path saved by an editor in Latin-1) costs only
+        // that character, not every setting.
+        Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
+    };
+    let raw_schema = inspect_raw_versions(&content).map_or(1, |(v, _)| v);
+    let (config, parsed) = parse_config_checked(&content);
+    // Backups never copy a secret: an older version's go to the keychain.
+    let stripped = without_secrets(&content);
+    let backup_text = stripped.as_deref().unwrap_or(&content);
+    let lost_something = parsed.unreadable || !parsed.lost.is_empty() || not_utf8;
+    let mut backup = None;
+    if lost_something || parsed.repaired {
+        // The next save rewrites the file: keep the original for the values lost. A file not
+        // UTF-8 is kept byte for byte, unless it held secrets to leave out.
+        let at = path.with_extension("json.bak");
+        let written = match (not_utf8, stripped.is_some()) {
+            (true, false) => fs::read(path).and_then(|raw| fs::write(&at, raw)),
+            _ => fs::write(&at, backup_text),
+        };
+        backup = written.is_ok().then_some(at);
+    } else if raw_schema != CONFIG_SCHEMA_VERSION {
+        // Keep a versioned backup when migrating across schema versions.
+        let backup_ext = format!("v{raw_schema}.json.bak");
+        let _ = fs::write(path.with_extension(backup_ext), backup_text);
+    }
+    if stripped.is_some() {
+        let path = path.to_path_buf();
+        crate::secrets::migrate(&config, move || remove_secrets_from_files(&path));
+    }
+    let problem = lost_something.then_some(ConfigProblem {
+        unreadable: parsed.unreadable,
+        lost: parsed.lost,
+        not_utf8,
+        backup,
+    });
+    (config, problem)
 }
 
 fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
@@ -1462,7 +1549,7 @@ pub fn save_config(config: &AppConfig) -> AppResult<()> {
 pub fn export_config_to_string(config: &AppConfig) -> AppResult<String> {
     let mut exported = config.clone();
     exported.sanitize();
-    exported.config_version = CONFIG_SCHEMA_VERSION;
+    exported.config_version = exported.config_version.max(CONFIG_SCHEMA_VERSION);
     exported.app_version = APP_VERSION.to_string();
     Ok(serde_json::to_string_pretty(&exported)?)
 }
@@ -2090,5 +2177,97 @@ mod tests {
         assert_eq!(report.config.pull_mode, "rebase");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of its own for one test's config files.
+    fn config_folder(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_config_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn with_a_recent_repository() -> String {
+        let config = AppConfig {
+            recent_repos: vec!["/home/u/progetto".to_string()],
+            diff_style: "side-by-side".to_string(),
+            ..AppConfig::default()
+        };
+        export_config_to_string(&config).unwrap()
+    }
+
+    #[test]
+    fn a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte() {
+        let dir = config_folder("not_utf8");
+        let path = dir.join("config.json");
+        let text = with_a_recent_repository();
+        let mut bytes = text.into_bytes();
+        let at = bytes.windows(8).position(|w| w == b"progetto").unwrap();
+        bytes[at] = 0xE9;
+        fs::write(&path, &bytes).unwrap();
+
+        let (config, problem) = read_config_file(&path, bytes.clone());
+        assert_eq!(config.recent_repos, ["/home/u/\u{FFFD}rogetto"]);
+        assert_eq!(config.diff_style, "side-by-side", "the other settings stay");
+        let problem = problem.expect("said");
+        assert!(problem.not_utf8 && !problem.unreadable && problem.lost.is_empty());
+        let backup = problem.backup.expect("a backup");
+        assert_eq!(fs::read(backup).unwrap(), bytes);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_cut_short_is_kept_and_said_to_be_unreadable() {
+        let dir = config_folder("cut_short");
+        let path = dir.join("config.json");
+        let text = with_a_recent_repository();
+        let cut = &text[..text.len() / 2];
+        fs::write(&path, cut).unwrap();
+
+        let (config, problem) = read_config_file(&path, cut.as_bytes().to_vec());
+        assert!(config.recent_repos.is_empty());
+        let problem = problem.expect("said");
+        assert!(problem.unreadable);
+        assert_eq!(
+            fs::read_to_string(problem.backup.expect("a backup")).unwrap(),
+            cut
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_type_is_named() {
+        let dir = config_folder("wrong_type");
+        let path = dir.join("config.json");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&with_a_recent_repository()).unwrap();
+        file["ctrlgit.diff.style"] = serde_json::json!({ "mode": "unified" });
+        let text = serde_json::to_string(&file).unwrap();
+        fs::write(&path, &text).unwrap();
+
+        let (config, problem) = read_config_file(&path, text.into_bytes());
+        assert_eq!(config.recent_repos, ["/home/u/progetto"]);
+        let problem = problem.expect("said");
+        assert_eq!(problem.lost, ["ctrlgit.diff.style"]);
+        assert!(problem.backup.is_some());
+
+        // A file read in full says nothing.
+        let text = with_a_recent_repository();
+        assert_eq!(read_config_file(&path, text.into_bytes()).1, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_a_newer_version_keeps_its_version_when_saved() {
+        let mut file: serde_json::Value =
+            serde_json::from_str(&with_a_recent_repository()).unwrap();
+        file["ctrlgit.configVersion"] = 99.into();
+        file["ctrlgit.future.thing"] = serde_json::json!({ "a": 1 });
+        let (config, _) = parse_config(&file.to_string());
+        let saved: serde_json::Value =
+            serde_json::from_str(&export_config_to_string(&config).unwrap()).unwrap();
+        assert_eq!(saved["ctrlgit.configVersion"], 99);
+        assert_eq!(saved["ctrlgit.future.thing"], serde_json::json!({ "a": 1 }));
     }
 }

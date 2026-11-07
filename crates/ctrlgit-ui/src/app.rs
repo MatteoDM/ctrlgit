@@ -1,5 +1,5 @@
 use crossbeam_channel::{Receiver, unbounded};
-use ctrlgit_core::config::{CtrlGitConfig, HiddenRefs, load_config};
+use ctrlgit_core::config::{ConfigProblem, CtrlGitConfig, HiddenRefs, load_config_checked};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
 use ctrlgit_core::interactive_rebase::{
@@ -1141,8 +1141,11 @@ pub use ctrlgit_core::CommitSearchQuery;
 
 impl CtrlGitApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_repo: Option<PathBuf>) -> Self {
-        let config = load_config();
-        let app = Self::from_context(&cc.egui_ctx, initial_repo, config);
+        let (config, problem) = load_config_checked();
+        let mut app = Self::from_context(&cc.egui_ctx, initial_repo, config);
+        if let Some(problem) = problem {
+            app.set_status(config_problem_message(&problem));
+        }
         // git and ssh ask their questions by running this executable (apps/ctrlgit/src/main.rs).
         // Only here: in tests the executable is the test binary.
         if let Some(server) = app.askpass.as_ref() {
@@ -15238,6 +15241,25 @@ fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String
 
 /// Whether a status-bar message says that something failed: shown in red, longer, and a click
 /// on it opens the Git Console with the command's whole output.
+/// What the status bar says once when `config.json` was not read in full: what was lost and
+/// where the file as it was is kept.
+fn config_problem_message(problem: &ConfigProblem) -> String {
+    let what = if problem.unreadable {
+        "Could not read config.json: the settings are back to their defaults.".to_string()
+    } else if !problem.lost.is_empty() {
+        format!(
+            "Could not read some settings in config.json ({}): they are back to their defaults.",
+            problem.lost.join(", ")
+        )
+    } else {
+        "Could not read all of config.json: characters not in UTF-8 were replaced.".to_string()
+    };
+    match &problem.backup {
+        Some(backup) => format!("{what} The file as it was is in {}.", backup.display()),
+        None => what,
+    }
+}
+
 fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
     [
@@ -15313,6 +15335,29 @@ mod action_tests {
             "Copied branch name: failed-build",
         ] {
             assert!(!super::is_failure_status(news), "{news}");
+        }
+    }
+
+    #[test]
+    fn a_config_file_not_read_in_full_is_said_as_a_failure_with_its_backup() {
+        let problem = |unreadable, lost: &[&str], not_utf8| ctrlgit_core::config::ConfigProblem {
+            unreadable,
+            lost: lost.iter().map(|s| s.to_string()).collect(),
+            not_utf8,
+            backup: Some(std::path::PathBuf::from("config.json.bak")),
+        };
+        for (problem, says) in [
+            (problem(true, &[], false), "back to their defaults"),
+            (
+                problem(false, &["ctrlgit.diff.style"], false),
+                "(ctrlgit.diff.style)",
+            ),
+            (problem(false, &[], true), "not in UTF-8"),
+        ] {
+            let message = super::config_problem_message(&problem);
+            assert!(message.contains(says), "{message}");
+            assert!(message.ends_with("is in config.json.bak."), "{message}");
+            assert!(super::is_failure_status(&message), "stays 15 s: {message}");
         }
     }
 

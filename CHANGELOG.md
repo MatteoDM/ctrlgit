@@ -73,6 +73,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   while the caret or a selection is in the diff: the diff read again has no selection.
 - *Go to file* no longer closes CtrlGit when a folder of the repository has a Chinese, Japanese
   or Korean name; a file's name after a folder in non-Latin letters ranks as a file name.
+- A `config.json` CtrlGit can't read in full is no longer reset in silence: the status bar says
+  which settings went back to their defaults and where the file as it was is kept
+  (`config.json.bak`). A file saved in another encoding than UTF-8 keeps all its settings (only
+  the wrong characters are replaced) and is kept byte for byte, where every setting used to be
+  lost at the next save.
+- A `config.json` written by a newer CtrlGit keeps its version number when this one saves it, so
+  the newer version doesn't migrate its values a second time.
 
 ## [0.14.0] - 2026-11-06
 
