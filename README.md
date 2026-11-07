@@ -237,7 +237,7 @@ Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/
 
 **First launch warnings.** The Windows installer and the macOS app are not signed with a paid certificate yet:
 - Windows SmartScreen may show *Windows protected your PC*: click **More info → Run anyway**.
-- macOS may say the app cannot be checked: right-click **CtrlGit** in *Applications* and choose **Open** (once).
+- macOS says the app cannot be checked, and offers only *Done* and *Move to Trash*: click **Done**, open *System Settings → Privacy & Security*, and under *Security* click **Open Anyway** next to CtrlGit (once; macOS 15 and later). On macOS 14 and earlier, right-click **CtrlGit** in *Applications* and choose **Open** instead. From a terminal, `xattr -dr com.apple.quarantine /Applications/CtrlGit.app` does the same.
 
 ## 🚀 Building & Running
 
