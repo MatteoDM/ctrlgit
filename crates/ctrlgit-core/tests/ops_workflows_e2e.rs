@@ -3673,3 +3673,39 @@ fn the_size_of_a_diff_is_known_before_it_is_read() {
         );
     }
 }
+
+/// Linux only: macOS refuses such names, Windows names are UTF-16.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_not_in_utf8_gets_a_clear_message_and_stage_all_takes_it() {
+    use std::os::unix::ffi::OsStrExt;
+    let area = TestArea::new("name_not_utf8");
+    let repo = area.repo("repo");
+    commit_file(&repo, "ok.txt", "x\n", "first");
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    fs::write(repo.join(name), "latin-1\n").expect("write caf\\xe9.txt");
+
+    let listed = ctrlgit_core::repo::working_status(root(&repo)).expect("status");
+    let working = ctrlgit_core::git::parse::parse_status(&listed);
+    let path = working
+        .unstaged
+        .iter()
+        .map(|file| file.path.clone())
+        .find(|path| path.starts_with("caf"))
+        .expect("listed");
+    assert_eq!(path, "caf\u{FFFD}.txt");
+    let error = stage_files(root(&repo), std::slice::from_ref(&path))
+        .expect_err("git can't be given that name");
+    assert!(error.to_string().contains("not valid UTF-8"), "{error}");
+    assert!(error.to_string().contains("Stage All"), "{error}");
+    let error = discard_files(root(&repo), &[path]).expect_err("nor to discard it");
+    assert!(error.to_string().contains("not valid UTF-8"), "{error}");
+    assert!(repo.join(name).exists(), "the file is still there");
+
+    stage_all(root(&repo)).expect("stage all");
+    assert_eq!(status(&repo), "A  \"caf\\351.txt\"");
+
+    // A name that really holds U+FFFD is no such case.
+    fs::write(repo.join("odd\u{FFFD}.txt"), "x\n").expect("write odd name");
+    stage_files(root(&repo), &["odd\u{FFFD}.txt".to_string()]).expect("staged");
+}

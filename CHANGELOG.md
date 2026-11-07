@@ -82,6 +82,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   diff panel read it whole, which took several times its size in memory and could run the
   machine out of it: the panel says how large the diff is and reads it on **Show Anyway**.
   Binary files and images are shown as before.
+- Staging, unstaging or discarding a file whose name is not valid UTF-8 (possible on Linux,
+  shown with `�`) says so and suggests renaming it or **Stage All**, instead of Git's "pathspec
+  did not match any files".
 - A `config.json` written by a newer CtrlGit keeps its version number when this one saves it, so
   the newer version doesn't migrate its values a second time.
 

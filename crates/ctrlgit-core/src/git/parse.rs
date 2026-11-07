@@ -159,7 +159,11 @@ pub fn parse_status(output: &str) -> WorkingState {
 
         let index_char = entry.chars().next().unwrap_or(' ');
         let worktree_char = entry.chars().nth(1).unwrap_or(' ');
-        let path = entry[3..].to_string();
+        // git writes two ASCII status letters and a space; anything else is not a status line.
+        let Some(path) = entry.get(3..).map(str::to_string) else {
+            i += 1;
+            continue;
+        };
 
         let mut old_path = None;
         if (index_char == 'R' || index_char == 'C') && i + 1 < tokens.len() {
@@ -445,6 +449,11 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
     worktrees
 }
 
+/// The first letter of a `--name-status` code (`R100` → `R`), whatever the code holds.
+fn first_letter(code: &str) -> String {
+    code.chars().next().map(String::from).unwrap_or_default()
+}
+
 /// Parses `--name-status` diff output (supporting both newline and null separated formats).
 pub fn parse_diff_stat(output: &str) -> Vec<FileChange> {
     let mut results = Vec::new();
@@ -460,7 +469,7 @@ pub fn parse_diff_stat(output: &str) -> Vec<FileChange> {
                     let new_path = tokens[i + 1].to_string();
                     i += 2;
                     results.push(FileChange {
-                        status: status_code[..1].to_string(),
+                        status: first_letter(status_code),
                         path: new_path,
                         old_path: Some(old_path),
                     });
@@ -484,13 +493,13 @@ pub fn parse_diff_stat(output: &str) -> Vec<FileChange> {
             let status = parts[0].trim();
             if (status.starts_with('R') || status.starts_with('C')) && parts.len() >= 3 {
                 results.push(FileChange {
-                    status: status[..1].to_string(),
+                    status: first_letter(status),
                     path: parts[2].trim().to_string(),
                     old_path: Some(parts[1].trim().to_string()),
                 });
             } else if parts.len() >= 2 {
                 results.push(FileChange {
-                    status: status[..1].to_string(),
+                    status: first_letter(status),
                     path: parts[1].trim().to_string(),
                     old_path: None,
                 });
@@ -1087,5 +1096,20 @@ mod tests {
         );
         assert_eq!(detail.key.as_deref(), Some("KEY123456"));
         assert_eq!(detail.subject, "Commit subject");
+    }
+
+    #[test]
+    fn status_codes_that_are_not_ascii_are_not_cut_inside_a_character() {
+        // Not what git writes; a wrapper or a broken git could.
+        let working = parse_status("a日x\0?? ok.txt\0");
+        assert!(
+            working.unstaged.iter().any(|f| f.path == "ok.txt"),
+            "{working:?}"
+        );
+        let changes = parse_diff_stat("éM\tpath\nR100\told\tnew\n");
+        assert_eq!(changes[0].status, "é");
+        assert_eq!(changes[1].status, "R");
+        let changes = parse_diff_stat("éR\0old\0M\0b\0");
+        assert_eq!(changes[0].status, "é");
     }
 }

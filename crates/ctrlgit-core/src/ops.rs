@@ -2680,6 +2680,16 @@ fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
 
 /// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
 fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
+    if let Some(path) = paths
+        .iter()
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
+        .find(|path| name_not_utf8(root, path))
+    {
+        return Err(AppError::GitError(format!(
+            "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
+             Rename the file, or use Stage All."
+        )));
+    }
     for batch in command_line_batches(paths) {
         let mut args: Vec<&str> = command.to_vec();
         args.push("--");
@@ -2687,6 +2697,12 @@ fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<(
         git_exec(root, &args)?;
     }
     Ok(())
+}
+
+/// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
+/// place of its other bytes, it names nothing on disk. (A name that really holds `�` exists.)
+fn name_not_utf8(root: &str, path: &str) -> bool {
+    path.contains('\u{FFFD}') && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
 }
 
 /// `paths` as `:(literal)` pathspecs, so `[id].tsx` or `*.rs` name one file and match nothing
@@ -7108,7 +7124,9 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
             .map(str::trim)
             .find(|l| !l.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| output_path.join(format!("{}.patch", &rev[..rev.len().min(8)])));
+            .unwrap_or_else(|| {
+                output_path.join(format!("{}.patch", rev.chars().take(8).collect::<String>()))
+            });
         Ok(written)
     } else {
         if let Some(parent) = output_path.parent() {
