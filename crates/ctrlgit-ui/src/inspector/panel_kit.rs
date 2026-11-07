@@ -106,9 +106,107 @@ pub fn skip_offscreen_row(ui: &mut Ui, height: f32) -> bool {
     true
 }
 
+/// Draws with `row` the rows of a list of `count` rows, each `height` points tall, that are in
+/// view, and takes the place of the others in one step before them and one after: a list of
+/// 50 000 files costs what its visible rows cost, where `skip_offscreen_row` still takes a step
+/// per row. `keep` is a row drawn wherever it is, the one being brought into view.
+pub fn rows_in_view(
+    ui: &mut Ui,
+    count: usize,
+    height: f32,
+    keep: Option<usize>,
+    mut row: impl FnMut(&mut Ui, usize),
+) {
+    let spacing = ui.spacing().item_spacing.y;
+    let pitch = height + spacing;
+    let top = ui.cursor().min.y;
+    let clip = ui.clip_rect();
+    let first = (((clip.top() - top) / pitch).floor().max(0.0) as usize).min(count);
+    let end = (((clip.bottom() - top) / pitch).ceil().max(0.0) as usize).clamp(first, count);
+    let mut next = 0;
+    let mut draw = |ui: &mut Ui, index: usize| {
+        skip_rows(ui, index - next, pitch, spacing);
+        row(ui, index);
+        next = index + 1;
+    };
+    let keep = keep.filter(|&index| index < count && !(first..end).contains(&index));
+    if let Some(index) = keep.filter(|&index| index < first) {
+        draw(ui, index);
+    }
+    for index in first..end {
+        draw(ui, index);
+    }
+    if let Some(index) = keep.filter(|&index| index >= end) {
+        draw(ui, index);
+    }
+    skip_rows(ui, count - next, pitch, spacing);
+}
+
+/// Takes the place of `rows` rows, as drawing them would: each row's height and the spacing
+/// after it.
+fn skip_rows(ui: &mut Ui, rows: usize, pitch: f32, spacing: f32) {
+    if rows > 0 {
+        ui.allocate_space(vec2(ui.available_width(), rows as f32 * pitch - spacing));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 50 000 rows: only those in view are drawn, each where a list drawing every row would
+    /// put it, the content keeps the height of all of them, and the row to bring into view is
+    /// drawn wherever it is.
+    #[test]
+    fn a_long_list_draws_the_rows_in_view_where_they_belong() {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(300.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let frame = |offset: f32, keep: Option<usize>| {
+            let mut drawn = Vec::new();
+            let mut content = 0.0;
+            let mut output = ctx.run_ui(input(), |ui| {
+                let out = egui::ScrollArea::vertical()
+                    .vertical_scroll_offset(offset)
+                    .show(ui, |ui| {
+                        let spacing = ui.spacing().item_spacing.y;
+                        let origin = ui.cursor().min.y;
+                        rows_in_view(ui, 50_000, 20.0, keep, |ui, index| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(100.0, 20.0), egui::Sense::hover());
+                            let expected = origin + index as f32 * (20.0 + spacing);
+                            assert!(
+                                (rect.top() - expected).abs() < 0.5,
+                                "row {index} at {}, not {expected}",
+                                rect.top()
+                            );
+                            drawn.push(index);
+                        });
+                    });
+                content = out.content_size.y;
+            });
+            output.textures_delta.clear();
+            (drawn, content)
+        };
+        let spacing = ctx.global_style().spacing.item_spacing.y;
+        let (drawn, content) = frame(0.0, None);
+        assert_eq!(drawn.first(), Some(&0));
+        assert!(drawn.len() <= 22, "{} rows drawn", drawn.len());
+        assert!((content - (50_000.0 * (20.0 + spacing) - spacing)).abs() < 1.0);
+
+        let (drawn, _) = frame(20_000.0 * (20.0 + spacing), Some(49_999));
+        assert!(drawn.contains(&20_000) && drawn.contains(&20_010));
+        assert_eq!(drawn.last(), Some(&49_999), "the row to bring into view");
+        assert!(drawn.len() <= 23, "{} rows drawn", drawn.len());
+
+        let (drawn, _) = frame(20_000.0 * (20.0 + spacing), Some(3));
+        assert_eq!(drawn.first(), Some(&3));
+    }
 
     #[test]
     fn messages_split_and_join_back() {

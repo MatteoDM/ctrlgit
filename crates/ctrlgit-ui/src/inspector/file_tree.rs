@@ -3,7 +3,7 @@ use crate::inspector::InspectorAction;
 use crate::theme::*;
 use ctrlgit_core::types::FileChange;
 use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A name in a file tree, ordered as people read names (`m2` before `m10`): see
 /// [`ctrlgit_core::types::natural_cmp`].
@@ -31,6 +31,9 @@ pub enum TreeNode {
         name: String,
         children: FileTree,
         file_count: usize,
+        /// Tells this folder from every folder of another tree, even at the same path: what
+        /// it measured when drawn is kept under it (`FolderHeights`).
+        uid: u64,
     },
     File {
         name: String,
@@ -77,6 +80,7 @@ impl TreeNode {
                     name: folder_name,
                     children: BTreeMap::new(),
                     file_count: 0,
+                    uid: next_folder_uid(),
                 });
 
             if let TreeNode::Folder {
@@ -121,6 +125,87 @@ impl TreeNode {
     }
 }
 
+fn next_folder_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the folders of a tree measured when they were last drawn, so that a folder wholly out
+/// of view is passed over in one step instead of drawing its rows or stepping over each of
+/// them: a tree of 50 000 files costs what its rows in view cost. The heights are good for one
+/// shape of the tree: `shape` names the folders open (and the row height goes with it), and a
+/// tree built again has folders with new ids.
+#[derive(Debug, Clone, Default)]
+pub struct FolderHeights {
+    shape: u64,
+    /// Until when the tree is drawn whole after its shape changed.
+    settled_at: f64,
+    heights: HashMap<u64, f32>,
+}
+
+impl FolderHeights {
+    /// Starts drawing the tree whose folders open are named by `shape`: a new shape forgets
+    /// every height. With `animated` folders, the tree is drawn whole while they open or close
+    /// (their heights change meanwhile).
+    pub fn shape(&mut self, ui: &Ui, shape: u64, animated: bool) {
+        let shape = shape ^ u64::from(ui_px(20.0).to_bits()).rotate_left(32);
+        // Folders of trees built again pile up: bounded well above any one tree.
+        if shape != self.shape || self.heights.len() > 100_000 {
+            self.shape = shape;
+            self.settled_at = if animated {
+                animations_end(ui)
+            } else {
+                ui.input(|i| i.time)
+            };
+            self.heights = HashMap::new();
+        }
+    }
+
+    /// Draws the tree whole for a moment: a folder in it is opening or closing.
+    pub fn unsettle(&mut self, ui: &Ui) {
+        self.settled_at = self.settled_at.max(animations_end(ui));
+    }
+
+    /// Takes the place of folder `uid` without drawing it when what it measured is out of
+    /// view, and returns `true` then.
+    pub fn skip(&self, ui: &mut Ui, uid: u64) -> bool {
+        let Some(&height) = self.heights.get(&uid) else {
+            return false;
+        };
+        if ui.input(|i| i.time) < self.settled_at {
+            return false;
+        }
+        let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+        if ui.is_rect_visible(rect) {
+            return false;
+        }
+        // Drawn, the folder took its rows and the spacing after them.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.allocate_space(vec2(ui.available_width(), (height - spacing).max(0.0)));
+        true
+    }
+
+    /// Keeps what folder `uid` took, from `top` to where the cursor is now.
+    pub fn measured(&mut self, ui: &Ui, uid: u64, top: f32) {
+        self.heights.insert(uid, ui.cursor().min.y - top);
+    }
+}
+
+/// When a folder that starts opening or closing now is surely done, with some margin.
+fn animations_end(ui: &Ui) -> f64 {
+    ui.input(|i| i.time) + 2.0 * f64::from(ui.style().animation_time) + 0.05
+}
+
+/// `shape` for a tree whose open folders are `expanded`: the same set, in any order, gives the
+/// same value.
+pub fn expanded_shape(expanded: &HashSet<String>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    expanded.iter().fold(expanded.len() as u64, |sum, path| {
+        sum.wrapping_add(hasher.hash_one(path))
+    })
+}
+
 /// Which folders of a changed-files tree show open: every folder but the `toggled` ones, or
 /// only those once Collapse All made them closed by default. Kept by folder path, so it lasts
 /// from one commit to the next like the folders' own clicks.
@@ -128,6 +213,9 @@ impl TreeNode {
 pub struct FolderFold {
     collapsed_by_default: bool,
     toggled: HashSet<String>,
+    /// Changes whenever a folder opens or closes: the shape of `heights`.
+    version: u64,
+    heights: FolderHeights,
 }
 
 impl FolderFold {
@@ -136,8 +224,11 @@ impl FolderFold {
     }
 
     pub fn set_open(&mut self, path: &str, open: bool) {
-        if self.is_open(path) != open && !self.toggled.remove(path) {
-            self.toggled.insert(path.to_owned());
+        if self.is_open(path) != open {
+            if !self.toggled.remove(path) {
+                self.toggled.insert(path.to_owned());
+            }
+            self.version += 1;
         }
     }
 
@@ -145,6 +236,13 @@ impl FolderFold {
     pub fn set_all(&mut self, open: bool) {
         self.collapsed_by_default = !open;
         self.toggled.clear();
+        self.version += 1;
+    }
+
+    /// `FolderHeights::skip` for folder `uid` of a tree drawn with these folds.
+    fn skip_folder(&mut self, ui: &mut Ui, uid: u64) -> bool {
+        self.heights.shape(ui, self.version, true);
+        self.heights.skip(ui, uid)
     }
 
     /// Whether the header offers Expand All rather than Collapse All.
@@ -192,6 +290,7 @@ pub fn render_repo_tree_node(
         node,
         selected_file_path,
         expanded_folders,
+        &mut FolderHeights::default(),
         depth,
         false,
     ) {
@@ -200,12 +299,15 @@ pub fn render_repo_tree_node(
     }
 }
 
-/// `lfs`: the repository uses Git LFS, and the files' menus offer to lock them.
+/// `lfs`: the repository uses Git LFS, and the files' menus offer to lock them. `heights`
+/// keeps what the folders measured, given the shape of `expanded_folders` beforehand
+/// (`FolderHeights::shape`, `expanded_shape`).
 pub fn render_repo_tree_node_actions(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
     expanded_folders: &mut HashSet<String>,
+    heights: &mut FolderHeights,
     depth: usize,
     lfs: bool,
 ) -> Option<RepoTreeAction> {
@@ -217,7 +319,12 @@ pub fn render_repo_tree_node_actions(
             name,
             children,
             file_count,
+            uid,
         } => {
+            if heights.skip(ui, *uid) {
+                return None;
+            }
+            let top = ui.cursor().min.y;
             let is_open = expanded_folders.contains(path);
             let row_h = ui_px(22.0);
             let indent = depth as f32 * 14.0;
@@ -325,6 +432,7 @@ pub fn render_repo_tree_node_actions(
                         child,
                         selected_file_path,
                         expanded_folders,
+                        heights,
                         depth + 1,
                         lfs,
                     ) {
@@ -332,6 +440,7 @@ pub fn render_repo_tree_node_actions(
                     }
                 }
             }
+            heights.measured(ui, *uid, top);
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
@@ -552,7 +661,15 @@ pub fn render_commit_tree_node(
             name,
             children,
             file_count,
+            uid,
         } => {
+            // The file stepped to with the arrows is drawn, whatever folder it is in.
+            let reveal =
+                *scroll_to_selected && selected_file_path.is_some_and(|f| in_folder(f, path));
+            if !reveal && fold.skip_folder(ui, *uid) {
+                return None;
+            }
+            let top = ui.cursor().min.y;
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id("folder_state");
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -566,6 +683,10 @@ pub fn render_commit_tree_node(
                 }
                 let is_open = fold.is_open(path);
                 state.set_open(is_open);
+                let openness = state.openness(ui.ctx());
+                if openness > 0.0 && openness < 1.0 {
+                    fold.heights.unsettle(ui);
+                }
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
@@ -642,6 +763,7 @@ pub fn render_commit_tree_node(
                     }
                 });
             });
+            fold.heights.measured(ui, *uid, top);
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
@@ -736,7 +858,14 @@ pub fn render_working_tree_node(
             name,
             children,
             file_count,
+            uid,
         } => {
+            // The file stepped to with the arrows is drawn, whatever folder it is in.
+            let reveal = *scroll_to_selected && selected_path.is_some_and(|f| in_folder(f, path));
+            if !reveal && fold.skip_folder(ui, *uid) {
+                return (None, None);
+            }
+            let top = ui.cursor().min.y;
             ui.push_id(name, |ui| {
                 let id = ui.make_persistent_id(if is_staged {
                     "staged_tree_folder"
@@ -754,6 +883,10 @@ pub fn render_working_tree_node(
                 }
                 let is_open = fold.is_open(path);
                 state.set_open(is_open);
+                let openness = state.openness(ui.ctx());
+                if openness > 0.0 && openness < 1.0 {
+                    fold.heights.unsettle(ui);
+                }
 
                 let mut clicked = false;
                 let mut collapsing_resp = state.show_header(ui, |ui| {
@@ -849,6 +982,7 @@ pub fn render_working_tree_node(
                     }
                 });
             });
+            fold.heights.measured(ui, *uid, top);
         }
         TreeNode::File { name, file } => {
             let is_selected =
@@ -928,13 +1062,14 @@ pub fn render_working_tree_node(
 
             // Context menu
             let f_path = file.path.clone();
-            let relevant_selected: Vec<String> = all_files
-                .iter()
-                .filter(|f| selected_files.contains(&f.path))
-                .map(|f| f.path.clone())
-                .collect();
-
             resp.context_menu(|ui| {
+                // Made only while the menu shows: every row drawn made it, a pass over all the
+                // files per row.
+                let relevant_selected: Vec<String> = all_files
+                    .iter()
+                    .filter(|f| selected_files.contains(&f.path))
+                    .map(|f| f.path.clone())
+                    .collect();
                 let multi = relevant_selected.len() > 1 && selected_files.contains(&f_path);
                 let stash_targets = if multi {
                     relevant_selected.clone()

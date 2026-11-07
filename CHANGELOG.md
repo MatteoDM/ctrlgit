@@ -47,6 +47,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- Thousands of changed files no longer slow every frame down: the lists of the working changes
+  and of a commit, flat or as a tree, and the sidebar's Files tab now draw the rows on screen
+  instead of going through all of them (50 000 changes as a tree: 13 ms a frame, now under 1 ms;
+  80 000 files in the Files tab with every folder open: 12 ms, now 0.2 ms).
 - The sidebar stays quick with thousands of branches and tags: it drew every row of every open
   section each frame, on screen or not (17.6 ms a frame with 9 400 refs, now 1.8 ms).
 - A very long diff scrolls smoothly again: every frame read the whole diff up to three times to

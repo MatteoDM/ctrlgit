@@ -683,6 +683,7 @@ impl FileList {
                         name,
                         children,
                         file_count,
+                        ..
                     } => {
                         out.push(ListRow::Folder {
                             path: path.clone(),

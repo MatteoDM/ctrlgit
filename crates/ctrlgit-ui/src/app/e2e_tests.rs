@@ -8646,6 +8646,122 @@ fn e2e_a_failure_in_the_status_bar_opens_the_git_console() {
     );
 }
 
+/// Lists of thousands of changed files drew, or stepped over one by one, every row each frame
+/// (13 ms with 50 000 files as a tree). A frame now draws the rows in view, flat or as a tree,
+/// in the working changes and in a commit, and the file stepped to with the arrow keys still
+/// comes into view wherever it is.
+#[test]
+fn e2e_thousands_of_changed_files_draw_only_the_rows_in_view() {
+    run_isolated(
+        "e2e_thousands_of_changed_files_draw_only_the_rows_in_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let path = |i: usize| format!("many/d{:02}/f{i:04}.txt", i / 100);
+            for i in 0..3_000 {
+                let file = repo.join(path(i));
+                fs::create_dir_all(file.parent().unwrap()).expect("create folder");
+                fs::write(&file, "x\n").expect("write file");
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "many files"]);
+            for i in 0..3_000 {
+                fs::write(repo.join(path(i)), "y\n").expect("edit file");
+            }
+            let head = git_output(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() == 3_000)
+            });
+            let rows = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .filter(|hit| {
+                        hit.text.contains("f0")
+                            || hit.text.contains("f1")
+                            || hit.text.contains("f2")
+                    })
+                    .count()
+            };
+            for tree in [false, true] {
+                d.app.config.files_tree_view = tree;
+                d.app.inspector_state.tree_mode = tree;
+
+                open_working_changes(&mut d.app);
+                // Past the moment after a change in which a tree is drawn whole.
+                for _ in 0..30 {
+                    d.step(Vec::new());
+                }
+                let drawn = rows(&d);
+                assert!(
+                    (5..120).contains(&drawn),
+                    "working changes (tree: {tree}): {drawn} rows drawn of 3 000"
+                );
+                if tree {
+                    // Folders out of view are passed over whole, not drawn (all 30 were).
+                    let folders = d
+                        .texts
+                        .iter()
+                        .filter(|hit| hit.text.len() == 3 && hit.text.starts_with('d'))
+                        .count();
+                    assert!(folders < 10, "{folders} folders of 30 drawn");
+                }
+                d.app.step_inspector_file(false);
+                d.settle();
+                let last = d
+                    .app
+                    .inspector_state
+                    .selected_file
+                    .clone()
+                    .expect("a file is stepped to");
+                let name = last.path.rsplit('/').next().unwrap().to_string();
+                d.run_until("the file stepped to in view", |app| {
+                    !app.inspector_state.scroll_to_selected
+                });
+                d.settle();
+                assert!(
+                    d.texts.iter().any(|hit| hit.text.contains(&name)),
+                    "{name} is brought into view (tree: {tree})"
+                );
+
+                d.app.select_commit(head.clone());
+                d.run_until("the commit of 3 000 files", |app| {
+                    app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+                });
+                for _ in 0..30 {
+                    d.step(Vec::new());
+                }
+                let drawn = rows(&d);
+                assert!(
+                    (5..120).contains(&drawn),
+                    "commit files (tree: {tree}): {drawn} rows drawn of 3 000"
+                );
+            }
+
+            // The sidebar's Files tab with every folder open.
+            d.app.sidebar_state.tab = crate::sidebar::SidebarTab::Explorer;
+            d.run_until("the files", |app| {
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
+            });
+            let all = crate::inspector::file_tree::TreeNode::collect_all_folder_paths(
+                d.app.sidebar_state.cached_tree.as_ref().unwrap(),
+            );
+            d.app.sidebar_state.expanded_folders = all.into_iter().collect();
+            for _ in 0..5 {
+                d.step(Vec::new());
+            }
+            let folders = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text.len() == 3 && hit.text.starts_with('d'))
+                .count();
+            assert!(folders < 10, "Files tab: {folders} folders of 30 drawn");
+            assert!(d.has("f0000.txt"), "the first files are drawn");
+        },
+    );
+}
+
 /// The benchmarks read the repositories with no user or system git configuration, so their
 /// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
 /// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set

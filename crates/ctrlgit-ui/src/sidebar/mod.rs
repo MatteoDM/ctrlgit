@@ -1,6 +1,8 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
-use crate::inspector::file_tree::{RepoTreeAction, TreeNode, render_repo_tree_node_actions};
+use crate::inspector::file_tree::{
+    FolderHeights, RepoTreeAction, TreeNode, expanded_shape, render_repo_tree_node_actions,
+};
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::RepoState;
@@ -447,6 +449,8 @@ pub struct SidebarState {
     pub cached_tree: Option<crate::inspector::file_tree::FileTree>,
     pub cached_filter: String,
     pub cached_files_len: usize,
+    /// What the Files tab's folders measured, to pass over those out of view.
+    pub tree_heights: FolderHeights,
     /// Rows picked together in one section.
     pub picks: Picks,
     /// The commits selected in the graph, to show which stash is open.
@@ -498,6 +502,7 @@ impl Default for SidebarState {
             cached_tree: None,
             cached_filter: String::new(),
             cached_files_len: 0,
+            tree_heights: FolderHeights::default(),
             picks: Picks::default(),
             selected_hashes: HashSet::new(),
         }
@@ -1642,12 +1647,18 @@ pub fn render_sidebar(
                                 &state.last_repo_root,
                             )
                             .has_lfs_attributes;
+                        state.tree_heights.shape(
+                            ui,
+                            expanded_shape(&state.expanded_folders),
+                            false,
+                        );
                         for node in tree.values() {
                             if let Some(action) = render_repo_tree_node_actions(
                                 ui,
                                 node,
                                 state.selected_file.as_deref(),
                                 &mut state.expanded_folders,
+                                &mut state.tree_heights,
                                 0,
                                 lfs,
                             ) {
