@@ -53,7 +53,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 4.7 | Medio | Riprodotto | Con `status.showUntrackedFiles=no` lo stato in process e quello di git sono diversi | **Corretto** |
 | 4.8 | Basso | Riprodotto | Un rename nella cartella di lavoro (` R`) produce righe senza senso nella lista | **Corretto** |
 | 4.9 | Basso | Verificato sul codice | Il merge tool esterno riceve le versioni senza i filtri di git | **Corretto** |
-| 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link simbolici | **Corretto** (su Windows serve la modalità sviluppatore) |
+| 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link simbolici | **Corretto** |
 | 4.11 | Basso | Verificato sul codice | L'autosquash sceglie il primo commit che inizia con il soggetto | **Corretto** (`amend!` resta fuori) |
 | 4.12 | Basso | Verificato sul codice | "Skip hooks when replaying commits" non vale per un continue con il messaggio | **Corretto** |
 
@@ -1435,8 +1435,8 @@ da un conflitto si continua con un messaggio scritto.
 
 ### Correzioni applicate (fase 4)
 
-Sette commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa: alla
-fine 998 superati, 0 falliti, 9 ignorati).
+Otto commit, ognuno preceduto da `/verify` (fmt, clippy con `-D warnings`, suite completa: alla
+fine 999 superati, 0 falliti, 9 ignorati).
 
 | Punto | Cosa è cambiato | Test |
 | :--- | :--- | :--- |
@@ -1449,15 +1449,16 @@ fine 998 superati, 0 falliti, 9 ignorati).
 | 4.7 | `parse::hides_untracked_files` (`no`, `false`, `off`, `0`): in process si dice a gix `UntrackedFiles::None` o `Files`; con git `repo::working_status_with_git` legge l'impostazione e usa `--untracked-files=no` o `all`. | `status_follows_show_untracked_files_in_process_and_with_git` (`no`, `normal`, `all`, `false`: le due strade uguali) |
 | 4.8 | `parse_status` legge il path vecchio quando una delle due colonne è `R` o `C`, e lo dà alla colonna che ha il rename. | `a_rename_in_the_working_tree_keeps_its_old_path_out_of_the_list` |
 | 4.9 | `prepare_merge_files` scrive ogni versione con `git checkout-index --stage=N --prefix=<cartella privata>/` attraverso `git_exec`, poi la rinomina accanto alle altre; dopo il tool il file si legge con `from_utf8_lossy`. | `the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding` (CRLF di `eol=crlf` nelle tre versioni, marker trovati in un file Latin-1) |
-| 4.10 | `copy_all` copia un link come link (`read_link`, poi `symlink`; su Windows `symlink_dir` o `symlink_file`). | `links_inside_a_copied_folder_are_copied_as_links` (solo Unix) |
+| 4.10 | `copy_all` copia un link come link (`read_link`, poi `symlink`; su Windows `symlink_dir` o `symlink_file`). Dove i link non si possono creare (Windows senza modalità sviluppatore) `copy_link_with` copia il file a cui punta un link a un file; un link a una cartella resta un errore, per non ricopiare una cartella dentro sé stessa. | `links_inside_a_copied_folder_are_copied_as_links` (solo Unix); `where_links_cannot_be_made_a_link_to_a_file_is_copied_and_one_to_a_folder_is_not` (il rifiuto di Windows simulato) |
 | 4.11 | `apply_autosquash` cerca in tre passate: soggetto uguale, prefisso dell'id, inizio del soggetto. | `autosquash_finds_the_target_as_git_does` |
 | 4.12 | `exec::git_subcommand` trova il comando dopo `-c`/`-C` (anche per `GIT_OPTIONAL_LOCKS`); `continue_operation_with` passa `core.hooksPath` vuoto anche quando l'impostazione è accesa. | `the_command_is_found_after_the_options_git_takes_first`; `a_continue_with_a_typed_message_skips_the_hooks_when_the_setting_says_so` (cherry-pick e rebase continuati con hook che falliscono sempre; con l'impostazione spenta l'hook ferma il commit) |
 
 **Restano** (accettati):
 - 4.11: `amend!` non è riconosciuto. Per git sostituisce anche il messaggio (`fixup -C`), cosa che
   il piano dell'editor oggi non sa dire; un commit `amend!` resta un *Pick* che si sposta a mano.
-- 4.10: su Windows creare un link chiede la modalità sviluppatore. Senza, una cartella che contiene
-  link non viene copiata e il dialogo lo dice (prima veniva copiato il contenuto dei link).
+- 4.10: su Windows senza modalità sviluppatore un link a un file diventa una copia del file, ma un
+  link a una cartella non viene copiato e il messaggio lo dice. Prima veniva copiato il contenuto.
+  Un junction non chiede permessi, ma la libreria standard di Rust non sa crearlo.
 - 4.7: la strada con git costa un `git config --get` in più a ogni refresh, solo quando le
   letture in process sono spente o tornano a git.
 - 4.4: con commit di storie senza antenato comune l'ordine resta quello delle date.
