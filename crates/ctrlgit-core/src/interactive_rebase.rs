@@ -432,15 +432,39 @@ pub fn apply_autosquash(commits: &[PlanCommit]) -> Vec<PlanStep> {
     for commit in commits {
         let subject = commit.subject();
         if let Some((target_subject, action)) = strip_autosquash_prefix(subject) {
-            let target_pos = steps.iter().position(|s| {
-                commits.iter().find(|c| c.hash == s.hash).is_some_and(|c| {
-                    let c_subj = c.subject();
+            // As git's `rearrange_squash`: a commit with that subject, else one whose id starts
+            // with it, else one whose subject starts with it; the earliest of each.
+            let subject_of = |step: &PlanStep| {
+                commits
+                    .iter()
+                    .find(|c| c.hash == step.hash)
+                    .map(PlanCommit::subject)
+                    .unwrap_or_default()
+            };
+            let is_id =
+                target_subject.len() >= 4 && target_subject.chars().all(|c| c.is_ascii_hexdigit());
+            let target_pos = steps
+                .iter()
+                .position(|s| {
+                    let c_subj = subject_of(s);
                     c_subj == target_subject
-                        || c_subj.starts_with(target_subject)
                         || strip_autosquash_prefix(c_subj)
                             .is_some_and(|(base, _)| base == target_subject)
                 })
-            });
+                .or_else(|| {
+                    is_id
+                        .then(|| {
+                            steps
+                                .iter()
+                                .position(|s| s.hash.starts_with(&target_subject.to_lowercase()))
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    steps
+                        .iter()
+                        .position(|s| subject_of(s).starts_with(target_subject))
+                });
 
             if let Some(target_idx) = target_pos {
                 fixups.push((
@@ -608,6 +632,43 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(shell_quote(Path::new("/a/it's")), r"'/a/it'\''s'");
+    }
+
+    #[test]
+    fn autosquash_finds_the_target_as_git_does() {
+        // An equal subject wins over an earlier one that only starts with it, then an id,
+        // then the start of a subject (CODE_REVIEW_2026-11, 4.11).
+        let commit = |hash: &str, message: &str| PlanCommit {
+            hash: hash.into(),
+            author: "Test".into(),
+            email: "test@example.com".into(),
+            date: 0,
+            message: message.into(),
+        };
+        let commits = vec![
+            commit("aaaa1111", "Add login page"),
+            commit("bbbb2222", "Add login"),
+            commit("cccc3333", "Fix typo"),
+            commit("dddd4444", "fixup! Add login"),
+            commit("eeee5555", "fixup! aaaa1"),
+            commit("ffff6666", "squash! Fix"),
+        ];
+        let steps = apply_autosquash(&commits);
+        let order: Vec<(&str, RebaseAction)> = steps
+            .iter()
+            .map(|step| (&step.hash[..4], step.action))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("aaaa", RebaseAction::Pick),
+                ("eeee", RebaseAction::Fixup),
+                ("bbbb", RebaseAction::Pick),
+                ("dddd", RebaseAction::Fixup),
+                ("cccc", RebaseAction::Pick),
+                ("ffff", RebaseAction::Squash),
+            ]
+        );
     }
 
     #[test]

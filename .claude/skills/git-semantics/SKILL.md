@@ -66,7 +66,9 @@ somewhere, the directory is private to the user (`git::exec::no_hooks_dir`), nev
 hooks too (git runs `prepare-commit-msg` on replayed commits, `commit-msg` on a continued
 cherry-pick); skipping them is the user's choice — the opt-in
 `ctrlgit.git.skipHooksWhenReplaying`, or **Continue without hooks**
-(`ops::continue_operation_without_hooks`) once a hook stopped a replay. Tests:
+(`ops::continue_operation_without_hooks`) once a hook stopped a replay. The setting is read from git's subcommand, after any `-c`
+(`git_subcommand`), and covers the `git commit` of a step continued with a typed message (test
+`a_continue_with_a_typed_message_skips_the_hooks_when_the_setting_says_so`). Tests:
 `replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them`,
 `e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`.
 
@@ -152,7 +154,9 @@ branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous
 `tags_go_to_the_remote_the_branch_pushes_to`.
 
 **Interactive rebase.** The plan is a `git rebase -i` todo list (pick, reword, edit, squash,
-fixup, drop, exec): a fixup or squash melds into the line right before it, as in git. `edit`
+fixup, drop, exec): a fixup or squash melds into the line right before it, as in git.
+Autosquash finds a `fixup!`/`squash!` target as git does: equal subject, then id, then start of a
+subject (`autosquash_finds_the_target_as_git_does`). `edit`
 makes git exit 0 with the rebase still in progress — check `detect_operation` after a
 successful run (`RebaseOutcome::StoppedToEdit`) and keep the work files the remaining `exec`
 lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`.

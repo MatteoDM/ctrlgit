@@ -116,6 +116,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The files a new worktree copies from the main one (*Settings → Submodules & Worktrees → Copy files and folders*) keep
   their symbolic links as links: a link to a folder above was followed, and the repository was
   copied into the new worktree many times over before the copy failed.
+- Autosquash in the rebase editor puts a `fixup!` or `squash!` commit after the commit with
+  exactly that subject, as git does, before one whose subject only starts with it; `fixup! <id>`
+  finds its commit by id.
+- With *Skip hooks when replaying commits* on, continuing a stopped rebase, cherry-pick or revert
+  with a message typed in the box no longer runs the repository's hooks.
 
 ## [0.14.0] - 2026-11-06
 

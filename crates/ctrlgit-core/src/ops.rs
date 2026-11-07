@@ -1679,6 +1679,9 @@ fn continue_operation_with(
     message: Option<&str>,
     skip_hooks: bool,
 ) -> AppResult<()> {
+    // "Skip hooks when replaying commits" covers the commit of the stopped step too, which a
+    // continue with a typed message makes with `git commit`.
+    let skip_hooks = skip_hooks || crate::git::exec::skip_hooks_when_replaying();
     let no_editor = [("GIT_EDITOR", "true")];
     if kind == "rebase"
         && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))

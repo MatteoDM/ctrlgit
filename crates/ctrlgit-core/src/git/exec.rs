@@ -462,9 +462,9 @@ fn git_command(
     let mut cmd = Command::new(git_bin);
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
-    if let Some(dir) = str_args
-        .first()
-        .filter(|first| skip_hooks_when_replaying() && replays_commits(first))
+    let command = git_subcommand(str_args);
+    if let Some(dir) = command
+        .filter(|command| skip_hooks_when_replaying() && replays_commits(command))
         .and_then(|_| no_hooks_dir())
     {
         cmd.arg("-c")
@@ -483,9 +483,7 @@ fn git_command(
     cmd.envs(envs.iter().copied());
 
     // Disable optional locks on read-only inspection commands to avoid contention
-    if let Some(&first) = str_args.first()
-        && is_read_only(first)
-    {
+    if command.is_some_and(is_read_only) {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
     cmd
@@ -848,6 +846,22 @@ pub fn skip_hooks_when_replaying() -> bool {
     SKIP_HOOKS_WHEN_REPLAYING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The git command of `args`, after the options git itself takes first (`-c <name>=<value>`,
+/// `-C <path>`, flags): `rebase` in `-c commit.cleanup=scissors rebase --continue`.
+fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "-c" | "-C" => {
+                args.next();
+            }
+            _ if arg.starts_with('-') => {}
+            _ => return Some(arg),
+        }
+    }
+    None
+}
+
 /// Commands that recreate commits that already exist, whose hooks the setting above can skip:
 /// commit hooks that read the branch name stop a rebase (its HEAD is detached), and ones that
 /// compare the message with the branch's issue id (JIRA) stop a commit picked from another
@@ -907,6 +921,20 @@ fn is_read_only(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_is_found_after_the_options_git_takes_first() {
+        assert_eq!(git_subcommand(&["rebase", "--continue"]), Some("rebase"));
+        assert_eq!(
+            git_subcommand(&["-c", "commit.cleanup=scissors", "rebase", "--continue"]),
+            Some("rebase")
+        );
+        assert_eq!(
+            git_subcommand(&["-C", "sub", "-c", "a=b", "--no-pager", "log"]),
+            Some("log")
+        );
+        assert_eq!(git_subcommand(&["-c", "a=b"]), None);
+    }
 
     #[cfg(unix)]
     fn shell(script: &str) -> Command {
