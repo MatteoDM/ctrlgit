@@ -90,6 +90,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Force Push** with lease of a branch that has no upstream yet no longer overwrites the remote's
   branch of the same name whatever it holds: it checks, as for a branch with an upstream, that the
   commits there were once part of your branch, and refuses when someone else's would be deleted.
+- Rewording the last commit (**Save Message**) changes only its message: what is staged stays
+  staged instead of going into the commit.
+- **Undo** after a stash, **Unstage All** or **Discard All** no longer says "Undid the reset"
+  while changing nothing, and no longer blocks undoing the commit before: those change only files
+  and are passed over.
+- Reverting several commits that have the same date (common after a rebase) applies them newest
+  first in the graph's order, as `git revert` does, instead of in the order they were selected,
+  which stopped with conflicts git would not have. The same for a cherry-pick of a selection with
+  a merge.
 
 ## [0.14.0] - 2026-11-06
 

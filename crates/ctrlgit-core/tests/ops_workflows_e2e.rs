@@ -1278,6 +1278,109 @@ fn undo_of_a_commit_keeps_the_staging_area() {
 }
 
 #[test]
+fn undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was() {
+    // Each writes `reset: moving to HEAD` without moving HEAD: Undo said "Undid the reset",
+    // changed nothing and then refused to undo the commit (docs/CODE_REVIEW_2026-11.md, 4.3).
+    type Step = fn(&Path);
+    let steps: [(&str, Step); 3] = [
+        ("unstage all", |repo| {
+            fs::write(repo.join("new.txt"), "new\n").expect("write");
+            git(repo, &["add", "new.txt"]);
+            unstage_all(root(repo)).expect("unstage all");
+        }),
+        ("stash", |repo| {
+            fs::write(repo.join("a.txt"), "dirty\n").expect("write");
+            stash_push(root(repo), None, false, None).expect("stash");
+        }),
+        ("discard all", |repo| {
+            fs::write(repo.join("a.txt"), "dirty\n").expect("write");
+            discard_all(root(repo)).expect("discard all");
+        }),
+    ];
+    for (what, step) in steps {
+        let area = TestArea::new("undo_in_place");
+        let repo = area.repo("repo");
+        let base = commit_file(&repo, "a.txt", "a\n", "base");
+        let second = commit_file(&repo, "b.txt", "b\n", "second");
+        step(&repo);
+        let before = status(&repo);
+
+        let message = undo(root(&repo)).unwrap_or_else(|e| panic!("undo after {what}: {e}"));
+        assert!(
+            message.contains("Undid the last commit"),
+            "{what}: {message}"
+        );
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "{what}");
+        let after = status(&repo);
+        assert!(after.contains("A  b.txt"), "{what}: {after}");
+
+        ctrlgit_core::ops::redo(root(&repo)).unwrap_or_else(|e| panic!("redo after {what}: {e}"));
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), second, "{what}");
+        assert_eq!(status(&repo), before, "{what}");
+    }
+}
+
+#[test]
+fn reword_of_the_last_commit_changes_only_its_message() {
+    // `commit --amend` alone also took what was staged (docs/CODE_REVIEW_2026-11.md, 4.2).
+    let area = TestArea::new("reword_head_staged");
+    let repo = area.repo("repo");
+    let head = commit_file(&repo, "a.txt", "a\n", "first");
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    fs::write(repo.join("staged.txt"), "staged\n").expect("write");
+    git(&repo, &["add", "staged.txt"]);
+    fs::write(repo.join("a.txt"), "changed, not staged\n").expect("write");
+
+    reword_commit(root(&repo), &head, "a better message").expect("reword HEAD");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B"]),
+        "a better message"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
+    // Still staged, and the unstaged change still unstaged (`status` trims the first space).
+    assert_eq!(status(&repo), "M a.txt\nA  staged.txt");
+}
+
+#[test]
+fn commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection() {
+    // Dates alone left the order to the selection, a HashSet (docs/CODE_REVIEW_2026-11.md, 4.4).
+    let area = TestArea::new("revert_same_date");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "1\n", "base");
+    let at_the_same_second = |content: &str, message: &str| {
+        fs::write(repo.join("a.txt"), content).expect("write");
+        git(&repo, &["add", "a.txt"]);
+        let output = Command::new("git")
+            .args(["commit", "-qm", message])
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .output()
+            .expect("run git");
+        assert!(output.status.success());
+        git(&repo, &["rev-parse", "HEAD"])
+    };
+    let c1 = at_the_same_second("1\n2\n", "add 2");
+    let c2 = at_the_same_second("1\n2\n3\n", "add 3");
+    let c3 = at_the_same_second("1\n2\n3\n4\n", "add 4");
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+    let orders = [
+        [c1.clone(), c2.clone(), c3.clone()],
+        [c2.clone(), c1.clone(), c3.clone()],
+        [c3.clone(), c1.clone(), c2.clone()],
+    ];
+    for order in orders {
+        revert_multiple(root(&repo), &order).unwrap_or_else(|e| panic!("revert of {order:?}: {e}"));
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).expect("read"), "1\n");
+        assert_eq!(
+            git(&repo, &["log", "--format=%s", "-3"]),
+            "Revert \"add 2\"\nRevert \"add 3\"\nRevert \"add 4\""
+        );
+        git(&repo, &["reset", "-q", "--hard", &tip]);
+    }
+}
+
+#[test]
 fn undo_of_an_amend_brings_back_the_amended_changes_staged() {
     let area = TestArea::new("undo_amend");
     let repo = area.repo("repo");

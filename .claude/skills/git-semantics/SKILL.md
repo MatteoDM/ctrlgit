@@ -35,6 +35,8 @@ nothing and belongs to that field's view may pass: `F7` in the merge tool's Outp
 **Undo/Redo** (`ops::undo`, `ops::redo`). Undo only what CtrlGit can invert exactly — a commit
 (`reset --soft`, the staging area is kept), an amend, a branch checkout — and refuses everything
 else (merge, pull, rebase, reset by hand, an operation in progress) with a sentence saying why.
+A `reset: moving to HEAD` that left HEAD on the same commit (a stash, Unstage All, Discard All)
+is passed over (`last_head_action` returns the entry and its `HEAD@{n}`), never "undone".
 Tests in `tests/ops_workflows_e2e.rs`: `undo_refuses_*`, `undo_of_a_commit_keeps_*`.
 
 **Discard.** Discard from the *Unstaged* list restores the working tree **from the index**
@@ -52,8 +54,11 @@ Tests: `force_with_lease_refuses_after_a_background_fetch`,
 `tests/test_push_ops.rs`, `e2e_a_rejected_push_offers_pull_before_force`.
 
 **Rewriting messages.** Changing a message never changes a tree: rewrite with `commit-tree`
-reusing each commit's tree, not with `rebase` (which re-merges). Test:
-`reword_keeps_every_tree_across_an_ours_merge`.
+reusing each commit's tree, not with `rebase` (which re-merges); the last commit with
+`commit --amend --only`, which leaves what is staged out. Several commits replayed at once go
+in the graph's order (`in_graph_order`), never by date alone. Tests:
+`reword_keeps_every_tree_across_an_ours_merge`, `reword_of_the_last_commit_changes_only_its_message`,
+`commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`.
 
 **Hooks.** Repository hooks run as they would with git. When CtrlGit points `core.hooksPath`
 somewhere, the directory is private to the user (`git::exec::no_hooks_dir`), never a shared

@@ -1154,26 +1154,7 @@ fn replay_commits(
         (None, _) => None,
     };
 
-    let mut rev_list_args = vec!["rev-list", "--no-walk=sorted"];
-    if oldest_first {
-        rev_list_args.push("--reverse");
-    }
-    rev_list_args.extend(hashes.iter().map(String::as_str));
-    let sorted_hashes: Vec<String> = match git_exec(root, &rev_list_args) {
-        Ok(output) => {
-            let list: Vec<String> = output
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if list.is_empty() {
-                hashes.to_vec()
-            } else {
-                list
-            }
-        }
-        Err(_) => hashes.to_vec(),
-    };
+    let sorted_hashes = in_graph_order(root, hashes, oldest_first);
 
     let mut args = vec![command];
     if command == "revert" {
@@ -1185,6 +1166,61 @@ fn replay_commits(
     args.extend(sorted_hashes.iter().map(String::as_str));
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// `hashes` as full ids in the graph's order: parents before children with `oldest_first`,
+/// children first without. Commit dates alone don't give it: a rebase or a script gives several
+/// commits the same second, and a selection comes in any order. The walk goes no further back
+/// than the parents of the selection's common ancestor; a commit it does not reach (unrelated
+/// histories) follows by date, and when git can't say, the order given stays.
+fn in_graph_order(root: &str, hashes: &[String], oldest_first: bool) -> Vec<String> {
+    let lines = |output: String| -> Vec<String> {
+        output
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    let mut by_date = vec!["rev-list", "--no-walk=sorted"];
+    if oldest_first {
+        by_date.push("--reverse");
+    }
+    by_date.extend(hashes.iter().map(String::as_str));
+    let Ok(dated) = git_exec(root, &by_date).map(lines) else {
+        return hashes.to_vec();
+    };
+    if dated.len() < 2 {
+        return if dated.is_empty() {
+            hashes.to_vec()
+        } else {
+            dated
+        };
+    }
+    let mut base_args = vec!["merge-base", "--octopus"];
+    base_args.extend(dated.iter().map(String::as_str));
+    let Ok(base) = git_exec(root, &base_args).map(|base| base.trim().to_string()) else {
+        return dated;
+    };
+    let parents_of_base = format!("{base}^@");
+    let mut walk = vec!["rev-list", "--topo-order"];
+    if oldest_first {
+        walk.push("--reverse");
+    }
+    walk.extend(dated.iter().map(String::as_str));
+    walk.extend(["--not", parents_of_base.as_str()]);
+    let wanted: std::collections::HashSet<&str> = dated.iter().map(String::as_str).collect();
+    let mut sorted: Vec<String> = git_exec(root, &walk)
+        .map(lines)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| wanted.contains(id.as_str()))
+        .collect();
+    for id in &dated {
+        if !sorted.contains(id) {
+            sorted.push(id.clone());
+        }
+    }
+    sorted
 }
 
 pub fn stash_push(
@@ -4262,11 +4298,37 @@ const REDO_TAG: &str = "[ctrlgit-redo]";
 const UNDO_RESET: &str = "ctrlgit-undo reset";
 const REDO_RESET: &str = "ctrlgit-redo reset";
 
-fn last_head_action(root: &str) -> String {
-    git_exec(root, &["reflog", "-1", "--format=%gs", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+/// What `git reset` writes when HEAD stays where it is: a stash, Unstage All, Discard All.
+const RESET_IN_PLACE: &str = "reset: moving to HEAD";
+
+/// How many reflog entries are read to find the last one that moved HEAD.
+const HEAD_ACTIONS_READ: usize = 50;
+
+/// The last reflog entry of HEAD that Undo and Redo act on, and its position (`HEAD@{n}` is
+/// the state it led to, `HEAD@{n+1}` the one before). A `reset: moving to HEAD` that left HEAD
+/// on the same commit (a stash, Unstage All, Discard All) changed only files, which the reflog
+/// cannot bring back: it is passed over, so it neither claims to be undone nor hides the commit
+/// before it.
+fn last_head_action(root: &str) -> (String, usize) {
+    let count = HEAD_ACTIONS_READ.to_string();
+    let log = git_exec(
+        root,
+        &["reflog", "-n", &count, "--format=%H%x00%gs", "HEAD"],
+    )
+    .unwrap_or_default();
+    let entries: Vec<(&str, &str)> = log
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .collect();
+    for (index, (commit, subject)) in entries.iter().enumerate() {
+        let stayed = entries
+            .get(index + 1)
+            .is_some_and(|(before, _)| before == commit);
+        if !(subject.trim() == RESET_IN_PLACE && stayed) {
+            return (subject.trim().to_string(), index);
+        }
+    }
+    (String::new(), 0)
 }
 
 /// The `(from, to)` of a "checkout: moving from A to B" reflog entry, without a trailing tag.
@@ -4328,16 +4390,16 @@ impl HeadMove {
         }
     }
 
-    /// Moves HEAD back to `HEAD@{1}`, writing `<action> <tag>` in the reflog.
-    fn run(self, root: &str, action: &str) -> AppResult<()> {
+    /// Moves HEAD back to where it was before the reflog entry `at` (`HEAD@{at+1}`), writing
+    /// `<action> <tag>` in the reflog.
+    fn run(self, root: &str, action: &str, at: usize) -> AppResult<()> {
         let reflog = format!("{action} {}", self.tag());
         let env = [("GIT_REFLOG_ACTION", reflog.as_str())];
+        let before = format!("HEAD@{{{}}}", at + 1);
         match self {
-            HeadMove::Commit => {
-                git_exec_env(root, &["reset", "--soft", "HEAD@{1}"], &env).map(|_| ())
-            }
-            HeadMove::Reset => git_exec_env(root, &["reset", "--keep", "HEAD@{1}"], &env)
-                .or_else(|_| git_exec_env(root, &["reset", "--mixed", "HEAD@{1}"], &env))
+            HeadMove::Commit => git_exec_env(root, &["reset", "--soft", &before], &env).map(|_| ()),
+            HeadMove::Reset => git_exec_env(root, &["reset", "--keep", &before], &env)
+                .or_else(|_| git_exec_env(root, &["reset", "--mixed", &before], &env))
                 .map(|_| ()),
         }
     }
@@ -4391,7 +4453,7 @@ fn published_note(root: &str, commit: &str) -> String {
 /// in the working tree as if they were the user's own.
 pub fn undo(root: &str) -> AppResult<String> {
     refuse_during_operation(root, "undoing")?;
-    let last = last_head_action(root);
+    let (last, at) = last_head_action(root);
     if was_undo(&last) {
         return Err(AppError::GitError(
             "The last action was an undo; use Redo to restore it.".to_string(),
@@ -4420,7 +4482,7 @@ pub fn undo(root: &str) -> AppResult<String> {
         )));
     };
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
-    head_move.run(root, UNDO_RESET)?;
+    head_move.run(root, UNDO_RESET, at)?;
     let note = match head_move {
         HeadMove::Commit => published_note(root, &head),
         HeadMove::Reset => String::new(),
@@ -4433,13 +4495,13 @@ pub fn undo(root: &str) -> AppResult<String> {
 
 /// Whether the last HEAD movement was an Undo that Redo can restore.
 pub fn can_redo(root: &str) -> bool {
-    was_undo(&last_head_action(root))
+    was_undo(&last_head_action(root).0)
 }
 
 /// Restores what the last Undo reverted. Fails when the last HEAD movement was not an Undo.
 pub fn redo(root: &str) -> AppResult<String> {
     refuse_during_operation(root, "redoing")?;
-    let last = last_head_action(root);
+    let (last, at) = last_head_action(root);
     if !was_undo(&last) {
         return Err(AppError::GitError(
             "Nothing to redo: the last action was not an undo.".to_string(),
@@ -4449,7 +4511,7 @@ pub fn redo(root: &str) -> AppResult<String> {
         reverse_checkout(root, from, to, REDO_TAG)?;
         Ok("Redid branch checkout".to_string())
     } else {
-        HeadMove::of_entry(&last).run(root, REDO_RESET)?;
+        HeadMove::of_entry(&last).run(root, REDO_RESET, at)?;
         Ok("Redid the undone commit / reset".to_string())
     }
 }
@@ -4509,9 +4571,17 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
     .to_string();
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
     if target == head {
+        // `--only` with no paths: the message alone, whatever is staged stays staged.
         git_exec_stdin(
             root,
-            &["commit", "--amend", "--cleanup=whitespace", "-F", "-"],
+            &[
+                "commit",
+                "--amend",
+                "--only",
+                "--cleanup=whitespace",
+                "-F",
+                "-",
+            ],
             message,
         )?;
         return Ok(());
