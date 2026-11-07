@@ -408,7 +408,12 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
     })?;
     let files = prepare_merge_files(root, path)?;
     let arguments = files.arguments(command);
-    let status = std::process::Command::new(&program)
+    let mut tool = std::process::Command::new(&program);
+    // `code --wait` is `code.cmd`: its `cmd.exe` would keep a console open as long as the tool.
+    if crate::git::exec::runs_through_cmd(&program) {
+        crate::git::exec::hide_console_window(&mut tool);
+    }
+    let status = tool
         .args(&arguments[1..])
         .current_dir(root)
         .status()

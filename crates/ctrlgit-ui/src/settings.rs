@@ -1519,7 +1519,7 @@ fn render_general_section(
                 if setting_text_row(
                     ui,
                     "Editor executable command",
-                    "Executable name in PATH or full path to binary (e.g. 'code', 'cursor', 'zed', '/usr/bin/code')",
+                    "Executable name in PATH or full path to binary, with any arguments; quote a path with spaces (e.g. 'code', 'zed', '\"C:\\Program Files\\Sublime Text\\subl.exe\" -n')",
                     &mut state.editor_command_input,
                     "code",
                 ) {

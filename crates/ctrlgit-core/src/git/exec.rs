@@ -286,6 +286,18 @@ pub fn hide_console_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Whether Windows runs `program` through `cmd.exe`: a `.cmd` or `.bat` shim such as VS Code's
+/// `code.cmd`. That `cmd.exe` is a console program, whose window [`hide_console_window`] keeps
+/// from opening next to the editor or merge tool it starts.
+pub fn runs_through_cmd(program: &Path) -> bool {
+    program
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        })
+}
+
 /// The `git` executable chosen in Settings, used instead of the one on PATH when set.
 static GIT_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 

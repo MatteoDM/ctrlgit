@@ -5702,16 +5702,33 @@ pub fn is_editor_available(command: &str) -> bool {
     }
 }
 
-pub fn get_editor_detected_path(command: &str) -> Option<String> {
-    let clean = command.trim();
-    let cmd_str = if clean.is_empty() { "code" } else { clean };
+/// The program and the arguments of an editor command (*Settings → Editor*): the whole text when
+/// it is a file (a path with spaces), else its words split as a shell would, quotes included
+/// (`"C:\Program Files\Sublime Text\subl.exe" -n`), a `\` staying as written since it is
+/// Windows' separator. "code" when empty, as [`open_in_editor`] runs.
+pub fn editor_program_and_args(command: &str) -> (String, Vec<String>) {
+    let command = command.trim();
+    if command.is_empty() {
+        return ("code".to_string(), Vec::new());
+    }
+    if std::path::Path::new(command).is_file() {
+        return (command.to_string(), Vec::new());
+    }
+    let mut words = crate::mergetool::split_command(command).into_iter();
+    match words.next() {
+        Some(program) => (program, words.collect()),
+        None => ("code".to_string(), Vec::new()),
+    }
+}
 
-    let p = std::path::Path::new(cmd_str);
+pub fn get_editor_detected_path(command: &str) -> Option<String> {
+    let (program, _) = editor_program_and_args(command);
+    let p = std::path::Path::new(&program);
     if p.is_file() {
         return Some(p.to_string_lossy().to_string());
     }
 
-    let bin = cmd_str.split_whitespace().next()?;
+    let bin = program.as_str();
 
     if let Ok(p) = which::which(bin) {
         return Some(p.to_string_lossy().to_string());
@@ -5800,18 +5817,11 @@ pub fn editor_display_name(command: &str) -> String {
 }
 
 fn editor_name_of(command: &str) -> String {
-    let command = command.trim();
-    let program = if command.is_empty() {
-        "code"
-    } else if std::path::Path::new(command).is_file() {
-        command
-    } else {
-        command.split_whitespace().next().unwrap_or("code")
-    };
-    std::path::Path::new(program)
+    let (program, _) = editor_program_and_args(command);
+    std::path::Path::new(&program)
         .file_stem()
         .and_then(|name| name.to_str())
-        .unwrap_or(program)
+        .unwrap_or(&program)
         .to_string()
 }
 
@@ -5822,21 +5832,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
         path
     };
 
-    let clean_cmd = command.trim();
-    let cmd_str = if clean_cmd.is_empty() {
-        "code"
-    } else {
-        clean_cmd
-    };
-
-    let (bin, mut args) = if std::path::Path::new(cmd_str).is_file() {
-        (cmd_str.to_string(), Vec::new())
-    } else {
-        let mut parts = cmd_str.split_whitespace();
-        let b = parts.next().unwrap_or("code").to_string();
-        let a: Vec<String> = parts.map(|s| s.to_string()).collect();
-        (b, a)
-    };
+    let (bin, mut args) = editor_program_and_args(command);
 
     let resolved_bin = which::which(&bin)
         .map(|p| p.to_string_lossy().to_string())
@@ -5855,7 +5851,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
         let mut cmd = std::process::Command::new(&resolved_bin);
         // Editors installed as `.cmd`/`.bat` shims (e.g. `code.cmd`) run through cmd.exe;
         // hide that console. Console editors shipped as `.exe` keep their window.
-        if bin_name.ends_with(".cmd") || bin_name.ends_with(".bat") {
+        if crate::git::exec::runs_through_cmd(std::path::Path::new(&resolved_bin)) {
             crate::git::exec::hide_console_window(&mut cmd);
         }
         cmd.current_dir(clean_path);
@@ -6279,6 +6275,96 @@ mod platform_tests {
             Some(dir.join(exe("git-lfs")))
         );
         std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+    }
+
+    /// An editor command was split at every space: a path with spaces and an argument, the
+    /// common case on Windows (`Program Files`) and macOS (`… .app/…`), did not start (7.3).
+    #[test]
+    fn an_editor_command_is_split_as_a_shell_would() {
+        let split = |command: &str| editor_program_and_args(command);
+        let words =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        assert_eq!(split(""), ("code".to_string(), words(&[])));
+        assert_eq!(
+            split("code --wait"),
+            ("code".to_string(), words(&["--wait"]))
+        );
+        assert_eq!(
+            split(r#""C:\Program Files\Sublime Text\subl.exe" -n"#),
+            (
+                r"C:\Program Files\Sublime Text\subl.exe".to_string(),
+                words(&["-n"])
+            )
+        );
+        assert_eq!(
+            split("'/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code' --wait"),
+            (
+                "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code".to_string(),
+                words(&["--wait"])
+            )
+        );
+        assert_eq!(
+            split(r"C:\tools\edit.exe -n"),
+            (r"C:\tools\edit.exe".to_string(), words(&["-n"])),
+            "a Windows path keeps its backslashes"
+        );
+
+        // A path with spaces and no quotes, that is a file: the whole text.
+        let dir = scratch("editor");
+        std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
+        let program = dir.join("My Editor").join("edit");
+        std::fs::write(&program, "").expect("program");
+        let whole = program.to_string_lossy().to_string();
+        assert_eq!(split(&whole), (whole.clone(), words(&[])));
+        let quoted = format!("\"{whole}\" -n");
+        assert_eq!(split(&quoted), (whole.clone(), words(&["-n"])));
+        assert_eq!(editor_display_name(&quoted), "edit");
+        assert_eq!(get_editor_detected_path(&quoted), Some(whole));
+        std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+    }
+
+    /// The editor with spaces in its path and an argument starts, and gets the argument.
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_with_spaces_in_its_path_and_arguments_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("editor-run");
+        std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
+        let program = dir.join("My Editor").join("edit");
+        let marker = dir.join("ran");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", marker.display()),
+        )
+        .expect("program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let command = format!("'{}' --flag", program.display());
+        open_in_editor(dir.to_str().expect("UTF-8"), &command).expect("the editor starts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !marker.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let given = std::fs::read_to_string(&marker).expect("the editor ran");
+        assert!(given.starts_with("--flag "), "{given}");
+        std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+    }
+
+    /// `code.cmd` runs through `cmd.exe`, whose console is hidden for the editor and, now, the
+    /// merge tool too (7.4).
+    #[test]
+    fn shims_that_run_through_cmd_are_told_apart() {
+        use crate::git::exec::runs_through_cmd;
+        for program in [
+            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd",
+            "code.CMD",
+            "tool.bat",
+        ] {
+            assert!(runs_through_cmd(Path::new(program)), "{program}");
+        }
+        for program in ["code", "Code.exe", "/usr/bin/meld", "cmd"] {
+            assert!(!runs_through_cmd(Path::new(program)), "{program}");
+        }
     }
 }
 

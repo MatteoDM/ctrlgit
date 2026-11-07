@@ -47,6 +47,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- An editor command with spaces in the program's path and arguments starts: write the path in
+  quotes, as in a shell (`"C:\Program Files\Sublime Text\subl.exe" -n`). It was split at
+  every space, so *Open in Editor* failed and Settings said the editor was not found.
+- Windows: a merge tool started through a `.cmd` file (VS Code's `code --wait`) no longer keeps an
+  empty console window open while you resolve the conflict.
 - macOS: opened from the Dock or the Finder, CtrlGit finds Homebrew's programs — Git LFS, and the
   `node` or `python3` your hooks run — and the integrated terminal starts in UTF-8. Such an app
   gets the system's minimum `PATH` and no `LANG`, unlike one started from a terminal.
