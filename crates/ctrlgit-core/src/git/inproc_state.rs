@@ -481,14 +481,18 @@ pub fn remote_v_output(root: &str) -> InprocResult<String> {
     for name in &names {
         if let Some(fetch_url) = config.string(&format!("remote.{name}.url")) {
             let fetch_str = fetch_url.to_str().map_err(|_| "remote url is not UTF-8")?;
-            out.push_str(&format!("{name}	{fetch_str} (fetch)
-"));
+            out.push_str(&format!(
+                "{name}	{fetch_str} (fetch)
+"
+            ));
             let push_str = config
                 .string(&format!("remote.{name}.pushurl"))
                 .and_then(|p| p.to_str().ok().map(|s| s.to_string()))
                 .unwrap_or_else(|| fetch_str.to_string());
-            out.push_str(&format!("{name}	{push_str} (push)
-"));
+            out.push_str(&format!(
+                "{name}	{push_str} (push)
+"
+            ));
         }
     }
     Ok(out)

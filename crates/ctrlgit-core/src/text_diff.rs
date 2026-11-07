@@ -84,7 +84,10 @@ pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitesp
         let mut raw_line = 0usize;
         let mut changed = false;
         // Adds a line to the body; `raw` is its index in `diff`'s hunk, when it is one there.
-        let emit = |body: &mut String, hunk_map: &mut Vec<Option<(u32, u32)>>, text: &str, raw: Option<usize>| {
+        let emit = |body: &mut String,
+                    hunk_map: &mut Vec<Option<(u32, u32)>>,
+                    text: &str,
+                    raw: Option<usize>| {
             body.push_str(text);
             if is_counted_line(text) {
                 hunk_map.push(raw.map(|line| (raw_hunk, line as u32)));
@@ -117,12 +120,17 @@ pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitesp
                 .collect();
             let raw_of = |index: usize| raw_index[index - start];
             let removed: Vec<&str> = lines[start..middle].iter().map(|l| l[1..].trim()).collect();
-            let added_at: Vec<usize> = (middle..at).filter(|&i| lines[i].starts_with('+')).collect();
+            let added_at: Vec<usize> = (middle..at)
+                .filter(|&i| lines[i].starts_with('+'))
+                .collect();
             let added: Vec<&str> = added_at.iter().map(|&i| lines[i][1..].trim()).collect();
             let input = InternedInput::new(Lines(&removed), Lines(&added));
             let block = Diff::compute(Algorithm::Myers, &input);
             // Between the changes, the lines are equal once trimmed: one context line each.
-            let context = |from: usize, to: usize, body: &mut String, hunk_map: &mut Vec<Option<(u32, u32)>>| {
+            let context = |from: usize,
+                           to: usize,
+                           body: &mut String,
+                           hunk_map: &mut Vec<Option<(u32, u32)>>| {
                 for &i in &added_at[from..to] {
                     emit(body, hunk_map, &format!(" {}", &lines[i][1..]), None);
                 }
@@ -163,7 +171,11 @@ pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitesp
             at += 1;
         }
     }
-    if kept_hunk { (out, map) } else { (String::new(), Vec::new()) }
+    if kept_hunk {
+        (out, map)
+    } else {
+        (String::new(), Vec::new())
+    }
 }
 
 #[cfg(test)]
@@ -179,7 +191,10 @@ mod tests {
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n keep\n \tindented  \n-old value\n+new value\n tail\n"
         );
         // Nothing but whitespace changed: nothing is left.
-        assert_eq!(hide_trim_whitespace_changes("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a \n+ a\n"), "");
+        assert_eq!(
+            hide_trim_whitespace_changes("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a \n+ a\n"),
+            ""
+        );
         // Real changes are untouched.
         let real = "@@ -1,2 +1,2 @@\n-one\n+two\n same\n\\ No newline at end of file\n";
         assert_eq!(hide_trim_whitespace_changes(real), real);
@@ -189,9 +204,21 @@ mod tests {
     fn shown_lines_map_back_to_the_lines_of_the_original_diff() {
         let diff = "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-a \n+ a\n@@ -5,4 +5,4 @@\n keep\n-    indented\n-old value\n+\tindented  \n+new value\n tail\n";
         let (shown, map) = hide_trim_whitespace_changes_mapped(diff);
-        assert_eq!(shown, "--- a/f\n+++ b/f\n@@ -5,4 +5,4 @@\n keep\n \tindented  \n-old value\n+new value\n tail\n");
+        assert_eq!(
+            shown,
+            "--- a/f\n+++ b/f\n@@ -5,4 +5,4 @@\n keep\n \tindented  \n-old value\n+new value\n tail\n"
+        );
         // The first hunk is gone; the indentation change is a context line with no change behind it.
-        assert_eq!(map, vec![vec![Some((1, 0)), None, Some((1, 2)), Some((1, 4)), Some((1, 5))]]);
+        assert_eq!(
+            map,
+            vec![vec![
+                Some((1, 0)),
+                None,
+                Some((1, 2)),
+                Some((1, 4)),
+                Some((1, 5))
+            ]]
+        );
     }
 
     #[test]
@@ -200,7 +227,10 @@ mod tests {
         let diff = "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n a\n--- old\n+++ new\n b\n";
         let (shown, map) = hide_trim_whitespace_changes_mapped(diff);
         assert_eq!(shown, diff);
-        assert_eq!(map, vec![vec![Some((0, 0)), Some((0, 1)), Some((0, 2)), Some((0, 3))]]);
+        assert_eq!(
+            map,
+            vec![vec![Some((0, 0)), Some((0, 1)), Some((0, 2)), Some((0, 3))]]
+        );
     }
 
     #[test]

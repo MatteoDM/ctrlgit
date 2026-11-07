@@ -177,7 +177,12 @@ impl CtrlGitApp {
     }
 
     /// The message generated for a repository left meanwhile waits there, unless one was written.
-    pub(super) fn keep_generated_message(&mut self, root: &str, summary: String, description: String) {
+    pub(super) fn keep_generated_message(
+        &mut self,
+        root: &str,
+        summary: String,
+        description: String,
+    ) {
         let view = self.repo_views.entry(root.to_string()).or_default();
         if view.commit_message.trim().is_empty() && view.commit_description.trim().is_empty() {
             view.commit_message = summary;

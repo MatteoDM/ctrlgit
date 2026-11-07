@@ -40,7 +40,10 @@ pub fn section_button(ui: &mut Ui, label: &str, color: Color32, enabled: bool) -
 
 /// The panel's main action (commit, continue), full width of `width`.
 pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, width: f32) -> Response {
-    ui.add_enabled(enabled, solid_button(label, Tone::Success).min_size(vec2(width, ACTION_HEIGHT)))
+    ui.add_enabled(
+        enabled,
+        solid_button(label, Tone::Success).min_size(vec2(width, ACTION_HEIGHT)),
+    )
 }
 
 /// An action that throws work away (abort), styled like the primary one in red.
@@ -50,7 +53,13 @@ pub fn danger_button(ui: &mut Ui, label: &str, width: f32) -> Response {
 
 /// "Commit Message" with a one-line summary and a multi-line description, shared by the
 /// working-changes commit box and the merge commit of the conflicts panel.
-pub fn message_editor(ui: &mut Ui, id: &str, summary: &mut String, description: &mut String, summary_hint: &str) {
+pub fn message_editor(
+    ui: &mut Ui,
+    id: &str,
+    summary: &mut String,
+    description: &mut String,
+    summary_hint: &str,
+) {
     ui.add_sized(
         vec2(ui.available_width(), 30.0),
         egui::TextEdit::singleline(summary)
@@ -104,7 +113,10 @@ mod tests {
         let (summary, description) = split_message("Merge branch 'x'\n\nConflicts:\n\tfile.c\n");
         assert_eq!(summary, "Merge branch 'x'");
         assert_eq!(description, "Conflicts:\n\tfile.c");
-        assert_eq!(full_message(&summary, &description), "Merge branch 'x'\n\nConflicts:\n\tfile.c");
+        assert_eq!(
+            full_message(&summary, &description),
+            "Merge branch 'x'\n\nConflicts:\n\tfile.c"
+        );
         assert_eq!(full_message("Only summary", "  "), "Only summary");
     }
 }

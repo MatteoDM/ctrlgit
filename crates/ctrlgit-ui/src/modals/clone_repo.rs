@@ -1,8 +1,8 @@
-use crate::icons::*;
 use crate::buttons::*;
+use crate::icons::*;
 use crate::theme::*;
-use egui::{Key, Sense, vec2};
 use ctrlgit_core::{clone_progress_percent, extract_repo_name_from_url};
+use egui::{Key, Sense, vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,9 +68,10 @@ fn expand_home(path: &str) -> PathBuf {
             return home;
         }
     } else if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = home() {
-            return home.join(rest);
-        }
+        && let Some(home) = home()
+    {
+        return home.join(rest);
+    }
     PathBuf::from(trimmed)
 }
 
@@ -215,12 +216,19 @@ impl CloneRepoModal {
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 paint_codicon(ui.painter(), icon_rect, Codicon::Cloud, info());
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Clone Remote Repository").font(font_heading()).strong().color(text_bright()));
+                    ui.label(
+                        egui::RichText::new("Clone Remote Repository")
+                            .font(font_heading())
+                            .strong()
+                            .color(text_bright()),
+                    );
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new("Download a Git repository from GitHub, GitLab or any remote URL")
-                                .font(font_small())
-                                .color(text_muted()),
+                            egui::RichText::new(
+                                "Download a Git repository from GitHub, GitLab or any remote URL",
+                            )
+                            .font(font_small())
+                            .color(text_muted()),
                         )
                         .wrap(),
                     );
@@ -235,7 +243,12 @@ impl CloneRepoModal {
             let mut problem = None;
             ui.add_enabled_ui(!cloning, |ui| {
                 // 1. Repository URL
-                ui.label(egui::RichText::new("Repository URL (HTTPS or SSH):").font(font_body()).strong().color(text_primary()));
+                ui.label(
+                    egui::RichText::new("Repository URL (HTTPS or SSH):")
+                        .font(font_body())
+                        .strong()
+                        .color(text_primary()),
+                );
                 let url_edit = ui.add(
                     egui::TextEdit::singleline(&mut self.url_input)
                         .hint_text("https://github.com/owner/repository.git")
@@ -249,7 +262,9 @@ impl CloneRepoModal {
                 // The folder name follows the URL until it is edited by hand.
                 if url_edit.changed() {
                     let derived = extract_repo_name_from_url(&self.url_input);
-                    if self.folder_name_input.is_empty() || self.folder_name_input == self.last_derived_url {
+                    if self.folder_name_input.is_empty()
+                        || self.folder_name_input == self.last_derived_url
+                    {
                         self.folder_name_input = derived.clone();
                     }
                     self.last_derived_url = derived;
@@ -258,16 +273,27 @@ impl CloneRepoModal {
                 ui.add_space(8.0);
 
                 // 2. Parent folder: typed, or picked with the system's folder dialog.
-                ui.label(egui::RichText::new("Clone into folder:").font(font_body()).strong().color(text_primary()));
+                ui.label(
+                    egui::RichText::new("Clone into folder:")
+                        .font(font_body())
+                        .strong()
+                        .color(text_primary()),
+                );
                 ui.horizontal(|ui| {
                     let browse_w = 96.0;
                     ui.add(
                         egui::TextEdit::singleline(&mut self.parent_dir_input)
                             .hint_text("~/Work")
-                            .desired_width((ui.available_width() - browse_w - ui.spacing().item_spacing.x).max(80.0)),
+                            .desired_width(
+                                (ui.available_width() - browse_w - ui.spacing().item_spacing.x)
+                                    .max(80.0),
+                            ),
                     );
                     if ui
-                        .add_sized(vec2(browse_w, ui.spacing().interact_size.y), egui::Button::new("Browse…"))
+                        .add_sized(
+                            vec2(browse_w, ui.spacing().interact_size.y),
+                            egui::Button::new("Browse…"),
+                        )
                         .on_hover_text("Choose the folder with the system file dialog")
                         .clicked()
                     {
@@ -278,7 +304,12 @@ impl CloneRepoModal {
                 ui.add_space(8.0);
 
                 // 3. Name of the new folder
-                ui.label(egui::RichText::new("Repository folder name:").font(font_body()).strong().color(text_primary()));
+                ui.label(
+                    egui::RichText::new("Repository folder name:")
+                        .font(font_body())
+                        .strong()
+                        .color(text_primary()),
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_input)
                         .hint_text("repo-name")
@@ -293,28 +324,49 @@ impl CloneRepoModal {
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     let (icon, color, text) = match &problem {
                         Some(problem) => (Codicon::Warning, warning(), problem.clone()),
-                        None if self.folder_name_input.trim().is_empty() => {
-                            (Codicon::Folder, text_muted(), "Enter the name of the folder to clone into".to_string())
-                        }
-                        None => (Codicon::Folder, success(), format!("Will be cloned to {}", target_path.display())),
+                        None if self.folder_name_input.trim().is_empty() => (
+                            Codicon::Folder,
+                            text_muted(),
+                            "Enter the name of the folder to clone into".to_string(),
+                        ),
+                        None => (
+                            Codicon::Folder,
+                            success(),
+                            format!("Will be cloned to {}", target_path.display()),
+                        ),
                     };
                     paint_codicon(ui.painter(), icon_rect, icon, color);
-                    ui.add(egui::Label::new(egui::RichText::new(text).font(font_small()).color(color)).wrap());
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).font(font_small()).color(color))
+                            .wrap(),
+                    );
                 });
 
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.recurse_submodules, "Clone submodules too (--recurse-submodules)")
-                    .on_hover_text("Clone and check out the submodules the repository has, and theirs");
+                ui.checkbox(
+                    &mut self.recurse_submodules,
+                    "Clone submodules too (--recurse-submodules)",
+                )
+                .on_hover_text("Clone and check out the submodules the repository has, and theirs");
             });
 
             // 4. Progress, or why the last attempt failed
             if cloning {
                 ui.add_space(10.0);
-                let line = self.progress.lock().map(|line| line.clone()).unwrap_or_default();
+                let line = self
+                    .progress
+                    .lock()
+                    .map(|line| line.clone())
+                    .unwrap_or_default();
                 if self.cancel_requested() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(egui::RichText::new("Cancelling…").font(font_body()).color(warning()).strong());
+                        ui.label(
+                            egui::RichText::new("Cancelling…")
+                                .font(font_body())
+                                .color(warning())
+                                .strong(),
+                        );
                     });
                 } else if let Some(percent) = clone_progress_percent(&line) {
                     let phase = line.split(':').next().unwrap_or("Cloning").trim();
@@ -326,12 +378,24 @@ impl CloneRepoModal {
                 } else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(egui::RichText::new("Connecting to the remote…").font(font_body()).color(info()).strong());
+                        ui.label(
+                            egui::RichText::new("Connecting to the remote…")
+                                .font(font_body())
+                                .color(info())
+                                .strong(),
+                        );
                     });
                 }
                 if !line.is_empty() {
-                    ui.add(egui::Label::new(egui::RichText::new(&line).font(font_small()).color(text_muted())).truncate())
-                        .on_hover_text(&line);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&line)
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&line);
                 }
                 // The progress comes from another thread: draw it again as it changes.
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -340,14 +404,27 @@ impl CloneRepoModal {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                         paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
-                        ui.label(egui::RichText::new("Clone failed:").font(font_small()).strong().color(danger()));
+                        ui.label(
+                            egui::RichText::new("Clone failed:")
+                                .font(font_small())
+                                .strong()
+                                .color(danger()),
+                        );
                     });
                     ui.add_space(2.0);
-                    egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(err).font(font_small()).color(danger())).wrap());
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(90.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(err).font(font_small()).color(danger()),
+                                )
+                                .wrap(),
+                            );
+                        });
                 });
             }
 
@@ -359,8 +436,12 @@ impl CloneRepoModal {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if cloning {
                     let cancelling = self.cancel_requested();
-                    let cancel_btn = ui.add_enabled(!cancelling, solid_button("Cancel clone", Tone::Danger));
-                    if cancel_btn.on_hover_text("Stop the clone and remove what it downloaded").clicked() {
+                    let cancel_btn =
+                        ui.add_enabled(!cancelling, solid_button("Cancel clone", Tone::Danger));
+                    if cancel_btn
+                        .on_hover_text("Stop the clone and remove what it downloaded")
+                        .clicked()
+                    {
                         self.cancel.store(true, Ordering::Relaxed);
                     }
                     return;
@@ -517,7 +598,10 @@ mod tests {
         modal.close();
         assert!(modal.is_open, "a running clone cannot be closed");
         modal.open(Some(root.0.clone()));
-        assert!(modal.is_cloning, "opening again shows the clone, it does not forget it");
+        assert!(
+            modal.is_cloning,
+            "opening again shows the clone, it does not forget it"
+        );
         assert_eq!(modal.url_input, "https://example.test/owner/project.git");
         render(&mut modal, Vec::new());
 
@@ -543,7 +627,10 @@ mod tests {
         modal.url_input = "https://example.test/owner/project.git".into();
         modal.folder_name_input = "project".into();
         std::fs::create_dir(root.0.join("project")).expect("create destination");
-        assert!(modal.destination_problem().is_none(), "an empty folder is fine");
+        assert!(
+            modal.destination_problem().is_none(),
+            "an empty folder is fine"
+        );
         std::fs::write(root.0.join("project/file"), "x").expect("fill destination");
         assert!(modal.destination_problem().is_some());
         let (action, _) = render(&mut modal, vec![enter_event()]);
@@ -564,7 +651,8 @@ mod tests {
                 30 => {
                     modal.error_msg = None;
                     let (_, progress) = modal.begin_clone();
-                    *progress.lock().unwrap() = "Receiving objects: 12% ".to_string() + &"x".repeat(400);
+                    *progress.lock().unwrap() =
+                        "Receiving objects: 12% ".to_string() + &"x".repeat(400);
                 }
                 _ => {}
             }

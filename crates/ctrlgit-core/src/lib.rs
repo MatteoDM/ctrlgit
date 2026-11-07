@@ -26,15 +26,15 @@ pub mod types;
 pub mod watcher;
 
 pub use bisect::*;
-pub use hex_diff::*;
 pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use fuzzy::*;
 pub use git::exec::{
     GitCommandLogEntry, clear_git_command_log, get_git_command_log, get_git_command_log_summary,
-    git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env, git_exec_without_prompts,
-    log_git_command,
+    git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_env,
+    git_exec_without_prompts, log_git_command,
 };
+pub use hex_diff::*;
 pub use interactive_rebase::*;
 pub use ops::*;
 pub use repo::*;

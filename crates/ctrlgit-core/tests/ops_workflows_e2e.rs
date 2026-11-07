@@ -1,26 +1,26 @@
-use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::bisect::{
     BisectMark, BisectPhase, BisectVerdict, bisect_mark, bisect_reset, bisect_start, bisect_view,
 };
-use ctrlgit_core::ops::{
-    CLONE_CANCELLED, checkout, cherry_pick, cherry_pick_multiple, clone_progress_percent,
-    clone_repository, clone_repository_with_progress, commit_changes, create_branch, create_tag,
-    delete_branch, delete_remote_branch, delete_remote_tag, delete_tag, discard_all, discard_files, discard_unstaged_files,
-    discard_hunk, discard_selected_patch, extract_repo_name_from_url, fast_forward, fetch,
-    get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
-    get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
-    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved,
-    merge, open_in_editor, open_terminal, push_tag, rebase, rebase_abort,
-    rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
-    build_hunk_patch, SelectedPatchMode,
-    stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
-    stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
-    unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
-    worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
-};
+use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::interactive_rebase::{
     PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, branch_rebase_plan, cherry_pick_plan,
     run_interactive_rebase, validate_rebase_steps,
+};
+use ctrlgit_core::ops::{
+    CLONE_CANCELLED, SelectedPatchMode, build_hunk_patch, checkout, cherry_pick,
+    cherry_pick_multiple, clone_progress_percent, clone_repository, clone_repository_with_progress,
+    commit_changes, create_branch, create_tag, delete_branch, delete_remote_branch,
+    delete_remote_tag, delete_tag, discard_all, discard_files, discard_hunk,
+    discard_selected_patch, discard_unstaged_files, extract_repo_name_from_url, fast_forward,
+    fetch, get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
+    get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
+    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved, merge, open_in_editor,
+    open_terminal, push_tag, rebase, rebase_abort, rebase_continue, rename_branch, reset, revert,
+    revert_multiple, reword_commit, search_commits, stage_all, stage_files, stage_hunk,
+    stage_selected_patch, stash_apply, stash_branch, stash_clear, stash_drop, stash_pop,
+    stash_push, stash_push_with_options, undo, unstage_all, unstage_files, unstage_hunk,
+    unstage_selected_patch, update_submodules, worktree_add, worktree_lock, worktree_prune,
+    worktree_remove, worktree_unlock,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -202,10 +202,19 @@ fn branch_tag_remote_and_pull_workflows_use_local_remotes() {
     git_exec(root(&clone_dir), &["push"]).expect("push remote update");
     fetch(root(&local), true).expect("fetch local remote");
     use ctrlgit_core::ops::PullMode;
-    for mode in [PullMode::GitConfig, PullMode::Merge, PullMode::Rebase, PullMode::FastForwardOnly] {
+    for mode in [
+        PullMode::GitConfig,
+        PullMode::Merge,
+        PullMode::Rebase,
+        PullMode::FastForwardOnly,
+    ] {
         for autostash in [false, true] {
-            let options = ctrlgit_core::ops::PullOptions { autostash, prune: true };
-            ctrlgit_core::ops::pull(root(&local), mode, options).expect("pull without additional changes");
+            let options = ctrlgit_core::ops::PullOptions {
+                autostash,
+                prune: true,
+            };
+            ctrlgit_core::ops::pull(root(&local), mode, options)
+                .expect("pull without additional changes");
         }
     }
     assert_eq!(
@@ -459,7 +468,10 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
     )
     .expect_err("cancelled clone returns an error");
     assert_eq!(err.to_string(), CLONE_CANCELLED);
-    assert!(!cancelled_path.exists(), "cancelled clone cleans up its folder");
+    assert!(
+        !cancelled_path.exists(),
+        "cancelled clone cleans up its folder"
+    );
 
     let superproject = area.repo("superproject");
     commit_file(&superproject, "root.txt", "root\n", "superproject base");
@@ -494,8 +506,14 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
     // The update after a checkout moves initialised submodules only: one the user deinitialised
     // (or never initialised) stays out, as with git.
     let moved = commit_file(&source, "source.txt", "source v2\n", "source v2");
-    git(&superproject.join("vendor/dependency"), &["fetch", "-q", "origin"]);
-    git(&superproject.join("vendor/dependency"), &["checkout", "-q", &moved]);
+    git(
+        &superproject.join("vendor/dependency"),
+        &["fetch", "-q", "origin"],
+    );
+    git(
+        &superproject.join("vendor/dependency"),
+        &["checkout", "-q", &moved],
+    );
     git(&superproject, &["commit", "-qam", "move submodule"]);
     git(&superproject, &["checkout", "-q", "HEAD~1"]);
     ctrlgit_core::ops::update_submodules_after_checkout(root(&superproject), true)
@@ -506,10 +524,16 @@ fn clone_and_selected_submodule_updates_use_local_repositories() {
             .replace("\r\n", "\n"),
         "source\n"
     );
-    git(&superproject, &["submodule", "deinit", "-q", "-f", "--", "vendor/dependency"]);
+    git(
+        &superproject,
+        &["submodule", "deinit", "-q", "-f", "--", "vendor/dependency"],
+    );
     ctrlgit_core::ops::update_submodules_after_checkout(root(&superproject), true)
         .expect("nothing to update");
-    assert!(!superproject.join("vendor/dependency/source.txt").exists(), "a deinitialised submodule was cloned again");
+    assert!(
+        !superproject.join("vendor/dependency/source.txt").exists(),
+        "a deinitialised submodule was cloned again"
+    );
 }
 
 #[test]
@@ -714,7 +738,8 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     assert!(repo.join("first.txt").exists());
     assert!(repo.join("second.txt").exists());
 
-    let plan = cherry_pick_plan(root(&repo), std::slice::from_ref(&fifth)).expect("plan a cherry-pick");
+    let plan =
+        cherry_pick_plan(root(&repo), std::slice::from_ref(&fifth)).expect("plan a cherry-pick");
     run_interactive_rebase(
         root(&repo),
         &RebaseTarget::OntoHead,
@@ -750,7 +775,11 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
         repo.join("undo.txt").exists(),
         "undo preserves worktree content"
     );
-    assert_eq!(status(&repo), "A  undo.txt", "the undone commit's changes come back staged");
+    assert_eq!(
+        status(&repo),
+        "A  undo.txt",
+        "the undone commit's changes come back staged"
+    );
     git(&repo, &["rm", "-qf", "undo.txt"]);
 
     commit_file(&repo, "reword.txt", "content\n", "old message");
@@ -796,7 +825,8 @@ fn history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo() {
     commit_file(&bisect_repo, "step.txt", "one\n", "step one");
     let bad = commit_file(&bisect_repo, "state.txt", "bad\n", "bad state");
     bisect_start(root(&bisect_repo), &bad, Some(&good)).expect("start bisect");
-    bisect_mark(root(&bisect_repo), BisectVerdict::Good, None).expect("mark current bisect revision good");
+    bisect_mark(root(&bisect_repo), BisectVerdict::Good, None)
+        .expect("mark current bisect revision good");
     bisect_mark(root(&bisect_repo), BisectVerdict::Bad, Some(&bad)).expect("mark bad revision");
     bisect_reset(root(&bisect_repo)).expect("reset bisect state");
     assert!(git(&bisect_repo, &["rev-parse", "HEAD"]).starts_with(&bad[..8]));
@@ -854,7 +884,12 @@ fn rebase_abort_continue_and_worktree_lifecycle_are_end_to_end() {
     );
 
     let worktree = area.path().join("linked-worktree");
-    worktree_add(root(&repo), worktree.to_str().unwrap(), "HEAD", Some("linked"))
+    worktree_add(
+        root(&repo),
+        worktree.to_str().unwrap(),
+        "HEAD",
+        Some("linked"),
+    )
     .expect("add worktree with new branch");
     assert!(worktree.join(".git").exists());
     worktree_lock(root(&repo), worktree.to_str().unwrap(), Some("e2e lock"))
@@ -980,7 +1015,8 @@ fn bisect_optional_arguments_and_checkout_undo_are_supported() {
     let second = git(&repo, &["rev-parse", "HEAD"]);
 
     bisect_start(root(&repo), &second, None).expect("start bisect with only a bad commit");
-    bisect_mark(root(&repo), BisectVerdict::Good, Some(&first)).expect("mark an explicit good commit");
+    bisect_mark(root(&repo), BisectVerdict::Good, Some(&first))
+        .expect("mark an explicit good commit");
     bisect_reset(root(&repo)).expect("finish bisect");
 
     create_branch(root(&repo), "other", "HEAD", true).expect("checkout another branch");
@@ -1015,7 +1051,11 @@ fn fast_forward_branch_moves_a_branch_that_is_not_checked_out() {
         .expect("fast-forward a branch that is not checked out");
     assert_eq!(git(&repo, &["rev-parse", "behind"]), tip);
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base, "HEAD did not move");
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD"]),
+        base,
+        "HEAD did not move"
+    );
 
     // The checked-out branch goes through `merge --ff-only`, updating the working tree.
     ctrlgit_core::ops::fast_forward_branch(root(&repo), "main", "ahead")
@@ -1042,8 +1082,18 @@ fn remote_branch_repo(area: &TestArea) -> (PathBuf, String, String) {
     git(&repo, &["checkout", "-q", "-b", "feat"]);
     let remote_tip = commit_file(&repo, "r.txt", "r\n", "remote work");
     for remote in ["origin", "upstream"] {
-        git(&repo, &["remote", "add", remote, "https://example.invalid/repo.git"]);
-        git(&repo, &["update-ref", &format!("refs/remotes/{remote}/feat"), &remote_tip]);
+        git(
+            &repo,
+            &["remote", "add", remote, "https://example.invalid/repo.git"],
+        );
+        git(
+            &repo,
+            &[
+                "update-ref",
+                &format!("refs/remotes/{remote}/feat"),
+                &remote_tip,
+            ],
+        );
     }
     git(&repo, &["reset", "-q", "--hard", &base]);
     git(&repo, &["branch", "-q", "--set-upstream-to=origin/feat"]);
@@ -1061,7 +1111,10 @@ fn checkout_of_a_remote_branch_says_when_the_local_one_has_diverged() {
 
     // It used to report a plain success, the failed fast-forward ignored.
     let message = checkout(root(&repo), "origin/feat").expect("checkout origin/feat");
-    assert!(message.contains("diverged") && message.contains("1 ahead, 1 behind"), "{message}");
+    assert!(
+        message.contains("diverged") && message.contains("1 ahead, 1 behind"),
+        "{message}"
+    );
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feat");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), own);
     assert_ne!(own, remote_tip);
@@ -1131,16 +1184,29 @@ fn undo_refuses_during_a_merge_stopped_at_a_conflict() {
     commit_file(&repo, "c.txt", "incoming\n", "incoming");
     git(&repo, &["checkout", "-q", "main"]);
     let head = commit_file(&repo, "c.txt", "current\n", "current");
-    assert!(!git_output(&repo, &["merge", "incoming"]).status.success(), "the merge stops");
+    assert!(
+        !git_output(&repo, &["merge", "incoming"]).status.success(),
+        "the merge stops"
+    );
     fs::write(repo.join("c.txt"), "resolved\n").expect("resolve");
     git(&repo, &["add", "c.txt"]);
 
     let error = undo(root(&repo)).expect_err("undo during a merge");
-    assert!(error.to_string().contains("merge is in progress"), "{error}");
+    assert!(
+        error.to_string().contains("merge is in progress"),
+        "{error}"
+    );
     ctrlgit_core::ops::redo(root(&repo)).expect_err("redo during a merge");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
-    assert!(repo.join(".git/MERGE_HEAD").exists(), "the merge is still in progress");
-    assert_eq!(git(&repo, &["show", ":c.txt"]), "resolved", "the resolution stays staged");
+    assert!(
+        repo.join(".git/MERGE_HEAD").exists(),
+        "the merge is still in progress"
+    );
+    assert_eq!(
+        git(&repo, &["show", ":c.txt"]),
+        "resolved",
+        "the resolution stays staged"
+    );
 }
 
 #[test]
@@ -1158,12 +1224,18 @@ fn undo_refuses_a_merge_a_pull_or_a_rebase() {
     git(&repo, &["merge", "-q", "--no-edit", "side"]);
     let merged = git(&repo, &["rev-parse", "HEAD"]);
     let error = undo(root(&repo)).expect_err("undo of a merge");
-    assert!(error.to_string().contains("Cannot undo \"merge side\""), "{error}");
+    assert!(
+        error.to_string().contains("Cannot undo \"merge side\""),
+        "{error}"
+    );
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), merged);
     assert_eq!(status(&repo), "");
 
     git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
-    git(&repo, &["pull", "-q", "--no-rebase", "--no-edit", ".", "side"]);
+    git(
+        &repo,
+        &["pull", "-q", "--no-rebase", "--no-edit", ".", "side"],
+    );
     let pulled = git(&repo, &["rev-parse", "HEAD"]);
     undo(root(&repo)).expect_err("undo of a pull");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), pulled);
@@ -1217,7 +1289,10 @@ fn undo_of_an_amend_brings_back_the_amended_changes_staged() {
     undo(root(&repo)).expect("undo the amend");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), before);
     assert_eq!(status(&repo), "M  b.txt");
-    assert_eq!(fs::read_to_string(repo.join("b.txt")).expect("read"), "b amended\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("b.txt")).expect("read"),
+        "b amended\n"
+    );
 }
 
 #[test]
@@ -1245,7 +1320,16 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     let area = TestArea::new("reword_older");
     let repo = area.repo("repo");
     let bare = area.path().join("origin.git");
-    git(area.path(), &["init", "--bare", "-q", "--initial-branch=main", bare.to_str().unwrap()]);
+    git(
+        area.path(),
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "--initial-branch=main",
+            bare.to_str().unwrap(),
+        ],
+    );
     git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
 
     commit_file(&repo, "a.txt", "a\n", "base");
@@ -1254,7 +1338,16 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     git(&repo, &["add", "b.txt"]);
     git(
         &repo,
-        &["-c", "user.name=Ada", "-c", "user.email=ada@example.invalid", "commit", "-qm", "tpyo in subject", "--date=2001-02-03T04:05:06+01:00"],
+        &[
+            "-c",
+            "user.name=Ada",
+            "-c",
+            "user.email=ada@example.invalid",
+            "commit",
+            "-qm",
+            "tpyo in subject",
+            "--date=2001-02-03T04:05:06+01:00",
+        ],
     );
     let target = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["push", "-q", "origin", "main"]);
@@ -1263,7 +1356,10 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     commit_file(&repo, "side.txt", "side\n", "side work");
     git(&repo, &["checkout", "-q", "main"]);
     commit_file(&repo, "c.txt", "c\n", "main work");
-    git(&repo, &["merge", "-q", "--no-ff", "side", "-m", "merge side"]);
+    git(
+        &repo,
+        &["merge", "-q", "--no-ff", "side", "-m", "merge side"],
+    );
     commit_file(&repo, "d.txt", "d\n", "last");
     let trees_before = git(&repo, &["log", "--format=%T", &format!("{target}..HEAD")]);
     // An uncommitted change survives the rewrite.
@@ -1273,17 +1369,48 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
     assert_eq!(impact.commits_after, 4);
     assert!(impact.published, "the commit was pushed");
 
-    reword_commit(root(&repo), &target[..10], "fix typo in subject\n\nwith a body")
-        .expect("reword an older commit");
+    reword_commit(
+        root(&repo),
+        &target[..10],
+        "fix typo in subject\n\nwith a body",
+    )
+    .expect("reword an older commit");
 
     let reworded = git(&repo, &["rev-parse", "HEAD~3"]);
     assert_ne!(reworded, target, "the commit was recreated");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~2~1"]).trim(), "fix typo in subject\n\nwith a body");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%an <%ae> %ad", "--date=iso-strict", "HEAD~2~1"]), "Ada <ada@example.invalid> 2001-02-03T04:05:06+01:00");
-    assert_eq!(git(&repo, &["log", "--format=%T", "HEAD~2~1..HEAD"]), trees_before, "no content changed");
-    assert_eq!(git(&repo, &["rev-list", "--merges", "--count", "HEAD"]), "1", "the merge is kept");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B", "HEAD~2~1"]).trim(),
+        "fix typo in subject\n\nwith a body"
+    );
+    assert_eq!(
+        git(
+            &repo,
+            &[
+                "log",
+                "-1",
+                "--format=%an <%ae> %ad",
+                "--date=iso-strict",
+                "HEAD~2~1"
+            ]
+        ),
+        "Ada <ada@example.invalid> 2001-02-03T04:05:06+01:00"
+    );
+    assert_eq!(
+        git(&repo, &["log", "--format=%T", "HEAD~2~1..HEAD"]),
+        trees_before,
+        "no content changed"
+    );
+    assert_eq!(
+        git(&repo, &["rev-list", "--merges", "--count", "HEAD"]),
+        "1",
+        "the merge is kept"
+    );
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
-    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "a edited\n", "uncommitted change restored");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "a edited\n",
+        "uncommitted change restored"
+    );
     assert!(ctrlgit_core::ops::commit_message(root(&repo), "HEAD").unwrap() == "last");
 
     // A commit outside the current branch is refused without touching anything.
@@ -1311,30 +1438,60 @@ fn reword_keeps_every_tree_across_an_ours_merge() {
     git(&repo, &["checkout", "-q", "main"]);
     git(&repo, &["merge", "-q", "-s", "ours", "--no-edit", "side"]);
     commit_file(&repo, "h.txt", "h\n", "after");
-    let trees_before = git(&repo, &["log", "--format=%T %P", &format!("{target}~1..HEAD")]);
+    let trees_before = git(
+        &repo,
+        &["log", "--format=%T %P", &format!("{target}~1..HEAD")],
+    );
     let side = git(&repo, &["rev-parse", "side"]);
 
     reword_commit(root(&repo), &target, "target, reworded").expect("reword");
 
-    assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read"), "base\n", "the ours merge kept main's f.txt");
+    assert_eq!(
+        fs::read_to_string(repo.join("f.txt")).expect("read"),
+        "base\n",
+        "the ours merge kept main's f.txt"
+    );
     // Sorted: `git log` orders by commit date, which the rewrite changes (commits made in the
     // same second came out in another order under load).
-    let mut trees_after: Vec<String> = git(&repo, &["log", "--format=%T", &format!("{target}~1..HEAD")])
+    let mut trees_after: Vec<String> =
+        git(&repo, &["log", "--format=%T", &format!("{target}~1..HEAD")])
+            .lines()
+            .map(str::to_string)
+            .collect();
+    let mut trees_before_only: Vec<String> = trees_before
         .lines()
-        .map(str::to_string)
+        .map(|l| l.split(' ').next().unwrap().to_string())
         .collect();
-    let mut trees_before_only: Vec<String> = trees_before.lines().map(|l| l.split(' ').next().unwrap().to_string()).collect();
     trees_after.sort();
     trees_before_only.sort();
-    assert_eq!(trees_after, trees_before_only, "every commit keeps its tree");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]), "target, reworded");
+    assert_eq!(
+        trees_after, trees_before_only,
+        "every commit keeps its tree"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]),
+        "target, reworded"
+    );
     // `side` starts from the reworded commit, so its commit is rewritten too: same tree and
     // message, new parent. The `side` branch itself is not moved, as with a rebase.
     assert_ne!(git(&repo, &["rev-parse", "HEAD~1^2"]), side);
-    assert_eq!(git(&repo, &["rev-parse", "HEAD~1^2^{tree}"]), git(&repo, &["rev-parse", "side^{tree}"]));
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~1^2"]), "side");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD~1^2~1"]), git(&repo, &["rev-parse", "HEAD~2"]));
-    assert_eq!(git(&repo, &["rev-parse", "side"]), side, "other branches are left alone");
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD~1^2^{tree}"]),
+        git(&repo, &["rev-parse", "side^{tree}"])
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s", "HEAD~1^2"]),
+        "side"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD~1^2~1"]),
+        git(&repo, &["rev-parse", "HEAD~2"])
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "side"]),
+        side,
+        "other branches are left alone"
+    );
     assert_eq!(status(&repo), "");
 }
 
@@ -1348,7 +1505,10 @@ fn reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes() {
     commit_file(&repo, "c.txt", "side\n", "side");
     git(&repo, &["checkout", "-q", "main"]);
     commit_file(&repo, "c.txt", "main\n", "main");
-    assert!(!git_output(&repo, &["merge", "side"]).status.success(), "conflict");
+    assert!(
+        !git_output(&repo, &["merge", "side"]).status.success(),
+        "conflict"
+    );
     fs::write(repo.join("c.txt"), "resolved by hand\n").expect("resolve");
     git(&repo, &["commit", "-qam", "merge side"]);
     let head_tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
@@ -1357,15 +1517,28 @@ fn reword_keeps_a_merge_resolved_by_hand_and_the_uncommitted_changes() {
     git(&repo, &["add", "t.txt"]);
     fs::write(repo.join("t.txt"), "staged\nunstaged\n").expect("edit again");
 
-    reword_commit(root(&repo), &target, "target, reworded").expect("reword across a resolved merge");
+    reword_commit(root(&repo), &target, "target, reworded")
+        .expect("reword across a resolved merge");
 
     assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), head_tree);
-    assert_eq!(fs::read_to_string(repo.join("c.txt")).expect("read"), "resolved by hand\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("c.txt")).expect("read"),
+        "resolved by hand\n"
+    );
     assert_eq!(git(&repo, &["show", ":t.txt"]), "staged");
-    assert_eq!(fs::read_to_string(repo.join("t.txt")).expect("read"), "staged\nunstaged\n");
-    assert_eq!(git(&repo, &["log", "--format=%s", "-1", "HEAD~1~1"]), "target, reworded");
+    assert_eq!(
+        fs::read_to_string(repo.join("t.txt")).expect("read"),
+        "staged\nunstaged\n"
+    );
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", "-1", "HEAD~1~1"]),
+        "target, reworded"
+    );
     // The branch moved with a reflog entry; HEAD's reflog says it too.
-    assert!(git(&repo, &["reflog", "-1", "--format=%gs", "main"]).starts_with("reword: target, reworded"));
+    assert!(
+        git(&repo, &["reflog", "-1", "--format=%gs", "main"])
+            .starts_with("reword: target, reworded")
+    );
     // Undo does not treat a reword as a commit to take back.
     undo(root(&repo)).expect_err("undo of a reword");
 }
@@ -1411,11 +1584,20 @@ fn reword_works_in_a_sha256_repository() {
     let area = TestArea::new("reword_sha256");
     let repo = area.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    if !git_output(&repo, &["init", "-q", "-b", "main", "--object-format=sha256"]).status.success() {
+    if !git_output(
+        &repo,
+        &["init", "-q", "-b", "main", "--object-format=sha256"],
+    )
+    .status
+    .success()
+    {
         return; // a git without SHA-256 support
     }
     git(&repo, &["config", "user.name", "CtrlGit E2E"]);
-    git(&repo, &["config", "user.email", "ctrlgit-e2e@example.invalid"]);
+    git(
+        &repo,
+        &["config", "user.email", "ctrlgit-e2e@example.invalid"],
+    );
     git(&repo, &["config", "core.autocrlf", "false"]);
     commit_file(&repo, "a.txt", "a\n", "base");
     let target = commit_file(&repo, "b.txt", "b\n", "target");
@@ -1423,7 +1605,10 @@ fn reword_works_in_a_sha256_repository() {
     let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
 
     reword_commit(root(&repo), &target, "target, reworded").expect("reword");
-    assert_eq!(git(&repo, &["log", "--format=%s"]), "after\ntarget, reworded\nbase");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "after\ntarget, reworded\nbase"
+    );
     assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
     git(&repo, &["fsck", "--no-progress"]);
 }
@@ -1474,35 +1659,60 @@ fn replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them() {
     // The hooks do apply to a commit made on the branch.
     fs::write(repo.join("e.txt"), "e\n").unwrap();
     git(&repo, &["add", "e.txt"]);
-    assert!(!git_output(&repo, &["commit", "-qm", "no issue id"]).status.success(), "the hook is active");
+    assert!(
+        !git_output(&repo, &["commit", "-qm", "no issue id"])
+            .status
+            .success(),
+        "the hook is active"
+    );
     git(&repo, &["reset", "-q", "--hard"]);
 
     // Rewording rewrites the commits without replaying them: no hook is involved.
     reword_commit(root(&repo), &first, "GEN-1: first, reworded").expect("reword despite the hooks");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~1"]), "GEN-1: first, reworded");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s", "HEAD~1"]),
+        "GEN-1: first, reworded"
+    );
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
 
     // As with git, a rebase runs prepare-commit-msg, which fails on the detached HEAD. They used
     // to be skipped for every rebase (docs/GIT_SEMANTICS_AUDIT.md, 7).
     rebase(root(&repo), "main", None).expect_err("the hook stops the rebase");
-    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_some(), "the rebase is in progress");
+    assert!(
+        ctrlgit_core::git::gitdir::detect_operation(&repo).is_some(),
+        "the rebase is in progress"
+    );
     continue_operation(root(&repo), "rebase", None).expect_err("the hook stops it again");
-    continue_operation_without_hooks(root(&repo), "rebase", None).expect("continue without the hooks");
-    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(), "the rebase finished");
+    continue_operation_without_hooks(root(&repo), "rebase", None)
+        .expect("continue without the hooks");
+    assert!(
+        ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(),
+        "the rebase finished"
+    );
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]), "main moves on");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s", "HEAD~2"]),
+        "main moves on"
+    );
 
     // A clean cherry-pick runs no commit-msg hook in git either.
     cherry_pick(root(&repo), &other).expect("cherry-pick");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: fix from another issue");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]),
+        "GEN-2: fix from another issue"
+    );
 
     // Continuing after a conflict runs commit-msg, which rejects the other issue's id.
     cherry_pick(root(&repo), &conflicting).expect_err("conflicts in c.txt");
     fs::write(repo.join("c.txt"), "resolved\n").unwrap();
     git(&repo, &["add", "c.txt"]);
     continue_operation(root(&repo), "cherry-pick", None).expect_err("commit-msg rejects GEN-2");
-    continue_operation_without_hooks(root(&repo), "cherry-pick", None).expect("continue without the hooks");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "GEN-2: touches c");
+    continue_operation_without_hooks(root(&repo), "cherry-pick", None)
+        .expect("continue without the hooks");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]),
+        "GEN-2: touches c"
+    );
     assert_eq!(status(&repo), "");
 
     // With the setting on, replays skip the hooks from the start. (Process-wide: the other
@@ -1546,14 +1756,21 @@ fn a_rebase_step_rescheduled_by_an_older_git_continues_without_hooks() {
     }
     assert_ne!(status(&repo), "", "the step's changes are staged");
 
-    continue_operation_without_hooks(root(&repo), "rebase", None).expect("continue without the hooks");
-    assert!(ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(), "the rebase finished");
+    continue_operation_without_hooks(root(&repo), "rebase", None)
+        .expect("continue without the hooks");
+    assert!(
+        ctrlgit_core::git::gitdir::detect_operation(&repo).is_none(),
+        "the rebase finished"
+    );
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
     assert_eq!(
         git(&repo, &["log", "--format=%s", "main~1..HEAD"]),
         "GEN-1: second\nGEN-1: first\nmain moves on"
     );
-    assert_eq!(git(&repo, &["log", "-1", "--format=%b", "HEAD~1"]), "with a body");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%b", "HEAD~1"]),
+        "with a body"
+    );
     assert_eq!(status(&repo), "");
 }
 
@@ -1572,7 +1789,8 @@ fn history_shows_commits_replayed_on_a_detached_head() {
     // The rebase replays "topic one" on a detached HEAD, then stops at the conflict.
     rebase(root(&repo), "main", None).expect_err("conflicts in a.txt");
     let replayed = git(&repo, &["rev-parse", "HEAD"]);
-    let state = assemble_repo_state(root(&repo), 100, None, None, &CtrlGitConfig::default()).expect("state");
+    let state = assemble_repo_state(root(&repo), 100, None, None, &CtrlGitConfig::default())
+        .expect("state");
     assert!(
         state.rows.iter().any(|row| row.hash == replayed),
         "the commit replayed so far is in the graph"
@@ -1602,16 +1820,27 @@ fn interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head() {
     git(&repo, &["checkout", "-q", "main"]);
     fs::write(repo.join("base.txt"), "uncommitted\n").unwrap();
 
-    let plan = cherry_pick_plan(root(&repo), &[third.clone(), first.clone(), fourth.clone(), second.clone()])
-        .expect("plan the cherry-pick");
+    let plan = cherry_pick_plan(
+        root(&repo),
+        &[third.clone(), first.clone(), fourth.clone(), second.clone()],
+    )
+    .expect("plan the cherry-pick");
     let order: Vec<&str> = plan.iter().map(|commit| commit.subject()).collect();
-    assert_eq!(order, ["first", "second", "third", "fourth"], "oldest first");
+    assert_eq!(
+        order,
+        ["first", "second", "third", "fourth"],
+        "oldest first"
+    );
 
     run_interactive_rebase(
         root(&repo),
         &RebaseTarget::OntoHead,
         &[
-            step(&third, RebaseAction::Reword, Some("third, reworded\n\nwith a body")),
+            step(
+                &third,
+                RebaseAction::Reword,
+                Some("third, reworded\n\nwith a body"),
+            ),
             step(&first, RebaseAction::Pick, None),
             step(&second, RebaseAction::Squash, None),
             step(&fourth, RebaseAction::Drop, None),
@@ -1624,13 +1853,27 @@ fn interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head() {
         git(&repo, &["log", "--format=%s", "main"]),
         "first\nthird, reworded\nbase"
     );
-    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]), "third, reworded\n\nwith a body");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), "first\n\nsecond", "squash keeps both messages");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]),
+        "third, reworded\n\nwith a body"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B"]),
+        "first\n\nsecond",
+        "squash keeps both messages"
+    );
     assert!(repo.join("second.txt").exists());
     assert!(!repo.join("fourth.txt").exists());
-    assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "uncommitted\n", "changes are restored");
+    assert_eq!(
+        fs::read_to_string(repo.join("base.txt")).unwrap(),
+        "uncommitted\n",
+        "changes are restored"
+    );
     let git_dir = git(&repo, &["rev-parse", "--absolute-git-dir"]);
-    assert!(!Path::new(&git_dir).join("ctrlgit-rebase").exists(), "work files are removed");
+    assert!(
+        !Path::new(&git_dir).join("ctrlgit-rebase").exists(),
+        "work files are removed"
+    );
 }
 
 #[test]
@@ -1645,7 +1888,10 @@ fn branch_rebase_rewords_several_older_commits_and_keeps_their_content() {
     let (base, plan) = branch_rebase_plan(root(&repo), &[second.clone(), third.clone()])
         .expect("plan from the oldest selected commit");
     assert_eq!(base.as_deref(), Some(root_commit.as_str()));
-    assert_eq!(plan.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(), [second.as_str(), third.as_str()]);
+    assert_eq!(
+        plan.iter().map(|c| c.hash.as_str()).collect::<Vec<_>>(),
+        [second.as_str(), third.as_str()]
+    );
 
     run_interactive_rebase(
         root(&repo),
@@ -1656,18 +1902,29 @@ fn branch_rebase_rewords_several_older_commits_and_keeps_their_content() {
         ],
     )
     .expect("reword both commits");
-    assert_eq!(git(&repo, &["log", "--format=%s"]), "third, reworded\nsecond, reworded\nroot");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "third, reworded\nsecond, reworded\nroot"
+    );
     assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
 
     // From the root commit, with nothing before it.
-    let (base, plan) = branch_rebase_plan(root(&repo), std::slice::from_ref(&root_commit)).expect("plan from root");
+    let (base, plan) = branch_rebase_plan(root(&repo), std::slice::from_ref(&root_commit))
+        .expect("plan from root");
     assert_eq!(base, None);
     assert_eq!(plan.len(), 3);
-    let mut steps: Vec<PlanStep> = plan.iter().map(|c| step(&c.hash, RebaseAction::Pick, None)).collect();
+    let mut steps: Vec<PlanStep> = plan
+        .iter()
+        .map(|c| step(&c.hash, RebaseAction::Pick, None))
+        .collect();
     steps[0] = step(&plan[0].hash, RebaseAction::Reword, Some("new root"));
     steps[2].action = RebaseAction::Squash;
-    run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &steps).expect("rebase from the root");
-    assert_eq!(git(&repo, &["log", "--format=%s"]), "second, reworded\nnew root");
+    run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &steps)
+        .expect("rebase from the root");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "second, reworded\nnew root"
+    );
     assert_eq!(git(&repo, &["rev-parse", "HEAD^{tree}"]), tree);
 }
 
@@ -1684,23 +1941,37 @@ fn interactive_rebase_stops_on_a_conflict_and_finishes_rewording_after_continue(
     let error = run_interactive_rebase(
         root(&repo),
         &RebaseTarget::OntoHead,
-        &[step(&theirs, RebaseAction::Reword, Some("resolved and reworded"))],
+        &[step(
+            &theirs,
+            RebaseAction::Reword,
+            Some("resolved and reworded"),
+        )],
     )
     .expect_err("the pick conflicts");
     assert!(error.to_string().contains("conflict"), "{error}");
-    assert!(get_unresolved_conflict_paths(root(&repo)).expect("conflicts").contains(&"file.txt".to_string()));
+    assert!(
+        get_unresolved_conflict_paths(root(&repo))
+            .expect("conflicts")
+            .contains(&"file.txt".to_string())
+    );
 
     fs::write(repo.join("file.txt"), "resolved\n").unwrap();
     git(&repo, &["add", "file.txt"]);
     rebase_continue(root(&repo)).expect("continue after resolving");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "resolved and reworded");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]),
+        "resolved and reworded"
+    );
     assert_eq!(git(&repo, &["symbolic-ref", "--short", "HEAD"]), "main");
 
     let merge_parent = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["checkout", "-qb", "side", "HEAD~1"]);
     commit_file(&repo, "side.txt", "side\n", "side");
     git(&repo, &["checkout", "-q", "main"]);
-    git(&repo, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    git(
+        &repo,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
     let error = branch_rebase_plan(root(&repo), &[merge_parent]).expect_err("merges are refused");
     assert!(error.to_string().contains("merge"), "{error}");
 }
@@ -1714,45 +1985,90 @@ fn bisect_finds_the_first_bad_commit_step_by_step() {
     let mut commits = Vec::new();
     for i in 1..=8 {
         let content = format!("{}\nstep {i}\n", if i < 6 { "works" } else { "broken" });
-        commits.push(commit_file(&repo, &format!("step{i}.txt"), "x\n", &format!("step {i}")));
-        commit_file(&repo, "state.txt", &content, &format!("state after step {i}"));
+        commits.push(commit_file(
+            &repo,
+            &format!("step{i}.txt"),
+            "x\n",
+            &format!("step {i}"),
+        ));
+        commit_file(
+            &repo,
+            "state.txt",
+            &content,
+            &format!("state after step {i}"),
+        );
     }
     let head = git(&repo, &["rev-parse", "HEAD"]);
     // The first commit that writes "broken".
-    let first_bad = git(&repo, &["log", "--format=%H", "--reverse", "-S", "broken", "--", "state.txt"])
-        .lines()
-        .next()
-        .expect("the breaking commit")
-        .to_string();
-    assert!(bisect_view(root(&repo)).expect("read").is_none(), "no bisect yet");
+    let first_bad = git(
+        &repo,
+        &[
+            "log",
+            "--format=%H",
+            "--reverse",
+            "-S",
+            "broken",
+            "--",
+            "state.txt",
+        ],
+    )
+    .lines()
+    .next()
+    .expect("the breaking commit")
+    .to_string();
+    assert!(
+        bisect_view(root(&repo)).expect("read").is_none(),
+        "no bisect yet"
+    );
 
     bisect_start(root(&repo), &head, None).expect("start with HEAD bad");
-    let view = bisect_view(root(&repo)).expect("read").expect("in progress");
+    let view = bisect_view(root(&repo))
+        .expect("read")
+        .expect("in progress");
     assert_eq!(view.phase, BisectPhase::NeedGood);
     assert_eq!(view.rows[0].1, BisectMark::Bad);
-    assert!(view.rows[1..].iter().all(|(_, mark)| *mark == BisectMark::Pickable));
+    assert!(
+        view.rows[1..]
+            .iter()
+            .all(|(_, mark)| *mark == BisectMark::Pickable)
+    );
 
-    bisect_mark(root(&repo), BisectVerdict::Good, Some(&commits[0])).expect("mark the first step good");
+    bisect_mark(root(&repo), BisectVerdict::Good, Some(&commits[0]))
+        .expect("mark the first step good");
     let mut answers = 0;
     loop {
-        let view = bisect_view(root(&repo)).expect("read").expect("in progress");
+        let view = bisect_view(root(&repo))
+            .expect("read")
+            .expect("in progress");
         match view.phase {
             BisectPhase::Testing { remaining, steps } => {
                 assert!(remaining > 0 && steps > 0);
                 let current = view.current.expect("a commit checked out");
                 assert!(
-                    view.rows.iter().any(|(c, mark)| c.hash == current.hash && *mark == BisectMark::Untested),
+                    view.rows
+                        .iter()
+                        .any(|(c, mark)| c.hash == current.hash && *mark == BisectMark::Untested),
                     "the commit to test is an untested candidate"
                 );
-                let broken = fs::read_to_string(repo.join("state.txt")).unwrap_or_default().starts_with("broken");
-                let verdict = if broken { BisectVerdict::Bad } else { BisectVerdict::Good };
+                let broken = fs::read_to_string(repo.join("state.txt"))
+                    .unwrap_or_default()
+                    .starts_with("broken");
+                let verdict = if broken {
+                    BisectVerdict::Bad
+                } else {
+                    BisectVerdict::Good
+                };
                 bisect_mark(root(&repo), verdict, None).expect("answer");
                 answers += 1;
                 assert!(answers < 10, "the search converges");
             }
             BisectPhase::Found { hash } => {
                 assert_eq!(hash, first_bad);
-                assert!(view.rows.iter().any(|(c, mark)| c.hash == first_bad && *mark == BisectMark::Bad));
+                assert!(
+                    view.rows
+                        .iter()
+                        .any(|(c, mark)| c.hash == first_bad && *mark == BisectMark::Bad)
+                );
                 break;
             }
             other => panic!("unexpected phase {other:?}"),
@@ -1775,7 +2091,9 @@ fn commands_since(repo: &Path, after: u64) -> Vec<String> {
 }
 
 fn last_command_id() -> u64 {
-    ctrlgit_core::get_git_command_log().last().map_or(0, |entry| entry.id)
+    ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id)
 }
 
 #[test]
@@ -1812,9 +2130,17 @@ fn discarding_many_files_runs_a_few_git_commands() {
     let before = last_command_id();
     discard_files(root, &selection).expect("discard the selection");
     let commands = commands_since(&repo, before);
-    assert!(commands.len() <= 4, "{} git commands: {commands:?}", commands.len());
+    assert!(
+        commands.len() <= 4,
+        "{} git commands: {commands:?}",
+        commands.len()
+    );
 
-    assert_eq!(status(&repo), "?? kept.txt", "only the unselected file is left");
+    assert_eq!(
+        status(&repo),
+        "?? kept.txt",
+        "only the unselected file is left"
+    );
     assert_eq!(
         fs::read_to_string(repo.join("src/tracked_7.txt")).expect("read restored file"),
         "committed\n"
@@ -1845,15 +2171,34 @@ fn discard_unstaged_keeps_the_staged_part() {
     fs::write(repo.join("scratch.txt"), "scratch\n").expect("write untracked");
     fs::write(repo.join("kept.txt"), "kept\n").expect("write kept");
 
-    let selection: Vec<String> = ["f.txt", "new.txt", "gone.txt", "scratch.txt"].map(String::from).to_vec();
+    let selection: Vec<String> = ["f.txt", "new.txt", "gone.txt", "scratch.txt"]
+        .map(String::from)
+        .to_vec();
     let before = last_command_id();
     discard_unstaged_files(root, &selection).expect("discard unstaged changes");
-    assert!(commands_since(&repo, before).len() <= 3, "{:?}", commands_since(&repo, before));
+    assert!(
+        commands_since(&repo, before).len() <= 3,
+        "{:?}",
+        commands_since(&repo, before)
+    );
 
-    assert_eq!(fs::read_to_string(repo.join("f.txt")).expect("read"), "one\nstaged\n");
-    assert_eq!(git(&repo, &["show", ":f.txt"]), "one\nstaged", "the staged change is kept");
-    assert_eq!(fs::read_to_string(repo.join("new.txt")).expect("read"), "staged new\n");
-    assert_eq!(fs::read_to_string(repo.join("gone.txt")).expect("read"), "gone\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("f.txt")).expect("read"),
+        "one\nstaged\n"
+    );
+    assert_eq!(
+        git(&repo, &["show", ":f.txt"]),
+        "one\nstaged",
+        "the staged change is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("new.txt")).expect("read"),
+        "staged new\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("gone.txt")).expect("read"),
+        "gone\n"
+    );
     assert!(!repo.join("scratch.txt").exists());
     assert_eq!(status(&repo), "M  f.txt\nA  new.txt\n?? kept.txt");
 }
@@ -1866,7 +2211,10 @@ fn discard_unstaged_works_before_the_first_commit() {
     git(&repo, &["add", "a.txt"]);
     fs::write(repo.join("a.txt"), "staged\nmore\n").expect("edit");
     discard_unstaged_files(root(&repo), &["a.txt".to_string()]).expect("discard");
-    assert_eq!(fs::read_to_string(repo.join("a.txt")).expect("read"), "staged\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).expect("read"),
+        "staged\n"
+    );
     assert_eq!(status(&repo), "A  a.txt");
 }
 
@@ -1918,14 +2266,24 @@ fn marking_many_conflicts_resolved_runs_a_few_git_commands() {
     }
     git(&repo, &["rm", "-q", "gone.txt"]);
     git(&repo, &["commit", "-qam", "current"]);
-    assert!(!git_output(&repo, &["merge", "incoming"]).status.success(), "the merge stops at conflicts");
+    assert!(
+        !git_output(&repo, &["merge", "incoming"]).status.success(),
+        "the merge stops at conflicts"
+    );
 
     let before = last_command_id();
     let versions = get_conflict_versions(root, "c3.txt").expect("read the versions");
     assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
     let (current, incoming) = get_merge_side_labels(root);
-    assert!(current.ends_with("on main") && incoming.ends_with("on incoming"), "{current} / {incoming}");
-    assert_eq!(commands_since(&repo, before), Vec::<String>::new(), "opening a conflict reads in process");
+    assert!(
+        current.ends_with("on main") && incoming.ends_with("on incoming"),
+        "{current} / {incoming}"
+    );
+    assert_eq!(
+        commands_since(&repo, before),
+        Vec::<String>::new(),
+        "opening a conflict reads in process"
+    );
 
     let mut paths: Vec<String> = (0..30).map(|i| format!("c{i}.txt")).collect();
     for path in &paths[..29] {
@@ -1938,11 +2296,25 @@ fn marking_many_conflicts_resolved_runs_a_few_git_commands() {
     let commands = commands_since(&repo, before);
     // `git add`, `git rm`, and one `git check-attr` for the marker size of the file that still
     // looks conflicted.
-    assert!(commands.len() <= 3, "{} git commands: {commands:?}", commands.len());
+    assert!(
+        commands.len() <= 3,
+        "{} git commands: {commands:?}",
+        commands.len()
+    );
     assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_eq!(failures[0].0, "c29.txt", "its conflict markers are still there");
-    assert_eq!(get_unresolved_conflict_paths(root).expect("list"), vec!["c29.txt".to_string()]);
-    assert!(!status(&repo).contains("gone.txt"), "the deletion is staged: {}", status(&repo));
+    assert_eq!(
+        failures[0].0, "c29.txt",
+        "its conflict markers are still there"
+    );
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list"),
+        vec!["c29.txt".to_string()]
+    );
+    assert!(
+        !status(&repo).contains("gone.txt"),
+        "the deletion is staged: {}",
+        status(&repo)
+    );
 }
 
 #[test]
@@ -1977,7 +2349,10 @@ fn stage_and_unstage_take_paths_literally() {
 
     stage_all(root).expect("stage everything");
     unstage_files(root, &["[id].tsx".to_string()]).expect("unstage the bracketed file");
-    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "d.tsx\ni.tsx");
+    assert_eq!(
+        git(&repo, &["diff", "--cached", "--name-only"]),
+        "d.tsx\ni.tsx"
+    );
 }
 
 /// A repository whose index holds `old.txt` renamed to `new.txt` with one more line.
@@ -1985,7 +2360,8 @@ fn staged_rename_repo(area: &TestArea) -> PathBuf {
     let repo = area.repo("repo");
     commit_file(&repo, "old.txt", "one\ntwo\nthree\nfour\nfive\n", "base");
     git(&repo, &["mv", "old.txt", "new.txt"]);
-    fs::write(repo.join("new.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n").expect("edit renamed file");
+    fs::write(repo.join("new.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n")
+        .expect("edit renamed file");
     git(&repo, &["add", "new.txt"]);
     assert_eq!(status(&repo), "R  old.txt -> new.txt");
     repo
@@ -2005,16 +2381,25 @@ fn a_staged_rename_is_diffed_against_its_old_name() {
     let repo = staged_rename_repo(&area);
     let diff = ctrlgit_core::get_change_diff(root(&repo), &DiffSource::Staged, &renamed())
         .expect("diff the rename");
-    let added: Vec<&str> = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect();
+    let added: Vec<&str> = diff
+        .lines()
+        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+        .collect();
     assert_eq!(added, ["+six"], "only the new line is added:\n{diff}");
-    assert!(!diff.contains("--- /dev/null"), "not shown as a new file:\n{diff}");
+    assert!(
+        !diff.contains("--- /dev/null"),
+        "not shown as a new file:\n{diff}"
+    );
 
     // The same between two commits, as the Compare view and a multi-commit selection read it.
     let base = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["commit", "-qm", "rename"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     let files = get_compare_files(root(&repo), &base, &head).expect("compare files");
-    let file = files.iter().find(|f| f.path == "new.txt").expect("renamed file listed");
+    let file = files
+        .iter()
+        .find(|f| f.path == "new.txt")
+        .expect("renamed file listed");
     assert_eq!(file.old_path.as_deref(), Some("old.txt"));
     let diff = ctrlgit_core::get_compare_change_diff(root(&repo), &base, &head, file)
         .expect("compare diff of the rename");
@@ -2029,13 +2414,19 @@ fn a_staged_rename_is_unstaged_and_discarded_with_both_names() {
     let both = ["new.txt".to_string(), "old.txt".to_string()];
 
     unstage_files(root, &both).expect("unstage the rename");
-    assert!(git(&repo, &["diff", "--cached", "--name-only"]).is_empty(), "nothing stays staged");
+    assert!(
+        git(&repo, &["diff", "--cached", "--name-only"]).is_empty(),
+        "nothing stays staged"
+    );
     assert_eq!(status(&repo), "D old.txt\n?? new.txt");
 
     git(&repo, &["add", "-A"]);
     discard_files(root, &both).expect("discard the rename");
     assert!(status(&repo).is_empty(), "back to HEAD: {}", status(&repo));
-    assert_eq!(fs::read_to_string(repo.join("old.txt")).unwrap(), "one\ntwo\nthree\nfour\nfive\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("old.txt")).unwrap(),
+        "one\ntwo\nthree\nfour\nfive\n"
+    );
     assert!(!repo.join("new.txt").exists());
 }
 
@@ -2055,39 +2446,72 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
     fs::write(repo.join("new.txt"), "l1\nl2\nl3\n").expect("write new file");
     git(&repo, &["add", "new.txt"]);
     let diff = get_file_diff(root, &DiffSource::Staged, "new.txt", "A").expect("staged diff");
-    let patch = build_selected_patch(&diff, "new.txt", &selected(&[(0, 1)]), SelectedPatchMode::Unstage)
-        .expect("patch");
+    let patch = build_selected_patch(
+        &diff,
+        "new.txt",
+        &selected(&[(0, 1)]),
+        SelectedPatchMode::Unstage,
+    )
+    .expect("patch");
     unstage_selected_patch(root, &patch).expect("unstage one line of a new file");
     assert_eq!(git(&repo, &["show", ":new.txt"]), "l1\nl3");
-    assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "l1\nl2\nl3\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("new.txt")).unwrap(),
+        "l1\nl2\nl3\n"
+    );
 
     // Discard the middle line of an untracked file.
     fs::write(repo.join("untracked.txt"), "u1\nu2\nu3\n").expect("write untracked file");
-    let diff = get_file_diff(root, &DiffSource::Unstaged, "untracked.txt", "?").expect("untracked diff");
-    let patch = build_selected_patch(&diff, "untracked.txt", &selected(&[(0, 1)]), SelectedPatchMode::Discard)
-        .expect("patch");
+    let diff =
+        get_file_diff(root, &DiffSource::Unstaged, "untracked.txt", "?").expect("untracked diff");
+    let patch = build_selected_patch(
+        &diff,
+        "untracked.txt",
+        &selected(&[(0, 1)]),
+        SelectedPatchMode::Discard,
+    )
+    .expect("patch");
     discard_selected_patch(root, &patch).expect("discard one line of an untracked file");
-    assert_eq!(fs::read_to_string(repo.join("untracked.txt")).unwrap(), "u1\nu3\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("untracked.txt")).unwrap(),
+        "u1\nu3\n"
+    );
 
     // Stage the first line of a deletion: the file stays with the others.
     fs::remove_file(repo.join("gone.txt")).expect("delete file");
     let diff = get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("deletion diff");
-    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0)]), SelectedPatchMode::Stage)
-        .expect("patch");
+    let patch = build_selected_patch(
+        &diff,
+        "gone.txt",
+        &selected(&[(0, 0)]),
+        SelectedPatchMode::Stage,
+    )
+    .expect("patch");
     stage_selected_patch(root, &patch).expect("stage part of a deletion");
     assert_eq!(git(&repo, &["show", ":gone.txt"]), "b\nc");
 
     // Every line of it: the file is deleted, not left empty.
-    let diff = get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("rest of the deletion");
-    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0), (0, 1)]), SelectedPatchMode::Stage)
-        .expect("patch");
+    let diff =
+        get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("rest of the deletion");
+    let patch = build_selected_patch(
+        &diff,
+        "gone.txt",
+        &selected(&[(0, 0), (0, 1)]),
+        SelectedPatchMode::Stage,
+    )
+    .expect("patch");
     stage_selected_patch(root, &patch).expect("stage the rest of the deletion");
     assert!(status(&repo).contains("D  gone.txt"), "{}", status(&repo));
 
     // Unstage one line of the staged deletion: the index gets that line back.
     let diff = get_file_diff(root, &DiffSource::Staged, "gone.txt", "D").expect("staged deletion");
-    let patch = build_selected_patch(&diff, "gone.txt", &selected(&[(0, 0)]), SelectedPatchMode::Unstage)
-        .expect("patch");
+    let patch = build_selected_patch(
+        &diff,
+        "gone.txt",
+        &selected(&[(0, 0)]),
+        SelectedPatchMode::Unstage,
+    )
+    .expect("patch");
     unstage_selected_patch(root, &patch).expect("unstage part of a deletion");
     assert_eq!(git(&repo, &["show", ":gone.txt"]), "a");
 }
@@ -2096,7 +2520,11 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
 fn index_bytes(repo: &Path, path: &str) -> Vec<u8> {
     let spec = format!(":{path}");
     let output = git_output(repo, &["show", &spec]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     output.stdout
 }
 
@@ -2132,7 +2560,10 @@ fn apply_selection(
     }
     .unwrap_or_else(|e| panic!("{name}: {e:?}\n{patch}"));
     let index = String::from_utf8(index_bytes(&repo, "f.txt")).expect("UTF-8 index");
-    (index, fs::read_to_string(repo.join("f.txt")).expect("read file"))
+    (
+        index,
+        fs::read_to_string(repo.join("f.txt")).expect("read file"),
+    )
 }
 
 #[test]
@@ -2142,22 +2573,82 @@ fn a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place
     // `-b | +B` and `-c | +C`: the k-th removed line beside the k-th added one.
     let (base, work) = ("a\nb\nc\nd\n", "a\nB\nC\nd\n");
     // (name, selected lines, action, index after it, working tree after it)
-    type Case<'a> = (&'a str, &'a [(usize, usize)], ctrlgit_core::ops::SelectedPatchMode, &'a str, &'a str);
+    type Case<'a> = (
+        &'a str,
+        &'a [(usize, usize)],
+        ctrlgit_core::ops::SelectedPatchMode,
+        &'a str,
+        &'a str,
+    );
     let cases: &[Case] = &[
         // Staging: the index changes, the working tree stays.
-        ("stage_row_1", &[(0, 1), (0, 3)], Stage, "a\nB\nc\nd\n", work),
-        ("stage_row_2", &[(0, 2), (0, 4)], Stage, "a\nb\nC\nd\n", work),
-        ("stage_all", &[(0, 1), (0, 2), (0, 3), (0, 4)], Stage, work, work),
+        (
+            "stage_row_1",
+            &[(0, 1), (0, 3)],
+            Stage,
+            "a\nB\nc\nd\n",
+            work,
+        ),
+        (
+            "stage_row_2",
+            &[(0, 2), (0, 4)],
+            Stage,
+            "a\nb\nC\nd\n",
+            work,
+        ),
+        (
+            "stage_all",
+            &[(0, 1), (0, 2), (0, 3), (0, 4)],
+            Stage,
+            work,
+            work,
+        ),
         ("stage_removed_only", &[(0, 1)], Stage, "a\nc\nd\n", work),
-        ("stage_added_only", &[(0, 4)], Stage, "a\nb\nc\nC\nd\n", work),
+        (
+            "stage_added_only",
+            &[(0, 4)],
+            Stage,
+            "a\nb\nc\nC\nd\n",
+            work,
+        ),
         // Unstaging all was staged: the index goes back for the selected rows only.
-        ("unstage_row_1", &[(0, 1), (0, 3)], Unstage, "a\nb\nC\nd\n", work),
-        ("unstage_row_2", &[(0, 2), (0, 4)], Unstage, "a\nB\nc\nd\n", work),
+        (
+            "unstage_row_1",
+            &[(0, 1), (0, 3)],
+            Unstage,
+            "a\nb\nC\nd\n",
+            work,
+        ),
+        (
+            "unstage_row_2",
+            &[(0, 2), (0, 4)],
+            Unstage,
+            "a\nB\nc\nd\n",
+            work,
+        ),
         // Discarding: the working tree goes back for the selected rows, the index stays.
-        ("discard_row_1", &[(0, 1), (0, 3)], Discard, base, "a\nb\nC\nd\n"),
-        ("discard_row_2", &[(0, 2), (0, 4)], Discard, base, "a\nB\nc\nd\n"),
+        (
+            "discard_row_1",
+            &[(0, 1), (0, 3)],
+            Discard,
+            base,
+            "a\nb\nC\nd\n",
+        ),
+        (
+            "discard_row_2",
+            &[(0, 2), (0, 4)],
+            Discard,
+            base,
+            "a\nB\nc\nd\n",
+        ),
         ("discard_added_only", &[(0, 3)], Discard, base, "a\nC\nd\n"),
-        ("discard_removed_only", &[(0, 2)], Discard, base, "a\nB\nc\nC\nd\n"),
+        (
+            "discard_removed_only",
+            &[(0, 2)],
+            Discard,
+            base,
+            "a\nB\nc\nC\nd\n",
+        ),
     ];
     for &(name, lines, mode, index, file) in cases {
         let (got_index, got_file) = apply_selection(name, base, work, lines, mode);
@@ -2206,16 +2697,29 @@ fn lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others() 
     let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("diff");
     assert!(diff.contains("\n--- old\n+++ new\n"), "{diff}");
 
-    let patch = build_selected_patch(&diff, "q.sql", &selected(&[(0, 1), (0, 2)]), SelectedPatchMode::Stage)
-        .expect("patch");
+    let patch = build_selected_patch(
+        &diff,
+        "q.sql",
+        &selected(&[(0, 1), (0, 2)]),
+        SelectedPatchMode::Stage,
+    )
+    .expect("patch");
     stage_selected_patch(root, &patch).expect("stage the replaced line");
     assert_eq!(git(&repo, &["show", ":q.sql"]), "a\n++ new\nb");
 
     let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("rest of the diff");
-    let patch = build_selected_patch(&diff, "q.sql", &selected(&[(0, 3)]), SelectedPatchMode::Discard)
-        .expect("patch");
+    let patch = build_selected_patch(
+        &diff,
+        "q.sql",
+        &selected(&[(0, 3)]),
+        SelectedPatchMode::Discard,
+    )
+    .expect("patch");
     discard_selected_patch(root, &patch).expect("discard the added line");
-    assert_eq!(fs::read_to_string(repo.join("q.sql")).unwrap(), "a\n++ new\nb\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("q.sql")).unwrap(),
+        "a\n++ new\nb\n"
+    );
 }
 
 #[test]
@@ -2230,7 +2734,10 @@ fn a_selection_reaching_the_root_commit_compares_from_the_empty_tree() {
     let files = get_compare_files(root, base, &head).expect("files since the empty tree");
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["first.txt", "second.txt"]);
-    let source = DiffSource::Compare { from: base.to_string(), to: head };
+    let source = DiffSource::Compare {
+        from: base.to_string(),
+        to: head,
+    };
     let diff = get_file_diff(root, &source, "first.txt", "A").expect("diff of a root file");
     assert!(diff.contains("+first"), "{diff}");
 }
@@ -2256,11 +2763,15 @@ fn a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent() {
     let (repo, merge) = repo_with_a_merge(&area);
     let root = root(&repo);
 
-    let error = revert_multiple(root, std::slice::from_ref(&merge)).expect_err("a merge needs a parent");
+    let error =
+        revert_multiple(root, std::slice::from_ref(&merge)).expect_err("a merge needs a parent");
     assert!(error.to_string().contains("is a merge"), "{error}");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), merge, "nothing changed");
-    let merges = ctrlgit_core::ops::merge_commits_among(root, &[merge.clone(), git(&repo, &["rev-parse", "main~1"])])
-        .expect("read merges");
+    let merges = ctrlgit_core::ops::merge_commits_among(
+        root,
+        &[merge.clone(), git(&repo, &["rev-parse", "main~1"])],
+    )
+    .expect("read merges");
     assert_eq!(merges.len(), 1);
     assert_eq!(merges[0].1.len(), 2, "both parents, first parent first");
     assert_eq!(merges[0].1[0], git(&repo, &["rev-parse", "main~1"]));
@@ -2268,18 +2779,31 @@ fn a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent() {
         .expect_err("there is no third parent");
 
     // Parent 1, the branch it was merged into: what the merge brought goes away.
-    ctrlgit_core::ops::revert_with_mainline(root, std::slice::from_ref(&merge), Some(1)).expect("revert the merge");
+    ctrlgit_core::ops::revert_with_mainline(root, std::slice::from_ref(&merge), Some(1))
+        .expect("revert the merge");
     assert!(!repo.join("feature.txt").exists());
     assert!(repo.join("main.txt").exists());
     assert_eq!(status(&repo), "");
 
     // Cherry-picked on another branch with parent 1: the merged branch's changes arrive.
-    git(&repo, &["checkout", "-q", "-b", "elsewhere", &format!("{merge}~2")]);
+    git(
+        &repo,
+        &["checkout", "-q", "-b", "elsewhere", &format!("{merge}~2")],
+    );
     ctrlgit_core::ops::cherry_pick_with_mainline(root, std::slice::from_ref(&merge), Some(1))
         .expect("cherry-pick the merge");
-    assert_eq!(fs::read_to_string(repo.join("feature.txt")).unwrap(), "feature\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("feature.txt")).unwrap(),
+        "feature\n"
+    );
     assert!(!repo.join("main.txt").exists());
-    assert_eq!(git(&repo, &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 2, "an ordinary commit");
+    assert_eq!(
+        git(&repo, &["rev-list", "--parents", "-1", "HEAD"])
+            .split_whitespace()
+            .count(),
+        2,
+        "an ordinary commit"
+    );
 }
 
 #[test]
@@ -2297,7 +2821,10 @@ fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
     assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), message);
 
     reword_commit(root, "HEAD", "Reworded\n\n## Notes\n#456").expect("reword HEAD");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%B"]), "Reworded\n\n## Notes\n#456");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B"]),
+        "Reworded\n\n## Notes\n#456"
+    );
 
     commit_file(&repo, "b.txt", "b\n", "second");
     let first = git(&repo, &["rev-parse", "HEAD~1"]);
@@ -2306,13 +2833,21 @@ fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
         .iter()
         .map(|commit| PlanStep {
             hash: commit.hash.clone(),
-            action: if commit.hash == first { RebaseAction::Reword } else { RebaseAction::Pick },
+            action: if commit.hash == first {
+                RebaseAction::Reword
+            } else {
+                RebaseAction::Pick
+            },
             message: (commit.hash == first).then(|| "Reworded again\n\n## Notes\n#789".to_string()),
             exec: None,
         })
         .collect();
-    run_interactive_rebase(root, &RebaseTarget::Branch { base }, &steps).expect("interactive reword");
-    assert_eq!(git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]), "Reworded again\n\n## Notes\n#789");
+    run_interactive_rebase(root, &RebaseTarget::Branch { base }, &steps)
+        .expect("interactive reword");
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%B", "HEAD~1"]),
+        "Reworded again\n\n## Notes\n#789"
+    );
 }
 
 #[test]
@@ -2323,8 +2858,14 @@ fn tags_go_to_the_remote_the_branch_pushes_to() {
     let root = root(&repo);
     commit_file(&repo, "a.txt", "a\n", "base");
     let bare = area.path().join("upstream.git");
-    git(area.path(), &["init", "--bare", "-q", bare.to_str().unwrap()]);
-    git(&repo, &["remote", "add", "upstream", bare.to_str().unwrap()]);
+    git(
+        area.path(),
+        &["init", "--bare", "-q", bare.to_str().unwrap()],
+    );
+    git(
+        &repo,
+        &["remote", "add", "upstream", bare.to_str().unwrap()],
+    );
     create_tag(root, "v1", "HEAD", None, false).expect("tag");
 
     assert_eq!(push_tag(root, "v1").expect("push the tag"), "upstream");
@@ -2334,12 +2875,18 @@ fn tags_go_to_the_remote_the_branch_pushes_to() {
 
     // Two remotes, neither `origin` nor chosen: said, not guessed.
     let other = area.path().join("other.git");
-    git(area.path(), &["init", "--bare", "-q", other.to_str().unwrap()]);
+    git(
+        area.path(),
+        &["init", "--bare", "-q", other.to_str().unwrap()],
+    );
     git(&repo, &["remote", "add", "mirror", other.to_str().unwrap()]);
     let error = push_tag(root, "v1").expect_err("which remote?");
     assert!(error.to_string().contains("several remotes"), "{error}");
     git(&repo, &["config", "remote.pushDefault", "mirror"]);
-    assert_eq!(push_tag(root, "v1").expect("push to the chosen remote"), "mirror");
+    assert_eq!(
+        push_tag(root, "v1").expect("push to the chosen remote"),
+        "mirror"
+    );
     assert!(git(&repo, &["ls-remote", "--tags", "mirror"]).contains("refs/tags/v1"));
 }
 
@@ -2350,7 +2897,10 @@ fn a_diff_git_cannot_give_is_an_error_not_an_empty_diff() {
     let repo = area.repo("repo");
     let root = root(&repo);
     let head = commit_file(&repo, "a.txt", "a\n", "base");
-    let source = DiffSource::Compare { from: "no-such-revision".to_string(), to: head };
+    let source = DiffSource::Compare {
+        from: "no-such-revision".to_string(),
+        to: head,
+    };
     get_file_diff(root, &source, "a.txt", "M").expect_err("git cannot read that revision");
 }
 
@@ -2366,9 +2916,16 @@ fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
         commit_file(&repo, name, "one\ntwo\n", "add");
         fs::write(repo.join(name), "one\nTWO\nthree\n").unwrap();
         let diff = get_file_diff(root, &DiffSource::Unstaged, name, "M").expect("diff");
-        let patch = build_selected_patch(&diff, name, &selected(&[(0, 3)]), SelectedPatchMode::Stage).expect("patch");
-        stage_selected_patch(root, &patch).unwrap_or_else(|error| panic!("{name}: {error}\n{patch}"));
-        assert_eq!(git(&repo, &["show", &format!(":{name}")]), "one\ntwo\nthree", "{name}");
+        let patch =
+            build_selected_patch(&diff, name, &selected(&[(0, 3)]), SelectedPatchMode::Stage)
+                .expect("patch");
+        stage_selected_patch(root, &patch)
+            .unwrap_or_else(|error| panic!("{name}: {error}\n{patch}"));
+        assert_eq!(
+            git(&repo, &["show", &format!(":{name}")]),
+            "one\ntwo\nthree",
+            "{name}"
+        );
     }
 }
 
@@ -2383,20 +2940,31 @@ fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
     let typo = commit_file(&repo, "b.txt", "b fixed\n", "fixup! feature");
     let later = commit_file(&repo, "c.txt", "c\n", "later");
 
-    let (base, plan) = branch_rebase_plan(root(&repo), std::slice::from_ref(&feature)).expect("plan");
+    let (base, plan) =
+        branch_rebase_plan(root(&repo), std::slice::from_ref(&feature)).expect("plan");
     assert_eq!(base.as_deref(), Some(root_commit.as_str()));
     assert_eq!(plan.len(), 3);
     // The command runs after the fixup: the fixup melds into the commit right before it.
     let mut fixup = step(&typo, RebaseAction::Fixup, None);
-    fixup.exec = Some("echo ran > ran.txt && git add ran.txt && git commit -qm 'from exec'".to_string());
+    fixup.exec =
+        Some("echo ran > ran.txt && git add ran.txt && git commit -qm 'from exec'".to_string());
     let outcome = run_interactive_rebase(
         root(&repo),
         &RebaseTarget::Branch { base },
-        &[step(&feature, RebaseAction::Edit, None), fixup, step(&later, RebaseAction::Pick, None)],
+        &[
+            step(&feature, RebaseAction::Edit, None),
+            fixup,
+            step(&later, RebaseAction::Pick, None),
+        ],
     )
     .expect("the rebase stops to edit, without an error");
-    let RebaseOutcome::StoppedToEdit(at) = outcome else { panic!("{outcome:?}") };
-    assert!(feature.starts_with(&at), "stopped at the commit to edit: {at}");
+    let RebaseOutcome::StoppedToEdit(at) = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert!(
+        feature.starts_with(&at),
+        "stopped at the commit to edit: {at}"
+    );
     let detect_operation = |repo: &Path| ctrlgit_core::git::gitdir::detect_operation(repo);
     assert_eq!(detect_operation(&repo).as_deref(), Some("rebase"));
     assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "feature");
@@ -2413,19 +2981,30 @@ fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
         "the fixup melded into the commit before it, keeping that message; exec ran after its commit"
     );
     assert_eq!(git(&repo, &["show", "HEAD~2:b.txt"]), "b fixed");
-    assert_eq!(git(&repo, &["show", "HEAD~2:notes.txt"]), "added while stopped");
+    assert_eq!(
+        git(&repo, &["show", "HEAD~2:notes.txt"]),
+        "added while stopped"
+    );
     assert!(repo.join("ran.txt").exists());
 
     // A command that fails stops the rebase, and says it is not a conflict.
-    let (base, plan) = branch_rebase_plan(root(&repo), &[git(&repo, &["rev-parse", "HEAD"])]).expect("plan");
+    let (base, plan) =
+        branch_rebase_plan(root(&repo), &[git(&repo, &["rev-parse", "HEAD"])]).expect("plan");
     let mut failing = step(&plan[0].hash, RebaseAction::Pick, None);
     failing.exec = Some("exit 3".to_string());
-    let error = run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &[failing]).expect_err("exec fails");
-    assert!(error.to_string().contains("fix what made it stop"), "{error}");
+    let error = run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &[failing])
+        .expect_err("exec fails");
+    assert!(
+        error.to_string().contains("fix what made it stop"),
+        "{error}"
+    );
     assert_eq!(detect_operation(&repo).as_deref(), Some("rebase"));
     rebase_abort(root(&repo)).unwrap();
 
-    let multi = PlanStep { exec: Some("echo a\necho b".into()), ..step(&later, RebaseAction::Pick, None) };
+    let multi = PlanStep {
+        exec: Some("echo a\necho b".into()),
+        ..step(&later, RebaseAction::Pick, None)
+    };
     assert!(validate_rebase_steps(&[multi], &RebaseTarget::OntoHead).is_some());
     let fixup_first = [step(&later, RebaseAction::Fixup, None)];
     assert!(validate_rebase_steps(&fixup_first, &RebaseTarget::OntoHead).is_some());
@@ -2437,15 +3016,33 @@ fn file_history_follows_the_file_across_a_rename() {
     let area = TestArea::new("file_history");
     let repo = area.repo("history");
     commit_file(&repo, "other.txt", "x\n", "unrelated");
-    let created = commit_file(&repo, "old name.txt", "one\ntwo\nthree\nfour\nfive\n", "create");
-    commit_file(&repo, "old name.txt", "one\ntwo\nthree\nfour\nfive\nsix\n", "grow");
+    let created = commit_file(
+        &repo,
+        "old name.txt",
+        "one\ntwo\nthree\nfour\nfive\n",
+        "create",
+    );
+    commit_file(
+        &repo,
+        "old name.txt",
+        "one\ntwo\nthree\nfour\nfive\nsix\n",
+        "grow",
+    );
     git(&repo, &["mv", "old name.txt", "new [name].txt"]);
     git(&repo, &["commit", "-qm", "rename"]);
-    commit_file(&repo, "new [name].txt", "one\ntwo\nTHREE\nfour\nfive\nsix\n", "edit");
+    commit_file(
+        &repo,
+        "new [name].txt",
+        "one\ntwo\nTHREE\nfour\nfive\nsix\n",
+        "edit",
+    );
 
-    let history = ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None).expect("history");
-    let summary: Vec<(&str, &str, &str)> =
-        history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
+    let history =
+        ctrlgit_core::ops::file_history(root(&repo), "new [name].txt", None).expect("history");
+    let summary: Vec<(&str, &str, &str)> = history
+        .iter()
+        .map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str()))
+        .collect();
     assert_eq!(
         summary,
         [
@@ -2462,8 +3059,15 @@ fn file_history_follows_the_file_across_a_rename() {
 
     // Each entry gives the file's diff in that commit.
     let grow = &history[2];
-    let source = ctrlgit_core::DiffSource::Commit { hash: grow.hash.clone(), parent: grow.parents.first().cloned() };
-    let file = ctrlgit_core::FileChange { status: grow.status.clone(), path: grow.path.clone(), old_path: grow.old_path.clone() };
+    let source = ctrlgit_core::DiffSource::Commit {
+        hash: grow.hash.clone(),
+        parent: grow.parents.first().cloned(),
+    };
+    let file = ctrlgit_core::FileChange {
+        status: grow.status.clone(),
+        path: grow.path.clone(),
+        old_path: grow.old_path.clone(),
+    };
     let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &file).expect("diff");
     assert!(diff.contains("+six"), "{diff}");
 }
@@ -2492,19 +3096,30 @@ fn file_history_of_a_commit_on_another_branch_is_the_history_of_that_branch() {
     // opened an empty history.
     let area = TestArea::new("file_history_branch");
     let (repo, [first, second, third]) = repo_with_a_file_only_on_another_branch(&area);
-    assert!(history_subjects(&repo, "new.txt", None).is_empty(), "the file is not in HEAD");
+    assert!(
+        history_subjects(&repo, "new.txt", None).is_empty(),
+        "the file is not in HEAD"
+    );
 
     let all = ["new three", "new two", "new one"];
     for commit in [&first, &second, &third] {
-        assert_eq!(history_subjects(&repo, "new.txt", Some(commit)), all, "from any of its commits");
+        assert_eq!(
+            history_subjects(&repo, "new.txt", Some(commit)),
+            all,
+            "from any of its commits"
+        );
     }
 
     // The diff of each entry can be read: this is what the history shows beside the list.
     let history = ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some(&second)).unwrap();
     let entry = &history[1];
     assert_eq!(entry.hash, second);
-    let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
-    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change()).expect("diff");
+    let source = DiffSource::Commit {
+        hash: entry.hash.clone(),
+        parent: entry.parents.first().cloned(),
+    };
+    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change())
+        .expect("diff");
     assert!(diff.contains("+two"), "{diff}");
 }
 
@@ -2512,15 +3127,25 @@ fn file_history_of_a_commit_on_another_branch_is_the_history_of_that_branch() {
 fn file_history_of_a_commit_only_a_remote_branch_or_nothing_holds() {
     let area = TestArea::new("file_history_refs");
     let (repo, [first, _, third]) = repo_with_a_file_only_on_another_branch(&area);
-    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", &third],
+    );
     git(&repo, &["branch", "-qD", "feature"]);
     let all = ["new three", "new two", "new one"];
-    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), all, "on a remote branch");
+    assert_eq!(
+        history_subjects(&repo, "new.txt", Some(&first)),
+        all,
+        "on a remote branch"
+    );
 
     // The branch is gone and the commit lives on in the reflog: what it knows of its past.
     git(&repo, &["update-ref", "-d", "refs/remotes/origin/feature"]);
     assert_eq!(history_subjects(&repo, "new.txt", Some(&third)), all);
-    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["new one"]);
+    assert_eq!(
+        history_subjects(&repo, "new.txt", Some(&first)),
+        ["new one"]
+    );
 }
 
 #[test]
@@ -2529,9 +3154,15 @@ fn file_history_prefers_the_checked_out_history_and_a_local_branch() {
     let (repo, [first, _, third]) = repo_with_a_file_only_on_another_branch(&area);
 
     // A local branch behind a newer remote one, which has a commit it doesn't.
-    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", &third],
+    );
     git(&repo, &["branch", "-qf", "feature", &first]);
-    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["new one"]);
+    assert_eq!(
+        history_subjects(&repo, "new.txt", Some(&first)),
+        ["new one"]
+    );
 
     // Merged into HEAD, a commit newer than the one on screen is listed from there.
     git(&repo, &["branch", "-qf", "feature", &third]);
@@ -2562,10 +3193,16 @@ fn file_history_of_a_commit_follows_the_name_it_had_there() {
     git(&repo, &["checkout", "-q", "main"]);
 
     for commit in [&renamed, &edited, &removed] {
-        assert_eq!(history_subjects(&repo, "new.txt", Some(commit)), ["remove", "edit", "rename", "create"]);
+        assert_eq!(
+            history_subjects(&repo, "new.txt", Some(commit)),
+            ["remove", "edit", "rename", "create"]
+        );
     }
     // Under its first name it ends where the name did: the file is never left without history.
-    assert_eq!(history_subjects(&repo, "old.txt", Some(&created)), ["rename", "create"]);
+    assert_eq!(
+        history_subjects(&repo, "old.txt", Some(&created)),
+        ["rename", "create"]
+    );
 }
 
 #[test]
@@ -2574,7 +3211,10 @@ fn file_history_from_a_name_and_what_is_no_revision() {
     let (repo, _) = repo_with_a_file_only_on_another_branch(&area);
 
     // A name is as good as a hash, as Compare has them.
-    assert_eq!(history_subjects(&repo, "new.txt", Some("feature")), ["new three", "new two", "new one"]);
+    assert_eq!(
+        history_subjects(&repo, "new.txt", Some("feature")),
+        ["new three", "new two", "new one"]
+    );
 
     // Not a revision: said so, not an empty history.
     assert!(ctrlgit_core::ops::file_history(root(&repo), "new.txt", Some("--all")).is_err());
@@ -2589,14 +3229,33 @@ fn file_history_start_says_where_it_reads_from_and_what_else_holds_the_commit() 
     let start = |at: Option<&str>| file_history_start(root(&repo), at).expect("start");
 
     // The working tree, and a commit on HEAD, whatever else holds it.
-    assert_eq!((start(None).rev.as_str(), start(None).branches.len()), ("HEAD", 0));
+    assert_eq!(
+        (start(None).rev.as_str(), start(None).branches.len()),
+        ("HEAD", 0)
+    );
     let base = git(&repo, &["rev-parse", "main~1"]);
-    assert_eq!((start(Some(&base)).rev.as_str(), start(Some(&base)).branches.len()), ("HEAD", 0));
+    assert_eq!(
+        (
+            start(Some(&base)).rev.as_str(),
+            start(Some(&base)).branches.len()
+        ),
+        ("HEAD", 0)
+    );
 
     // Off HEAD: local branches before remote ones, without `origin/HEAD`, which only names one.
     git(&repo, &["branch", "-q", "fork", &first]);
-    git(&repo, &["update-ref", "refs/remotes/origin/feature", &third]);
-    git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feature"]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", &third],
+    );
+    git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/feature",
+        ],
+    );
     let found = start(Some(&first));
     assert_eq!(found.branches.len(), 3, "{:?}", found.branches);
     assert_eq!(found.branches[2], "refs/remotes/origin/feature");
@@ -2607,15 +3266,25 @@ fn file_history_start_says_where_it_reads_from_and_what_else_holds_the_commit() 
     // Another branch reads its own commits.
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut subjects = Vec::new();
-    ctrlgit_core::ops::read_file_history(root(&repo), "refs/heads/fork", "new.txt", &cancel, &mut |entries| {
-        subjects.extend(entries.into_iter().map(|e| e.subject));
-    })
+    ctrlgit_core::ops::read_file_history(
+        root(&repo),
+        "refs/heads/fork",
+        "new.txt",
+        &cancel,
+        &mut |entries| {
+            subjects.extend(entries.into_iter().map(|e| e.subject));
+        },
+    )
     .expect("history");
     assert_eq!(subjects, ["new one"]);
 
     // On no branch: the commit itself.
     git(&repo, &["update-ref", "-d", "refs/remotes/origin/HEAD"]);
-    for reference in ["refs/remotes/origin/feature", "refs/heads/feature", "refs/heads/fork"] {
+    for reference in [
+        "refs/remotes/origin/feature",
+        "refs/heads/feature",
+        "refs/heads/fork",
+    ] {
         git(&repo, &["update-ref", "-d", reference]);
     }
     let found = start(Some(&third));
@@ -2651,7 +3320,10 @@ fn file_history_of_branches_made_in_the_same_second_starts_at_the_furthest() {
     let start = ctrlgit_core::ops::file_history_start(root(&repo), Some(&first)).expect("start");
     assert_eq!(start.rev, "refs/heads/zzz");
     assert_eq!(start.branches, ["refs/heads/zzz", "refs/heads/aaa"]);
-    assert_eq!(history_subjects(&repo, "new.txt", Some(&first)), ["two", "one"]);
+    assert_eq!(
+        history_subjects(&repo, "new.txt", Some(&first)),
+        ["two", "one"]
+    );
 
     // The same among remote branches, when no local one holds the commit.
     git(&repo, &["update-ref", "refs/remotes/origin/aaa", &first]);
@@ -2680,7 +3352,12 @@ fn repo_with_a_long_file_history(area: &TestArea, commits: usize) -> PathBuf {
         .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("start fast-import");
-    child.stdin.take().expect("stdin").write_all(import.as_bytes()).expect("write the import");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(import.as_bytes())
+        .expect("write the import");
     assert!(child.wait().expect("fast-import").success());
     git(&repo, &["reset", "-q", "--hard", "refs/heads/main"]);
     repo
@@ -2693,14 +3370,20 @@ fn file_history_has_no_limit_and_starts_before_git_is_done() {
     let repo = repo_with_a_long_file_history(&area, 2500);
     let history = ctrlgit_core::ops::file_history(root(&repo), "long.txt", None).expect("history");
     assert_eq!(history.len(), 2500);
-    assert_eq!((history[0].subject.as_str(), history[2499].subject.as_str()), ("step 2500", "step 1"));
+    assert_eq!(
+        (history[0].subject.as_str(), history[2499].subject.as_str()),
+        ("step 2500", "step 1")
+    );
     assert_eq!(history[2499].status, "A");
     assert_eq!(history[0].status, "M");
 
     // The commits come in several times, not all at the end.
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut batches = 0;
-    ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| batches += 1).expect("history");
+    ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| {
+        batches += 1
+    })
+    .expect("history");
     assert!(batches > 1, "{batches}");
 }
 
@@ -2710,15 +3393,24 @@ fn file_history_ends_when_it_is_cancelled() {
     let repo = repo_with_a_long_file_history(&area, 2500);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut read = 0;
-    let result = ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |entries| {
-        read += entries.len();
-        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
+    let result = ctrlgit_core::ops::read_file_history(
+        root(&repo),
+        "HEAD",
+        "long.txt",
+        &cancel,
+        &mut |entries| {
+            read += entries.len();
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        },
+    );
     assert!(result.is_ok(), "stopping is not a failure: {result:?}");
     assert!(read > 0 && read < 2500, "{read}");
 
     // Already cancelled: nothing comes.
-    let result = ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| panic!("cancelled"));
+    let result =
+        ctrlgit_core::ops::read_file_history(root(&repo), "HEAD", "long.txt", &cancel, &mut |_| {
+            panic!("cancelled")
+        });
     assert!(result.is_ok());
 }
 
@@ -2728,7 +3420,14 @@ fn a_file_history_that_fails_says_why() {
     let repo = area.repo("history");
     commit_file(&repo, "a.txt", "a\n", "first");
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let error = ctrlgit_core::ops::read_file_history(root(&repo), "no-such-rev", "a.txt", &cancel, &mut |_| {}).expect_err("no such revision");
+    let error = ctrlgit_core::ops::read_file_history(
+        root(&repo),
+        "no-such-rev",
+        "a.txt",
+        &cancel,
+        &mut |_| {},
+    )
+    .expect_err("no such revision");
     assert!(error.to_string().contains("no-such-rev"), "{error}");
 }
 
@@ -2741,7 +3440,14 @@ fn blame_of_a_commit_is_the_file_as_that_commit_has_it() {
     // On a branch not checked out: the file isn't even in the working tree.
     let blame = get_file_blame_at(root(&repo), &second, "new.txt", false).expect("blame");
     assert_eq!(blame.content, ["one", "two"]);
-    assert_eq!(blame.lines.iter().map(|l| l.hash.as_str()).collect::<Vec<_>>(), [first.as_str(), second.as_str()]);
+    assert_eq!(
+        blame
+            .lines
+            .iter()
+            .map(|l| l.hash.as_str())
+            .collect::<Vec<_>>(),
+        [first.as_str(), second.as_str()]
+    );
     assert_eq!(blame.revision.as_deref(), Some(second.as_str()));
     assert_eq!(blame.path, "new.txt");
 
@@ -2764,11 +3470,20 @@ fn blame_of_a_commit_keeps_a_line_that_looks_like_git_output() {
     let area = TestArea::new("blame_at_lines");
     let repo = area.repo("history");
     let fake = format!("{} 1 1 1", "a".repeat(40));
-    let commit = commit_file(&repo, "tricky.txt", &format!("first\n{fake}\nauthor nobody\n\n"), "tricky");
+    let commit = commit_file(
+        &repo,
+        "tricky.txt",
+        &format!("first\n{fake}\nauthor nobody\n\n"),
+        "tricky",
+    );
     let blame = get_file_blame_at(root(&repo), &commit, "tricky.txt", false).expect("blame");
     assert_eq!(blame.content, ["first", fake.as_str(), "author nobody", ""]);
     assert_eq!(blame.lines.len(), 4);
-    assert!(blame.lines.iter().all(|l| l.hash == commit), "{:?}", blame.lines);
+    assert!(
+        blame.lines.iter().all(|l| l.hash == commit),
+        "{:?}",
+        blame.lines
+    );
 }
 
 #[test]
@@ -2779,21 +3494,37 @@ fn file_history_of_a_copy_shows_the_copy_alone() {
     let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
     commit_file(&repo, "original.txt", text, "original");
     fs::write(repo.join("copy.txt"), text).expect("copy");
-    fs::write(repo.join("original.txt"), format!("{text}changed in the original\n")).expect("edit");
+    fs::write(
+        repo.join("original.txt"),
+        format!("{text}changed in the original\n"),
+    )
+    .expect("edit");
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "copy"]);
 
     let history = ctrlgit_core::ops::file_history(root(&repo), "copy.txt", None).expect("history");
-    let summary: Vec<(&str, &str, &str)> =
-        history.iter().map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str())).collect();
-    assert_eq!(summary, [("copy", "C", "copy.txt"), ("original", "A", "original.txt")]);
+    let summary: Vec<(&str, &str, &str)> = history
+        .iter()
+        .map(|e| (e.subject.as_str(), e.status.as_str(), e.path.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [("copy", "C", "copy.txt"), ("original", "A", "original.txt")]
+    );
     assert_eq!(history[0].old_path.as_deref(), Some("original.txt"));
 
     let entry = &history[0];
-    let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
-    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change()).expect("diff");
+    let source = DiffSource::Commit {
+        hash: entry.hash.clone(),
+        parent: entry.parents.first().cloned(),
+    };
+    let diff = ctrlgit_core::ops::get_change_diff(root(&repo), &source, &entry.file_change())
+        .expect("diff");
     assert!(diff.contains("+six"), "{diff}");
-    assert!(!diff.contains("changed in the original"), "only this file: {diff}");
+    assert!(
+        !diff.contains("changed in the original"),
+        "only this file: {diff}"
+    );
 }
 
 #[test]
@@ -2810,9 +3541,20 @@ fn file_history_of_a_stash_has_what_the_stash_saved() {
     let snapshot = git(&repo, &["rev-parse", "stash@{0}^3"]);
 
     // The stash is a merge, which has no entry of its own; the file's commits before it do.
-    assert_eq!(history_subjects(&repo, "tracked.txt", Some(&stash)), ["tracked"]);
-    assert_eq!(history_subjects(&repo, "added.txt", Some(&stash)).len(), 1, "from the stash's index commit");
-    assert_eq!(history_subjects(&repo, "untracked.txt", Some(&snapshot)).len(), 1, "from its untracked files");
+    assert_eq!(
+        history_subjects(&repo, "tracked.txt", Some(&stash)),
+        ["tracked"]
+    );
+    assert_eq!(
+        history_subjects(&repo, "added.txt", Some(&stash)).len(),
+        1,
+        "from the stash's index commit"
+    );
+    assert_eq!(
+        history_subjects(&repo, "untracked.txt", Some(&snapshot)).len(),
+        1,
+        "from its untracked files"
+    );
 }
 
 #[test]
@@ -2835,8 +3577,8 @@ fn stage_and_unstage_individual_hunk_workflow() {
     modified.push_str("BLOCK2_A\nBLOCK2_B\nfooter\n");
     fs::write(repo.join("multi.txt"), modified).expect("write modified");
 
-    let unstaged = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
-        .expect("read unstaged diff");
+    let unstaged =
+        get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M").expect("read unstaged diff");
 
     // Build patch for hunk 0 only
     let patch_hunk0 = build_hunk_patch(&unstaged, "multi.txt", 0, SelectedPatchMode::Stage)
@@ -2848,8 +3590,8 @@ fn stage_and_unstage_individual_hunk_workflow() {
     stage_hunk(r, &patch_hunk0).expect("stage hunk 0");
 
     // Verify index has hunk 0 staged and hunk 1 unstaged
-    let staged_diff = get_file_diff(r, &DiffSource::Staged, "multi.txt", "M")
-        .expect("read staged diff");
+    let staged_diff =
+        get_file_diff(r, &DiffSource::Staged, "multi.txt", "M").expect("read staged diff");
     assert!(staged_diff.contains("+BLOCK1_A"));
     assert!(!staged_diff.contains("+BLOCK2_A"));
 
@@ -2863,14 +3605,16 @@ fn stage_and_unstage_individual_hunk_workflow() {
         .expect("build unstage patch for hunk 0");
     unstage_hunk(r, &unstage_hunk0).expect("unstage hunk 0");
 
-    let staged_after_unstage = get_file_diff(r, &DiffSource::Staged, "multi.txt", "M").unwrap_or_default();
+    let staged_after_unstage =
+        get_file_diff(r, &DiffSource::Staged, "multi.txt", "M").unwrap_or_default();
     assert!(!staged_after_unstage.contains("+BLOCK1_A"));
 
     // Now discard hunk 0 from working tree
     let unstaged_again = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
         .expect("read unstaged diff again");
-    let discard_hunk0 = build_hunk_patch(&unstaged_again, "multi.txt", 0, SelectedPatchMode::Discard)
-        .expect("build discard patch for hunk 0");
+    let discard_hunk0 =
+        build_hunk_patch(&unstaged_again, "multi.txt", 0, SelectedPatchMode::Discard)
+            .expect("build discard patch for hunk 0");
     discard_hunk(r, &discard_hunk0).expect("discard hunk 0");
 
     let content_after_discard = fs::read_to_string(repo.join("multi.txt")).expect("read file");

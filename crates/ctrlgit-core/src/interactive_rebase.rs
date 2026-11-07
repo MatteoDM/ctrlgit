@@ -234,10 +234,11 @@ pub fn validate_rebase_steps(steps: &[PlanStep], target: &RebaseTarget) -> Optio
                 .to_string(),
         );
     }
-    if kept
-        .iter()
-        .any(|step| step.exec.as_deref().is_some_and(|command| command.contains(['\n', '\r'])))
-    {
+    if kept.iter().any(|step| {
+        step.exec
+            .as_deref()
+            .is_some_and(|command| command.contains(['\n', '\r']))
+    }) {
         return Some("A command to run must fit on one line.".to_string());
     }
     if kept.iter().any(|step| {
@@ -282,7 +283,11 @@ fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
             }
         }
         if step.action != RebaseAction::Drop
-            && let Some(command) = step.exec.as_deref().map(str::trim).filter(|c| !c.is_empty())
+            && let Some(command) = step
+                .exec
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
         {
             todo.push_str(&format!("exec {command}\n"));
         }
@@ -302,11 +307,15 @@ fn rebase_work_dir(root: &str) -> AppResult<PathBuf> {
 /// skipped to its end, from CtrlGit or a terminal); kept while it is still in progress, since
 /// its remaining `exec` lines read them.
 pub fn clean_rebase_work_dir(root: &str) {
-    let Some(git_dir) = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|dirs| dirs.git_dir) else {
+    let Some(git_dir) =
+        crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|dirs| dirs.git_dir)
+    else {
         return;
     };
     let work_dir = git_dir.join("ctrlgit-rebase");
-    if work_dir.exists() && crate::git::gitdir::detect_operation(Path::new(root)).as_deref() != Some("rebase") {
+    if work_dir.exists()
+        && crate::git::gitdir::detect_operation(Path::new(root)).as_deref() != Some("rebase")
+    {
         let _ = std::fs::remove_dir_all(&work_dir);
     }
 }
@@ -372,7 +381,9 @@ pub fn run_interactive_rebase(
             let conflicts = git_exec(root, &["diff", "--name-only", "--diff-filter=U"])
                 .is_ok_and(|paths| !paths.trim().is_empty());
             Err(AppError::GitError(if conflicts {
-                format!("The rebase stopped on a conflict; resolve it and continue, or abort. {error}")
+                format!(
+                    "The rebase stopped on a conflict; resolve it and continue, or abort. {error}"
+                )
             } else {
                 format!("The rebase stopped; fix what made it stop and continue, or abort. {error}")
             }))
@@ -422,16 +433,13 @@ pub fn apply_autosquash(commits: &[PlanCommit]) -> Vec<PlanStep> {
         let subject = commit.subject();
         if let Some((target_subject, action)) = strip_autosquash_prefix(subject) {
             let target_pos = steps.iter().position(|s| {
-                commits
-                    .iter()
-                    .find(|c| c.hash == s.hash)
-                    .is_some_and(|c| {
-                        let c_subj = c.subject();
-                        c_subj == target_subject
-                            || c_subj.starts_with(target_subject)
-                            || strip_autosquash_prefix(c_subj)
-                                .is_some_and(|(base, _)| base == target_subject)
-                    })
+                commits.iter().find(|c| c.hash == s.hash).is_some_and(|c| {
+                    let c_subj = c.subject();
+                    c_subj == target_subject
+                        || c_subj.starts_with(target_subject)
+                        || strip_autosquash_prefix(c_subj)
+                            .is_some_and(|(base, _)| base == target_subject)
+                })
             });
 
             if let Some(target_idx) = target_pos {
@@ -482,19 +490,30 @@ pub fn instant_squash_or_fixup(
     is_fixup: bool,
 ) -> AppResult<RebaseOutcome> {
     if source_hash == target_hash {
-        return Err(AppError::General("Cannot squash a commit into itself.".to_string()));
+        return Err(AppError::General(
+            "Cannot squash a commit into itself.".to_string(),
+        ));
     }
 
-    let (base, commits) = branch_rebase_plan(root, &[source_hash.to_string(), target_hash.to_string()])?;
+    let (base, commits) =
+        branch_rebase_plan(root, &[source_hash.to_string(), target_hash.to_string()])?;
 
     let source_idx = commits
         .iter()
         .position(|c| c.hash.starts_with(source_hash))
-        .ok_or_else(|| AppError::General(format!("Source commit {source_hash} not found in rebase plan.")))?;
+        .ok_or_else(|| {
+            AppError::General(format!(
+                "Source commit {source_hash} not found in rebase plan."
+            ))
+        })?;
     let target_idx = commits
         .iter()
         .position(|c| c.hash.starts_with(target_hash))
-        .ok_or_else(|| AppError::General(format!("Target commit {target_hash} not found in rebase plan.")))?;
+        .ok_or_else(|| {
+            AppError::General(format!(
+                "Target commit {target_hash} not found in rebase plan."
+            ))
+        })?;
 
     let mut steps = Vec::with_capacity(commits.len());
     for (idx, c) in commits.iter().enumerate() {
@@ -510,7 +529,11 @@ pub fn instant_squash_or_fixup(
         if idx == target_idx {
             steps.push(PlanStep {
                 hash: commits[source_idx].hash.clone(),
-                action: if is_fixup { RebaseAction::Fixup } else { RebaseAction::Squash },
+                action: if is_fixup {
+                    RebaseAction::Fixup
+                } else {
+                    RebaseAction::Squash
+                },
                 message: None,
                 exec: None,
             });
@@ -589,9 +612,18 @@ mod tests {
 
     #[test]
     fn autosquash_prefix_and_plan_reordering() {
-        assert_eq!(strip_autosquash_prefix("fixup! add auth"), Some(("add auth", RebaseAction::Fixup)));
-        assert_eq!(strip_autosquash_prefix("squash! add auth"), Some(("add auth", RebaseAction::Squash)));
-        assert_eq!(strip_autosquash_prefix("fixup! squash! fixup! add auth"), Some(("add auth", RebaseAction::Fixup)));
+        assert_eq!(
+            strip_autosquash_prefix("fixup! add auth"),
+            Some(("add auth", RebaseAction::Fixup))
+        );
+        assert_eq!(
+            strip_autosquash_prefix("squash! add auth"),
+            Some(("add auth", RebaseAction::Squash))
+        );
+        assert_eq!(
+            strip_autosquash_prefix("fixup! squash! fixup! add auth"),
+            Some(("add auth", RebaseAction::Fixup))
+        );
         assert_eq!(strip_autosquash_prefix("regular commit"), None);
         assert_eq!(strip_autosquash_prefix("fixup! "), None);
         assert_eq!(strip_autosquash_prefix("squash!   "), None);

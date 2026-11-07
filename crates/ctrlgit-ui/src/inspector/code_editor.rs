@@ -65,9 +65,13 @@ impl CodeEditor {
         let full = Path::new(root).join(path);
         let bytes = std::fs::read(&full).map_err(|e| format!("Could not read '{path}': {e}"))?;
         if bytes.len() > MAX_EDITABLE_BYTES {
-            return Err(format!("'{path}' is too large to edit here ({} KB).", bytes.len() / 1024));
+            return Err(format!(
+                "'{path}' is too large to edit here ({} KB).",
+                bytes.len() / 1024
+            ));
         }
-        let text = String::from_utf8(bytes).map_err(|_| format!("'{path}' is not UTF-8 text: edit it in another editor."))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("'{path}' is not UTF-8 text: edit it in another editor."))?;
         if text.contains('\0') {
             return Err(format!("'{path}' is a binary file."));
         }
@@ -76,10 +80,18 @@ impl CodeEditor {
 
     pub fn from_text(path: &str, text: &str) -> Self {
         let crlf = text.contains("\r\n");
-        let text = if crlf { text.replace("\r\n", "\n") } else { text.to_string() };
+        let text = if crlf {
+            text.replace("\r\n", "\n")
+        } else {
+            text.to_string()
+        };
         let tabs = text.lines().filter(|l| l.starts_with('\t')).count();
         let spaces = text.lines().filter(|l| l.starts_with("  ")).count();
-        let indent = if tabs > spaces { "\t".to_string() } else { " ".repeat(editor_tab_size()) };
+        let indent = if tabs > spaces {
+            "\t".to_string()
+        } else {
+            " ".repeat(editor_tab_size())
+        };
         Self {
             path: path.to_string(),
             saved: text.clone(),
@@ -100,13 +112,18 @@ impl CodeEditor {
 
     /// The text as it goes to disk, with the file's line endings.
     pub fn contents(&self) -> String {
-        if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() }
+        if self.crlf {
+            self.text.replace('\n', "\r\n")
+        } else {
+            self.text.clone()
+        }
     }
 
     /// Writes the text to the file and makes it the saved one.
     pub fn save(&mut self, root: &str) -> Result<(), String> {
         let full = Path::new(root).join(&self.path);
-        std::fs::write(&full, self.contents()).map_err(|e| format!("Could not save '{}': {e}", self.path))?;
+        std::fs::write(&full, self.contents())
+            .map_err(|e| format!("Could not save '{}': {e}", self.path))?;
         self.saved = self.text.clone();
         Ok(())
     }
@@ -141,7 +158,9 @@ fn line_tokens<'a>(text: &str, earlier: &'a str, found: &'a Highlights) -> Vec<O
         .map(|(i, line)| {
             let same = |j: isize| -> Option<&'a [Span]> {
                 let j = usize::try_from(j).ok()?;
-                (old.get(j)? == line).then(|| found.lines.get(j).map(|t| &t[..])).flatten()
+                (old.get(j)? == line)
+                    .then(|| found.lines.get(j).map(|t| &t[..]))
+                    .flatten()
             };
             same(i as isize).or_else(|| same(i as isize + shift))
         })
@@ -149,7 +168,11 @@ fn line_tokens<'a>(text: &str, earlier: &'a str, found: &'a Highlights) -> Vec<O
 }
 
 /// The text laid out with its syntax colours where they are known.
-fn layout_job(text: &str, colours: Option<&(Arc<str>, Arc<Highlights>)>, wrap_width: f32) -> LayoutJob {
+fn layout_job(
+    text: &str,
+    colours: Option<&(Arc<str>, Arc<Highlights>)>,
+    wrap_width: f32,
+) -> LayoutJob {
     let plain = TextFormat::simple(font_editor(), text_primary());
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
@@ -164,11 +187,16 @@ fn layout_job(text: &str, colours: Option<&(Arc<str>, Arc<Highlights>)>, wrap_wi
         for &(from, to, token) in tokens.unwrap_or(&[]) {
             let (from, to) = (from as usize, (to as usize).min(line.len()));
             let Some(color) = token.color() else { continue };
-            if from < at || from >= to || !line.is_char_boundary(from) || !line.is_char_boundary(to) {
+            if from < at || from >= to || !line.is_char_boundary(from) || !line.is_char_boundary(to)
+            {
                 continue;
             }
             job.append(&line[at..from], 0.0, plain.clone());
-            job.append(&line[from..to], 0.0, TextFormat::simple(font_editor(), color));
+            job.append(
+                &line[from..to],
+                0.0,
+                TextFormat::simple(font_editor(), color),
+            );
             at = to;
         }
         job.append(&line[at..], 0.0, plain.clone());
@@ -193,7 +221,12 @@ fn closer(c: char) -> Option<char> {
 /// What a key typed into the editor becomes, decided before the text box sees it: an Enter that
 /// keeps the indentation, a Tab that indents, a bracket that closes itself. Returns the new
 /// text and caret (in characters), or `None` to let the text box handle it.
-fn edit_for(text: &str, caret: CCursorRange, event: &Event, indent: &str) -> Option<(String, usize)> {
+fn edit_for(
+    text: &str,
+    caret: CCursorRange,
+    event: &Event,
+    indent: &str,
+) -> Option<(String, usize)> {
     let (start, end) = {
         let (a, b) = (caret.primary.index.0, caret.secondary.index.0);
         (a.min(b), a.max(b))
@@ -209,10 +242,18 @@ fn edit_for(text: &str, caret: CCursorRange, event: &Event, indent: &str) -> Opt
         Some((out, start + caret_after))
     };
     match event {
-        Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none() || *modifiers == Modifiers::SHIFT => {
+        Event::Key {
+            key: Key::Enter,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() || *modifiers == Modifiers::SHIFT => {
             let line_start = before.rfind('\n').map_or(0, |i| i + 1);
             let line = &before[line_start..];
-            let leading: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            let leading: String = line
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
             let opens = line.trim_end().ends_with(['{', '[', '(', ':']);
             let next = after.chars().next();
             if opens && next.is_some_and(|c| matches!(c, '}' | ']' | ')')) {
@@ -221,14 +262,26 @@ fn edit_for(text: &str, caret: CCursorRange, event: &Event, indent: &str) -> Opt
                 let insert = format!("{inner}\n{leading}");
                 return replace(&insert, inner.chars().count());
             }
-            let insert = if opens { format!("\n{leading}{indent}") } else { format!("\n{leading}") };
+            let insert = if opens {
+                format!("\n{leading}{indent}")
+            } else {
+                format!("\n{leading}")
+            };
             let count = insert.chars().count();
             replace(&insert, count)
         }
-        Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() && start == end => {
-            replace(indent, indent.chars().count())
-        }
-        Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none() || *modifiers == Modifiers::SHIFT => {
+        Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() && start == end => replace(indent, indent.chars().count()),
+        Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() || *modifiers == Modifiers::SHIFT => {
             // A selection, or Shift+Tab: its lines are indented, or outdented, as a whole.
             let line_start = before.rfind('\n').map_or(0, |i| i + 1);
             let block_end = to + after.find('\n').unwrap_or(after.len());
@@ -252,14 +305,20 @@ fn edit_for(text: &str, caret: CCursorRange, event: &Event, indent: &str) -> Opt
             out.push_str(&text[..line_start]);
             out.push_str(&lines.join("\n"));
             out.push_str(&text[block_end..]);
-            let caret = (out[..line_start].chars().count() + lines.first().map_or(0, |l| l.chars().count())).min(out.chars().count());
+            let caret = (out[..line_start].chars().count()
+                + lines.first().map_or(0, |l| l.chars().count()))
+            .min(out.chars().count());
             Some((out, caret))
         }
         Event::Text(typed) if typed.chars().count() == 1 => {
             let c = typed.chars().next()?;
             if let Some(close) = closer(c) {
                 let next = after.chars().next();
-                if start == end && next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | ',' | ';')) {
+                if start == end
+                    && next.is_none_or(|n| {
+                        n.is_whitespace() || matches!(n, ')' | ']' | '}' | ',' | ';')
+                    })
+                {
                     return replace(&format!("{c}{close}"), 1);
                 }
                 if start != end {
@@ -290,30 +349,46 @@ struct GalleyMemo {
 
 /// Draws the editor filling the available space; `wrap` breaks long lines at the view's
 /// width. Returns Save when Ctrl+S is pressed in it.
-pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> Option<EditorAction> {
+pub fn render_code_editor(
+    ui: &mut Ui,
+    editor: &mut CodeEditor,
+    wrap: bool,
+) -> Option<EditorAction> {
     let mut action = None;
     let edit_id = editor.id.with("text");
     let focused = ui.memory(|m| m.has_focus(edit_id));
 
     // Keys the text box would handle differently: taken before it sees them.
     if focused {
-        let caret = egui::TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range());
+        let caret =
+            egui::TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range());
         let mut events = ui.input(|i| i.events.clone());
         let mut changed = None;
         let mut consumed = Vec::new();
         for (index, event) in events.iter().enumerate() {
             match event {
-                Event::Key { key: Key::S, pressed: true, modifiers, .. } if modifiers.command => {
+                Event::Key {
+                    key: Key::S,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command => {
                     action = Some(EditorAction::Save);
                     consumed.push(index);
                 }
-                Event::Key { key, pressed: true, .. } if editor.completion.is_some() && Completion::uses_key(*key) => {
-                    changed = Completion::take_key(&mut editor.completion, *key, &mut editor.text).or(changed);
+                Event::Key {
+                    key, pressed: true, ..
+                } if editor.completion.is_some() && Completion::uses_key(*key) => {
+                    changed = Completion::take_key(&mut editor.completion, *key, &mut editor.text)
+                        .or(changed);
                     consumed.push(index);
                 }
                 _ => {
-                    if let Some(caret) = changed.map(|at| CCursorRange::one(CCursor::new(at))).or(caret)
-                        && let Some((text, at)) = edit_for(&editor.text, caret, event, &editor.indent)
+                    if let Some(caret) = changed
+                        .map(|at| CCursorRange::one(CCursor::new(at)))
+                        .or(caret)
+                        && let Some((text, at)) =
+                            edit_for(&editor.text, caret, event, &editor.indent)
                     {
                         editor.text = text;
                         changed = Some(at);
@@ -344,15 +419,26 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
         editor.snapshot = Arc::from(editor.text.as_str());
     }
     let snapshot = editor.snapshot.clone();
-    if let Some(found) = syntax::highlights(ui.ctx(), editor.id.with("syntax"), &snapshot, &editor.path, || {
-        syntax::document_lines(&snapshot)
-            .into_iter()
-            .map(|line| SyntaxLine { keep: true, ..line })
-            .collect()
-    }) {
+    if let Some(found) = syntax::highlights(
+        ui.ctx(),
+        editor.id.with("syntax"),
+        &snapshot,
+        &editor.path,
+        || {
+            syntax::document_lines(&snapshot)
+                .into_iter()
+                .map(|line| SyntaxLine { keep: true, ..line })
+                .collect()
+        },
+    ) {
         // The first lines' colours, while the rest are being found, don't take the place of an
         // earlier text's colours of every line.
-        if found.complete || editor.colours.as_ref().is_none_or(|(earlier, _)| Arc::ptr_eq(earlier, &snapshot)) {
+        if found.complete
+            || editor
+                .colours
+                .as_ref()
+                .is_none_or(|(earlier, _)| Arc::ptr_eq(earlier, &snapshot))
+        {
             editor.colours = Some((snapshot.clone(), found));
         }
     }
@@ -362,12 +448,17 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
     let row_h = editor_row_height();
     let available = ui.available_rect_before_wrap();
     let mut output = None;
-    let mut area = egui::ScrollArea::both().id_salt(editor.id.with("scroll")).auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::both()
+        .id_salt(editor.id.with("scroll"))
+        .auto_shrink([false, false]);
     if wrap {
-        area = egui::ScrollArea::vertical().id_salt(editor.id.with("scroll")).auto_shrink([false, false]);
+        area = egui::ScrollArea::vertical()
+            .id_salt(editor.id.with("scroll"))
+            .auto_shrink([false, false]);
     }
     if let Some(target_line) = editor.pending_scroll_line.take() {
-        let scroll_y = ((target_line.saturating_sub(1)) as f32 * row_h - available.height() * 0.3).max(0.0);
+        let scroll_y =
+            ((target_line.saturating_sub(1)) as f32 * row_h - available.height() * 0.3).max(0.0);
         area = area.vertical_scroll_offset(scroll_y);
 
         let at = char_offset_of_line(&editor.text, target_line);
@@ -375,7 +466,9 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
         if let Some(existing) = egui::text_edit::TextEditState::load(ui.ctx(), edit_id) {
             state = existing;
         }
-        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
         state.store(ui.ctx(), edit_id);
         ui.memory_mut(|m| m.request_focus(edit_id));
     }
@@ -391,17 +484,32 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
                 // the same galley, without building the coloured text again.
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                     let width = if wrap { wrap_width } else { f32::INFINITY };
-                    let colours_key = colours.as_ref().map_or(0, |(_, found)| Arc::as_ptr(found) as usize);
+                    let colours_key = colours
+                        .as_ref()
+                        .map_or(0, |(_, found)| Arc::as_ptr(found) as usize);
                     let memo: Option<GalleyMemo> = ui.data(|d| d.get_temp(memo_id));
-                    if let Some(memo) = memo.filter(|m| m.colours == colours_key && m.width == width && *m.text == *buffer.as_str()) {
+                    if let Some(memo) = memo.filter(|m| {
+                        m.colours == colours_key && m.width == width && *m.text == *buffer.as_str()
+                    }) {
                         return memo.galley;
                     }
-                    let galley = ui.fonts_mut(|f| f.layout_job(layout_job(buffer.as_str(), colours.as_ref(), width)));
-                    let memo = GalleyMemo { text: Arc::from(buffer.as_str()), colours: colours_key, width, galley: galley.clone() };
+                    let galley = ui.fonts_mut(|f| {
+                        f.layout_job(layout_job(buffer.as_str(), colours.as_ref(), width))
+                    });
+                    let memo = GalleyMemo {
+                        text: Arc::from(buffer.as_str()),
+                        colours: colours_key,
+                        width,
+                        galley: galley.clone(),
+                    };
                     ui.data_mut(|d| d.insert_temp(memo_id, memo));
                     galley
                 };
-                let width = if wrap { ui.available_width() } else { f32::INFINITY };
+                let width = if wrap {
+                    ui.available_width()
+                } else {
+                    f32::INFINITY
+                };
                 let shown = egui::TextEdit::multiline(&mut editor.text)
                     .id(edit_id)
                     .code_editor()
@@ -421,7 +529,13 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
                 for row in &shown.galley.rows {
                     let rect = row.rect().translate(shown.galley_pos.to_vec2());
                     if starts_line && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
-                        painter.text(pos2(x, rect.center().y), egui::Align2::RIGHT_CENTER, number.to_string(), font_editor(), diff_linenum());
+                        painter.text(
+                            pos2(x, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            number.to_string(),
+                            font_editor(),
+                            diff_linenum(),
+                        );
                     }
                     if row.ends_with_newline {
                         number += 1;
@@ -429,7 +543,10 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
                     starts_line = row.ends_with_newline;
                 }
                 painter.line_segment(
-                    [pos2(gutter.right() - 1.0, clip.top()), pos2(gutter.right() - 1.0, clip.bottom())],
+                    [
+                        pos2(gutter.right() - 1.0, clip.top()),
+                        pos2(gutter.right() - 1.0, clip.bottom()),
+                    ],
                     egui::Stroke::new(1.0, diff_gutter_sep()),
                 );
                 output = Some(shown);
@@ -439,7 +556,14 @@ pub fn render_code_editor(ui: &mut Ui, editor: &mut CodeEditor, wrap: bool) -> O
     ui.advance_cursor_after_rect(available);
 
     if let Some(shown) = output {
-        show_completion(ui, &mut editor.completion, &mut editor.text, &shown, editor.id.with("completion"), edit_id);
+        show_completion(
+            ui,
+            &mut editor.completion,
+            &mut editor.text,
+            &shown,
+            editor.id.with("completion"),
+            edit_id,
+        );
     }
     action
 }
@@ -453,21 +577,39 @@ mod tests {
     }
 
     fn key(key: Key) -> Event {
-        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
     }
 
     #[test]
     fn enter_keeps_the_indentation_and_opens_a_block() {
-        assert_eq!(at("    let x = 1;", 14, key(Key::Enter)), Some(("    let x = 1;\n    ".into(), 19)));
-        assert_eq!(at("fn f() {", 8, key(Key::Enter)), Some(("fn f() {\n    ".into(), 13)));
+        assert_eq!(
+            at("    let x = 1;", 14, key(Key::Enter)),
+            Some(("    let x = 1;\n    ".into(), 19))
+        );
+        assert_eq!(
+            at("fn f() {", 8, key(Key::Enter)),
+            Some(("fn f() {\n    ".into(), 13))
+        );
         // Between a pair: the closer goes to its own line, under the opener's indentation.
-        assert_eq!(at("    if x {}", 10, key(Key::Enter)), Some(("    if x {\n        \n    }".into(), 19)));
+        assert_eq!(
+            at("    if x {}", 10, key(Key::Enter)),
+            Some(("    if x {\n        \n    }".into(), 19))
+        );
     }
 
     #[test]
     fn brackets_close_themselves_and_are_stepped_over() {
         assert_eq!(at("f", 1, Event::Text("(".into())), Some(("f()".into(), 2)));
-        assert_eq!(at("f()", 2, Event::Text(")".into())), Some(("f()".into(), 3)));
+        assert_eq!(
+            at("f()", 2, Event::Text(")".into())),
+            Some(("f()".into(), 3))
+        );
         // Before a word, an opener is just typed.
         assert_eq!(at("x", 0, Event::Text("(".into())), None);
         assert_eq!(at("abc", 0, key(Key::Tab)), Some(("    abc".into(), 4)));
@@ -476,10 +618,22 @@ mod tests {
     #[test]
     fn tab_and_shift_tab_indent_and_outdent_the_selected_lines() {
         let selection = CCursorRange::two(CCursor::new(0), CCursor::new(5));
-        let shift_tab = Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
+        let shift_tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
         let (indented, _) = edit_for("a\nb\nc", selection, &key(Key::Tab), "  ").unwrap();
         assert_eq!(indented, "  a\n  b\n  c");
-        let (outdented, _) = edit_for(&indented, CCursorRange::two(CCursor::new(0), CCursor::new(11)), &shift_tab, "  ").unwrap();
+        let (outdented, _) = edit_for(
+            &indented,
+            CCursorRange::two(CCursor::new(0), CCursor::new(11)),
+            &shift_tab,
+            "  ",
+        )
+        .unwrap();
         assert_eq!(outdented, "a\nb\nc");
     }
 
@@ -495,10 +649,20 @@ mod tests {
     #[test]
     fn a_line_keeps_its_colours_while_an_edit_above_moves_it() {
         let earlier = "a\nb\nc\n";
-        let found = Highlights::for_test(earlier, vec![vec![(0, 1, syntax::Token::Keyword)], vec![], vec![(0, 1, syntax::Token::String)]]);
+        let found = Highlights::for_test(
+            earlier,
+            vec![
+                vec![(0, 1, syntax::Token::Keyword)],
+                vec![],
+                vec![(0, 1, syntax::Token::String)],
+            ],
+        );
         let tokens = line_tokens("a\nnew\nb\nc\n", earlier, &found);
         assert_eq!(tokens[0].map(|t| t.len()), Some(1));
         assert!(tokens[1].is_none(), "the new line has no colours yet");
-        assert_eq!(tokens[3].and_then(|t| t.first()).map(|t| t.2), Some(syntax::Token::String));
+        assert_eq!(
+            tokens[3].and_then(|t| t.first()).map(|t| t.2),
+            Some(syntax::Token::String)
+        );
     }
 }

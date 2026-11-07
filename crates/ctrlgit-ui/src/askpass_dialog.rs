@@ -30,7 +30,11 @@ enum Choice {
 
 impl AskpassDialog {
     pub fn new(request: AskpassRequest) -> Self {
-        Self { request, input: String::new(), focused: false }
+        Self {
+            request,
+            input: String::new(),
+            focused: false,
+        }
     }
 
     pub fn kind(&self) -> &PromptKind {
@@ -42,11 +46,18 @@ impl AskpassDialog {
     pub fn show(mut self, ctx: &egui::Context) -> Option<Self> {
         let input_id = egui::Id::unique(INPUT_ID);
         let mut choice = None;
-        let yes_no = matches!(self.request.kind, PromptKind::HostKey { .. } | PromptKind::Confirm);
+        let yes_no = matches!(
+            self.request.kind,
+            PromptKind::HostKey { .. } | PromptKind::Confirm
+        );
         // Taken before the rest of the window sees them: Escape would close the dialog under
         // this one, Enter run its default button.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            choice = Some(if yes_no { Choice::Trust(false) } else { Choice::Cancel });
+            choice = Some(if yes_no {
+                Choice::Trust(false)
+            } else {
+                Choice::Cancel
+            });
         }
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
 
@@ -160,7 +171,9 @@ impl AskpassDialog {
                 });
             });
 
-        let Some(choice) = choice else { return Some(self) };
+        let Some(choice) = choice else {
+            return Some(self);
+        };
         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(input_id));
         let Self { request, input, .. } = self;
         match choice {
@@ -192,8 +205,12 @@ fn question(kind: &PromptKind, prompt: &str) -> (String, String) {
     match kind {
         PromptKind::Username { url } => ("Git needs your user name for".into(), url.clone()),
         PromptKind::Password { account } => ("Git needs the password for".into(), account.clone()),
-        PromptKind::Passphrase { key } if key.is_empty() => ("SSH needs the passphrase of a key.".into(), String::new()),
-        PromptKind::Passphrase { key } => ("SSH needs the passphrase of the key".into(), key.clone()),
+        PromptKind::Passphrase { key } if key.is_empty() => {
+            ("SSH needs the passphrase of a key.".into(), String::new())
+        }
+        PromptKind::Passphrase { key } => {
+            ("SSH needs the passphrase of the key".into(), key.clone())
+        }
         _ => (prompt.trim().to_string(), String::new()),
     }
 }

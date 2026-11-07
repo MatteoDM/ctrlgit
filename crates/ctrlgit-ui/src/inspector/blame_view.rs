@@ -1,10 +1,12 @@
-use crate::theme::*;
 use crate::inspector::code_view::*;
 use crate::inspector::image_diff::is_raster_image_path;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use std::borrow::Cow;
+use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2,
+};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -63,7 +65,8 @@ pub fn render_file_editor_view(
 
     ui.vertical(|ui| {
         // Top Toolbar
-        let can_find = !is_blame_active && !requests.edit_active && !text.history_active && !text.image_shown;
+        let can_find =
+            !is_blame_active && !requests.edit_active && !text.history_active && !text.image_shown;
         let (back, file_step) = crate::toolbar::bar(
             ui,
             "file_bar",
@@ -72,12 +75,22 @@ pub fn render_file_editor_view(
                     *on_close = true;
                 }
                 ui.separator();
-                if crate::toolbar::wrap_toggle(ui, text.word_wrap, !is_blame_active && !text.history_active && !text.image_shown) {
+                if crate::toolbar::wrap_toggle(
+                    ui,
+                    text.word_wrap,
+                    !is_blame_active && !text.history_active && !text.image_shown,
+                ) {
                     requests.toggle_wrap = true;
                 }
                 requests.encoding = ui
                     .add_enabled_ui(can_find, |ui| {
-                        encoding_picker(ui, text.encoding, text.encoding_guessed, false, text.invalid_text)
+                        encoding_picker(
+                            ui,
+                            text.encoding,
+                            text.encoding_guessed,
+                            false,
+                            text.invalid_text,
+                        )
                     })
                     .inner;
                 ui.separator();
@@ -100,7 +113,9 @@ pub fn render_file_editor_view(
                 }
                 if crate::toolbar::reveal_button(ui) {
                     requests.reveal_in_folder = true;
-                    let dir = full_path.parent().unwrap_or(std::path::Path::new(repo_root));
+                    let dir = full_path
+                        .parent()
+                        .unwrap_or(std::path::Path::new(repo_root));
                     if let Err(error) = open::that_detached(dir) {
                         external_open_error = Some(format!("Could not open folder: {}", error));
                     }
@@ -123,9 +138,21 @@ pub fn render_file_editor_view(
                 let lines_str = format!("({} lines)", total_lines);
                 let show_lines = has_text && !narrow;
                 let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
-                let path_room = (ui.available_width() - if show_lines { lines_w } else { 0.0 } - 4.0).max(20.0);
-                let p_resp = crate::fit::path_label(ui, file_path, font_heading(), text_muted(), text_bright(), path_room);
-                p_resp.on_hover_text(if has_text { format!("{file_path} {lines_str}") } else { file_path.to_string() });
+                let path_room =
+                    (ui.available_width() - if show_lines { lines_w } else { 0.0 } - 4.0).max(20.0);
+                let p_resp = crate::fit::path_label(
+                    ui,
+                    file_path,
+                    font_heading(),
+                    text_muted(),
+                    text_bright(),
+                    path_room,
+                );
+                p_resp.on_hover_text(if has_text {
+                    format!("{file_path} {lines_str}")
+                } else {
+                    file_path.to_string()
+                });
 
                 if show_lines {
                     ui.label(
@@ -193,9 +220,16 @@ fn line_count(ui: &Ui, content: &Arc<str>) -> usize {
     let count = cached(
         ui,
         FILE_SLOT,
-        Id::unique(("file_line_count", Arc::as_ptr(content) as *const u8 as usize)),
+        Id::unique((
+            "file_line_count",
+            Arc::as_ptr(content) as *const u8 as usize,
+        )),
         |count: &LineCount| std::ptr::addr_eq(count.source.as_ptr(), Arc::as_ptr(content)),
-        || LineCount { source: Arc::downgrade(content), source_len: content.len(), lines: content.lines().count() },
+        || LineCount {
+            source: Arc::downgrade(content),
+            source_len: content.len(),
+            lines: content.lines().count(),
+        },
     );
     count.lines
 }
@@ -271,12 +305,16 @@ impl CacheSize for FileLayout {
     fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         let matches = |cache: &MatchCache| {
-            cache.lock().ok().and_then(|found| {
-                found.as_ref().map(|(_, list)| {
-                    list.hits.capacity() * size_of::<(u32, Range<usize>)>() + list.marks.capacity() * size_of::<RulerMark>()
+            cache
+                .lock()
+                .ok()
+                .and_then(|found| {
+                    found.as_ref().map(|(_, list)| {
+                        list.hits.capacity() * size_of::<(u32, Range<usize>)>()
+                            + list.marks.capacity() * size_of::<RulerMark>()
+                    })
                 })
-            })
-            .unwrap_or(0)
+                .unwrap_or(0)
         };
         // The text counts: holding `source` keeps its memory once the view has let it go.
         self.source_len
@@ -320,7 +358,11 @@ impl CodeDocument for FileDoc<'_> {
         Some(self.content)
     }
     fn line_range(&self, line: u32) -> Range<usize> {
-        self.layout.lines.get(line as usize).cloned().unwrap_or(0..0)
+        self.layout
+            .lines
+            .get(line as usize)
+            .cloned()
+            .unwrap_or(0..0)
     }
 }
 
@@ -345,7 +387,11 @@ pub fn render_clean_code(
     let pad = 14.0;
     let code_w = full.width() - RULER_W;
     let view_w = (code_w - gutter_w - pad - 6.0).max(10.0);
-    let wrap = if word_wrap { wrap_columns(view_w, char_w) } else { 0 };
+    let wrap = if word_wrap {
+        wrap_columns(view_w, char_w)
+    } else {
+        0
+    };
     let key = (wrap, row_height.to_bits(), editor_tab_size());
     let layout = cached(
         ui,
@@ -354,25 +400,38 @@ pub fn render_clean_code(
         |layout: &FileLayout| layout.is_for(content, key),
         || FileLayout::build(content, key, row_height),
     );
-    let doc = FileDoc { content, layout: &layout };
-    let syntax = crate::syntax::highlights(ui.ctx(), ui.make_persistent_id(("file_syntax", file_path)), content, file_path, || {
-        layout
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, range)| crate::syntax::SyntaxLine {
-                range: range.start as u32..range.end as u32,
-                stream: 0,
-                restart: index == 0,
-                keep: true,
-            })
-            .collect()
-    });
+    let doc = FileDoc {
+        content,
+        layout: &layout,
+    };
+    let syntax = crate::syntax::highlights(
+        ui.ctx(),
+        ui.make_persistent_id(("file_syntax", file_path)),
+        content,
+        file_path,
+        || {
+            layout
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(index, range)| crate::syntax::SyntaxLine {
+                    range: range.start as u32..range.end as u32,
+                    stream: 0,
+                    restart: index == 0,
+                    keep: true,
+                })
+                .collect()
+        },
+    );
     if let Some(text) = state.handle_keys(ui, &doc) {
         ui.ctx().copy_text(text);
     }
 
-    let content_w = if wrap > 0 { 0.0 } else { layout.max_len as f32 * char_w + 20.0 };
+    let content_w = if wrap > 0 {
+        0.0
+    } else {
+        layout.max_len as f32 * char_w + 20.0
+    };
     let scroll_id = ui.make_persistent_id(("file_scroll_x", file_path));
     let max_scroll = (content_w - view_w).max(0.0);
     let scroll_area = Rect::from_x_y_ranges(full.left()..=full.left() + code_w, full.y_range());
@@ -394,17 +453,30 @@ pub fn render_clean_code(
     let show_slide = max_scroll > 0.0;
     let scroll_rect = Rect::from_min_size(
         full.min,
-        vec2(code_w, full.height() - if show_slide { SLIDE_BAR_H } else { 0.0 }),
+        vec2(
+            code_w,
+            full.height() - if show_slide { SLIDE_BAR_H } else { 0.0 },
+        ),
     );
 
     // The Ctrl+F bar and its matches, and the occurrences of the selection.
     let span = |line: u32| layout.line_span(line);
-    let search = |key: &MatchKey| cached_matches(&layout.find, key, || find_all(&doc, key, &span, MarkKind::FindMatch));
+    let search = |key: &MatchKey| {
+        cached_matches(&layout.find, key, || {
+            find_all(&doc, key, &span, MarkKind::FindMatch)
+        })
+    };
     state.prefill_find(&doc);
     let shown = state.find.key().map(|key| search(&key));
     let mut find_step = None;
     if state.find.open
-        && let Some(action) = find_bar(ui, ui.make_persistent_id(("file_find", file_path)), scroll_rect, state, shown.as_deref())
+        && let Some(action) = find_bar(
+            ui,
+            ui.make_persistent_id(("file_find", file_path)),
+            scroll_rect,
+            state,
+            shown.as_deref(),
+        )
     {
         match action {
             FindAction::Next => find_step = Some(true),
@@ -417,9 +489,11 @@ pub fn render_clean_code(
         state.follow_matches(&doc, &list, &key, find_step);
         list
     });
-    let occurrences = state
-        .occurrence_query(&doc)
-        .map(|key| cached_matches(&layout.occurrences, &key, || find_all(&doc, &key, &span, MarkKind::Occurrence)));
+    let occurrences = state.occurrence_query(&doc).map(|key| {
+        cached_matches(&layout.occurrences, &key, || {
+            find_all(&doc, &key, &span, MarkKind::Occurrence)
+        })
+    });
 
     let offset_id = ui.make_persistent_id(("file_ruler_offset", file_path));
     let mut area = egui::ScrollArea::vertical()
@@ -435,7 +509,11 @@ pub fn render_clean_code(
     } else if let Some((_, line, into, height)) = anchor.filter(|(was, ..)| *was != key)
         && let Some((top, bottom)) = layout.line_span(line as u32)
     {
-        let into = if height > 0.0 { into / height * (bottom - top) } else { 0.0 };
+        let into = if height > 0.0 {
+            into / height * (bottom - top)
+        } else {
+            0.0
+        };
         area = area.vertical_scroll_offset(top + into.min(bottom - top - 1.0).max(0.0));
     }
     let text_x = |left: f32| left + gutter_w + pad - scroll_x;
@@ -449,7 +527,11 @@ pub fn render_clean_code(
                 let clip = ui.clip_rect();
 
                 // The pointer places the caret and selects, as in an editor.
-                let response = ui.interact(rect.intersect(clip), ui.make_persistent_id("file_text"), Sense::click_and_drag());
+                let response = ui.interact(
+                    rect.intersect(clip),
+                    ui.make_persistent_id("file_text"),
+                    Sense::click_and_drag(),
+                );
                 let (pointer, pressed, down, shift) = ui.input(|i| {
                     (
                         i.pointer.interact_pos().or(i.pointer.hover_pos()),
@@ -459,7 +541,9 @@ pub fn render_clean_code(
                     )
                 });
                 let hit = |pos: Pos2| {
-                    let line = layout.line_at_y(pos.y - rect.top()).min(layout.lines.len().saturating_sub(1));
+                    let line = layout
+                        .line_at_y(pos.y - rect.top())
+                        .min(layout.lines.len().saturating_sub(1));
                     let text = doc.text(line as u32);
                     let code = CodeLine {
                         text: &text,
@@ -472,7 +556,10 @@ pub fn render_clean_code(
                         tokens: &[],
                     };
                     let col = nearest_byte(ui.painter(), row_height, &code, pos);
-                    (TextPos::new(line as u32, col), pos.x < rect.left() + gutter_w)
+                    (
+                        TextPos::new(line as u32, col),
+                        pos.x < rect.left() + gutter_w,
+                    )
                 };
                 if let Some(pos) = pointer.filter(|_| !layout.lines.is_empty()) {
                     if pressed && response.hovered() {
@@ -488,11 +575,17 @@ pub fn render_clean_code(
                         } else if response.double_clicked() && !in_gutter {
                             state.select_word(&doc, 0, at);
                         }
-                        if response.secondary_clicked() && !state.selection.is_some_and(|s| s.contains(0, at)) {
+                        if response.secondary_clicked()
+                            && !state.selection.is_some_and(|s| s.contains(0, at))
+                        {
                             state.selection = Some(TextSelection::caret(0, at));
                         }
                         if state.dragging.is_none() {
-                            ui.ctx().set_cursor_icon(if in_gutter { CursorIcon::Default } else { CursorIcon::Text });
+                            ui.ctx().set_cursor_icon(if in_gutter {
+                                CursorIcon::Default
+                            } else {
+                                CursorIcon::Text
+                            });
                         }
                     }
                 }
@@ -502,7 +595,10 @@ pub fn render_clean_code(
                 response.context_menu(|ui| {
                     let selected = state.selected(&doc);
                     if ui
-                        .add_enabled(selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+                        .add_enabled(
+                            selected.is_some(),
+                            egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+                        )
                         .clicked()
                     {
                         if let Some(text) = selected {
@@ -510,13 +606,18 @@ pub fn render_clean_code(
                         }
                         ui.close();
                     }
-                    if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+                    if ui
+                        .add(egui::Button::new("Select All").shortcut_text("Ctrl+A"))
+                        .clicked()
+                    {
                         state.select_all(&doc);
                         ui.close();
                     }
                 });
 
-                let first = layout.tops.partition_point(|top| rect.top() + top + row_height < clip.top());
+                let first = layout
+                    .tops
+                    .partition_point(|top| rect.top() + top + row_height < clip.top());
                 let first = first.saturating_sub(1);
                 let mut highlights = Vec::new();
                 for index in first..layout.lines.len() {
@@ -534,11 +635,27 @@ pub fn render_clean_code(
                     let tokens = syntax
                         .as_ref()
                         .and_then(|found| found.lines.get(index))
-                        .map(|tokens| crate::syntax::colored_ranges(doc.raw(line).trim_end_matches(['\r', '\n']), tokens))
+                        .map(|tokens| {
+                            crate::syntax::colored_ranges(
+                                doc.raw(line).trim_end_matches(['\r', '\n']),
+                                tokens,
+                            )
+                        })
                         .unwrap_or_default();
                     highlights.clear();
-                    line_highlights(&mut highlights, state, 0, line, text.len(), find.as_deref(), occurrences.as_deref());
-                    let caret = state.selection.filter(|s| s.caret.line == line).map(|s| s.caret.col);
+                    line_highlights(
+                        &mut highlights,
+                        state,
+                        0,
+                        line,
+                        text.len(),
+                        find.as_deref(),
+                        occurrences.as_deref(),
+                    );
+                    let caret = state
+                        .selection
+                        .filter(|s| s.caret.line == line)
+                        .map(|s| s.caret.col);
                     let code = CodeLine {
                         text: &text,
                         color: text_primary(),
@@ -580,7 +697,11 @@ pub fn render_clean_code(
                         Align2::RIGHT_CENTER,
                         (index + 1).to_string(),
                         font_editor(),
-                        if caret.is_some() { text_bright() } else { diff_linenum() },
+                        if caret.is_some() {
+                            text_bright()
+                        } else {
+                            diff_linenum()
+                        },
                     );
                     ui.painter().line_segment(
                         [
@@ -618,7 +739,10 @@ pub fn render_clean_code(
         }
     }
 
-    let ruler_rect = Rect::from_min_max(pos2(scroll_rect.right(), full.top()), pos2(full.right(), scroll_rect.bottom()));
+    let ruler_rect = Rect::from_min_max(
+        pos2(scroll_rect.right(), full.top()),
+        pos2(full.right(), scroll_rect.bottom()),
+    );
     let empty = MatchList::default();
     let matches = [
         occurrences.as_deref().unwrap_or(&empty).marks.as_slice(),
@@ -628,9 +752,17 @@ pub fn render_clean_code(
         .selection
         .and_then(|s| layout.line_span(s.caret.line))
         .map(|(top, bottom)| (top + bottom) * 0.5);
-    let view = RulerView { content_h: output.content_size.y, view_h, offset };
+    let view = RulerView {
+        content_h: output.content_size.y,
+        view_h,
+        offset,
+    };
     let ruler_id = ui.make_persistent_id(("file_ruler", file_path));
-    let content = RulerContent { changes: None, matches: &matches, cursor };
+    let content = RulerContent {
+        changes: None,
+        matches: &matches,
+        cursor,
+    };
     if let Some(offset) = overview_ruler(ui, ruler_id, ruler_rect, &view, &content) {
         scroll_to = Some(offset);
     }
@@ -641,12 +773,27 @@ pub fn render_clean_code(
 
     if show_slide {
         let bar = Rect::from_min_max(pos2(full.left(), scroll_rect.bottom()), full.max);
-        ui.painter().rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
-        ui.painter().line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, diff_gutter_sep()));
+        ui.painter()
+            .rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
+        ui.painter().line_segment(
+            [bar.left_top(), bar.right_top()],
+            Stroke::new(1.0, diff_gutter_sep()),
+        );
         let gutter = Rect::from_min_max(bar.min, pos2(bar.left() + gutter_w, bar.bottom()));
-        ui.painter().rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
-        let track = Rect::from_min_max(pos2(gutter.right(), bar.top()), pos2(scroll_rect.right(), bar.bottom()));
-        slide_bar(ui, ui.make_persistent_id(("file_slide", file_path)), track, view_w, content_w, &mut scroll_x);
+        ui.painter()
+            .rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
+        let track = Rect::from_min_max(
+            pos2(gutter.right(), bar.top()),
+            pos2(scroll_rect.right(), bar.bottom()),
+        );
+        slide_bar(
+            ui,
+            ui.make_persistent_id(("file_slide", file_path)),
+            track,
+            view_w,
+            content_w,
+            &mut scroll_x,
+        );
     }
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
     ui.advance_cursor_after_rect(full);
@@ -934,10 +1081,20 @@ mod tests {
         };
         let mut heat = BlameHeat::from_config(&config).expect("on by default");
         heat.now = 100 * 86_400;
-        assert_eq!(heat.color(&line(heat.now, true)), Color32::from_rgb(255, 0, 0));
-        assert_eq!(heat.color(&line(heat.now - 5 * 86_400, true)), Color32::from_rgb(128, 0, 128));
+        assert_eq!(
+            heat.color(&line(heat.now, true)),
+            Color32::from_rgb(255, 0, 0)
+        );
+        assert_eq!(
+            heat.color(&line(heat.now - 5 * 86_400, true)),
+            Color32::from_rgb(128, 0, 128)
+        );
         assert_eq!(heat.color(&line(0, true)), Color32::from_rgb(0, 0, 255));
-        assert_eq!(heat.color(&line(0, false)), Color32::from_rgb(255, 0, 0), "not committed yet");
+        assert_eq!(
+            heat.color(&line(0, false)),
+            Color32::from_rgb(255, 0, 0),
+            "not committed yet"
+        );
 
         config.file_blame_age_recent_color = "not a colour".into();
         let fallback = BlameHeat::from_config(&config).expect("heat-map");

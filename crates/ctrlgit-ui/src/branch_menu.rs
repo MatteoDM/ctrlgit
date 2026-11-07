@@ -40,7 +40,10 @@ pub enum BranchAction {
     CopyName(String),
     ExportArchive(String),
     /// Show what changed from `base` to `head` in the Compare tab.
-    Compare { base: String, head: String },
+    Compare {
+        base: String,
+        head: String,
+    },
     Delete(String),
     ForceDeletePrompt(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
@@ -89,10 +92,18 @@ pub enum DropAction {
 impl DropAction {
     pub fn label(&self) -> String {
         match self {
-            DropAction::FastForward { branch, to } => format!("⏩ Fast-forward '{branch}' to '{to}'"),
+            DropAction::FastForward { branch, to } => {
+                format!("⏩ Fast-forward '{branch}' to '{to}'")
+            }
             DropAction::Merge { source, into } => format!("Merge '{source}' into '{into}'"),
             DropAction::Rebase { branch, onto } => format!("Rebase '{branch}' onto '{onto}'"),
-            DropAction::Push { local, remote, remote_branch, set_upstream, force } => {
+            DropAction::Push {
+                local,
+                remote,
+                remote_branch,
+                set_upstream,
+                force,
+            } => {
                 let target = format!("{remote}/{remote_branch}");
                 if *force {
                     format!("⚠️ Force Push (with lease) '{local}' to '{target}'")
@@ -103,7 +114,10 @@ impl DropAction {
                 }
             }
             DropAction::Compare { base, head } => format!("🔍 Compare '{head}' with '{base}'"),
-            DropAction::CheckoutRemote { remote_branch, local_name } => {
+            DropAction::CheckoutRemote {
+                remote_branch,
+                local_name,
+            } => {
                 format!("✓ Check out '{local_name}' (tracking '{remote_branch}')")
             }
             DropAction::CreatePullRequest { head, base } => {
@@ -210,7 +224,11 @@ pub fn drop_menu_for(
     // Case 0: Dropping a remote branch onto LOCAL section
     if target == "LOCAL" {
         if source.remote {
-            let short_name = source.name.split_once('/').map(|(_, b)| b).unwrap_or(&source.name);
+            let short_name = source
+                .name
+                .split_once('/')
+                .map(|(_, b)| b)
+                .unwrap_or(&source.name);
             menu.actions.push(DropAction::CheckoutRemote {
                 remote_branch: source.name.clone(),
                 local_name: short_name.to_string(),
@@ -245,7 +263,11 @@ pub fn drop_menu_for(
             set_upstream: false,
             force: true,
         });
-        if repo.remote_branches.iter().any(|rb| rb.name == full_remote_ref) {
+        if repo
+            .remote_branches
+            .iter()
+            .any(|rb| rb.name == full_remote_ref)
+        {
             menu.actions.push(DropAction::Compare {
                 base: full_remote_ref,
                 head: source.name.clone(),
@@ -279,8 +301,8 @@ pub fn drop_menu_for(
 
     // Sub-case A: Local branch dropped onto Remote branch (Integration & Push operations)
     if !source.remote && target_is_remote {
-        let (remote_name, remote_branch_name) = ctrlgit_core::ops::split_remote_branch(&repo.remotes, &t)
-            .unwrap_or_else(|| {
+        let (remote_name, remote_branch_name) =
+            ctrlgit_core::ops::split_remote_branch(&repo.remotes, &t).unwrap_or_else(|| {
                 t.split_once('/')
                     .map(|(r, b)| (r.to_string(), b.to_string()))
                     .unwrap_or_else(|| ("origin".to_string(), t.clone()))
@@ -322,7 +344,9 @@ pub fn drop_menu_for(
                 force: false,
             });
         } else if source_merged == Some(true) {
-            menu.note = Some(format!("'{t}' is ahead of '{s}'. Overwrite with force push?"));
+            menu.note = Some(format!(
+                "'{t}' is ahead of '{s}'. Overwrite with force push?"
+            ));
             menu.actions.push(DropAction::Push {
                 local: s.clone(),
                 remote: remote_name.clone(),
@@ -360,17 +384,15 @@ pub fn drop_menu_for(
             base: t.clone(),
             head: s.clone(),
         });
-        menu.actions.push(DropAction::CreatePullRequest {
-            head: s,
-            base: t,
-        });
+        menu.actions
+            .push(DropAction::CreatePullRequest { head: s, base: t });
         return menu;
     }
 
     // Sub-case B: Remote branch dropped onto Local branch (Integration operations)
     if source.remote && !target_is_remote {
-        let (remote_name, remote_branch_name) = ctrlgit_core::ops::split_remote_branch(&repo.remotes, &s)
-            .unwrap_or_else(|| {
+        let (remote_name, remote_branch_name) =
+            ctrlgit_core::ops::split_remote_branch(&repo.remotes, &s).unwrap_or_else(|| {
                 s.split_once('/')
                     .map(|(r, b)| (r.to_string(), b.to_string()))
                     .unwrap_or_else(|| ("origin".to_string(), s.clone()))
@@ -413,10 +435,8 @@ pub fn drop_menu_for(
             base: s.clone(),
             head: t.clone(),
         });
-        menu.actions.push(DropAction::CreatePullRequest {
-            head: t,
-            base: s,
-        });
+        menu.actions
+            .push(DropAction::CreatePullRequest { head: t, base: s });
         return menu;
     }
 
@@ -429,10 +449,8 @@ pub fn drop_menu_for(
             base: t.clone(),
             head: s.clone(),
         });
-        menu.actions.push(DropAction::CreatePullRequest {
-            head: s,
-            base: t,
-        });
+        menu.actions
+            .push(DropAction::CreatePullRequest { head: s, base: t });
         return menu;
     }
 
@@ -502,7 +520,11 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                         }
                     }
                     if let Some(note) = &menu.note {
-                        ui.label(egui::RichText::new(note).font(font_small()).color(text_dim()));
+                        ui.label(
+                            egui::RichText::new(note)
+                                .font(font_small())
+                                .color(text_dim()),
+                        );
                     }
                     ui.separator();
                     if ui.button("Cancel").clicked() {
@@ -511,8 +533,8 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
                 });
             });
         });
-    let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
-        && !area.response.contains_pointer();
+    let pressed_outside =
+        ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
     if matches!(outcome, DropMenuOutcome::Open)
         && (pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
     {
@@ -576,8 +598,15 @@ pub fn paint_drag_ghost(ctx: &egui::Context) {
         Stroke::new(1.0, accent()),
         egui::epaint::StrokeKind::Inside,
     );
-    let icon = egui::Rect::from_min_size(pos2(rect.left() + 5.0, rect.center().y - 6.0), vec2(12.0, 12.0));
-    let icon_kind = if payload.remote { Codicon::Cloud } else { Codicon::GitBranch };
+    let icon = egui::Rect::from_min_size(
+        pos2(rect.left() + 5.0, rect.center().y - 6.0),
+        vec2(12.0, 12.0),
+    );
+    let icon_kind = if payload.remote {
+        Codicon::Cloud
+    } else {
+        Codicon::GitBranch
+    };
     paint_codicon(&painter, icon, icon_kind, accent());
     painter.galley(
         pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0),
@@ -630,7 +659,12 @@ pub fn solo_refs(repo: &RepoState, solo_ref: &str) -> Vec<String> {
         })
     };
     if let Some(name) = solo_ref.strip_prefix("refs/heads/") {
-        refs.extend(repo.branches.iter().filter(|b| b.name == name).filter_map(upstream_ref));
+        refs.extend(
+            repo.branches
+                .iter()
+                .filter(|b| b.name == name)
+                .filter_map(upstream_ref),
+        );
     } else if solo_ref.starts_with("refs/remotes/") {
         refs.extend(
             repo.branches
@@ -654,7 +688,9 @@ pub fn solo_scope_refs(repo: &RepoState) -> Option<&[String]> {
 
 /// Whether the graph is in solo mode on `full_ref`.
 pub fn is_solo_ref(repo: &RepoState, full_ref: &str) -> bool {
-    solo_scope_refs(repo).and_then(|refs| refs.first()).is_some_and(|r| r == full_ref)
+    solo_scope_refs(repo)
+        .and_then(|refs| refs.first())
+        .is_some_and(|r| r == full_ref)
 }
 
 /// Whether the graph is in solo mode on local branch `name`.
@@ -703,7 +739,8 @@ pub fn is_tags_hidden(repo: &RepoState) -> bool {
 
 /// Whether the tag is muted in the graph: listed, or all tags hidden and not listed.
 pub fn is_tag_muted(repo: &RepoState, name: &str) -> bool {
-    is_tags_hidden(repo) != muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
+    is_tags_hidden(repo)
+        != muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
 }
 
 /// Whether stashes are hidden in the loaded graph scope.
@@ -717,9 +754,8 @@ pub fn is_stashes_hidden(repo: &RepoState) -> bool {
 /// Whether the stash is muted in the graph: listed, or all stashes hidden and not listed.
 pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bool {
     is_stashes_hidden(repo)
-        != muted_scope_stashes(repo).is_some_and(|stashes| {
-            stashes.iter().any(|s| s == stash_ref || s == stash_hash)
-        })
+        != muted_scope_stashes(repo)
+            .is_some_and(|stashes| stashes.iter().any(|s| s == stash_ref || s == stash_hash))
 }
 
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
@@ -751,17 +787,28 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
         );
         item(ui, push_label.into(), BranchAction::Push);
         if let Some(upstream) = &branch.upstream {
-            item(ui, "Force Push branch...".into(), BranchAction::ForcePushPrompt(name.clone()));
+            item(
+                ui,
+                "Force Push branch...".into(),
+                BranchAction::ForcePushPrompt(name.clone()),
+            );
             if !upstream.gone {
                 item(
                     ui,
                     format!("⇄ Compare with '{}'", upstream.name).into(),
-                    BranchAction::Compare { base: upstream.name.clone(), head: name.clone() },
+                    BranchAction::Compare {
+                        base: upstream.name.clone(),
+                        head: name.clone(),
+                    },
                 );
             }
         }
     } else {
-        item(ui, "✓ Checkout Branch".into(), BranchAction::Checkout(name.clone()));
+        item(
+            ui,
+            "✓ Checkout Branch".into(),
+            BranchAction::Checkout(name.clone()),
+        );
         if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
             let current_behind = is_ancestor(repo, head, &branch.hash);
             let merged = is_ancestor(repo, &branch.hash, head);
@@ -795,34 +842,83 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             item(
                 ui,
                 format!("⇄ Compare '{name}' with '{current}'").into(),
-                BranchAction::Compare { base: current.to_string(), head: name.clone() },
+                BranchAction::Compare {
+                    base: current.to_string(),
+                    head: name.clone(),
+                },
             );
         }
     }
     ui.separator();
-    item(ui, "+ Create Branch Here...".into(), BranchAction::CreateBranchPrompt(name.clone()));
-    item(ui, "🏷 Create Tag Here...".into(), BranchAction::CreateTagPrompt(name.clone()));
-    item(ui, "Create Worktree...".into(), BranchAction::CreateWorktreePrompt(name.clone()));
+    item(
+        ui,
+        "+ Create Branch Here...".into(),
+        BranchAction::CreateBranchPrompt(name.clone()),
+    );
+    item(
+        ui,
+        "🏷 Create Tag Here...".into(),
+        BranchAction::CreateTagPrompt(name.clone()),
+    );
+    item(
+        ui,
+        "Create Worktree...".into(),
+        BranchAction::CreateWorktreePrompt(name.clone()),
+    );
     if is_solo(repo, name) {
-        item(ui, "✕ Show All Branches (exit solo)".into(), BranchAction::ExitSolo);
-    } else {
-        item(ui, "🎯 Solo this Branch in Graph".into(), BranchAction::Solo(name.clone()));
-    }
-    if is_muted(repo, name) {
-        item(ui, "👁 Show Branch in Graph (Unmute)".into(), BranchAction::ToggleMute(name.clone()));
-    } else {
-        item(ui, "👁 Hide Branch in Graph (Mute)".into(), BranchAction::ToggleMute(name.clone()));
-    }
-    ui.separator();
-    item(ui, "✏ Rename Branch...".into(), BranchAction::RenamePrompt(name.clone()));
-    item(ui, "📋 Copy Branch Name".into(), BranchAction::CopyName(name.clone()));
-    item(ui, "📦 Export Branch as Archive...".into(), BranchAction::ExportArchive(name.clone()));
-    if !branch.current {
-        ui.separator();
-        item(ui, "🗑 Delete Branch".into(), BranchAction::Delete(name.clone()));
         item(
             ui,
-            egui::RichText::new("🗑 Force Delete (-D)...").color(danger()).into(),
+            "✕ Show All Branches (exit solo)".into(),
+            BranchAction::ExitSolo,
+        );
+    } else {
+        item(
+            ui,
+            "🎯 Solo this Branch in Graph".into(),
+            BranchAction::Solo(name.clone()),
+        );
+    }
+    if is_muted(repo, name) {
+        item(
+            ui,
+            "👁 Show Branch in Graph (Unmute)".into(),
+            BranchAction::ToggleMute(name.clone()),
+        );
+    } else {
+        item(
+            ui,
+            "👁 Hide Branch in Graph (Mute)".into(),
+            BranchAction::ToggleMute(name.clone()),
+        );
+    }
+    ui.separator();
+    item(
+        ui,
+        "✏ Rename Branch...".into(),
+        BranchAction::RenamePrompt(name.clone()),
+    );
+    item(
+        ui,
+        "📋 Copy Branch Name".into(),
+        BranchAction::CopyName(name.clone()),
+    );
+    item(
+        ui,
+        "📦 Export Branch as Archive...".into(),
+        BranchAction::ExportArchive(name.clone()),
+    );
+    if !branch.current {
+        ui.separator();
+        item(
+            ui,
+            "🗑 Delete Branch".into(),
+            BranchAction::Delete(name.clone()),
+        );
+        item(
+            ui,
+            egui::RichText::new("🗑 Force Delete (-D)...")
+                .color(danger())
+                .into(),
             BranchAction::ForceDeletePrompt(name.clone()),
         );
     }
@@ -843,12 +939,22 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: Vec::new(),
+                bottom: Vec::new(),
+            },
         }
     }
 
     fn branch(name: &str, hash: &str, current: bool) -> Branch {
-        Branch { name: name.into(), hash: hash.into(), current, upstream: None }
+        Branch {
+            name: name.into(),
+            hash: hash.into(),
+            current,
+            upstream: None,
+        }
     }
 
     /// main: a <- b ; feature: b <- c ; other: a <- d (diverged from main).
@@ -862,13 +968,21 @@ mod tests {
                 branch("other", "d", false),
                 branch("old", "a", false),
             ],
-            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["a"]), row("a", &[])],
+            rows: vec![
+                row("c", &["b"]),
+                row("d", &["a"]),
+                row("b", &["a"]),
+                row("a", &[]),
+            ],
             ..RepoState::default()
         }
     }
 
     fn local(name: &str) -> BranchDragPayload {
-        BranchDragPayload { name: name.into(), remote: false }
+        BranchDragPayload {
+            name: name.into(),
+            remote: false,
+        }
     }
 
     fn tracking(mut branch: Branch, remote: &str, name: &str) -> Branch {
@@ -890,28 +1004,56 @@ mod tests {
         repo.branches[2] = tracking(branch("other", "d", false), ".", "main");
         repo.branches[3] = tracking(branch("old", "a", false), "origin", "origin/gone");
         repo.remote_branches = vec![
-            ctrlgit_core::types::NamedRef { name: "origin/feature".into(), hash: "e".into() },
-            ctrlgit_core::types::NamedRef { name: "origin/main".into(), hash: "b".into() },
+            ctrlgit_core::types::NamedRef {
+                name: "origin/feature".into(),
+                hash: "e".into(),
+            },
+            ctrlgit_core::types::NamedRef {
+                name: "origin/main".into(),
+                hash: "b".into(),
+            },
         ];
 
         assert_eq!(
             solo_refs(&repo, "refs/heads/feature"),
             ["refs/heads/feature", "refs/remotes/origin/feature"]
         );
-        assert_eq!(solo_refs(&repo, "refs/heads/other"), ["refs/heads/other", "refs/heads/main"]);
-        assert_eq!(solo_refs(&repo, "refs/heads/main"), ["refs/heads/main"], "no upstream");
-        assert_eq!(solo_refs(&repo, "refs/heads/old"), ["refs/heads/old"], "upstream deleted");
+        assert_eq!(
+            solo_refs(&repo, "refs/heads/other"),
+            ["refs/heads/other", "refs/heads/main"]
+        );
+        assert_eq!(
+            solo_refs(&repo, "refs/heads/main"),
+            ["refs/heads/main"],
+            "no upstream"
+        );
+        assert_eq!(
+            solo_refs(&repo, "refs/heads/old"),
+            ["refs/heads/old"],
+            "upstream deleted"
+        );
         assert_eq!(
             solo_refs(&repo, "refs/remotes/origin/feature"),
             ["refs/remotes/origin/feature", "refs/heads/feature"]
         );
-        assert_eq!(solo_refs(&repo, "refs/remotes/origin/main"), ["refs/remotes/origin/main"]);
+        assert_eq!(
+            solo_refs(&repo, "refs/remotes/origin/main"),
+            ["refs/remotes/origin/main"]
+        );
 
-        repo.scope = Some(Scope::Refs { refs: solo_refs(&repo, "refs/heads/feature") });
+        repo.scope = Some(Scope::Refs {
+            refs: solo_refs(&repo, "refs/heads/feature"),
+        });
         assert!(is_solo(&repo, "feature"));
         assert!(!is_solo(&repo, "main"));
-        assert!(!is_solo_ref(&repo, "refs/remotes/origin/feature"), "the counterpart is not soloed");
-        assert_eq!(solo_ref_name("refs/remotes/origin/feature"), "origin/feature");
+        assert!(
+            !is_solo_ref(&repo, "refs/remotes/origin/feature"),
+            "the counterpart is not soloed"
+        );
+        assert_eq!(
+            solo_ref_name("refs/remotes/origin/feature"),
+            "origin/feature"
+        );
         assert_eq!(solo_ref_name("refs/heads/feature"), "feature");
     }
 
@@ -924,7 +1066,11 @@ mod tests {
         let mut truncated = repo.clone();
         truncated.rows.pop();
         truncated.rows[2].parents = vec!["unloaded".into()];
-        assert_eq!(is_ancestor(&truncated, "x", "b"), None, "unknown past the loaded history");
+        assert_eq!(
+            is_ancestor(&truncated, "x", "b"),
+            None,
+            "unknown past the loaded history"
+        );
     }
 
     #[test]
@@ -935,13 +1081,24 @@ mod tests {
         assert_eq!(
             menu.actions,
             vec![
-                DropAction::FastForward { branch: "main".into(), to: "feature".into() },
-                DropAction::Merge { source: "feature".into(), into: "main".into() },
+                DropAction::FastForward {
+                    branch: "main".into(),
+                    to: "feature".into()
+                },
+                DropAction::Merge {
+                    source: "feature".into(),
+                    into: "main".into()
+                },
             ]
         );
         // Diverged branches: no fast-forward, merge and both rebases.
         let menu = drop_menu_for(&repo, &local("other"), "main", Pos2::ZERO);
-        assert!(!menu.actions.iter().any(|a| matches!(a, DropAction::FastForward { .. })));
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::FastForward { .. }))
+        );
         assert_eq!(menu.actions.len(), 3);
         // Already merged: nothing to merge or rebase, and the menu says why.
         let menu = drop_menu_for(&repo, &local("old"), "main", Pos2::ZERO);
@@ -954,26 +1111,63 @@ mod tests {
         let mut repo = repo();
         repo.remotes = vec!["origin".into()];
         repo.remote_branches = vec![
-            ctrlgit_core::types::NamedRef { name: "origin/main".into(), hash: "b".into() },
-            ctrlgit_core::types::NamedRef { name: "origin/feature".into(), hash: "a".into() },
+            ctrlgit_core::types::NamedRef {
+                name: "origin/main".into(),
+                hash: "b".into(),
+            },
+            ctrlgit_core::types::NamedRef {
+                name: "origin/feature".into(),
+                hash: "a".into(),
+            },
         ];
 
         // feature (hash c) dropped onto origin/feature (hash a): origin/feature is behind, offers push and push -u
         let menu = drop_menu_for(&repo, &local("feature"), "origin/feature", Pos2::ZERO);
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: false, force: false, .. })));
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: true, force: false, .. })));
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Compare { .. })));
+        assert!(menu.actions.iter().any(|a| matches!(
+            a,
+            DropAction::Push {
+                set_upstream: false,
+                force: false,
+                ..
+            }
+        )));
+        assert!(menu.actions.iter().any(|a| matches!(
+            a,
+            DropAction::Push {
+                set_upstream: true,
+                force: false,
+                ..
+            }
+        )));
+        assert!(
+            menu.actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Compare { .. }))
+        );
 
         // feature (hash c) dropped onto origin/main (hash b): origin/main is behind c, offers fast-forward push
         let menu = drop_menu_for(&repo, &local("feature"), "origin/main", Pos2::ZERO);
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { set_upstream: false, .. })));
+        assert!(menu.actions.iter().any(|a| matches!(
+            a,
+            DropAction::Push {
+                set_upstream: false,
+                ..
+            }
+        )));
 
         // local dropped onto remote group ("origin")
         let menu = drop_menu_for(&repo, &local("feature"), "origin", Pos2::ZERO);
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::Push { .. })));
+        assert!(
+            menu.actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Push { .. }))
+        );
 
         // remote branch dropped onto "LOCAL" section header offers checkout
-        let remote_payload = BranchDragPayload { name: "origin/feature".into(), remote: true };
+        let remote_payload = BranchDragPayload {
+            name: "origin/feature".into(),
+            remote: true,
+        };
         let menu = drop_menu_for(&repo, &remote_payload, "LOCAL", Pos2::ZERO);
         assert_eq!(
             menu.actions,
@@ -984,8 +1178,16 @@ mod tests {
         );
 
         // remote branch dropped onto local branch: when origin/main (hash b) is dropped on old (hash a, behind b)
-        let remote_main = BranchDragPayload { name: "origin/main".into(), remote: true };
+        let remote_main = BranchDragPayload {
+            name: "origin/main".into(),
+            remote: true,
+        };
         let menu = drop_menu_for(&repo, &remote_main, "old", Pos2::ZERO);
-        assert!(menu.actions.iter().any(|a| matches!(a, DropAction::FastForward { .. }) || matches!(a, DropAction::Merge { .. })));
+        assert!(
+            menu.actions
+                .iter()
+                .any(|a| matches!(a, DropAction::FastForward { .. })
+                    || matches!(a, DropAction::Merge { .. }))
+        );
     }
 }

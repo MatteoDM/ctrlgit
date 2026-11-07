@@ -19,7 +19,11 @@ impl Drop for Area {
 }
 
 fn git(repo: &Path, args: &[&str]) {
-    let status = Command::new("git").args(args).current_dir(repo).status().expect("run git");
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .status()
+        .expect("run git");
     assert!(status.success(), "git {args:?} failed");
 }
 
@@ -50,23 +54,40 @@ fn repo() -> (Area, String) {
 #[test]
 fn a_files_two_versions_are_read_from_the_side_on_disk_too() {
     let (_area, root) = repo();
-    let file = FileChange { status: "M".into(), path: "a.txt".into(), old_path: None };
+    let file = FileChange {
+        status: "M".into(),
+        path: "a.txt".into(),
+        old_path: None,
+    };
     let read = |from: &str, to: &str| {
-        let source = DiffSource::Compare { from: from.to_string(), to: to.to_string() };
+        let source = DiffSource::Compare {
+            from: from.to_string(),
+            to: to.to_string(),
+        };
         read_diff_images_raw_bytes(&root, &source, &file)
     };
     let (committed, on_disk) = (Some(b"one\n".to_vec()), Some(b"one\ntwo\n".to_vec()));
-    assert_eq!(read("HEAD", WORKING_TREE), (committed.clone(), on_disk.clone()));
+    assert_eq!(
+        read("HEAD", WORKING_TREE),
+        (committed.clone(), on_disk.clone())
+    );
     assert_eq!(read(WORKING_TREE, "HEAD"), (on_disk, committed));
 }
 
 #[test]
 fn a_revision_compares_with_the_files_on_disk() {
     let (_area, root) = repo();
-    let mut files = get_compare_files(&root, "HEAD", WORKING_TREE).expect("compare with the working tree");
+    let mut files =
+        get_compare_files(&root, "HEAD", WORKING_TREE).expect("compare with the working tree");
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let listed: Vec<(&str, &str)> = files.iter().map(|f| (f.path.as_str(), f.status.as_str())).collect();
-    assert_eq!(listed, [("a.txt", "M"), ("gone.txt", "D"), ("new.txt", "A")]);
+    let listed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [("a.txt", "M"), ("gone.txt", "D"), ("new.txt", "A")]
+    );
 
     let a = files.iter().find(|f| f.path == "a.txt").unwrap();
     let diff = get_compare_change_diff(&root, "HEAD", WORKING_TREE, a).expect("diff of a.txt");
@@ -74,12 +95,20 @@ fn a_revision_compares_with_the_files_on_disk() {
 
     // The other way round, the working tree is the older side.
     let back = get_compare_files(&root, WORKING_TREE, "HEAD").expect("reverse compare");
-    let added_back = back.iter().find(|f| f.path == "gone.txt").map(|f| f.status.as_str());
+    let added_back = back
+        .iter()
+        .find(|f| f.path == "gone.txt")
+        .map(|f| f.status.as_str());
     assert_eq!(added_back, Some("A"));
-    let diff = get_compare_change_diff(&root, WORKING_TREE, "HEAD", a).expect("reverse diff of a.txt");
+    let diff =
+        get_compare_change_diff(&root, WORKING_TREE, "HEAD", a).expect("reverse diff of a.txt");
     assert!(diff.contains("-two"), "{diff}");
 
-    assert!(get_compare_files(&root, WORKING_TREE, WORKING_TREE).unwrap().is_empty());
+    assert!(
+        get_compare_files(&root, WORKING_TREE, WORKING_TREE)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A commit that moves a file lists it once, renamed, as `git show --stat` does, through the
@@ -91,11 +120,19 @@ fn a_renamed_file_is_listed_as_renamed_in_its_commit() {
     git(&area.0, &["mv", "a.txt", "b.txt"]);
     git(&area.0, &["commit", "-qm", "rename"]);
     for detail in [
-        ctrlgit_core::repo::get_commit_detail(&root, "HEAD").unwrap().unwrap(),
-        ctrlgit_core::repo::get_commit_detail_cli(&root, "HEAD").unwrap().unwrap(),
+        ctrlgit_core::repo::get_commit_detail(&root, "HEAD")
+            .unwrap()
+            .unwrap(),
+        ctrlgit_core::repo::get_commit_detail_cli(&root, "HEAD")
+            .unwrap()
+            .unwrap(),
     ] {
         assert_eq!(detail.files.len(), 1, "{:?}", detail.files);
-        assert!(detail.files[0].status.starts_with('R'), "{:?}", detail.files);
+        assert!(
+            detail.files[0].status.starts_with('R'),
+            "{:?}",
+            detail.files
+        );
         assert_eq!(detail.files[0].path, "b.txt");
         assert_eq!(detail.files[0].old_path.as_deref(), Some("a.txt"));
     }
@@ -110,10 +147,23 @@ fn tracked_files_have_their_real_names_and_no_submodules() {
     git(&area.0, &["add", "café.txt"]);
     // A gitlink, as `git submodule add` records it.
     let head = String::from_utf8(
-        Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&area.0).output().unwrap().stdout,
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&area.0)
+            .output()
+            .unwrap()
+            .stdout,
     )
     .unwrap();
-    git(&area.0, &["update-index", "--add", "--cacheinfo", &format!("160000,{},vendored", head.trim())]);
+    git(
+        &area.0,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},vendored", head.trim()),
+        ],
+    );
     let files = ctrlgit_core::ops::get_repo_files(&root).expect("list files");
     assert!(files.contains(&"café.txt".to_string()), "{files:?}");
     assert!(!files.contains(&"vendored".to_string()), "{files:?}");

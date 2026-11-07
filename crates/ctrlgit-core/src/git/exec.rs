@@ -28,7 +28,9 @@ impl GitCommandLogEntry {
         self.success
             && self.stderr.lines().any(|line| {
                 let line = line.trim_start();
-                ["warning:", "error:", "fatal:"].iter().any(|start| line.starts_with(start))
+                ["warning:", "error:", "fatal:"]
+                    .iter()
+                    .any(|start| line.starts_with(start))
             })
     }
 
@@ -62,7 +64,11 @@ fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bo
         return false;
     }
     let has = |flag: &str| args.contains(&flag);
-    let command = args.iter().find(|a| !a.starts_with('-') && **a != "-c").copied().unwrap_or("");
+    let command = args
+        .iter()
+        .find(|a| !a.starts_with('-') && **a != "-c")
+        .copied()
+        .unwrap_or("");
     match command {
         "config" => has("--get") || has("--get-all") || has("--get-regexp"),
         "merge-base" => has("--is-ancestor"),
@@ -128,30 +134,30 @@ pub fn log_git_command(
 
 pub fn get_git_command_log() -> Vec<GitCommandLogEntry> {
     if let Ok(lock) = COMMAND_LOG.read()
-        && let Some(queue) = lock.as_ref() {
-            return queue.iter().cloned().collect();
-        }
+        && let Some(queue) = lock.as_ref()
+    {
+        return queue.iter().cloned().collect();
+    }
     Vec::new()
 }
 
 pub fn get_git_command_log_summary() -> (usize, usize) {
     if let Ok(lock) = COMMAND_LOG.read()
-        && let Some(queue) = lock.as_ref() {
-            let total = queue.len();
-            let err_count = queue
-                .iter()
-                .filter(|e| e.needs_attention())
-                .count();
-            return (total, err_count);
-        }
+        && let Some(queue) = lock.as_ref()
+    {
+        let total = queue.len();
+        let err_count = queue.iter().filter(|e| e.needs_attention()).count();
+        return (total, err_count);
+    }
     (0, 0)
 }
 
 pub fn clear_git_command_log() {
     if let Ok(mut lock) = COMMAND_LOG.write()
-        && let Some(queue) = lock.as_mut() {
-            queue.clear();
-        }
+        && let Some(queue) = lock.as_mut()
+    {
+        queue.clear();
+    }
 }
 
 /// Why [`run_stoppable`] brought no output back.
@@ -180,16 +186,22 @@ pub fn run_stoppable(
         })
     }
 
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().map_err(RunStop::Failed)?;
-    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         stop_process_tree(&mut child);
-        return Err(RunStop::Failed(std::io::Error::other("the process started without its pipes")));
+        return Err(RunStop::Failed(std::io::Error::other(
+            "the process started without its pipes",
+        )));
     };
     // Apart: a full pipe would otherwise hold the process, and this function with it.
     let input = input.to_vec();
@@ -265,7 +277,10 @@ static GIT_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// Uses `path` for every git command from now on, or the `git` on PATH when `None`. Cheap to
 /// call every frame: it only takes the write lock when the choice changes.
 pub fn set_git_executable(path: Option<&Path>) {
-    if GIT_OVERRIDE.read().is_ok_and(|current| current.as_deref() == path) {
+    if GIT_OVERRIDE
+        .read()
+        .is_ok_and(|current| current.as_deref() == path)
+    {
         return;
     }
     if let Ok(mut current) = GIT_OVERRIDE.write() {
@@ -307,9 +322,14 @@ pub fn git_exec<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppR
 /// [`git_exec`] for what runs without the user asking for it — the periodic fetch, the remote
 /// tags read after a fetch: git, ssh and credential managers may not ask anything (see
 /// [`crate::askpass::forbid_prompts`]), a remote that needs an answer fails instead.
-pub fn git_exec_without_prompts<P: AsRef<Path>, S: AsRef<str>>(repo_path: P, args: &[S]) -> AppResult<String> {
-    git_exec_raw(repo_path.as_ref(), args, None, &[], false)
-        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+pub fn git_exec_without_prompts<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+) -> AppResult<String> {
+    git_exec_raw(repo_path.as_ref(), args, None, &[], false).map(|(stdout, _)| {
+        String::from_utf8(stdout)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })
 }
 
 /// [`git_exec`] returning the output as git wrote it, for text that may not be UTF-8 (a file
@@ -328,7 +348,14 @@ pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &str,
 ) -> AppResult<Vec<u8>> {
-    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data.as_bytes()), &[], true).map(|(stdout, _)| stdout)
+    git_exec_raw(
+        repo_path.as_ref(),
+        args,
+        Some(stdin_data.as_bytes()),
+        &[],
+        true,
+    )
+    .map(|(stdout, _)| stdout)
 }
 
 /// [`git_exec_stdin`] passing standard input as bytes: a patch whose files may not be UTF-8.
@@ -337,8 +364,10 @@ pub fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
     stdin_data: &[u8],
 ) -> AppResult<String> {
-    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[], true)
-        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    git_exec_raw(repo_path.as_ref(), args, Some(stdin_data), &[], true).map(|(stdout, _)| {
+        String::from_utf8(stdout)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })
 }
 
 /// Executes a git command and returns both (stdout, stderr) as Strings.
@@ -347,8 +376,10 @@ pub fn git_exec_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
     args: &[S],
 ) -> AppResult<(String, String)> {
     let (stdout_bytes, stderr_bytes) = git_exec_raw(repo_path.as_ref(), args, None, &[], true)?;
-    let stdout = String::from_utf8(stdout_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    let stderr = String::from_utf8(stderr_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let stdout = String::from_utf8(stdout_bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let stderr = String::from_utf8(stderr_bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Ok((stdout, stderr))
 }
 
@@ -386,20 +417,38 @@ fn git_exec_internal<S: AsRef<str>>(
     stdin_data: Option<&str>,
     envs: &[(&str, &str)],
 ) -> AppResult<String> {
-    git_exec_raw(repo_path, args, stdin_data.map(str::as_bytes), envs, true)
-        .map(|(stdout, _)| String::from_utf8(stdout).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    git_exec_raw(repo_path, args, stdin_data.map(str::as_bytes), envs, true).map(|(stdout, _)| {
+        String::from_utf8(stdout)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })
 }
 
 /// The `git` process for `args`, with everything each run of git gets. Prints it to the trace.
-fn git_command(git_bin: &Path, repo_path: &Path, str_args: &[&str], envs: &[(&str, &str)], prompts: bool) -> Command {
+fn git_command(
+    git_bin: &Path,
+    repo_path: &Path,
+    str_args: &[&str],
+    envs: &[(&str, &str)],
+    prompts: bool,
+) -> Command {
     // Not println!: it panics when stdout is a pipe the reader already closed (`ctrlgit | head`).
-    let _ = writeln!(std::io::stdout(), "[git] {} $ git {}", repo_path.display(), str_args.join(" "));
+    let _ = writeln!(
+        std::io::stdout(),
+        "[git] {} $ git {}",
+        repo_path.display(),
+        str_args.join(" ")
+    );
 
     let mut cmd = Command::new(git_bin);
     hide_console_window(&mut cmd);
     cmd.current_dir(repo_path);
-    if let Some(dir) = str_args.first().filter(|first| skip_hooks_when_replaying() && replays_commits(first)).and_then(|_| no_hooks_dir()) {
-        cmd.arg("-c").arg(format!("core.hooksPath={}", dir.display()));
+    if let Some(dir) = str_args
+        .first()
+        .filter(|first| skip_hooks_when_replaying() && replays_commits(first))
+        .and_then(|_| no_hooks_dir())
+    {
+        cmd.arg("-c")
+            .arg(format!("core.hooksPath={}", dir.display()));
     }
     cmd.args(str_args);
 
@@ -415,9 +464,10 @@ fn git_command(git_bin: &Path, repo_path: &Path, str_args: &[&str], envs: &[(&st
 
     // Disable optional locks on read-only inspection commands to avoid contention
     if let Some(&first) = str_args.first()
-        && is_read_only(first) {
-            cmd.env("GIT_OPTIONAL_LOCKS", "0");
-        }
+        && is_read_only(first)
+    {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     cmd
 }
 
@@ -441,12 +491,22 @@ pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     cmd.stderr(Stdio::piped());
     let spawned = cmd.spawn().map_err(|e| {
         let message = format!("Failed to start git process: {e}");
-        log_git_command(repo_path, &str_args, start_time.elapsed().as_millis() as u64, false, None, "", &message);
+        log_git_command(
+            repo_path,
+            &str_args,
+            start_time.elapsed().as_millis() as u64,
+            false,
+            None,
+            "",
+            &message,
+        );
         AppError::GitError(message)
     });
     let mut child = spawned?;
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(AppError::General("git started without its output".to_string()));
+        return Err(AppError::General(
+            "git started without its output".to_string(),
+        ));
     };
 
     let (status, errors) = std::thread::scope(|scope| {
@@ -458,15 +518,17 @@ pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
         });
         // Apart from the reading, which can't see `cancel` while git writes nothing.
         let child = &mut child;
-        let watcher = scope.spawn(move || loop {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                return child.wait();
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(e),
+        let watcher = scope.spawn(move || {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    return child.wait();
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => return Ok(status),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(e) => return Err(e),
+                }
             }
         });
         let mut buffer = vec![0; 64 * 1024];
@@ -485,11 +547,23 @@ pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     let cancelled = cancel.load(Ordering::Relaxed);
     let success = cancelled || status.is_some_and(|s| s.success());
     let code = status.and_then(|s| s.code());
-    log_git_command(repo_path, &str_args, start_time.elapsed().as_millis() as u64, success, code, "", &stderr);
+    log_git_command(
+        repo_path,
+        &str_args,
+        start_time.elapsed().as_millis() as u64,
+        success,
+        code,
+        "",
+        &stderr,
+    );
     if success {
         Ok(())
     } else if stderr.trim().is_empty() {
-        Err(AppError::GitError(format!("git {} exited with status {}", str_args.first().unwrap_or(&""), code.unwrap_or(-1))))
+        Err(AppError::GitError(format!(
+            "git {} exited with status {}",
+            str_args.first().unwrap_or(&""),
+            code.unwrap_or(-1)
+        )))
     } else {
         Err(AppError::GitError(stderr.trim().to_string()))
     }
@@ -532,9 +606,10 @@ fn git_exec_raw<S: AsRef<str>>(
     })?;
 
     if let Some(input) = stdin_data
-        && let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input);
-        }
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(input);
+    }
 
     let output = child.wait_with_output().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -573,7 +648,10 @@ fn git_exec_raw<S: AsRef<str>>(
         drop(stdout);
         Ok((output.stdout, output.stderr))
     } else {
-        let err_msg = if str_args.first() == Some(&"push") && !stdout.trim().is_empty() && !stderr.trim().is_empty() {
+        let err_msg = if str_args.first() == Some(&"push")
+            && !stdout.trim().is_empty()
+            && !stderr.trim().is_empty()
+        {
             // A pre-push hook writes to stdout: Git LFS lists there the files someone else
             // locked, which is why the push was stopped.
             format!("{}\n{}", stdout.trim(), stderr.trim())
@@ -599,7 +677,11 @@ fn git_exec_raw<S: AsRef<str>>(
 /// print) stays the user's. A `LC_ALL`, which overrides every category, moves to `LANG`, the
 /// lowest level, so `LC_MESSAGES` can override it.
 pub fn english_messages(cmd: &mut Command) {
-    english_messages_from(cmd, std::env::var_os("LC_ALL"), std::env::vars_os().map(|(name, _)| name));
+    english_messages_from(
+        cmd,
+        std::env::var_os("LC_ALL"),
+        std::env::vars_os().map(|(name, _)| name),
+    );
 }
 
 fn english_messages_from(
@@ -619,7 +701,8 @@ fn english_messages_from(
     cmd.env_remove("LANGUAGE");
 }
 
-static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SKIP_HOOKS_WHEN_REPLAYING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Follows the "Skip hooks when replaying commits" setting (`ctrlgit.git.skipHooksWhenReplaying`,
 /// off by default): when on, rebase, cherry-pick and revert run without the repository's hooks.
@@ -655,8 +738,10 @@ pub fn no_hooks_dir() -> Option<&'static Path> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         (0..16).find_map(|attempt| {
-            let dir = std::env::temp_dir()
-                .join(format!("ctrlgit-no-hooks-{}-{nanos}-{attempt}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "ctrlgit-no-hooks-{}-{nanos}-{attempt}",
+                std::process::id()
+            ));
             // `create_dir`, not `create_dir_all`: a folder that already exists is not ours.
             std::fs::create_dir(&dir).ok().map(|()| dir)
         })
@@ -703,7 +788,13 @@ mod tests {
         let input = "x".repeat(300_000);
         let cancel = AtomicBool::new(false);
         // More than a pipe holds in both directions, which would stop a naive reader.
-        let output = run_stoppable(shell("cat; echo done >&2"), input.as_bytes(), Duration::from_secs(20), &cancel).expect("a run");
+        let output = run_stoppable(
+            shell("cat; echo done >&2"),
+            input.as_bytes(),
+            Duration::from_secs(20),
+            &cancel,
+        )
+        .expect("a run");
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), input.len());
         assert_eq!(output.stderr, b"done\n");
@@ -713,10 +804,15 @@ mod tests {
     #[test]
     fn a_stoppable_run_ends_at_its_timeout_with_what_it_started() {
         let cancel = AtomicBool::new(false);
-        let marker = std::env::temp_dir().join(format!("ctrlgit_stop_{}_{:?}", std::process::id(), Instant::now()));
+        let marker = std::env::temp_dir().join(format!(
+            "ctrlgit_stop_{}_{:?}",
+            std::process::id(),
+            Instant::now()
+        ));
         let script = format!("(sleep 2; touch '{}') & sleep 30", marker.display());
         let started = Instant::now();
-        let stop = run_stoppable(shell(&script), b"", Duration::from_millis(150), &cancel).expect_err("it hangs");
+        let stop = run_stoppable(shell(&script), b"", Duration::from_millis(150), &cancel)
+            .expect_err("it hangs");
         assert!(matches!(stop, RunStop::TimedOut), "{stop:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(2300));
@@ -733,18 +829,35 @@ mod tests {
             set.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
-        let stop = run_stoppable(shell("sleep 30"), b"", Duration::from_secs(60), &cancel).expect_err("cancelled");
+        let stop = run_stoppable(shell("sleep 30"), b"", Duration::from_secs(60), &cancel)
+            .expect_err("cancelled");
         assert!(matches!(stop, RunStop::Cancelled), "{stop:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
     fn a_no_answer_is_not_logged_as_a_failure() {
-        assert!(is_negative_answer(&["config", "--local", "--get", "core.autocrlf"], Some(1), ""));
-        assert!(is_negative_answer(&["merge-base", "--is-ancestor", "a", "b"], Some(1), ""));
-        assert!(!is_negative_answer(&["config", "--get", "x"], Some(1), "error: bad config"));
+        assert!(is_negative_answer(
+            &["config", "--local", "--get", "core.autocrlf"],
+            Some(1),
+            ""
+        ));
+        assert!(is_negative_answer(
+            &["merge-base", "--is-ancestor", "a", "b"],
+            Some(1),
+            ""
+        ));
+        assert!(!is_negative_answer(
+            &["config", "--get", "x"],
+            Some(1),
+            "error: bad config"
+        ));
         assert!(!is_negative_answer(&["merge", "topic"], Some(1), ""));
-        assert!(!is_negative_answer(&["config", "--get", "x"], Some(128), ""));
+        assert!(!is_negative_answer(
+            &["config", "--get", "x"],
+            Some(128),
+            ""
+        ));
     }
 
     #[test]
@@ -760,9 +873,15 @@ mod tests {
             stdout: String::new(),
             stderr: stderr.into(),
         };
-        let pushed = entry(true, "To /srv/origin.git\n * [new branch]      main -> main\n");
+        let pushed = entry(
+            true,
+            "To /srv/origin.git\n * [new branch]      main -> main\n",
+        );
         assert!(!pushed.has_warning() && !pushed.needs_attention());
-        let warned = entry(true, "warning: in the working copy of 'a.txt', LF will be replaced by CRLF\n");
+        let warned = entry(
+            true,
+            "warning: in the working copy of 'a.txt', LF will be replaced by CRLF\n",
+        );
         assert!(warned.has_warning() && warned.needs_attention());
         let failed = entry(false, "error: failed to push some refs");
         assert!(!failed.has_warning() && failed.needs_attention());
@@ -787,11 +906,18 @@ mod tests {
     fn git_messages_are_english_and_the_rest_of_the_locale_stays() {
         let envs = |lc_all: Option<&str>, names: &[&str]| {
             let mut cmd = Command::new("git");
-            english_messages_from(&mut cmd, lc_all.map(Into::into), names.iter().map(Into::into));
+            english_messages_from(
+                &mut cmd,
+                lc_all.map(Into::into),
+                names.iter().map(Into::into),
+            );
             let mut envs: Vec<(String, Option<String>)> = cmd
                 .get_envs()
                 .map(|(name, value)| {
-                    (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned()))
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
                 })
                 .collect();
             envs.sort();
@@ -801,7 +927,10 @@ mod tests {
         let removed = |name: &str| (name.to_string(), None);
 
         // LANG=it_IT.UTF-8 alone: only the messages change.
-        assert_eq!(envs(None, &["LANG"]), vec![removed("LANGUAGE"), set("LC_MESSAGES", "C")]);
+        assert_eq!(
+            envs(None, &["LANG"]),
+            vec![removed("LANGUAGE"), set("LC_MESSAGES", "C")]
+        );
         // LC_ALL=it_IT.UTF-8 overrode every category: it becomes LANG, which LC_MESSAGES overrides.
         assert_eq!(
             envs(Some("it_IT.UTF-8"), &["LANG", "LC_ALL", "LC_CTYPE"]),

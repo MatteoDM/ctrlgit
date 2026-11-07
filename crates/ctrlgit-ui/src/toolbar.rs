@@ -96,23 +96,46 @@ pub fn conflict_file_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
 
 /// Arrows: the previous or the next change.
 pub fn change_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
-    arrow_steps(ui, ICON, enabled, "Previous Change (Shift+F7)", "Next Change (F7)")
+    arrow_steps(
+        ui,
+        ICON,
+        enabled,
+        "Previous Change (Shift+F7)",
+        "Next Change (F7)",
+    )
 }
 
 /// Arrows: the previous or the next of what is searched or stepped through inside the view.
-pub fn arrow_steps(ui: &mut Ui, size: f32, enabled: bool, previous: &str, next: &str) -> Option<bool> {
-    steps(ui, size, enabled, (Codicon::ArrowUp, previous), (Codicon::ArrowDown, next))
+pub fn arrow_steps(
+    ui: &mut Ui,
+    size: f32,
+    enabled: bool,
+    previous: &str,
+    next: &str,
+) -> Option<bool> {
+    steps(
+        ui,
+        size,
+        enabled,
+        (Codicon::ArrowUp, previous),
+        (Codicon::ArrowDown, next),
+    )
 }
 
 /// The two diff styles, unified on the left. Returns the one clicked.
 pub fn diff_style(ui: &mut Ui, mode: DiffMode, enabled: bool) -> Option<DiffMode> {
     let styles = [
         (DiffMode::Unified, Codicon::DiffUnified, "Unified Diff"),
-        (DiffMode::SideBySide, Codicon::DiffSplit, "Side-by-Side Diff"),
+        (
+            DiffMode::SideBySide,
+            Codicon::DiffSplit,
+            "Side-by-Side Diff",
+        ),
     ];
     let mut clicked = None;
     for (style, icon, tip) in reading_order(ui, styles) {
-        if codicon_icon_toggle_button_enabled(ui, icon, ICON, enabled, mode == style, tip).clicked() {
+        if codicon_icon_toggle_button_enabled(ui, icon, ICON, enabled, mode == style, tip).clicked()
+        {
             clicked = Some(style);
         }
     }
@@ -121,16 +144,32 @@ pub fn diff_style(ui: &mut Ui, mode: DiffMode, enabled: bool) -> Option<DiffMode
 
 /// The hexadecimal view of a binary file, or of any file.
 pub fn hex_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    let tip = if on { "Switch to Text Diff" } else { "Switch to Hex Diff" };
+    let tip = if on {
+        "Switch to Text Diff"
+    } else {
+        "Switch to Hex Diff"
+    };
     codicon_icon_toggle_button_enabled(ui, Codicon::Binary, ICON, enabled, on, tip).clicked()
 }
 
 pub fn wrap_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    codicon_icon_toggle_button_enabled(ui, Codicon::WordWrap, ICON, enabled, on, "Word Wrap (Alt+Z)").clicked()
+    codicon_icon_toggle_button_enabled(
+        ui,
+        Codicon::WordWrap,
+        ICON,
+        enabled,
+        on,
+        "Word Wrap (Alt+Z)",
+    )
+    .clicked()
 }
 
 pub fn full_file_toggle(ui: &mut Ui, full: bool, enabled: bool) -> bool {
-    let tip = if full { "Show Changes Only" } else { "Show Full File" };
+    let tip = if full {
+        "Show Changes Only"
+    } else {
+        "Show Full File"
+    };
     codicon_icon_toggle_button_enabled(ui, Codicon::Unfold, ICON, enabled, full, tip).clicked()
 }
 
@@ -145,17 +184,34 @@ pub fn find_button(ui: &mut Ui, enabled: bool) -> bool {
 }
 
 pub fn blame_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    codicon_icon_toggle_button_enabled(ui, Codicon::Blame, ICON, enabled, on, "Toggle Git Blame").clicked()
+    codicon_icon_toggle_button_enabled(ui, Codicon::Blame, ICON, enabled, on, "Toggle Git Blame")
+        .clicked()
 }
 
 /// The working-tree copy of the file, in the built-in editor.
 pub fn edit_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    codicon_icon_toggle_button_enabled(ui, Codicon::Edit, ICON, enabled, on, "Edit File (Ctrl+S saves)").clicked()
+    codicon_icon_toggle_button_enabled(
+        ui,
+        Codicon::Edit,
+        ICON,
+        enabled,
+        on,
+        "Edit File (Ctrl+S saves)",
+    )
+    .clicked()
 }
 
 /// The file as a commit has it, which can't be edited.
 pub fn committed_file_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    codicon_icon_toggle_button_enabled(ui, Codicon::File, ICON, enabled, on, "Show the File as Committed").clicked()
+    codicon_icon_toggle_button_enabled(
+        ui,
+        Codicon::File,
+        ICON,
+        enabled,
+        on,
+        "Show the File as Committed",
+    )
+    .clicked()
 }
 
 pub fn history_toggle(ui: &mut Ui, on: bool) -> bool {
@@ -167,7 +223,13 @@ pub fn filter_graph_button(ui: &mut Ui) -> bool {
 }
 
 pub fn reveal_button(ui: &mut Ui) -> bool {
-    codicon_icon_button(ui, Codicon::FolderOpen, ICON, "Reveal in File Manager (Open in Folder)").clicked()
+    codicon_icon_button(
+        ui,
+        Codicon::FolderOpen,
+        ICON,
+        "Reveal in File Manager (Open in Folder)",
+    )
+    .clicked()
 }
 
 /// The way back to the graph; narrow, the file's name needs its room and it is only an icon.
@@ -186,7 +248,11 @@ pub fn close_button(ui: &mut Ui, tip: &str) -> bool {
 /// What the built-in editor says of the file and its Save button. Returns whether Save was
 /// clicked.
 pub fn edit_state(ui: &mut Ui, dirty: bool) -> bool {
-    let (label, color) = if dirty { ("Editing ●", warning()) } else { ("Editing", info()) };
+    let (label, color) = if dirty {
+        ("Editing ●", warning())
+    } else {
+        ("Editing", info())
+    };
     let save = egui::Button::new(
         egui::RichText::new("Save (Ctrl+S)")
             .font(font_small())
@@ -194,7 +260,12 @@ pub fn edit_state(ui: &mut Ui, dirty: bool) -> bool {
             .strong(),
     );
     let state = |ui: &mut Ui| {
-        ui.label(egui::RichText::new(label).font(font_small()).color(color).strong());
+        ui.label(
+            egui::RichText::new(label)
+                .font(font_small())
+                .color(color)
+                .strong(),
+        );
     };
     let right_to_left = ui.layout().main_dir() == egui::Direction::RightToLeft;
     if !right_to_left {
@@ -243,7 +314,12 @@ pub fn file_view_toggle(ui: &mut Ui, tree: bool) -> Option<bool> {
 /// typing moves nothing around it.
 pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let clear = ui_px(18.0);
-    let margin = egui::Margin { left: 4, right: clear as i8 + 2, top: 2, bottom: 2 };
+    let margin = egui::Margin {
+        left: 4,
+        right: clear as i8 + 2,
+        top: 2,
+        bottom: 2,
+    };
     let field = ui.add(
         egui::TextEdit::singleline(text)
             .hint_text(hint)
@@ -252,7 +328,10 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
     );
     if !text.is_empty() {
         let rect = egui::Rect::from_center_size(
-            egui::pos2(field.rect.right() - clear / 2.0 - 1.0, field.rect.center().y),
+            egui::pos2(
+                field.rect.right() - clear / 2.0 - 1.0,
+                field.rect.center().y,
+            ),
             vec2(clear, clear),
         );
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect));

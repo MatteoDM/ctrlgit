@@ -261,7 +261,13 @@ pub fn render_add_worktree(
         ui.checkbox(init, "Initialize and update submodules (recursive)")
             .on_hover_text("git submodule update --init --recursive in the new worktree");
     }
-    let listed = |list: &[String]| list.iter().map(|e| e.trim()).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(", ");
+    let listed = |list: &[String]| {
+        list.iter()
+            .map(|e| e.trim())
+            .filter(|e| !e.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let (copies, links) = (listed(&form.copy_files), listed(&form.link_folders));
     if !copies.is_empty() || !links.is_empty() {
         ui.add_space(4.0);
@@ -274,9 +280,12 @@ pub fn render_add_worktree(
         }
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("From the main worktree, also {}", said.join(" and ")))
-                    .font(font_small())
-                    .color(text_dim()),
+                egui::RichText::new(format!(
+                    "From the main worktree, also {}",
+                    said.join(" and ")
+                ))
+                .font(font_small())
+                .color(text_dim()),
             )
             .wrap(),
         )

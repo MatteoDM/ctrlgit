@@ -19,23 +19,41 @@ fn two_functions_merge() -> TestRepo {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after Unix epoch")
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("ctrlgit_conflict_e2e_fn_{}_{}", std::process::id(), nonce));
+    let root = std::env::temp_dir().join(format!(
+        "ctrlgit_conflict_e2e_fn_{}_{}",
+        std::process::id(),
+        nonce
+    ));
     std::fs::create_dir_all(&root).expect("create temporary repository");
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["config", "user.name", "CtrlGit E2E"]);
     git(&root, &["config", "core.autocrlf", "false"]);
-    git(&root, &["config", "user.email", "ctrlgit-e2e@example.invalid"]);
+    git(
+        &root,
+        &["config", "user.email", "ctrlgit-e2e@example.invalid"],
+    );
     let base = "fn first() {\n    1\n}\n";
     std::fs::write(root.join("a.rs"), base).expect("write base version");
     git(&root, &["add", "a.rs"]);
     git(&root, &["commit", "-qm", "base"]);
     git(&root, &["checkout", "-qb", "incoming"]);
-    std::fs::write(root.join("a.rs"), format!("{base}\nfn incoming() {{\n    let v = compute();\n    b(v);\n}}\n")).expect("write incoming");
+    std::fs::write(
+        root.join("a.rs"),
+        format!("{base}\nfn incoming() {{\n    let v = compute();\n    b(v);\n}}\n"),
+    )
+    .expect("write incoming");
     git(&root, &["commit", "-qam", "incoming"]);
     git(&root, &["checkout", "-q", "main"]);
-    std::fs::write(root.join("a.rs"), format!("{base}\nfn current() {{\n    let v = compute();\n    a(v);\n}}\n")).expect("write current");
+    std::fs::write(
+        root.join("a.rs"),
+        format!("{base}\nfn current() {{\n    let v = compute();\n    a(v);\n}}\n"),
+    )
+    .expect("write current");
     git(&root, &["commit", "-qam", "current"]);
-    assert!(!git_output(&root, &["merge", "incoming"]).status.success(), "the merge stops at a conflict");
+    assert!(
+        !git_output(&root, &["merge", "incoming"]).status.success(),
+        "the merge stops at a conflict"
+    );
     TestRepo(root)
 }
 
@@ -461,7 +479,9 @@ fn output_line_center(output: &FullOutput, line: &str) -> Pos2 {
         .shapes
         .iter()
         .find_map(|clipped| match &clipped.shape {
-            Shape::Text(text) if text.pos.y > output_heading_y && text.galley.job.text.contains(line) => {
+            Shape::Text(text)
+                if text.pos.y > output_heading_y && text.galley.job.text.contains(line) =>
+            {
                 // The output editor lays out the whole text as one galley: find the row.
                 text.galley.rows.iter().find_map(|row| {
                     let row_text: String = row.row.glyphs.iter().map(|glyph| glyph.chr).collect();
@@ -481,7 +501,11 @@ fn mixed_side_line_selection_can_be_saved_and_clears_the_conflict() {
     let mut editor = ConflictEditorState::new("conflict.txt".into(), versions);
     let ctx = egui::Context::default();
 
-    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None, "nothing picked yet");
+    assert_eq!(
+        click(&ctx, &mut editor, "Save and mark resolved"),
+        None,
+        "nothing picked yet"
+    );
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     let current_one = check_center_for_line(&frame, Side::Current, "current-one");
     assert_eq!(click_at(&ctx, &mut editor, current_one), None);
@@ -569,7 +593,11 @@ fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
     let typed_at = output_line_center(&frame, "current-1-one") + egui::vec2(200.0, 0.0);
     assert_eq!(click_at(&ctx, &mut editor, typed_at), None);
     render(&ctx, &mut editor, vec![Event::Text(" edited".into())]);
-    assert!(editor.proposal.contains("current-1-one edited\n"), "{:?}", editor.proposal);
+    assert!(
+        editor.proposal.contains("current-1-one edited\n"),
+        "{:?}",
+        editor.proposal
+    );
     assert!(editor.is_locked(0));
     assert!(!editor.can_save(), "three conflicts are still unresolved");
     assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), None);
@@ -580,8 +608,15 @@ fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
     let incoming_line = check_center_for_line(&frame, Side::Incoming, "incoming-2-one");
     assert_eq!(click_at(&ctx, &mut editor, incoming_line), None);
     assert_eq!(editor.choices[1].len(), 1, "the line was picked");
-    assert!(editor.proposal.contains("current-1-one edited\n"), "the typed text stays");
-    assert!(editor.proposal.contains("context-1-5\nincoming-2-one\ncontext-2-1\n"));
+    assert!(
+        editor.proposal.contains("current-1-one edited\n"),
+        "the typed text stays"
+    );
+    assert!(
+        editor
+            .proposal
+            .contains("context-1-5\nincoming-2-one\ncontext-2-1\n")
+    );
     assert_eq!(editor.resolved_count(), 2);
     assert!(!editor.can_save());
 
@@ -593,10 +628,20 @@ fn typing_in_one_conflict_keeps_the_others_pickable_and_unsavable() {
         Some(ConflictMergeAction::Save)
     );
     save_conflict_resolution(root, "conflict.txt", &editor.proposal).expect("save resolution");
-    let saved = std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read resolved file");
-    assert!(saved.contains("before\ncurrent-1-one edited\ncontext-1-1\n"), "{saved}");
-    assert!(saved.contains("current-4-one\ncurrent-4-two\nafter\n"), "{saved}");
-    assert!(!saved.contains("<<<<<<<") && !saved.contains(">>>>>>>"), "{saved}");
+    let saved =
+        std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read resolved file");
+    assert!(
+        saved.contains("before\ncurrent-1-one edited\ncontext-1-1\n"),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("current-4-one\ncurrent-4-two\nafter\n"),
+        "{saved}"
+    );
+    assert!(
+        !saved.contains("<<<<<<<") && !saved.contains(">>>>>>>"),
+        "{saved}"
+    );
 }
 
 #[test]
@@ -617,7 +662,10 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
         "both source panels should appear above the output editor: A={current_y}, B={incoming_y}, output={output_y}"
     );
     for letter in ["A", "B"] {
-        assert!(!text_centers(&frame, letter).is_empty(), "side letter {letter}");
+        assert!(
+            !text_centers(&frame, letter).is_empty(),
+            "side letter {letter}"
+        );
     }
     assert!(!text_centers(&frame, "conflict 1 of 1").is_empty());
     let current = pane_line_pos(&frame, Side::Current, "current");
@@ -633,7 +681,10 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
         "the context line and the conflict's first line have only the conflict's row between them, not a pane: gap={row_gap}"
     );
     let output_before = output_line_center(&frame, "before");
-    assert!(output_before.y < VIEWPORT.y, "the output is visible below its heading");
+    assert!(
+        output_before.y < VIEWPORT.y,
+        "the output is visible below its heading"
+    );
 
     // A line checkbox adds the line; clicking it again (now a ✓) removes it.
     let incoming_check = check_center_for_line(&frame, Side::Incoming, "incoming");
@@ -651,7 +702,11 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
             _ => None,
         })
         .collect();
-    assert_eq!(checks.len(), 3, "the line is ticked, and its block and its pane's title, being all of that side");
+    assert_eq!(
+        checks.len(),
+        3,
+        "the line is ticked, and its block and its pane's title, being all of that side"
+    );
     let selected_line = checks[2];
     assert_eq!(click_at(&ctx, &mut editor, selected_line), None);
     let unresolved = "before\n<<<<<<< A\ncurrent\n=======\nincoming\n>>>>>>> B\nafter\n";
@@ -712,8 +767,15 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     let (_, frame) = render(&ctx, &mut editor, Vec::new());
     // Click at the end of the "incoming" output line and type.
     let line = output_line_center(&frame, "incoming");
-    assert_eq!(click_at(&ctx, &mut editor, line + egui::vec2(200.0, 0.0)), None);
-    render(&ctx, &mut editor, vec![Event::Text(" and current, merged by hand".into())]);
+    assert_eq!(
+        click_at(&ctx, &mut editor, line + egui::vec2(200.0, 0.0)),
+        None
+    );
+    render(
+        &ctx,
+        &mut editor,
+        vec![Event::Text(" and current, merged by hand".into())],
+    );
     assert_eq!(
         editor.proposal,
         "before\nincoming and current, merged by hand\nafter\n"
@@ -728,12 +790,17 @@ fn the_output_can_be_edited_by_hand_and_saved() {
         .is_empty(),
         "the editor says that the edited conflict's A/B selections are locked"
     );
-    assert!(editor.can_save(), "a hand-written resolution without markers can be saved");
+    assert!(
+        editor.can_save(),
+        "a hand-written resolution without markers can be saved"
+    );
 
     // A conflict marker left in the text blocks saving.
     editor.proposal.push_str("=======\n");
     assert!(!editor.can_save());
-    editor.proposal.truncate(editor.proposal.len() - "=======\n".len());
+    editor
+        .proposal
+        .truncate(editor.proposal.len() - "=======\n".len());
 
     assert_eq!(
         click(&ctx, &mut editor, "Save and mark resolved"),
@@ -762,21 +829,34 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     fresh.proposal = "typed\n".into();
     assert_eq!(click(&ctx, &mut fresh, "Discard edits"), None);
     assert!(!fresh.has_manual_edits());
-    assert_eq!(fresh.proposal, "a\n<<<<<<< A\nx\n=======\ny\n>>>>>>> B\nb\n");
+    assert_eq!(
+        fresh.proposal,
+        "a\n<<<<<<< A\nx\n=======\ny\n>>>>>>> B\nb\n"
+    );
 }
 
 /// Where `line` sits in the output editor, and the visible area it is clipped to.
 fn output_row(output: &FullOutput, line: &str) -> Option<(f32, Rect)> {
     let output_heading_y = text_top(output, "Output");
-    output.shapes.iter().find_map(|clipped| match &clipped.shape {
-        Shape::Text(text) if text.pos.y > output_heading_y || clipped.clip_rect.min.y > output_heading_y => {
-            text.galley.rows.iter().find_map(|row| {
-                let row_text: String = row.row.glyphs.iter().map(|glyph| glyph.chr).collect();
-                (row_text == line).then(|| ((text.pos + row.rect().center().to_vec2()).y, clipped.clip_rect))
-            })
-        }
-        _ => None,
-    })
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Text(text)
+                if text.pos.y > output_heading_y || clipped.clip_rect.min.y > output_heading_y =>
+            {
+                text.galley.rows.iter().find_map(|row| {
+                    let row_text: String = row.row.glyphs.iter().map(|glyph| glyph.chr).collect();
+                    (row_text == line).then(|| {
+                        (
+                            (text.pos + row.rect().center().to_vec2()).y,
+                            clipped.clip_rect,
+                        )
+                    })
+                })
+            }
+            _ => None,
+        })
 }
 
 #[test]
@@ -806,8 +886,12 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
     );
     let ctx = egui::Context::default();
     let assert_centred = |frame: &FullOutput, line: &str| {
-        let (y, clip) = output_row(frame, line).unwrap_or_else(|| panic!("{line} not in the output"));
-        assert!(clip.y_range().contains(y), "{line} at y={y} is outside the output view {clip:?}");
+        let (y, clip) =
+            output_row(frame, line).unwrap_or_else(|| panic!("{line} not in the output"));
+        assert!(
+            clip.y_range().contains(y),
+            "{line} at y={y} is outside the output view {clip:?}"
+        );
         let off_centre = (y - clip.center().y).abs();
         assert!(
             off_centre < clip.height() * 0.2,
@@ -843,7 +927,10 @@ fn keeping_both_new_functions_loses_no_line_of_either() {
     let repo = two_functions_merge();
     let root = repo.root().to_string_lossy().to_string();
     let written = std::fs::read_to_string(repo.root().join("a.rs")).expect("read the conflict");
-    assert!(written.contains(">>>>>>> incoming\n}\n"), "git keeps the brace out of its conflict: {written}");
+    assert!(
+        written.contains(">>>>>>> incoming\n}\n"),
+        "git keeps the brace out of its conflict: {written}"
+    );
 
     let versions = get_conflict_versions(&root, "a.rs").expect("read conflict versions");
     assert!(versions.whole_conflicts.is_some());
@@ -860,8 +947,15 @@ fn keeping_both_new_functions_loses_no_line_of_either() {
     assert_eq!(editor.proposal, expected);
     assert!(editor.can_save());
     save_conflict_resolution(&root, "a.rs", &editor.proposal).expect("save the resolution");
-    assert_eq!(std::fs::read_to_string(repo.root().join("a.rs")).expect("read the result"), expected);
-    assert!(get_unresolved_conflict_paths(&root).expect("list conflicts").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join("a.rs")).expect("read the result"),
+        expected
+    );
+    assert!(
+        get_unresolved_conflict_paths(&root)
+            .expect("list conflicts")
+            .is_empty()
+    );
 }
 
 /// A whole side taken from a pane's title is only a start: each conflict keeps a tick of its own
@@ -898,7 +992,11 @@ fn every_conflict_can_go_its_own_way_after_taking_a_whole_side() {
     tick_block(&ctx, &mut editor, "Conflict 4:", Side::Current);
     tick_block(&ctx, &mut editor, "Conflict 4:", Side::Incoming);
 
-    let context = |index: usize| (1..=5).map(|line| format!("context-{index}-{line}\n")).collect::<String>();
+    let context = |index: usize| {
+        (1..=5)
+            .map(|line| format!("context-{index}-{line}\n"))
+            .collect::<String>()
+    };
     let expected = format!(
         "before\ncurrent-1-one\ncurrent-1-two\n{}current-2-one\ncurrent-2-two\nincoming-2-one\nincoming-2-two\n{}incoming-3-one\nincoming-3-two\ncurrent-3-one\ncurrent-3-two\n{}incoming-4-one\nincoming-4-two\nafter\n",
         context(1),
@@ -906,9 +1004,18 @@ fn every_conflict_can_go_its_own_way_after_taking_a_whole_side() {
         context(3),
     );
     assert_eq!(editor.proposal, expected);
-    assert_eq!(editor.active_conflict, 3, "the ticks act where they were clicked");
+    assert_eq!(
+        editor.active_conflict, 3,
+        "the ticks act where they were clicked"
+    );
     assert!(editor.can_save());
-    assert_eq!(click(&ctx, &mut editor, "Save and mark resolved"), Some(ConflictMergeAction::Save));
+    assert_eq!(
+        click(&ctx, &mut editor, "Save and mark resolved"),
+        Some(ConflictMergeAction::Save)
+    );
     save_conflict_resolution(root, "conflict.txt", &editor.proposal).expect("save the resolution");
-    assert_eq!(std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read the result"), expected);
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join("conflict.txt")).expect("read the result"),
+        expected
+    );
 }

@@ -143,7 +143,12 @@ impl RebaseEditorState {
         let steps = ctrlgit_core::interactive_rebase::apply_autosquash(&commits_oldest_first);
         let mut new_rows = Vec::with_capacity(steps.len());
         for step in steps {
-            if let Some(existing) = self.rows.iter().find(|r| r.commit.hash == step.hash).cloned() {
+            if let Some(existing) = self
+                .rows
+                .iter()
+                .find(|r| r.commit.hash == step.hash)
+                .cloned()
+            {
                 new_rows.push(RebaseEditorRow {
                     action: step.action,
                     message: existing.message,
@@ -235,11 +240,7 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
         .corner_radius(CornerRadius::same(3))
         .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .font(font_body())
-                    .color(text_bright()),
-            );
+            ui.label(RichText::new(text).font(font_body()).color(text_bright()));
         });
 }
 
@@ -251,14 +252,10 @@ fn outlined_button(
 ) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(
-            RichText::new(label)
-                .font(font_body())
-                .color(text_primary()),
-        )
-        .fill(bg_secondary())
-        .stroke(Stroke::new(1.0, color))
-        .min_size(vec2(96.0, 28.0)),
+        egui::Button::new(RichText::new(label).font(font_body()).color(text_primary()))
+            .fill(bg_secondary())
+            .stroke(Stroke::new(1.0, color))
+            .min_size(vec2(96.0, 28.0)),
     )
 }
 
@@ -282,19 +279,28 @@ pub fn render_rebase_editor(
     chrome_band(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(state.title()).font(font_heading()).strong().color(text_bright()));
+            ui.label(
+                RichText::new(state.title())
+                    .font(font_heading())
+                    .strong()
+                    .color(text_bright()),
+            );
             ui.add_space(12.0);
             match &state.kind {
                 RebaseEditorKind::CherryPick { onto } => {
                     let count = state.rows.len();
-                    ui.label(RichText::new(format!(
-                        "Applying {count} commit{} onto",
-                        if count == 1 { "" } else { "s" }
-                    ))
-                    .color(text_secondary()));
+                    ui.label(
+                        RichText::new(format!(
+                            "Applying {count} commit{} onto",
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .color(text_secondary()),
+                    );
                     chip(ui, onto, info());
                 }
-                RebaseEditorKind::Branch { branch, base_label, .. } => {
+                RebaseEditorKind::Branch {
+                    branch, base_label, ..
+                } => {
                     ui.label(RichText::new("Rebasing").color(text_secondary()));
                     chip(ui, branch, info());
                     ui.label(RichText::new("onto").color(text_secondary()));
@@ -302,7 +308,10 @@ pub fn render_rebase_editor(
                 }
             }
         });
-        if let RebaseEditorKind::Branch { published: true, .. } = state.kind {
+        if let RebaseEditorKind::Branch {
+            published: true, ..
+        } = state.kind
+        {
             ui.label(
                 RichText::new("Some of these commits are already on a remote: the branch will need a force push.")
                     .font(font_small())
@@ -333,11 +342,8 @@ pub fn render_rebase_editor(
                     .min(row_rects.len().saturating_sub(1));
                 if let Some(rect) = row_rects.get(to) {
                     let y = if to > from { rect.bottom() } else { rect.top() };
-                    ui.painter().hline(
-                        rect.x_range(),
-                        y,
-                        Stroke::new(2.0, selection_border()),
-                    );
+                    ui.painter()
+                        .hline(rect.x_range(), y, Stroke::new(2.0, selection_border()));
                 }
                 drag_target = Some((from, to));
             }
@@ -685,7 +691,10 @@ mod tests {
     #[test]
     fn a_changed_plan_is_modified_until_reset() {
         let mut state = editor(&["b"]);
-        assert!(!state.is_modified(), "rewords asked for when opening are not the user's edits");
+        assert!(
+            !state.is_modified(),
+            "rewords asked for when opening are not the user's edits"
+        );
         state.set_action(0, RebaseAction::Drop);
         assert!(state.is_modified());
         state.reset();

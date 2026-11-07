@@ -184,12 +184,19 @@ fn in_the_child() {
     assert_eq!(message.0, "feat: from agy");
     assert_eq!(started(&log), ["agy"]);
     let args = std::fs::read_to_string(log.join("agy.args")).expect("its arguments");
-    assert!(args.contains("--model") && args.contains("read_file(*)"), "{args}");
+    assert!(
+        args.contains("--model") && args.contains("read_file(*)"),
+        "{args}"
+    );
     let input = std::fs::read_to_string(log.join("agy.stdin")).expect("its input");
     assert_eq!(args.contains(IN_THE_DIFF), cfg!(windows), "{args}");
     assert_eq!(input.contains(IN_THE_DIFF), !cfg!(windows), "{input}");
     let folder = std::fs::read_to_string(log.join("agy.folder")).expect("its folder");
-    assert_ne!(Path::new(folder.trim()), root.as_path(), "away from the repository");
+    assert_ne!(
+        Path::new(folder.trim()),
+        root.as_path(),
+        "away from the repository"
+    );
 
     // Gemini without a key is the Gemini CLI, not another program that can reach Gemini.
     clear(&log);
@@ -221,14 +228,22 @@ fn in_the_child() {
     git(&root, &["add", "a.txt"]);
     let claude = settings(AiProvider::Claude);
     let recipient = ai::ai_recipient(&claude).expect("the CLI");
-    let error = ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
-    assert!(error.contains("nothing was sent") && !error.contains(&token), "{error}");
+    let error =
+        ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    assert!(
+        error.contains("nothing was sent") && !error.contains(&token),
+        "{error}"
+    );
     assert!(started(&log).is_empty(), "nobody was started");
     std::fs::write(root.join("a.txt"), "first\n").expect("write");
     std::fs::write(root.join(".env"), "PORT=1\n").expect("write");
     git(&root, &["add", "a.txt", ".env"]);
-    let error = ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
-    assert!(error.contains("'.env'") && error.contains("nothing was sent"), "{error}");
+    let error =
+        ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    assert!(
+        error.contains("'.env'") && error.contains("nothing was sent"),
+        "{error}"
+    );
     assert!(started(&log).is_empty(), "nobody was started");
 
     // The test of the settings takes the same route and says so.

@@ -44,7 +44,10 @@ pub fn elided_with(
 
 /// Width of `text` on one line, unshortened.
 pub fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
-    ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+        .size()
+        .x
 }
 
 /// Paints `text` on one line within `max_width`, shortened with "…" when longer. `anchor` is the
@@ -68,7 +71,11 @@ pub fn paint_elided(
         egui::Align::Max => anchor.x - galley.size().x,
         _ => anchor.x,
     };
-    painter.galley(egui::pos2(x, anchor.y - galley.size().y / 2.0), galley, color);
+    painter.galley(
+        egui::pos2(x, anchor.y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
 }
 
 /// [`paint_elided`] left-aligned at `anchor`, as wide as the painter's clip rect allows: the
@@ -81,7 +88,15 @@ pub fn paint_elided_clipped(
     color: Color32,
 ) {
     let max_width = painter.clip_rect().right() - anchor.x;
-    paint_elided(painter, anchor, egui::Align::Min, text, font, color, max_width);
+    paint_elided(
+        painter,
+        anchor,
+        egui::Align::Min,
+        text,
+        font,
+        color,
+        max_width,
+    );
 }
 
 /// A name followed by a small suffix such as a count, "name (3)": the suffix always shows, right
@@ -103,13 +118,28 @@ pub fn paint_name_and_suffix(
     let suffix_galley = painter.layout_no_wrap(suffix.to_owned(), suffix_font, suffix_color);
     let name_room = right - left - suffix_galley.size().x - GAP;
     if name_room < 12.0 {
-        paint_elided(painter, egui::pos2(left, center_y), egui::Align::Min, name, font, color, right - left);
+        paint_elided(
+            painter,
+            egui::pos2(left, center_y),
+            egui::Align::Min,
+            name,
+            font,
+            color,
+            right - left,
+        );
         return;
     }
     let name_galley = elided_with(painter, name, font, color, name_room);
     let name_width = name_galley.size().x;
-    painter.galley(egui::pos2(left, center_y - name_galley.size().y / 2.0), name_galley, color);
-    let suffix_pos = egui::pos2(left + name_width + GAP, center_y - suffix_galley.size().y / 2.0);
+    painter.galley(
+        egui::pos2(left, center_y - name_galley.size().y / 2.0),
+        name_galley,
+        color,
+    );
+    let suffix_pos = egui::pos2(
+        left + name_width + GAP,
+        center_y - suffix_galley.size().y / 2.0,
+    );
     painter.galley(suffix_pos, suffix_galley, suffix_color);
 }
 
@@ -145,7 +175,11 @@ pub fn paint_path(
     }
     let (folders, name) = split_path(path);
     let line = |galley: Arc<Galley>, x: f32, color: Color32| {
-        painter.galley(egui::pos2(x, center_y - galley.size().y / 2.0), galley, color);
+        painter.galley(
+            egui::pos2(x, center_y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
     };
     let full = painter.layout_no_wrap(folders.to_owned(), font.clone(), folder_color);
     let name_galley = painter.layout_no_wrap(name.to_owned(), font.clone(), name_color);
@@ -158,13 +192,26 @@ pub fn paint_path(
     // "…/" stays with the name, so what is left of the folders reads as a cut path.
     let slash = if folders.ends_with('/') { "/" } else { "" };
     let slash_galley = painter.layout_no_wrap(slash.to_owned(), font.clone(), folder_color);
-    let ellipsis = painter.layout_no_wrap("…".to_owned(), font.clone(), folder_color).size().x;
+    let ellipsis = painter
+        .layout_no_wrap("…".to_owned(), font.clone(), folder_color)
+        .size()
+        .x;
     let folders_room = max_width - name_galley.size().x - slash_galley.size().x;
     if folders_room < ellipsis {
-        line(elided_with(painter, name, font, name_color, max_width), left, name_color);
+        line(
+            elided_with(painter, name, font, name_color, max_width),
+            left,
+            name_color,
+        );
         return true;
     }
-    let cut = elided_with(painter, folders.trim_end_matches('/'), font, folder_color, folders_room);
+    let cut = elided_with(
+        painter,
+        folders.trim_end_matches('/'),
+        font,
+        folder_color,
+        folders_room,
+    );
     let slash_left = left + cut.size().x;
     let name_left = slash_left + slash_galley.size().x;
     line(cut, left, folder_color);
@@ -182,9 +229,22 @@ pub fn path_label(
     name_color: Color32,
     max_width: f32,
 ) -> Response {
-    let full = ui.painter().layout_no_wrap(path.to_owned(), font.clone(), name_color).size();
-    let (rect, response) = ui.allocate_exact_size(vec2((full.x + 1.0).min(max_width), full.y), Sense::hover());
-    paint_path(ui.painter(), rect.left(), rect.center().y, rect.width(), path, font, folder_color, name_color);
+    let full = ui
+        .painter()
+        .layout_no_wrap(path.to_owned(), font.clone(), name_color)
+        .size();
+    let (rect, response) =
+        ui.allocate_exact_size(vec2((full.x + 1.0).min(max_width), full.y), Sense::hover());
+    paint_path(
+        ui.painter(),
+        rect.left(),
+        rect.center().y,
+        rect.width(),
+        path,
+        font,
+        folder_color,
+        name_color,
+    );
     response
 }
 
@@ -210,9 +270,21 @@ pub fn paint_title_and_tail(
     }
     let title_galley = elided_with(painter, title, font.clone(), title_color, right - left);
     let tail_left = left + title_galley.size().x + GAP;
-    painter.galley(egui::pos2(left, center_y - title_galley.size().y / 2.0), title_galley, title_color);
+    painter.galley(
+        egui::pos2(left, center_y - title_galley.size().y / 2.0),
+        title_galley,
+        title_color,
+    );
     if right - tail_left >= MIN_TAIL {
-        paint_elided(painter, egui::pos2(tail_left, center_y), egui::Align::Min, tail, font, tail_color, right - tail_left);
+        paint_elided(
+            painter,
+            egui::pos2(tail_left, center_y),
+            egui::Align::Min,
+            tail,
+            font,
+            tail_color,
+            right - tail_left,
+        );
     }
 }
 
@@ -225,7 +297,8 @@ const CHIP_GAP: f32 = 3.0;
 /// whole row its name is shortened with "…" (the full name shows on hover).
 pub fn chip(ui: &mut Ui, icon: Codicon, text: &str, color: Color32, font: FontId) -> Response {
     let row_width = ui.max_rect().width().max(40.0);
-    chip_within(ui, Some(icon), text, color, font, row_width).expect("a row is wide enough for a chip")
+    chip_within(ui, Some(icon), text, color, font, row_width)
+        .expect("a row is wide enough for a chip")
 }
 
 /// A chip no wider than `max_width`, its name shortened to fit; `None` (nothing drawn) when
@@ -238,7 +311,11 @@ pub fn chip_within(
     font: FontId,
     max_width: f32,
 ) -> Option<Response> {
-    let icon_room = if icon.is_some() { CHIP_ICON + CHIP_GAP } else { 0.0 };
+    let icon_room = if icon.is_some() {
+        CHIP_ICON + CHIP_GAP
+    } else {
+        0.0
+    };
     let chrome = CHIP_PAD_X * 2.0 + icon_room;
     let full = text_width(ui, text, font.clone());
     let text_room = (max_width - chrome).min(full);
@@ -247,7 +324,8 @@ pub fn chip_within(
     }
     let galley = elided(ui, text, font, color, text_room + 0.5);
     let height = galley.size().y.max(CHIP_ICON) + 2.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(chrome + galley.size().x, height), Sense::hover());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(chrome + galley.size().x, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(3), color.linear_multiply(0.14));
@@ -270,7 +348,11 @@ pub fn chip_within(
         painter.galley(text_pos, galley.clone(), color);
     }
     let shortened = galley.size().x + 0.5 < full;
-    let response = if shortened { response.on_hover_text(text) } else { response };
+    let response = if shortened {
+        response.on_hover_text(text)
+    } else {
+        response
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     Some(response)
 }
@@ -345,7 +427,10 @@ mod tests {
 
     #[test]
     fn a_rename_keeps_the_new_name_whole() {
-        assert_eq!(split_path("old/a.rs → new/b.rs"), ("old/a.rs → new/", "b.rs"));
+        assert_eq!(
+            split_path("old/a.rs → new/b.rs"),
+            ("old/a.rs → new/", "b.rs")
+        );
         assert_eq!(split_path("a.rs → b.rs"), ("a.rs → ", "b.rs"));
         assert_eq!(split_path("src/a.rs → b.rs"), ("src/a.rs → ", "b.rs"));
     }

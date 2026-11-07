@@ -8,7 +8,8 @@
 //! other and the parallel numbers look worse than in the app.
 
 use ctrlgit_ui::syntax::{
-    document_lines, highlight_lines, highlight_lines_on, highlight_lines_showing, highlight_threads, syntax_for, syntaxes,
+    document_lines, highlight_lines, highlight_lines_on, highlight_lines_showing,
+    highlight_threads, syntax_for, syntaxes,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -54,7 +55,10 @@ fn main() {
                     let started = Instant::now();
                     let found = highlight_lines_on(&text, &lines, syntax, threads);
                     let elapsed = started.elapsed();
-                    assert!(found == one, "{threads} threads coloured {name} differently");
+                    assert!(
+                        found == one,
+                        "{threads} threads coloured {name} differently"
+                    );
                     elapsed
                 })
                 .collect();

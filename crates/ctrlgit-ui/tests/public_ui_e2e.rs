@@ -1,4 +1,3 @@
-use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::{BlameLine, FileBlameResult, FileChange, RepoState, Submodule};
 use ctrlgit_ui::console::{ConsoleDrawerState, render_console_drawer};
@@ -11,12 +10,11 @@ use ctrlgit_ui::icons::{
     Codicon, codicon_button, codicon_icon_button, codicon_icon_toggle_button, paint_codicon,
     ui_codicon,
 };
-use ctrlgit_ui::inspector::code_view::CodeViewState;
 use ctrlgit_ui::inspector::blame_view::{
-    TextOptions, TextRequests,
-    BlameHeat,
-    render_clean_code, render_file_editor_view, render_interactive_blame,
+    BlameHeat, TextOptions, TextRequests, render_clean_code, render_file_editor_view,
+    render_interactive_blame,
 };
+use ctrlgit_ui::inspector::code_view::CodeViewState;
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
 use ctrlgit_ui::inspector::diff_view::{
     DiffMode, DiffSelectionState, DiffViewOptions, SharedScrollX, diff_content_heights, parse_diff,
@@ -26,11 +24,9 @@ use ctrlgit_ui::inspector::file_tree::{
     FolderFold, TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
 };
 use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
-use ctrlgit_ui::rebase_editor::{
-    RebaseEditorKind, RebaseEditorState, render_rebase_editor,
-};
 use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
 use ctrlgit_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
+use ctrlgit_ui::rebase_editor::{RebaseEditorKind, RebaseEditorState, render_rebase_editor};
 use ctrlgit_ui::settings::{
     SettingsCategory, SettingsState, render_settings_content, render_settings_sidebar,
 };
@@ -39,6 +35,7 @@ use ctrlgit_ui::theme::{
     accent, configure_theme, font_body, font_code, font_heading, font_small, lane_color,
     paint_azzurrino_selection,
 };
+use egui::{Context, RawInput, Rect, Stroke, pos2, vec2};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -74,7 +71,11 @@ fn drawing_and_graph_public_apis_render_without_a_window() {
     // Body text at the default interface size; the others keep their proportions to it.
     let body = ctrlgit_core::config::default_ui_font_size();
     assert_eq!(font_body().size, body);
-    for (font, at_13) in [(font_code(), 12.5), (font_heading(), 14.5), (font_small(), 11.5)] {
+    for (font, at_13) in [
+        (font_code(), 12.5),
+        (font_heading(), 14.5),
+        (font_small(), 11.5),
+    ] {
         assert!((font.size - at_13 * body / 13.0).abs() < 0.01, "{font:?}");
     }
     assert_eq!(lane_color(0), lane_color(16));
@@ -118,7 +119,18 @@ fn drawing_and_graph_public_apis_render_without_a_window() {
             rect.right_bottom(),
             Stroke::new(1.0, accent()),
         );
-        assert!(render_graph_canvas(ui, &mut canvas_state, &repo, &selected, true, true, ("", "")).is_none());
+        assert!(
+            render_graph_canvas(
+                ui,
+                &mut canvas_state,
+                &repo,
+                &selected,
+                true,
+                true,
+                ("", "")
+            )
+            .is_none()
+        );
     });
 }
 
@@ -129,7 +141,10 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
     let parsed = parse_diff(diff);
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].lines.len(), 3);
-    assert_eq!(diff_content_heights(diff).0, 4.0 + 24.0 + 2.0 + 3.0 * ctrlgit_ui::theme::editor_row_height());
+    assert_eq!(
+        diff_content_heights(diff).0,
+        4.0 + 24.0 + 2.0 + 3.0 * ctrlgit_ui::theme::editor_row_height()
+    );
     let mut selection = DiffSelectionState::default();
     let mut unified = DiffMode::Unified;
     let mut split_mode = DiffMode::SideBySide;
@@ -242,7 +257,11 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 &mut selection,
                 false,
                 true,
-                DiffViewOptions { word_wrap: true, ignore_trim_whitespace: true, ..Default::default() },
+                DiffViewOptions {
+                    word_wrap: true,
+                    ignore_trim_whitespace: true,
+                    ..Default::default()
+                },
             )
             .is_none()
         );
@@ -265,7 +284,10 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             None,
         );
         // Side by side in a stream that scrolls its diffs sideways together.
-        let mut shared = SharedScrollX { offset: 30.0, max: 0.0 };
+        let mut shared = SharedScrollX {
+            offset: 30.0,
+            max: 0.0,
+        };
         render_diff_content(
             ui,
             &diff_text,
@@ -275,7 +297,13 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             None,
             Some(&mut shared),
         );
-        render_clean_code(ui, "src/file.rs", &file_text, false, &mut CodeViewState::default());
+        render_clean_code(
+            ui,
+            "src/file.rs",
+            &file_text,
+            false,
+            &mut CodeViewState::default(),
+        );
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
         render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);

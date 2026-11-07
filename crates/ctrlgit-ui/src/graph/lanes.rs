@@ -469,12 +469,23 @@ mod tests {
         let (_, layouts) = GraphLanes::lay_out(&rows, Some("c2"), true, &HashSet::new());
         let wip = &layouts[0];
         assert!(wip.bottom.iter().all(|l| l.is_dashed && !l.is_stash));
-        let through = layouts[1].top.iter().find(|l| l.from == wip.col).expect("the line passes t1");
+        let through = layouts[1]
+            .top
+            .iter()
+            .find(|l| l.from == wip.col)
+            .expect("the line passes t1");
         assert!(through.is_dashed);
-        let into_head = layouts[2].top.iter().find(|l| l.from == wip.col).expect("the line reaches c2");
+        let into_head = layouts[2]
+            .top
+            .iter()
+            .find(|l| l.from == wip.col)
+            .expect("the line reaches c2");
         assert!(into_head.is_dashed && !into_head.is_stash);
         assert_eq!(into_head.color, wip.color);
-        assert_eq!(layouts[2].color, wip.color, "HEAD continues the working tree's colour");
+        assert_eq!(
+            layouts[2].color, wip.color,
+            "HEAD continues the working tree's colour"
+        );
         // Below HEAD its own line is solid again.
         assert!(layouts[2].bottom.iter().all(|l| !l.is_dashed));
     }
@@ -501,12 +512,9 @@ mod tests {
 
     #[test]
     fn test_path_filter_dashed_bezier_lines() {
-        let rows = vec![
-            row("c3", &["c2"]),
-            row("c2", &["c1"]),
-            row("c1", &[]),
-        ];
-        let (_lanes, layouts) = GraphLanes::lay_out_with_filter(&rows, None, false, &HashSet::new(), true);
+        let rows = vec![row("c3", &["c2"]), row("c2", &["c1"]), row("c1", &[])];
+        let (_lanes, layouts) =
+            GraphLanes::lay_out_with_filter(&rows, None, false, &HashSet::new(), true);
         assert_eq!(layouts.len(), 3);
         // c3 bottom line to c2 must be dashed and not stash
         assert!(layouts[0].bottom[0].is_dashed);

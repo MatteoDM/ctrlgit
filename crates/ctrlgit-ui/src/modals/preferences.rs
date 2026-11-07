@@ -1,12 +1,11 @@
 use crate::theme::*;
-use egui::{Window, vec2};
 use ctrlgit_core::config::{CtrlGitConfig, save_config};
+use egui::{Window, vec2};
 
 #[derive(Default)]
 pub struct PreferencesModalState {
     pub is_open: bool,
 }
-
 
 pub fn render_preferences_modal(
     ctx: &egui::Context,
@@ -88,7 +87,9 @@ pub fn render_preferences_modal(
                     ("rebase", "Rebase"),
                     ("ffOnly", "Fast-forward only"),
                 ] {
-                    changed |= ui.radio_value(&mut config.pull_mode, value.to_string(), label).changed();
+                    changed |= ui
+                        .radio_value(&mut config.pull_mode, value.to_string(), label)
+                        .changed();
                 }
             });
             if ui

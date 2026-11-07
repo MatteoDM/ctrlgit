@@ -256,7 +256,11 @@ pub const DARK_PLUS: ThemeColors = ThemeColors {
 };
 
 pub const PRESETS: &[ThemePreset] = &[
-    ThemePreset { id: DEFAULT_THEME_ID, name: "Dark+", colors: DARK_PLUS },
+    ThemePreset {
+        id: DEFAULT_THEME_ID,
+        name: "Dark+",
+        colors: DARK_PLUS,
+    },
     ThemePreset {
         id: "github-dark",
         name: "GitHub Dark",
@@ -599,7 +603,10 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
         }
         // Custom themes saved before the chrome had a color of its own: a step off their
         // background, rather than Dark+'s.
-        if !custom.get("chrome").is_some_and(|value| color_from_hex(value).is_some()) {
+        if !custom
+            .get("chrome")
+            .is_some_and(|value| color_from_hex(value).is_some())
+        {
             colors.chrome = default_chrome(&colors);
         }
         if let Some(lanes) = custom.get(LaneSet::KEY).and_then(|id| LaneSet::from_id(id)) {
@@ -613,7 +620,10 @@ pub fn resolve_theme(theme_id: &str, custom: &BTreeMap<String, String>) -> Theme
 /// Resolves the active theme configured in `config`, reading from the appropriate custom slot
 /// (`custom`, `custom-2`, or `custom-3`) when a custom slot is selected.
 pub fn resolve_config_theme(config: &ctrlgit_core::config::CtrlGitConfig) -> ThemeColors {
-    resolve_theme(&config.ui_theme, config.custom_theme_for_id(&config.ui_theme))
+    resolve_theme(
+        &config.ui_theme,
+        config.custom_theme_for_id(&config.ui_theme),
+    )
 }
 
 /// `colors` as saved in `ctrlgit.ui.customTheme` (or `customTheme2` / `customTheme3`).
@@ -649,18 +659,30 @@ pub const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     const fn channel(x: u8, y: u8, t: f32) -> u8 {
         (x as f32 + (y as f32 - x as f32) * t + 0.5) as u8
     }
-    Color32::from_rgb(channel(a.r(), b.r(), t), channel(a.g(), b.g(), t), channel(a.b(), b.b(), t))
+    Color32::from_rgb(
+        channel(a.r(), b.r(), t),
+        channel(a.g(), b.g(), t),
+        channel(a.b(), b.b(), t),
+    )
 }
 
 /// Approximate relative luminance, 0 (black) to 1 (white).
 const fn luminance(c: Color32) -> f32 {
-    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    let (r, g, b) = (
+        c.r() as f32 / 255.0,
+        c.g() as f32 / 255.0,
+        c.b() as f32 / 255.0,
+    );
     0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b
 }
 
 /// White or near-black, whichever reads better on `fill`.
 pub const fn text_on(fill: Color32) -> Color32 {
-    if luminance(fill) > 0.3 { hex(0x111317) } else { Color32::WHITE }
+    if luminance(fill) > 0.3 {
+        hex(0x111317)
+    } else {
+        Color32::WHITE
+    }
 }
 
 macro_rules! palette {
@@ -815,12 +837,20 @@ impl Palette {
     /// egui's widget colors for this palette.
     pub fn visuals(&self) -> Visuals {
         let light = is_light(self.bg_primary);
-        let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+        let mut visuals = if light {
+            Visuals::light()
+        } else {
+            Visuals::dark()
+        };
         // Panels are content unless they ask for `chrome_frame`; menus and windows float as chrome.
         visuals.panel_fill = self.bg_primary;
         visuals.window_fill = self.chrome;
         // Inputs are sunk into the chrome: darker on a dark theme, white on a light one.
-        visuals.extreme_bg_color = if light { self.bg_primary } else { self.bg_secondary };
+        visuals.extreme_bg_color = if light {
+            self.bg_primary
+        } else {
+            self.bg_secondary
+        };
         visuals.faint_bg_color = self.bg_secondary;
         visuals.code_bg_color = self.diff_code_bg;
         visuals.override_text_color = Some(self.text_primary);
@@ -884,7 +914,11 @@ const fn is_light(background: Color32) -> bool {
 /// `color` darkened enough to read on a light theme; unchanged on a dark one. For the fixed
 /// colors that do not come from the theme (graph lanes, file-type icons).
 const fn adapt_to(color: Color32, light: bool) -> Color32 {
-    if light { mix(color, Color32::BLACK, 0.3) } else { color }
+    if light {
+        mix(color, Color32::BLACK, 0.3)
+    } else {
+        color
+    }
 }
 
 /// Whether the current theme is a light one (dark text on a light background).
@@ -923,7 +957,12 @@ pub fn chrome_band<R>(
     let margin = egui::Frame::central_panel(ui.style()).inner_margin;
     egui::Frame::new()
         .fill(chrome())
-        .outer_margin(egui::Margin { left: -margin.left, right: -margin.right, top: -margin.top, bottom: 0 })
+        .outer_margin(egui::Margin {
+            left: -margin.left,
+            right: -margin.right,
+            top: -margin.top,
+            bottom: 0,
+        })
         .inner_margin(egui::Margin {
             left: margin.left + 8,
             right: margin.right + 8,
@@ -1118,7 +1157,10 @@ pub fn ui_px(px: f32) -> f32 {
 
 /// Applies `ctrlgit.ui.zoomFactor`: 100% is [`ctrlgit_core::config::UI_ZOOM_BASE`].
 pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
-    let zoom = zoom.clamp(ctrlgit_core::config::UI_ZOOM_MIN, ctrlgit_core::config::UI_ZOOM_MAX);
+    let zoom = zoom.clamp(
+        ctrlgit_core::config::UI_ZOOM_MIN,
+        ctrlgit_core::config::UI_ZOOM_MAX,
+    );
     ctx.set_zoom_factor(zoom * ctrlgit_core::config::UI_ZOOM_BASE);
 }
 
@@ -1147,7 +1189,10 @@ mod tests {
     fn a_wheel_notch_scrolls_like_a_browser() {
         let ctx = egui::Context::default();
         configure_theme(&ctx);
-        assert_eq!(ctx.options(|o| o.input_options.line_scroll_speed), WHEEL_NOTCH_POINTS);
+        assert_eq!(
+            ctx.options(|o| o.input_options.line_scroll_speed),
+            WHEEL_NOTCH_POINTS
+        );
     }
 
     /// WCAG contrast ratio, 1 (none) to 21 (black on white).
@@ -1155,11 +1200,19 @@ mod tests {
         let lum = |c: Color32| {
             let lin = |v: u8| {
                 let v = v as f32 / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
             };
             0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
         };
-        let (hi, lo) = if lum(a) > lum(b) { (lum(a), lum(b)) } else { (lum(b), lum(a)) };
+        let (hi, lo) = if lum(a) > lum(b) {
+            (lum(a), lum(b))
+        } else {
+            (lum(b), lum(a))
+        };
         (hi + 0.05) / (lo + 0.05)
     }
 
@@ -1168,8 +1221,14 @@ mod tests {
         let ctx = egui::Context::default();
         configure_theme(&ctx);
         assert_eq!(ctx.options(|o| o.theme_preference), ThemePreference::Dark);
-        assert_eq!(ctx.style_of(Theme::Light).visuals, ctx.style_of(Theme::Dark).visuals);
-        assert_eq!(ctx.style_of(Theme::Light).visuals.panel_fill, DARK_PLUS.bg_primary);
+        assert_eq!(
+            ctx.style_of(Theme::Light).visuals,
+            ctx.style_of(Theme::Dark).visuals
+        );
+        assert_eq!(
+            ctx.style_of(Theme::Light).visuals.panel_fill,
+            DARK_PLUS.bg_primary
+        );
         assert_eq!(
             ctx.style_of(Theme::Light).spacing.button_padding,
             ctx.style_of(Theme::Dark).spacing.button_padding
@@ -1194,19 +1253,46 @@ mod tests {
         for preset in PRESETS {
             let c = &preset.colors;
             let name = preset.name;
-            assert!(contrast(c.text_primary, c.bg_primary) >= 4.5, "{name}: text");
-            assert!(contrast(c.text_primary, c.bg_secondary) >= 4.5, "{name}: text on bars");
-            assert!(contrast(c.text_primary, c.chrome) >= 4.5, "{name}: text on side panels");
-            assert!(contrast(c.text_muted, c.chrome) >= 3.0, "{name}: muted text on side panels");
-            assert!(contrast(c.text_primary, c.bg_tertiary) >= 4.5, "{name}: text on buttons");
-            assert!(contrast(c.text_primary, c.bg_selected) >= 3.0, "{name}: selected row");
-            assert!(contrast(c.text_muted, c.bg_primary) >= 3.0, "{name}: muted text");
+            assert!(
+                contrast(c.text_primary, c.bg_primary) >= 4.5,
+                "{name}: text"
+            );
+            assert!(
+                contrast(c.text_primary, c.bg_secondary) >= 4.5,
+                "{name}: text on bars"
+            );
+            assert!(
+                contrast(c.text_primary, c.chrome) >= 4.5,
+                "{name}: text on side panels"
+            );
+            assert!(
+                contrast(c.text_muted, c.chrome) >= 3.0,
+                "{name}: muted text on side panels"
+            );
+            assert!(
+                contrast(c.text_primary, c.bg_tertiary) >= 4.5,
+                "{name}: text on buttons"
+            );
+            assert!(
+                contrast(c.text_primary, c.bg_selected) >= 3.0,
+                "{name}: selected row"
+            );
+            assert!(
+                contrast(c.text_muted, c.bg_primary) >= 3.0,
+                "{name}: muted text"
+            );
             assert!(contrast(c.text_primary, c.code_bg) >= 4.5, "{name}: code");
             let on_accent = text_on(c.accent);
-            assert!(contrast(on_accent, c.accent) >= 3.0, "{name}: label on accent");
+            assert!(
+                contrast(on_accent, c.accent) >= 3.0,
+                "{name}: label on accent"
+            );
             for tone in [c.success, c.warning, c.danger, c.purple] {
                 let fill = mix(c.bg_primary, tone, 0.78);
-                assert!(contrast(text_on(fill), fill) >= 3.0, "{name}: label on {tone:?}");
+                assert!(
+                    contrast(text_on(fill), fill) >= 3.0,
+                    "{name}: label on {tone:?}"
+                );
             }
         }
     }
@@ -1216,14 +1302,32 @@ mod tests {
         for preset in PRESETS {
             let c = &preset.colors;
             let name = preset.name;
-            assert!(contrast(c.chrome, c.bg_primary) >= 1.06, "{name}: chrome stands apart");
+            assert!(
+                contrast(c.chrome, c.bg_primary) >= 1.06,
+                "{name}: chrome stands apart"
+            );
             if is_light(c.bg_primary) {
-                assert!(luminance(c.chrome) < luminance(c.bg_primary), "{name}: grey chrome");
-                assert!(luminance(c.bg_secondary) < luminance(c.chrome), "{name}: darker bars");
+                assert!(
+                    luminance(c.chrome) < luminance(c.bg_primary),
+                    "{name}: grey chrome"
+                );
+                assert!(
+                    luminance(c.bg_secondary) < luminance(c.chrome),
+                    "{name}: darker bars"
+                );
             } else {
-                assert!(luminance(c.chrome) > luminance(c.bg_primary), "{name}: lighter chrome");
-                assert!(luminance(c.bg_secondary) <= luminance(c.bg_primary), "{name}: deep bars");
-                assert!(luminance(c.bg_tertiary) > luminance(c.chrome), "{name}: raised buttons");
+                assert!(
+                    luminance(c.chrome) > luminance(c.bg_primary),
+                    "{name}: lighter chrome"
+                );
+                assert!(
+                    luminance(c.bg_secondary) <= luminance(c.bg_primary),
+                    "{name}: deep bars"
+                );
+                assert!(
+                    luminance(c.bg_tertiary) > luminance(c.chrome),
+                    "{name}: raised buttons"
+                );
             }
         }
     }
@@ -1242,14 +1346,20 @@ mod tests {
         assert!(luminance(resolve_theme(CUSTOM_THEME_ID, &light).chrome) < 1.0);
 
         let chosen = BTreeMap::from([("chrome".to_string(), "#123456".to_string())]);
-        assert_eq!(resolve_theme(CUSTOM_THEME_ID, &chosen).chrome, hex(0x123456));
+        assert_eq!(
+            resolve_theme(CUSTOM_THEME_ID, &chosen).chrome,
+            hex(0x123456)
+        );
     }
 
     #[test]
     fn a_light_theme_derives_light_tints_and_darker_lanes() {
         let light = preset("github-light").expect("light preset").colors;
         let palette = Palette::derive(&light);
-        assert!(luminance(palette.diff_add_code_bg) > 0.6, "pale green, not a dark band");
+        assert!(
+            luminance(palette.diff_add_code_bg) > 0.6,
+            "pale green, not a dark band"
+        );
         assert!(luminance(palette.diff_gutter_bg) > 0.6);
         assert!(luminance(palette.selection_bg) > 0.3);
         assert!(luminance(palette.lanes[11]) < luminance(GRAPH_PALETTE[11]));
@@ -1267,7 +1377,11 @@ mod tests {
         colors.bg_primary = hex(0x101010);
         colors.lanes = LaneSet::Rainbow;
         let saved = custom_theme_map(&colors);
-        assert_eq!(saved.len(), ThemeColors::FIELDS.len() + 1, "every color and the lanes");
+        assert_eq!(
+            saved.len(),
+            ThemeColors::FIELDS.len() + 1,
+            "every color and the lanes"
+        );
         assert_eq!(saved["accent"], "#c2185b");
         assert_eq!(saved["lanes"], "rainbow");
         assert_eq!(resolve_theme(CUSTOM_THEME_ID, &saved), colors);
@@ -1285,7 +1399,10 @@ mod tests {
         assert_eq!(resolved.lanes, LaneSet::Classic);
 
         assert_eq!(resolve_theme("no-such-theme", &edited), DARK_PLUS);
-        assert_eq!(resolve_theme("nord", &edited), preset("nord").unwrap().colors);
+        assert_eq!(
+            resolve_theme("nord", &edited),
+            preset("nord").unwrap().colors
+        );
     }
 
     #[test]
@@ -1305,9 +1422,10 @@ mod tests {
         assert_eq!(custom_slot_index("custom-1"), Some(0));
         assert!(!is_custom_theme_id("dracula"));
 
-        config
-            .custom_theme_slot_mut(1)
-            .insert(CUSTOM_THEME_NAME_KEY.to_string(), "My Synthwave".to_string());
+        config.custom_theme_slot_mut(1).insert(
+            CUSTOM_THEME_NAME_KEY.to_string(),
+            "My Synthwave".to_string(),
+        );
         let mut colors = preset("minghie").unwrap().colors;
         colors.accent = hex(0xff00aa);
         update_custom_slot_colors(config.custom_theme_slot_mut(1), &colors);

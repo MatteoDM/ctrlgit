@@ -18,7 +18,11 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         egui::Order::Tooltip,
         egui::Id::unique("commit_drag_ghost"),
     ));
-    let label = format!("Commit {}: {}", &payload.hash[..7.min(payload.hash.len())], payload.summary);
+    let label = format!(
+        "Commit {}: {}",
+        &payload.hash[..7.min(payload.hash.len())],
+        payload.summary
+    );
     let galley = painter.layout_no_wrap(label, font_small(), text_bright());
     let rect = egui::Rect::from_min_size(
         pointer + vec2(14.0, 6.0),
@@ -31,7 +35,10 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         Stroke::new(1.0, accent()),
         egui::epaint::StrokeKind::Inside,
     );
-    let icon = egui::Rect::from_min_size(pos2(rect.left() + 5.0, rect.center().y - 6.0), vec2(12.0, 12.0));
+    let icon = egui::Rect::from_min_size(
+        pos2(rect.left() + 5.0, rect.center().y - 6.0),
+        vec2(12.0, 12.0),
+    );
     paint_codicon(&painter, icon, Codicon::GitCommit, accent());
     painter.galley(
         pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0),
@@ -42,8 +49,8 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
 use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Row, Stash, Worktree};
+use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
 pub const ROW_HEIGHT: f32 = 28.0;
@@ -112,10 +119,15 @@ fn local_branch_chip_colors(
 enum RefLabel<'a> {
     /// A local branch. `synced` is its upstream when that points at the same commit: a cloud on
     /// the branch's label instead of a label of its own, as GitKraken draws them.
-    Local { branch: &'a Branch, synced: Option<&'a str> },
+    Local {
+        branch: &'a Branch,
+        synced: Option<&'a str>,
+    },
     /// A detached HEAD (a checked-out commit or tag, a submodule, a rebase in progress): drawn
     /// like the checked-out branch, so the graph shows where the working tree is.
-    Head { hash: &'a str },
+    Head {
+        hash: &'a str,
+    },
     Remote(&'a NamedRef),
     Tag(&'a NamedRef),
     /// A tag that exists only on a remote.
@@ -174,7 +186,11 @@ impl<'a> RefLabel<'a> {
 
     /// The width of the label with its whole name.
     fn natural_width(&self, ui: &Ui) -> f32 {
-        let cloud = if self.synced().is_some() { REF_CHIP_GAP + REF_CHIP_ICON } else { 0.0 };
+        let cloud = if self.synced().is_some() {
+            REF_CHIP_GAP + REF_CHIP_ICON
+        } else {
+            0.0
+        };
         REF_CHIP_PAD * 2.0
             + REF_CHIP_ICON
             + REF_CHIP_GAP
@@ -198,19 +214,34 @@ impl<'a> RefLabel<'a> {
             }
             RefLabel::Remote(_) => (
                 text_muted().linear_multiply(if hovered { 0.4 } else { 0.18 }),
-                if hovered { Stroke::new(1.5, text_bright()) } else { Stroke::new(1.0, text_muted()) },
-                if hovered { text_bright() } else { text_primary() },
+                if hovered {
+                    Stroke::new(1.5, text_bright())
+                } else {
+                    Stroke::new(1.0, text_muted())
+                },
+                if hovered {
+                    text_bright()
+                } else {
+                    text_primary()
+                },
                 false,
             ),
             RefLabel::Tag(_) => (tint(warning()), border(warning()), warning(), false),
             RefLabel::RemoteTag(_) => {
                 let color = warning().linear_multiply(if hovered { 0.85 } else { 0.6 });
-                let fill = if hovered { warning().linear_multiply(0.12) } else { Color32::TRANSPARENT };
+                let fill = if hovered {
+                    warning().linear_multiply(0.12)
+                } else {
+                    Color32::TRANSPARENT
+                };
                 (fill, Stroke::new(1.0, color), color, true)
             }
-            RefLabel::Worktree(_) => {
-                (tint(info()), border(info()), mix(info(), text_bright(), 0.55), false)
-            }
+            RefLabel::Worktree(_) => (
+                tint(info()),
+                border(info()),
+                mix(info(), text_bright(), 0.55),
+                false,
+            ),
         }
     }
 
@@ -218,21 +249,35 @@ impl<'a> RefLabel<'a> {
         match *self {
             RefLabel::Head { hash } => {
                 let short = &hash[..7.min(hash.len())];
-                format!("Detached HEAD at {short}: no branch is checked out\nRight-click to create a branch or a tag here")
+                format!(
+                    "Detached HEAD at {short}: no branch is checked out\nRight-click to create a branch or a tag here"
+                )
             }
             RefLabel::Local { branch, synced } => {
                 let mut text = if branch.current {
-                    format!("Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase", branch.name)
+                    format!(
+                        "Current branch: '{}'\nRight-click for actions, drag onto another branch to merge or rebase",
+                        branch.name
+                    )
                 } else {
-                    format!("Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase", branch.name)
+                    format!(
+                        "Double-click to checkout branch '{}'\nRight-click for actions, drag onto another branch to merge or rebase",
+                        branch.name
+                    )
                 };
                 if let Some(remote) = synced {
                     text.push_str(&format!("\nIn sync with '{remote}'"));
                 }
                 text
             }
-            RefLabel::Remote(rb) => format!("Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare", rb.name),
-            RefLabel::Tag(t) => format!("Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)", t.name),
+            RefLabel::Remote(rb) => format!(
+                "Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare",
+                rb.name
+            ),
+            RefLabel::Tag(t) => format!(
+                "Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)",
+                t.name
+            ),
             RefLabel::RemoteTag(t) => format!(
                 "Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more",
                 t.name,
@@ -254,23 +299,51 @@ fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabe
     }
     let remotes = state.remote_branches_by_hash.get(hash);
     if let Some(branches) = state.branches_by_hash.get(hash) {
-        let current_first = branches.iter().filter(|b| b.current).chain(branches.iter().filter(|b| !b.current));
+        let current_first = branches
+            .iter()
+            .filter(|b| b.current)
+            .chain(branches.iter().filter(|b| !b.current));
         for branch in current_first {
             let synced = branch.upstream.as_ref().and_then(|up| {
-                remotes?.iter().find(|rb| rb.name == up.name).map(|rb| rb.name.as_str())
+                remotes?
+                    .iter()
+                    .find(|rb| rb.name == up.name)
+                    .map(|rb| rb.name.as_str())
             });
             labels.push(RefLabel::Local { branch, synced });
         }
     }
     for rb in remotes.into_iter().flatten() {
-        if !labels.iter().any(|label| label.synced() == Some(rb.name.as_str())) {
+        if !labels
+            .iter()
+            .any(|label| label.synced() == Some(rb.name.as_str()))
+        {
             labels.push(RefLabel::Remote(rb));
         }
     }
-    labels.extend(state.tags_by_hash.get(hash).into_iter().flatten().map(RefLabel::Tag));
-    labels.extend(state.remote_tags_by_hash.get(hash).into_iter().flatten().map(RefLabel::RemoteTag));
+    labels.extend(
+        state
+            .tags_by_hash
+            .get(hash)
+            .into_iter()
+            .flatten()
+            .map(RefLabel::Tag),
+    );
+    labels.extend(
+        state
+            .remote_tags_by_hash
+            .get(hash)
+            .into_iter()
+            .flatten()
+            .map(RefLabel::RemoteTag),
+    );
     // The worktree of this window is where the checked-out branch already is.
-    let other_worktrees = state.worktrees_by_hash.get(hash).into_iter().flatten().filter(|wt| !wt.current);
+    let other_worktrees = state
+        .worktrees_by_hash
+        .get(hash)
+        .into_iter()
+        .flatten()
+        .filter(|wt| !wt.current);
     labels.extend(other_worktrees.map(RefLabel::Worktree));
     labels
 }
@@ -290,12 +363,22 @@ enum RefCellFit {
 /// of labels alone: the counter of the others is given its room first, so a narrow column never
 /// hides that a commit has more than one label.
 fn fit_ref_cell(room: f32, natural: f32, counter: f32, icon_chip: f32) -> RefCellFit {
-    let counter = if counter > 0.0 { counter + REF_CHIP_GAP } else { 0.0 };
+    let counter = if counter > 0.0 {
+        counter + REF_CHIP_GAP
+    } else {
+        0.0
+    };
     let min_named = REF_CHIP_PAD * 2.0 + REF_CHIP_ICON + REF_CHIP_GAP + REF_CHIP_MIN_NAME;
     if natural + counter <= room {
-        RefCellFit::Label { width: natural, shortened: false }
+        RefCellFit::Label {
+            width: natural,
+            shortened: false,
+        }
     } else if min_named.min(natural) + counter <= room {
-        RefCellFit::Label { width: room - counter, shortened: true }
+        RefCellFit::Label {
+            width: room - counter,
+            shortened: true,
+        }
     } else if icon_chip + counter <= room || counter == 0.0 {
         RefCellFit::Icon
     } else {
@@ -328,7 +411,11 @@ fn ref_label_chip(
 ) -> Option<GraphAction> {
     let mut action = None;
     let draggable = matches!(label, RefLabel::Local { .. } | RefLabel::Remote(_));
-    let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
+    let sense = if draggable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
     let id = ui.make_persistent_id((row.hash.as_str(), salt, label.accessible_name()));
     let resp = ui.interact(rect, id, sense);
     let current = match label {
@@ -346,19 +433,38 @@ fn ref_label_chip(
     }
 
     let (fill, stroke, text, dashed) = label.colors(lane, hovered);
-    let icon_color = if matches!(label, RefLabel::Remote(_)) { text_muted() } else { text };
+    let icon_color = if matches!(label, RefLabel::Remote(_)) {
+        text_muted()
+    } else {
+        text
+    };
     painter.rect_filled(rect, CornerRadius::same(3), fill);
     if dashed {
         paint_dashed_rect(painter, rect, stroke.color);
     } else {
-        painter.rect_stroke(rect, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            stroke,
+            egui::epaint::StrokeKind::Inside,
+        );
     }
-    let icon_at = |x: f32| Rect::from_center_size(pos2(x, rect.center().y), vec2(REF_CHIP_ICON, REF_CHIP_ICON));
+    let icon_at = |x: f32| {
+        Rect::from_center_size(pos2(x, rect.center().y), vec2(REF_CHIP_ICON, REF_CHIP_ICON))
+    };
     match content {
         ChipContent::Count(count) => {
-            painter.text(rect.center(), Align2::CENTER_CENTER, count.to_string(), font_small(), text);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                count.to_string(),
+                font_small(),
+                text,
+            );
         }
-        ChipContent::Icon => paint_codicon(painter, icon_at(rect.center().x), label.icon(), icon_color),
+        ChipContent::Icon => {
+            paint_codicon(painter, icon_at(rect.center().x), label.icon(), icon_color)
+        }
         ChipContent::Name => {
             let icon = icon_at(rect.left() + REF_CHIP_PAD + REF_CHIP_ICON / 2.0);
             paint_codicon(painter, icon, label.icon(), icon_color);
@@ -395,7 +501,10 @@ fn ref_label_chip(
                 }
             });
             if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &branch.name, false) {
-                action = Some(GraphAction::Branch(BranchAction::Dropped { source, target: branch.name.clone() }));
+                action = Some(GraphAction::Branch(BranchAction::Dropped {
+                    source,
+                    target: branch.name.clone(),
+                }));
             } else if resp.double_clicked() {
                 if !branch.current {
                     action = Some(GraphAction::CheckoutBranch(branch.name.clone()));
@@ -406,9 +515,14 @@ fn ref_label_chip(
         }
         RefLabel::Remote(rb) => {
             if let Some(source) = branch_drag_and_drop(ui, &resp, rect, &rb.name, true) {
-                action = Some(GraphAction::Branch(BranchAction::Dropped { source, target: rb.name.clone() }));
+                action = Some(GraphAction::Branch(BranchAction::Dropped {
+                    source,
+                    target: rb.name.clone(),
+                }));
             }
-            resp.context_menu(|ui| action = action.take().or(remote_branch_menu(ui, rb, row, state)));
+            resp.context_menu(|ui| {
+                action = action.take().or(remote_branch_menu(ui, rb, row, state))
+            });
             if resp.double_clicked() {
                 action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
             } else if resp.clicked() {
@@ -426,8 +540,15 @@ fn ref_label_chip(
         RefLabel::RemoteTag(t) => {
             resp.context_menu(|ui| action = action.take().or(remote_tag_menu(ui, t)));
             if resp.clicked() {
-                let remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
-                action = Some(GraphAction::FetchRemoteTag { remote, tag: t.name.clone() });
+                let remote = t
+                    .remotes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "origin".to_string());
+                action = Some(GraphAction::FetchRemoteTag {
+                    remote,
+                    tag: t.name.clone(),
+                });
             }
         }
         RefLabel::Worktree(_) => {
@@ -440,20 +561,48 @@ fn ref_label_chip(
 }
 
 /// The "+N" chip after a commit's first label, in the colour of its lane.
-fn ref_counter_chip(ui: &Ui, painter: &egui::Painter, rect: Rect, labels: &[RefLabel], lane: Color32, row: &Row) -> Option<GraphAction> {
+fn ref_counter_chip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    labels: &[RefLabel],
+    lane: Color32,
+    row: &Row,
+) -> Option<GraphAction> {
     let hidden = labels.len() - 1;
     let id = ui.make_persistent_id((row.hash.as_str(), "refs_more"));
-    let resp = accessible(ui.interact(rect, id, Sense::click()), egui::Role::Button, None, &format!("{hidden} more labels"))
-        .on_hover_ui(|ui| {
-            ui.label("Labels on this commit:");
-            for label in labels {
-                ui.label(label.name());
-            }
-        });
-    painter.rect_filled(rect, CornerRadius::same(3), lane.linear_multiply(if resp.hovered() { 0.35 } else { 0.2 }));
-    painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, lane), egui::epaint::StrokeKind::Inside);
-    painter.text(rect.center(), Align2::CENTER_CENTER, format!("+{hidden}"), font_small(), mix(lane, text_bright(), 0.35));
-    resp.clicked().then(|| GraphAction::SelectCommit(row.hash.clone()))
+    let resp = accessible(
+        ui.interact(rect, id, Sense::click()),
+        egui::Role::Button,
+        None,
+        &format!("{hidden} more labels"),
+    )
+    .on_hover_ui(|ui| {
+        ui.label("Labels on this commit:");
+        for label in labels {
+            ui.label(label.name());
+        }
+    });
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(3),
+        lane.linear_multiply(if resp.hovered() { 0.35 } else { 0.2 }),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, lane),
+        egui::epaint::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        format!("+{hidden}"),
+        font_small(),
+        mix(lane, text_bright(), 0.35),
+    );
+    resp.clicked()
+        .then(|| GraphAction::SelectCommit(row.hash.clone()))
 }
 
 /// Where a commit's first label and the "+N" counter of the others go in its cell.
@@ -482,14 +631,28 @@ fn lay_out_ref_cell(ui: &Ui, cell: Rect, labels: &[RefLabel]) -> RefCellLayout {
         0.0
     };
     let fit = fit_ref_cell(room, labels[0].natural_width(ui), counter, chip_h);
-    let chip_rect = |x: f32, width: f32| Rect::from_min_size(pos2(x, cell.center().y - chip_h / 2.0), vec2(width, chip_h));
-    let (first, content, shortened) = match fit {
-        RefCellFit::Label { width, shortened } => (chip_rect(left, width), ChipContent::Name, shortened),
-        RefCellFit::Icon => (chip_rect(left, chip_h), ChipContent::Icon, true),
-        RefCellFit::Count => (chip_rect(left, room.max(chip_h)), ChipContent::Count(labels.len()), true),
+    let chip_rect = |x: f32, width: f32| {
+        Rect::from_min_size(pos2(x, cell.center().y - chip_h / 2.0), vec2(width, chip_h))
     };
-    let counter = (counter > 0.0 && fit != RefCellFit::Count).then(|| chip_rect(first.right() + REF_CHIP_GAP, counter));
-    RefCellLayout { first, content, counter, partial: shortened || labels.len() > 1 }
+    let (first, content, shortened) = match fit {
+        RefCellFit::Label { width, shortened } => {
+            (chip_rect(left, width), ChipContent::Name, shortened)
+        }
+        RefCellFit::Icon => (chip_rect(left, chip_h), ChipContent::Icon, true),
+        RefCellFit::Count => (
+            chip_rect(left, room.max(chip_h)),
+            ChipContent::Count(labels.len()),
+            true,
+        ),
+    };
+    let counter = (counter > 0.0 && fit != RefCellFit::Count)
+        .then(|| chip_rect(first.right() + REF_CHIP_GAP, counter));
+    RefCellLayout {
+        first,
+        content,
+        counter,
+        partial: shortened || labels.len() > 1,
+    }
 }
 
 /// Paints a commit's first label and the "+N" counter of the others where `layout` puts them.
@@ -504,7 +667,19 @@ fn paint_ref_cell(
     state: &GraphCanvasState,
     row: &Row,
 ) -> Option<GraphAction> {
-    let action = ref_label_chip(ui, painter, layout.first, labels[0], layout.content, lane, "cell", true, repo, state, row);
+    let action = ref_label_chip(
+        ui,
+        painter,
+        layout.first,
+        labels[0],
+        layout.content,
+        lane,
+        "cell",
+        true,
+        repo,
+        state,
+        row,
+    );
     match layout.counter {
         Some(rect) => ref_counter_chip(ui, painter, rect, labels, lane, row).or(action),
         None => action,
@@ -527,9 +702,17 @@ fn expanded_ref_labels(
 ) -> (Rect, Option<GraphAction>) {
     let chip_h = ui_px(18.0);
     let margin = 3.0;
-    let widest = labels.iter().map(|label| label.natural_width(ui)).fold(0.0, f32::max);
-    let width = widest.min(MAX_EXPANDED_REF_WIDTH * ui_font_scale()).max(cell.width() - 8.0);
-    let anchor = pos2(cell.left() + 4.0 - margin, cell.center().y - chip_h / 2.0 - margin);
+    let widest = labels
+        .iter()
+        .map(|label| label.natural_width(ui))
+        .fold(0.0, f32::max);
+    let width = widest
+        .min(MAX_EXPANDED_REF_WIDTH * ui_font_scale())
+        .max(cell.width() - 8.0);
+    let anchor = pos2(
+        cell.left() + 4.0 - margin,
+        cell.center().y - chip_h / 2.0 - margin,
+    );
     let mut action = None;
     let area = egui::Area::new(ui.make_persistent_id(("refs_expanded", row.hash.as_str())))
         .order(egui::Order::Foreground)
@@ -547,7 +730,19 @@ fn expanded_ref_labels(
                     for label in labels {
                         let (_, rect) = ui.allocate_space(vec2(width, chip_h));
                         let painter = ui.painter().with_clip_rect(rect.expand(1.0));
-                        let clicked = ref_label_chip(ui, &painter, rect, *label, ChipContent::Name, lane, "expanded", false, repo, state, row);
+                        let clicked = ref_label_chip(
+                            ui,
+                            &painter,
+                            rect,
+                            *label,
+                            ChipContent::Name,
+                            lane,
+                            "expanded",
+                            false,
+                            repo,
+                            state,
+                            row,
+                        );
                         action = clicked.or(action.take());
                     }
                 });
@@ -556,12 +751,24 @@ fn expanded_ref_labels(
 }
 
 /// The menu of a remote branch's label.
-fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+fn remote_branch_menu(
+    ui: &mut Ui,
+    rb: &NamedRef,
+    row: &Row,
+    state: &GraphCanvasState,
+) -> Option<GraphAction> {
     let mut action = None;
     ui.set_min_width(240.0);
-    ui.label(egui::RichText::new(format!("Remote: {}", rb.name)).font(font_heading()).color(info()));
+    ui.label(
+        egui::RichText::new(format!("Remote: {}", rb.name))
+            .font(font_heading())
+            .color(info()),
+    );
     ui.separator();
-    if ui.button(format!("Checkout '{}' (create tracking)", rb.name)).clicked() {
+    if ui
+        .button(format!("Checkout '{}' (create tracking)", rb.name))
+        .clicked()
+    {
         action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
         ui.close();
     }
@@ -570,8 +777,19 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
         ui.close();
     }
     ui.separator();
-    if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
-        .on_hover_text(format!("Permanently delete branch '{}' on remote server (git push --delete)", rb.name))
+    if ui
+        .button(
+            egui::RichText::new(format!(
+                "🗑 Delete remote branch '{}' from {}...",
+                rb.name,
+                rb.name.split('/').next().unwrap_or("its remote")
+            ))
+            .color(danger()),
+        )
+        .on_hover_text(format!(
+            "Permanently delete branch '{}' on remote server (git push --delete)",
+            rb.name
+        ))
         .clicked()
     {
         action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
@@ -579,23 +797,41 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
     }
     action = delete_local_branches_items(ui, row, state).or(action);
     if let Some(tags) = state.tags_by_hash.get(row.hash.as_str())
-        && !tags.is_empty() {
-            ui.separator();
-            ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(text_dim()));
-            for t in tags {
-                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger())).clicked() {
-                    action = Some(GraphAction::DeleteTag(t.name.clone()));
-                    ui.close();
-                }
-            }
-            if tags.len() > 1 {
-                let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
-                if ui.button(egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len())).color(danger()).strong()).clicked() {
-                    action = Some(GraphAction::DeleteAllTagsPrompt { commit_hash: row.hash.clone(), tags: tag_names });
-                    ui.close();
-                }
+        && !tags.is_empty()
+    {
+        ui.separator();
+        ui.label(
+            egui::RichText::new("Tags on this commit:")
+                .font(font_small())
+                .color(text_dim()),
+        );
+        for t in tags {
+            if ui
+                .button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger()))
+                .clicked()
+            {
+                action = Some(GraphAction::DeleteTag(t.name.clone()));
+                ui.close();
             }
         }
+        if tags.len() > 1 {
+            let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+            if ui
+                .button(
+                    egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len()))
+                        .color(danger())
+                        .strong(),
+                )
+                .clicked()
+            {
+                action = Some(GraphAction::DeleteAllTagsPrompt {
+                    commit_hash: row.hash.clone(),
+                    tags: tag_names,
+                });
+                ui.close();
+            }
+        }
+    }
     action
 }
 
@@ -607,7 +843,9 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
         let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::Check, accent());
         let short_sha = &row.hash[..7.min(row.hash.len())];
-        ui.label(egui::RichText::new(format!("HEAD (detached at {short_sha})")).font(font_heading()));
+        ui.label(
+            egui::RichText::new(format!("HEAD (detached at {short_sha})")).font(font_heading()),
+        );
     });
     ui.separator();
     if ui.button("+ Create Branch Here...").clicked() {
@@ -622,25 +860,52 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
 }
 
 /// "Delete local branch" for each branch on the commit but the checked-out one, and all of them.
-fn delete_local_branches_items(ui: &mut Ui, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+fn delete_local_branches_items(
+    ui: &mut Ui,
+    row: &Row,
+    state: &GraphCanvasState,
+) -> Option<GraphAction> {
     let mut action = None;
     let branches = state.branches_by_hash.get(row.hash.as_str())?;
-    let deletable: Vec<String> = branches.iter().filter(|b| !b.current).map(|b| b.name.clone()).collect();
+    let deletable: Vec<String> = branches
+        .iter()
+        .filter(|b| !b.current)
+        .map(|b| b.name.clone())
+        .collect();
     if deletable.is_empty() {
         return None;
     }
     ui.separator();
-    ui.label(egui::RichText::new("Local branches on this commit:").font(font_small()).color(text_dim()));
+    ui.label(
+        egui::RichText::new("Local branches on this commit:")
+            .font(font_small())
+            .color(text_dim()),
+    );
     for name in &deletable {
-        if ui.button(egui::RichText::new(format!("🗑 Delete local branch '{name}'")).color(danger())).clicked() {
+        if ui
+            .button(egui::RichText::new(format!("🗑 Delete local branch '{name}'")).color(danger()))
+            .clicked()
+        {
             action = Some(GraphAction::DeleteBranch(name.clone()));
             ui.close();
         }
     }
     if deletable.len() > 1
-        && ui.button(egui::RichText::new(format!("🗑 Delete all local branches ({})...", deletable.len())).color(danger()).strong()).clicked()
+        && ui
+            .button(
+                egui::RichText::new(format!(
+                    "🗑 Delete all local branches ({})...",
+                    deletable.len()
+                ))
+                .color(danger())
+                .strong(),
+            )
+            .clicked()
     {
-        action = Some(GraphAction::DeleteAllBranchesPrompt { commit_hash: row.hash.clone(), branches: deletable });
+        action = Some(GraphAction::DeleteAllBranchesPrompt {
+            commit_hash: row.hash.clone(),
+            branches: deletable,
+        });
         ui.close();
     }
     action
@@ -656,15 +921,47 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
         }
     };
     ui.set_min_width(240.0);
-    ui.label(egui::RichText::new(format!("Tag: {}", t.name)).font(font_heading()).color(warning()));
-    item(ui, format!("👁 Hide Tag '{}' in Graph (Mute)", t.name).into(), GraphAction::ToggleMuteTag(t.name.clone()));
+    ui.label(
+        egui::RichText::new(format!("Tag: {}", t.name))
+            .font(font_heading())
+            .color(warning()),
+    );
+    item(
+        ui,
+        format!("👁 Hide Tag '{}' in Graph (Mute)", t.name).into(),
+        GraphAction::ToggleMuteTag(t.name.clone()),
+    );
     ui.separator();
-    item(ui, format!("Checkout tag '{}' (detached HEAD)", t.name).into(), GraphAction::CheckoutTag(t.name.clone()));
-    item(ui, format!("🌿 Create branch from '{}'...", t.name).into(), GraphAction::CreateBranchPrompt(row.hash.clone()));
-    item(ui, format!("⬆ Push tag '{}'", t.name).into(), GraphAction::PushTag(t.name.clone()));
-    item(ui, "📋 View Tag Details...".into(), GraphAction::ViewTagDetails(t.name.clone()));
-    item(ui, "📦 Export Archive (.zip/.tar.gz)...".into(), GraphAction::ExportArchive(t.name.clone()));
-    item(ui, "📋 Copy tag name".into(), GraphAction::CopyTagName(t.name.clone()));
+    item(
+        ui,
+        format!("Checkout tag '{}' (detached HEAD)", t.name).into(),
+        GraphAction::CheckoutTag(t.name.clone()),
+    );
+    item(
+        ui,
+        format!("🌿 Create branch from '{}'...", t.name).into(),
+        GraphAction::CreateBranchPrompt(row.hash.clone()),
+    );
+    item(
+        ui,
+        format!("⬆ Push tag '{}'", t.name).into(),
+        GraphAction::PushTag(t.name.clone()),
+    );
+    item(
+        ui,
+        "📋 View Tag Details...".into(),
+        GraphAction::ViewTagDetails(t.name.clone()),
+    );
+    item(
+        ui,
+        "📦 Export Archive (.zip/.tar.gz)...".into(),
+        GraphAction::ExportArchive(t.name.clone()),
+    );
+    item(
+        ui,
+        "📋 Copy tag name".into(),
+        GraphAction::CopyTagName(t.name.clone()),
+    );
     ui.separator();
     item(
         ui,
@@ -676,11 +973,20 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
         egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger()),
         GraphAction::DeleteRemoteTagPrompt(t.name.clone()),
     );
-    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()).filter(|tags| tags.len() > 1) {
+    if let Some(tags) = state
+        .tags_by_hash
+        .get(row.hash.as_str())
+        .filter(|tags| tags.len() > 1)
+    {
         ui.separator();
         item(
             ui,
-            egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong(),
+            egui::RichText::new(format!(
+                "🗑 Delete all tags on this commit ({} tags)...",
+                tags.len()
+            ))
+            .color(danger())
+            .strong(),
             GraphAction::DeleteAllTagsPrompt {
                 commit_hash: row.hash.clone(),
                 tags: tags.iter().map(|tag| tag.name.clone()).collect(),
@@ -694,13 +1000,31 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
 fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
     let mut action = None;
     let remotes = t.remotes.join(", ");
-    let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
+    let first_remote = t
+        .remotes
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "origin".to_string());
     ui.set_min_width(240.0);
-    ui.label(egui::RichText::new(format!("☁ Remote tag: {}", t.name)).font(font_heading()).color(warning()));
-    ui.label(egui::RichText::new(format!("Only on {remotes}")).font(font_small()).color(text_dim()));
+    ui.label(
+        egui::RichText::new(format!("☁ Remote tag: {}", t.name))
+            .font(font_heading())
+            .color(warning()),
+    );
+    ui.label(
+        egui::RichText::new(format!("Only on {remotes}"))
+            .font(font_small())
+            .color(text_dim()),
+    );
     ui.separator();
-    if ui.button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote)).clicked() {
-        action = Some(GraphAction::FetchRemoteTag { remote: first_remote, tag: t.name.clone() });
+    if ui
+        .button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote))
+        .clicked()
+    {
+        action = Some(GraphAction::FetchRemoteTag {
+            remote: first_remote,
+            tag: t.name.clone(),
+        });
         ui.close();
     }
     if ui.button("📋 Copy tag name").clicked() {
@@ -709,7 +1033,13 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
     }
     if t.remotes.iter().any(|remote| remote == "origin") {
         ui.separator();
-        if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger())).clicked() {
+        if ui
+            .button(
+                egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name))
+                    .color(danger()),
+            )
+            .clicked()
+        {
             action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
             ui.close();
         }
@@ -719,10 +1049,19 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
 
 /// The width of the lanes' column until it is dragged. Stashes can take it further than
 /// branches: each has a lane of its own, and with no label its dot is all the graph shows of it.
-fn auto_graph_width(lanes: usize, stashes: usize, lane_width: f32, lane_offset: f32, available_width: f32) -> f32 {
+fn auto_graph_width(
+    lanes: usize,
+    stashes: usize,
+    lane_width: f32,
+    lane_offset: f32,
+    available_width: f32,
+) -> f32 {
     let width_of = |lanes: usize| (lanes + 1) as f32 * lane_width + lane_offset;
     let for_stashes = width_of(stashes + 1).min(available_width * STASH_GRAPH_SHARE);
-    width_of(lanes.max(1)).clamp(MIN_GRAPH_COLUMN_WIDTH, MAX_AUTO_GRAPH_WIDTH.max(for_stashes))
+    width_of(lanes.max(1)).clamp(
+        MIN_GRAPH_COLUMN_WIDTH,
+        MAX_AUTO_GRAPH_WIDTH.max(for_stashes),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -767,7 +1106,10 @@ fn calculate_graph_columns(
     };
     let (refs_min, refs_kept) = if refs_width > 0.0 {
         let min = MIN_REFS_COLUMN_WIDTH * scale;
-        (min, refs_width.min(READABLE_REFS_COLUMN_WIDTH * scale).max(min))
+        (
+            min,
+            refs_width.min(READABLE_REFS_COLUMN_WIDTH * scale).max(min),
+        )
     } else {
         (0.0, 0.0)
     };
@@ -815,7 +1157,11 @@ fn calculate_graph_columns(
     for (visible, width, slack) in [
         (&mut columns.show_author, &mut columns.author_width, 0.0),
         (&mut columns.show_date, &mut columns.date_width, 0.0),
-        (&mut columns.show_sha, &mut columns.sha_width, refs_kept - refs_min),
+        (
+            &mut columns.show_sha,
+            &mut columns.sha_width,
+            refs_kept - refs_min,
+        ),
     ] {
         if overflow > slack && *visible {
             overflow = (overflow - *width).max(0.0);
@@ -823,7 +1169,11 @@ fn calculate_graph_columns(
             *width = 0.0;
         }
     }
-    let refs_reserved = if refs_width > 0.0 { (refs_kept - overflow).max(refs_min) } else { 0.0 };
+    let refs_reserved = if refs_width > 0.0 {
+        (refs_kept - overflow).max(refs_min)
+    } else {
+        0.0
+    };
 
     // The graph comes before the Branch / Tag column's room above `refs_reserved`, which then
     // takes what is left up to its own width.
@@ -839,7 +1189,10 @@ fn calculate_graph_columns(
     if refs_width > 0.0 {
         columns.refs_width = refs_width
             .min((available_width - metadata_width - columns.graph_width - min_message).max(0.0))
-            .max(refs_reserved.min((available_width - metadata_width - columns.graph_width).max(refs_min)));
+            .max(
+                refs_reserved
+                    .min((available_width - metadata_width - columns.graph_width).max(refs_min)),
+            );
     }
     columns
 }
@@ -904,7 +1257,12 @@ pub fn paint_dashed_vertical_line(
 
 /// A circle drawn as dashes of about the same length as [`paint_dashed_vertical_line`]'s, a
 /// whole number of them so the first and last don't run into each other.
-pub fn paint_dashed_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32, stroke: Stroke) {
+pub fn paint_dashed_circle(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    stroke: Stroke,
+) {
     let dash = 3.5;
     let gap = 2.5;
     let circumference = std::f32::consts::TAU * radius;
@@ -973,7 +1331,10 @@ pub enum GraphAction {
     CheckoutBranch(String),
     CheckoutTag(String),
     /// Recreate a tag that exists only on a remote.
-    FetchRemoteTag { remote: String, tag: String },
+    FetchRemoteTag {
+        remote: String,
+        tag: String,
+    },
     FastForward(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
@@ -984,7 +1345,10 @@ pub enum GraphAction {
         mode: String,
     },
     /// Start a bisect with `bad` (a commit or HEAD) and, when known, a good commit.
-    BisectStart { bad: String, good: Option<String> },
+    BisectStart {
+        bad: String,
+        good: Option<String>,
+    },
     BisectMark(ctrlgit_core::bisect::BisectVerdict, String),
     BisectOpen,
     BisectStop,
@@ -1192,12 +1556,20 @@ impl Default for GraphCanvasState {
 impl GraphCanvasState {
     /// The distance between two lanes.
     pub fn lane_width(&self) -> f32 {
-        if self.show_avatars { AVATAR_LANE_WIDTH } else { LANE_WIDTH }
+        if self.show_avatars {
+            AVATAR_LANE_WIDTH
+        } else {
+            LANE_WIDTH
+        }
     }
 
     /// Where the first lane is, from the left of the graph column.
     pub fn lane_offset_x(&self) -> f32 {
-        if self.show_avatars { AVATAR_LANE_OFFSET_X } else { LANE_OFFSET_X }
+        if self.show_avatars {
+            AVATAR_LANE_OFFSET_X
+        } else {
+            LANE_OFFSET_X
+        }
     }
 
     /// Drops the cached layout and ref lookups together with the keys `update_cache` compares,
@@ -1228,7 +1600,8 @@ impl GraphCanvasState {
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
-        let is_path_filtered = matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. }));
+        let is_path_filtered =
+            matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. }));
         let filter_path = match &repo.filter {
             Some(ctrlgit_core::types::Filter::Path { path, .. }) => Some(path.clone()),
             _ => None,
@@ -1236,10 +1609,16 @@ impl GraphCanvasState {
         let has_wip = match &repo.filter {
             Some(ctrlgit_core::types::Filter::Path { path, .. }) => {
                 let trimmed = path.trim_matches('/');
-                repo.working.staged.iter().chain(repo.working.unstaged.iter()).any(|fc| {
-                    let p = fc.path.trim_matches('/');
-                    p == trimmed || p.strip_prefix(trimmed).is_some_and(|rest| rest.starts_with('/'))
-                })
+                repo.working
+                    .staged
+                    .iter()
+                    .chain(repo.working.unstaged.iter())
+                    .any(|fc| {
+                        let p = fc.path.trim_matches('/');
+                        p == trimmed
+                            || p.strip_prefix(trimmed)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
             }
             _ => repo.changes > 0,
         };
@@ -1288,8 +1667,12 @@ impl GraphCanvasState {
                     self.lanes = Some(lanes);
                     self.layouts = layouts;
                     self.max_lanes = max_lane_count(&self.layouts);
-                    self.hash_to_idx =
-                        repo.rows.iter().enumerate().map(|(i, r)| (r.hash.clone(), i)).collect();
+                    self.hash_to_idx = repo
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| (r.hash.clone(), i))
+                        .collect();
                 }
             }
             self.last_repo_root = repo.root.clone();
@@ -1347,14 +1730,14 @@ impl GraphCanvasState {
             self.last_refs_hash = refs_hash;
             let detached = repo.branch.as_deref().is_none_or(str::is_empty);
             self.detached_head = repo.head.clone().filter(|_| detached);
-            let is_muted = |name: &str| {
-                muted.is_some_and(|list| list.iter().any(|m| m == name))
-            };
+            let is_muted = |name: &str| muted.is_some_and(|list| list.iter().any(|m| m == name));
             let is_tag_muted = |name: &str| {
                 hide_tags != muted_tags.is_some_and(|list| list.iter().any(|m| m == name))
             };
             let is_stash_muted = |s_ref: &str, s_hash: &str| {
-                hide_stashes != muted_stashes.is_some_and(|list| list.iter().any(|m| m == s_ref || m == s_hash))
+                hide_stashes
+                    != muted_stashes
+                        .is_some_and(|list| list.iter().any(|m| m == s_ref || m == s_hash))
             };
             // In solo mode only the soloed branch and its counterpart are labelled: another
             // branch pointing into that history is not part of what was asked to be shown.
@@ -1364,7 +1747,9 @@ impl GraphCanvasState {
             for b in &repo.branches {
                 // The checked-out branch keeps its label when hidden: its commits are always
                 // walked (HEAD), and without it nothing would say where the working tree is.
-                if (is_muted(&b.name) && !b.current) || !shown(crate::branch_menu::local_solo_ref(&b.name)) {
+                if (is_muted(&b.name) && !b.current)
+                    || !shown(crate::branch_menu::local_solo_ref(&b.name))
+                {
                     continue;
                 }
                 self.branches_by_hash
@@ -1374,11 +1759,9 @@ impl GraphCanvasState {
             }
 
             self.remote_branches_by_hash.clear();
-            for rb in repo
-                .remote_branches
-                .iter()
-                .filter(|rb| !is_muted(&rb.name) && shown(crate::branch_menu::remote_solo_ref(&rb.name)))
-            {
+            for rb in repo.remote_branches.iter().filter(|rb| {
+                !is_muted(&rb.name) && shown(crate::branch_menu::remote_solo_ref(&rb.name))
+            }) {
                 self.remote_branches_by_hash
                     .entry(rb.hash.clone())
                     .or_default()
@@ -1447,12 +1830,19 @@ fn oldest_first(rows: &[Row], hashes: &HashSet<String>) -> Vec<String> {
 /// drawn in between are left out. When the older one is not in that history the two are
 /// unrelated and only they are selected, to be compared with each other.
 pub fn history_range(rows: &[Row], anchor: usize, end: usize) -> Vec<String> {
-    let (top, bottom) = (anchor.min(end), anchor.max(end).min(rows.len().saturating_sub(1)));
+    let (top, bottom) = (
+        anchor.min(end),
+        anchor.max(end).min(rows.len().saturating_sub(1)),
+    );
     if top > bottom {
         return Vec::new();
     }
     let window = &rows[top..=bottom];
-    let index: HashMap<&str, usize> = window.iter().enumerate().map(|(i, row)| (row.hash.as_str(), i)).collect();
+    let index: HashMap<&str, usize> = window
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.hash.as_str(), i))
+        .collect();
     let mut reached = vec![false; window.len()];
     reached[0] = true;
     let mut pending = vec![0];
@@ -1467,9 +1857,17 @@ pub fn history_range(rows: &[Row], anchor: usize, end: usize) -> Vec<String> {
         }
     }
     if !reached[window.len() - 1] {
-        return vec![window[0].hash.clone(), window[window.len() - 1].hash.clone()];
+        return vec![
+            window[0].hash.clone(),
+            window[window.len() - 1].hash.clone(),
+        ];
     }
-    window.iter().zip(reached).filter(|(_, r)| *r).map(|(row, _)| row.hash.clone()).collect()
+    window
+        .iter()
+        .zip(reached)
+        .filter(|(_, r)| *r)
+        .map(|(row, _)| row.hash.clone())
+        .collect()
 }
 
 pub fn render_graph_canvas(
@@ -1496,7 +1894,13 @@ pub fn render_graph_canvas(
     let lane_width = state.lane_width();
     let lane_offset_x = state.lane_offset_x();
     let show_avatars = state.show_avatars;
-    let default_graph_w = auto_graph_width(state.max_lanes, state.stash_lanes, lane_width, lane_offset_x, available_w);
+    let default_graph_w = auto_graph_width(
+        state.max_lanes,
+        state.stash_lanes,
+        lane_width,
+        lane_offset_x,
+        available_w,
+    );
     // The date and the hash are as wide as they need at the interface's font size; a name is
     // shortened instead, so the commit message keeps its room.
     let scale = ui_font_scale();
@@ -1509,7 +1913,11 @@ pub fn render_graph_canvas(
     let sha_fit = crate::fit::text_width(ui, "0000000", font_code()) + 16.0;
     let columns = calculate_graph_columns(
         available_w,
-        if state.show_refs { state.refs_width.max(MIN_REFS_COLUMN_WIDTH) } else { 0.0 },
+        if state.show_refs {
+            state.refs_width.max(MIN_REFS_COLUMN_WIDTH)
+        } else {
+            0.0
+        },
         state.custom_graph_width.unwrap_or(default_graph_w),
         state.author_width,
         state.date_width.max(date_fit),
@@ -1537,17 +1945,23 @@ pub fn render_graph_canvas(
             state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
         }
         if ui.checkbox(&mut state.show_author, "Author").changed()
-            && state.show_author && state.author_width < 20.0 {
-                state.author_width = 130.0;
-            }
+            && state.show_author
+            && state.author_width < 20.0
+        {
+            state.author_width = 130.0;
+        }
         if ui.checkbox(&mut state.show_date, "Date").changed()
-            && state.show_date && state.date_width < 20.0 {
-                state.date_width = 85.0;
-            }
+            && state.show_date
+            && state.date_width < 20.0
+        {
+            state.date_width = 85.0;
+        }
         if ui.checkbox(&mut state.show_sha, "Commit Hash").changed()
-            && state.show_sha && state.sha_width < 20.0 {
-                state.sha_width = 68.0;
-            }
+            && state.show_sha
+            && state.sha_width < 20.0
+        {
+            state.sha_width = 68.0;
+        }
         ui.separator();
         if ui.button("Reset Column Widths").clicked() {
             state.custom_graph_width = None;
@@ -1807,10 +2221,13 @@ pub fn render_graph_canvas(
                 .map(|&idx| idx + extra_wip_rows),
             _ => None,
         };
-        let page = ((viewport_h / ROW_HEIGHT) as usize).saturating_sub(1).max(1);
+        let page = ((viewport_h / ROW_HEIGHT) as usize)
+            .saturating_sub(1)
+            .max(1);
         let target = ui.input(|i| {
             let none = |key| i.modifiers.is_none() && i.num_presses(key) > 0;
-            let down = i.num_presses(Key::ArrowDown) as isize - i.num_presses(Key::ArrowUp) as isize;
+            let down =
+                i.num_presses(Key::ArrowDown) as isize - i.num_presses(Key::ArrowUp) as isize;
             let from = current.unwrap_or(0) as isize;
             if !i.modifiers.is_none() {
                 None
@@ -3184,13 +3601,25 @@ pub fn render_graph_canvas(
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
         }
         ui.painter().line_segment(
-            [pos2(refs_sep_x, canvas_top), pos2(refs_sep_x, canvas_bottom)],
-            if is_active { Stroke::new(2.0, accent()) } else { Stroke::new(1.0, border_subtle()) },
+            [
+                pos2(refs_sep_x, canvas_top),
+                pos2(refs_sep_x, canvas_bottom),
+            ],
+            if is_active {
+                Stroke::new(2.0, accent())
+            } else {
+                Stroke::new(1.0, border_subtle())
+            },
         );
         if sep_resp.dragged() {
             // From the width drawn: a column the window narrowed follows the pointer at once.
-            let from = if sep_resp.drag_started() { refs_col_width } else { state.refs_width };
-            state.refs_width = (from + sep_resp.drag_delta().x).clamp(MIN_REFS_COLUMN_WIDTH, MAX_REFS_COLUMN_WIDTH);
+            let from = if sep_resp.drag_started() {
+                refs_col_width
+            } else {
+                state.refs_width
+            };
+            state.refs_width = (from + sep_resp.drag_delta().x)
+                .clamp(MIN_REFS_COLUMN_WIDTH, MAX_REFS_COLUMN_WIDTH);
         }
         if sep_resp.double_clicked() {
             state.refs_width = if refs_col_width > MIN_REFS_COLUMN_WIDTH * scale + 4.0 {
@@ -3279,7 +3708,12 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: vec![],
+                bottom: vec![],
+            },
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
@@ -3300,7 +3734,12 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: vec![], bottom: vec![] },
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: vec![],
+                bottom: vec![],
+            },
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
         let rows = [
@@ -3311,7 +3750,11 @@ mod tests {
             row("base", &[]),
         ];
         assert_eq!(history_range(&rows, 0, 4), ["m2", "m1", "base"]);
-        assert_eq!(history_range(&rows, 4, 0), ["m2", "m1", "base"], "either end can be the anchor");
+        assert_eq!(
+            history_range(&rows, 4, 0),
+            ["m2", "m1", "base"],
+            "either end can be the anchor"
+        );
         assert_eq!(history_range(&rows, 1, 4), ["f2", "f1", "base"]);
         assert_eq!(history_range(&rows, 2, 2), ["m1"]);
         // f1 is not in the history of m2: only the two are selected, to be compared.
@@ -3343,26 +3786,42 @@ mod tests {
         // A few lanes take what they need, stashes or not.
         assert_eq!(auto_graph_width(3, 2, lane, 0.0, 1600.0), 4.0 * lane);
         // Many lanes of branches stop where they always did.
-        assert_eq!(auto_graph_width(60, 0, lane, 0.0, 1600.0), MAX_AUTO_GRAPH_WIDTH);
+        assert_eq!(
+            auto_graph_width(60, 0, lane, 0.0, 1600.0),
+            MAX_AUTO_GRAPH_WIDTH
+        );
         // Every stash has room on a wide view...
         assert_eq!(auto_graph_width(31, 30, lane, 0.0, 1600.0), 32.0 * lane);
         // ...and leaves half of it to the rest, without narrowing what a small view had.
         assert_eq!(auto_graph_width(61, 60, lane, 0.0, 1600.0), 800.0);
-        assert_eq!(auto_graph_width(31, 30, lane, 0.0, 600.0), MAX_AUTO_GRAPH_WIDTH);
+        assert_eq!(
+            auto_graph_width(31, 30, lane, 0.0, 600.0),
+            MAX_AUTO_GRAPH_WIDTH
+        );
     }
 
     #[test]
     fn the_lanes_keep_their_width_before_author_date_and_hash() {
         // Five lanes (160) in a narrow window: Author narrows or goes before a lane is cut off.
-        let columns = calculate_graph_columns(567.0, 118.0, 160.0, 114.0, 89.0, 81.0, true, true, true, 1.23);
+        let columns = calculate_graph_columns(
+            567.0, 118.0, 160.0, 114.0, 89.0, 81.0, true, true, true, 1.23,
+        );
         assert!(columns.graph_width >= 140.0, "{columns:?}");
-        let used = columns.refs_width + columns.graph_width + columns.author_width + columns.date_width + columns.sha_width;
-        assert!(used + MIN_MESSAGE_COLUMN_WIDTH * 1.23 <= 567.5, "{columns:?}");
+        let used = columns.refs_width
+            + columns.graph_width
+            + columns.author_width
+            + columns.date_width
+            + columns.sha_width;
+        assert!(
+            used + MIN_MESSAGE_COLUMN_WIDTH * 1.23 <= 567.5,
+            "{columns:?}"
+        );
     }
 
     #[test]
     fn responsive_graph_columns_fit_the_available_width() {
-        let columns = calculate_graph_columns(420.0, 0.0, 200.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns =
+            calculate_graph_columns(420.0, 0.0, 200.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
         let used_width = columns.graph_width
             + columns.author_width
             + columns.date_width
@@ -3377,7 +3836,8 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_hide_author_before_date_and_sha() {
-        let columns = calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns =
+            calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!columns.show_author);
         assert!(!columns.show_date);
@@ -3387,8 +3847,10 @@ mod tests {
 
     #[test]
     fn responsive_graph_columns_restore_user_columns_when_width_grows() {
-        let compact = calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
-        let expanded = calculate_graph_columns(800.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let compact =
+            calculate_graph_columns(200.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let expanded =
+            calculate_graph_columns(800.0, 0.0, 160.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
 
         assert!(!compact.show_author);
         assert!(expanded.show_author);
@@ -3401,42 +3863,73 @@ mod tests {
 
     #[test]
     fn graph_columns_include_the_branch_tag_column_left_of_the_graph() {
-        let columns = calculate_graph_columns(1200.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns = calculate_graph_columns(
+            1200.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0,
+        );
         assert_eq!(columns.refs_width, 170.0);
         assert_eq!(columns.graph_width, 100.0);
         assert!(columns.show_author && columns.show_date && columns.show_sha);
 
-        let hidden = calculate_graph_columns(1200.0, 0.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let hidden =
+            calculate_graph_columns(1200.0, 0.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
         assert_eq!(hidden.refs_width, 0.0);
     }
 
     #[test]
     fn the_branch_tag_column_stays_readable_until_the_metadata_columns_are_hidden() {
         // Narrow: Author goes first, then the labels keep a readable width.
-        let columns = calculate_graph_columns(400.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns = calculate_graph_columns(
+            400.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0,
+        );
         assert!(!columns.show_author, "{columns:?}");
-        assert!(columns.refs_width >= READABLE_REFS_COLUMN_WIDTH, "{columns:?}");
-        let used = columns.refs_width + columns.graph_width + columns.author_width + columns.date_width + columns.sha_width;
+        assert!(
+            columns.refs_width >= READABLE_REFS_COLUMN_WIDTH,
+            "{columns:?}"
+        );
+        let used = columns.refs_width
+            + columns.graph_width
+            + columns.author_width
+            + columns.date_width
+            + columns.sha_width;
         assert!(used + MIN_MESSAGE_COLUMN_WIDTH <= 400.0, "{columns:?}");
 
         // Narrower: the commit hash stays while the labels give up their room down to collapsed.
-        let narrower = calculate_graph_columns(260.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
-        assert!(!narrower.show_author && !narrower.show_date && narrower.show_sha, "{narrower:?}");
-        assert!(narrower.refs_width < READABLE_REFS_COLUMN_WIDTH && narrower.refs_width >= MIN_REFS_COLUMN_WIDTH, "{narrower:?}");
+        let narrower = calculate_graph_columns(
+            260.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0,
+        );
+        assert!(
+            !narrower.show_author && !narrower.show_date && narrower.show_sha,
+            "{narrower:?}"
+        );
+        assert!(
+            narrower.refs_width < READABLE_REFS_COLUMN_WIDTH
+                && narrower.refs_width >= MIN_REFS_COLUMN_WIDTH,
+            "{narrower:?}"
+        );
         let used = narrower.refs_width + narrower.graph_width + narrower.sha_width;
         assert!(used + MIN_MESSAGE_COLUMN_WIDTH <= 260.0, "{narrower:?}");
 
         // Very narrow: every metadata column hidden, the labels collapsed but never gone.
-        let tiny = calculate_graph_columns(150.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
-        assert!(!tiny.show_author && !tiny.show_date && !tiny.show_sha, "{tiny:?}");
+        let tiny = calculate_graph_columns(
+            150.0, 170.0, 100.0, 130.0, 85.0, 68.0, true, true, true, 1.0,
+        );
+        assert!(
+            !tiny.show_author && !tiny.show_date && !tiny.show_sha,
+            "{tiny:?}"
+        );
         assert!(tiny.refs_width >= MIN_REFS_COLUMN_WIDTH, "{tiny:?}");
     }
 
     #[test]
     fn the_graph_keeps_its_width_before_the_branch_tag_column_grows_past_readable() {
-        let columns = calculate_graph_columns(700.0, 300.0, 120.0, 130.0, 85.0, 68.0, true, true, true, 1.0);
+        let columns = calculate_graph_columns(
+            700.0, 300.0, 120.0, 130.0, 85.0, 68.0, true, true, true, 1.0,
+        );
         assert_eq!(columns.graph_width, 120.0, "{columns:?}");
-        assert!(columns.refs_width < 300.0 && columns.refs_width >= READABLE_REFS_COLUMN_WIDTH, "{columns:?}");
+        assert!(
+            columns.refs_width < 300.0 && columns.refs_width >= READABLE_REFS_COLUMN_WIDTH,
+            "{columns:?}"
+        );
     }
 
     #[test]
@@ -3445,12 +3938,18 @@ mod tests {
         let counter = 20.0;
         assert_eq!(
             fit_ref_cell(200.0, 80.0, counter, icon),
-            RefCellFit::Label { width: 80.0, shortened: false }
+            RefCellFit::Label {
+                width: 80.0,
+                shortened: false
+            }
         );
         // The counter keeps its room: the name is shortened instead.
         assert_eq!(
             fit_ref_cell(90.0, 80.0, counter, icon),
-            RefCellFit::Label { width: 90.0 - counter - REF_CHIP_GAP, shortened: true }
+            RefCellFit::Label {
+                width: 90.0 - counter - REF_CHIP_GAP,
+                shortened: true
+            }
         );
         assert_eq!(fit_ref_cell(45.0, 80.0, counter, icon), RefCellFit::Icon);
         assert_eq!(fit_ref_cell(22.0, 80.0, counter, icon), RefCellFit::Count);
@@ -3461,7 +3960,10 @@ mod tests {
     #[test]
     fn a_commit_lists_the_checked_out_branch_first_and_folds_its_upstream_into_it() {
         let hash = "abc";
-        let named = |name: &str| NamedRef { name: name.into(), hash: hash.into() };
+        let named = |name: &str| NamedRef {
+            name: name.into(),
+            hash: hash.into(),
+        };
         let mut state = GraphCanvasState::default();
         let upstream = ctrlgit_core::types::Upstream {
             name: "origin/main".into(),
@@ -3474,11 +3976,24 @@ mod tests {
         state.branches_by_hash.insert(
             hash.into(),
             vec![
-                Branch { name: "aaa".into(), hash: hash.into(), current: false, upstream: None },
-                Branch { name: "main".into(), hash: hash.into(), current: true, upstream: Some(upstream) },
+                Branch {
+                    name: "aaa".into(),
+                    hash: hash.into(),
+                    current: false,
+                    upstream: None,
+                },
+                Branch {
+                    name: "main".into(),
+                    hash: hash.into(),
+                    current: true,
+                    upstream: Some(upstream),
+                },
             ],
         );
-        state.remote_branches_by_hash.insert(hash.into(), vec![named("origin/main"), named("origin/release")]);
+        state.remote_branches_by_hash.insert(
+            hash.into(),
+            vec![named("origin/main"), named("origin/release")],
+        );
         state.tags_by_hash.insert(hash.into(), vec![named("v1.0")]);
         let worktree = |path: &str, current: bool| Worktree {
             path: path.into(),
@@ -3491,7 +4006,10 @@ mod tests {
             locked: None,
             operation: None,
         };
-        state.worktrees_by_hash.insert(hash.into(), vec![worktree("/repo", true), worktree("/elsewhere/wt", false)]);
+        state.worktrees_by_hash.insert(
+            hash.into(),
+            vec![worktree("/repo", true), worktree("/elsewhere/wt", false)],
+        );
 
         let labels = commit_ref_labels(&state, hash);
         let names: Vec<String> = labels.iter().map(RefLabel::accessible_name).collect();
@@ -3518,7 +4036,12 @@ mod tests {
         };
         state.branches_by_hash.insert(
             hash.into(),
-            vec![Branch { name: "main".into(), hash: hash.into(), current: false, upstream: None }],
+            vec![Branch {
+                name: "main".into(),
+                hash: hash.into(),
+                current: false,
+                upstream: None,
+            }],
         );
         let labels = commit_ref_labels(&state, hash);
         let names: Vec<String> = labels.iter().map(RefLabel::accessible_name).collect();
@@ -3531,7 +4054,10 @@ mod tests {
         // When not detached (detached_head is None), no HEAD label appears
         state.detached_head = None;
         let attached_labels = commit_ref_labels(&state, hash);
-        let attached_names: Vec<String> = attached_labels.iter().map(RefLabel::accessible_name).collect();
+        let attached_names: Vec<String> = attached_labels
+            .iter()
+            .map(RefLabel::accessible_name)
+            .collect();
         assert_eq!(attached_names, ["Branch label main"]);
     }
 

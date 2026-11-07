@@ -77,7 +77,12 @@ pub fn history_fingerprint(root: &Path) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
 
     fs::read(dirs.git_dir.join("HEAD")).ok()?.hash(&mut hasher);
-    for file in ["packed-refs", "logs/refs/stash", "config", "ctrlgit/remote-tags"] {
+    for file in [
+        "packed-refs",
+        "logs/refs/stash",
+        "config",
+        "ctrlgit/remote-tags",
+    ] {
         file.hash(&mut hasher);
         hash_metadata(&dirs.common_dir.join(file), &mut hasher);
     }
@@ -116,9 +121,16 @@ pub(crate) fn stamp_of(meta: &fs::Metadata) -> FileStamp {
 /// directory listing carries the same data for all its files at once, so files sharing a
 /// directory are read from one listing, which stops once it has found them all, and falls
 /// back to single lookups when the directory is much larger than what is wanted from it.
-pub fn file_stamps<'a>(root: &Path, paths: impl IntoIterator<Item = &'a str>) -> Vec<Option<FileStamp>> {
+pub fn file_stamps<'a>(
+    root: &Path,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Vec<Option<FileStamp>> {
     let paths: Vec<&str> = paths.into_iter().collect();
-    let single = |path: &str| fs::metadata(root.join(path)).ok().map(|meta| stamp_of(&meta));
+    let single = |path: &str| {
+        fs::metadata(root.join(path))
+            .ok()
+            .map(|meta| stamp_of(&meta))
+    };
     if !cfg!(windows) {
         return paths.iter().map(|path| single(path)).collect();
     }
@@ -200,7 +212,9 @@ pub fn detect_operation(root: &Path) -> Option<String> {
         return Some("rebase".to_string());
     }
     if git_dir.join("rebase-apply").exists() {
-        if git_dir.join("rebase-apply/rebasing").exists() || git_dir.join("rebase-apply/onto").exists() {
+        if git_dir.join("rebase-apply/rebasing").exists()
+            || git_dir.join("rebase-apply/onto").exists()
+        {
             return Some("rebase".to_string());
         }
         return Some("am".to_string());
@@ -253,7 +267,10 @@ mod tests {
         .expect("gitdir file");
 
         let dirs = resolve_git_dirs(&linked_root).expect("resolve linked worktree");
-        assert_eq!(dirs.common_dir, common.canonicalize().expect("canonical common"));
+        assert_eq!(
+            dirs.common_dir,
+            common.canonicalize().expect("canonical common")
+        );
         assert_eq!(read_head_branch(&linked_root).as_deref(), Some("feature"));
 
         let before = history_fingerprint(&linked_root).expect("fingerprint");

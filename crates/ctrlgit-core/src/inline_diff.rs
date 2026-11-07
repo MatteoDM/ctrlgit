@@ -1289,13 +1289,20 @@ mod tests {
     }
 
     /// The rows of a block side by side: (removed line, added line) by the alignment.
-    fn rows<'a>(old: &[&'a str], new: &[&'a str], trim: bool) -> Vec<(Option<&'a str>, Option<&'a str>)> {
+    fn rows<'a>(
+        old: &[&'a str],
+        new: &[&'a str],
+        trim: bool,
+    ) -> Vec<(Option<&'a str>, Option<&'a str>)> {
         let diff = inline_block_diff(old, new, trim);
         let mut rows = Vec::new();
         let mut from = (0, 0);
         for &(a, b) in &diff.alignment {
             for k in 0..(a - from.0).max(b - from.1) {
-                rows.push((old.get(from.0 + k).filter(|_| from.0 + k < a).copied(), new.get(from.1 + k).filter(|_| from.1 + k < b).copied()));
+                rows.push((
+                    old.get(from.0 + k).filter(|_| from.0 + k < a).copied(),
+                    new.get(from.1 + k).filter(|_| from.1 + k < b).copied(),
+                ));
             }
             from = (a, b);
         }
@@ -1307,7 +1314,11 @@ mod tests {
         // Paired by position, `let` went beside the comment and everything after it slid down
         // a row; VS Code keeps each line beside its counterpart.
         let old = ["fn foo(a: i32) {", "    let x = a + 1;"];
-        let new = ["fn foo(a: i32, b: i32) {", "    // add b", "    let x = a + b;"];
+        let new = [
+            "fn foo(a: i32, b: i32) {",
+            "    // add b",
+            "    let x = a + b;",
+        ];
         assert_eq!(
             rows(&old, &new, false),
             [
@@ -1331,11 +1342,17 @@ mod tests {
     fn unrelated_lines_and_long_blocks_go_side_by_side_in_order() {
         let old = ["alpha beta gamma", "delta"];
         let new = ["one two three", "four", "five"];
-        assert_eq!(inline_block_diff(&old, &new, false).alignment.last(), Some(&(2, 3)));
+        assert_eq!(
+            inline_block_diff(&old, &new, false).alignment.last(),
+            Some(&(2, 3))
+        );
         assert_eq!(rows(&old, &new, false)[0], (Some(old[0]), Some(new[0])));
         assert_eq!(rows(&old, &new, false).len(), 3);
         let long = "x".repeat(MAX_BLOCK_CHARS);
-        assert_eq!(inline_block_diff(&[&long], &["y"], false).alignment, [(1, 1)]);
+        assert_eq!(
+            inline_block_diff(&[&long], &["y"], false).alignment,
+            [(1, 1)]
+        );
         assert_eq!(inline_block_diff(&[], &["y"], false).alignment, [(0, 1)]);
     }
 
@@ -1439,14 +1456,24 @@ mod tests {
         let new = ["if ready && ok {", "        run(a, b);", "    log();"];
         let (removed, added) = inline_block_changes(&old, &new, false);
         assert_eq!(changed(&old, &removed), [Vec::<&str>::new(), vec![]]);
-        assert_eq!(changed(&new, &added), [vec!["&& ok "], vec!["    "], vec!["    log();"]]);
+        assert_eq!(
+            changed(&new, &added),
+            [vec!["&& ok "], vec!["    "], vec!["    log();"]]
+        );
         assert_eq!(
             rows(&old, &new, false),
-            [(Some(old[0]), Some(new[0])), (Some(old[1]), Some(new[1])), (None, Some(new[2]))]
+            [
+                (Some(old[0]), Some(new[0])),
+                (Some(old[1]), Some(new[1])),
+                (None, Some(new[2]))
+            ]
         );
         // Whitespace at the ends ignored, the line has no change.
         let (_, added) = inline_block_changes(&old, &new, true);
-        assert_eq!(changed(&new, &added), [vec!["&& ok "], vec![], vec!["    log();"]]);
+        assert_eq!(
+            changed(&new, &added),
+            [vec!["&& ok "], vec![], vec!["    log();"]]
+        );
     }
 
     #[test]
@@ -1458,7 +1485,10 @@ mod tests {
         let (removed, added) = inline_block_changes(&old, &new, true);
         assert_eq!(changed(&old, &removed), [["foo("]]);
         assert_eq!(added[1], vec![0..TO_LINE_END]);
-        assert_eq!(changed(&new, &added), [vec!["bar("], vec!["        first,"], vec![]]);
+        assert_eq!(
+            changed(&new, &added),
+            [vec!["bar("], vec!["        first,"], vec![]]
+        );
     }
 
     #[test]
@@ -1472,7 +1502,10 @@ mod tests {
                 .map(|d| (d.a.start, d.a.end, d.b.start, d.b.end))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(diffs("abcabba", "cbabac"), [(0, 2, 0, 0), (3, 3, 1, 2), (5, 6, 4, 4), (7, 7, 5, 6)]);
+        assert_eq!(
+            diffs("abcabba", "cbabac"),
+            [(0, 2, 0, 0), (3, 3, 1, 2), (5, 6, 4, 4), (7, 7, 5, 6)]
+        );
         assert_eq!(
             diffs("the quick brown fox", "a quick brown dog"),
             [(0, 3, 0, 1), (16, 17, 14, 15), (18, 19, 16, 17)]

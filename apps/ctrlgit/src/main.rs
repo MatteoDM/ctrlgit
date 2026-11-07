@@ -2,8 +2,8 @@
 // Debug builds keep the console so `[git]` traces and logs stay visible.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use eframe::egui::{ViewportBuilder, vec2};
 use ctrlgit_ui::CtrlGitApp;
+use eframe::egui::{ViewportBuilder, vec2};
 use std::io::Write;
 use std::path::PathBuf;
 

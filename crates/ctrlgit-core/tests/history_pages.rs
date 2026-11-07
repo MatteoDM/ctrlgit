@@ -370,8 +370,14 @@ fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on(
         let state = full_read(&repo, 200, None, Some(&muted));
         let hashes: Vec<&str> = state.rows.iter().map(|r| r.hash.as_str()).collect();
         assert!(hashes.len() > 20, "in process {in_process}: {hashes:?}");
-        assert!(hashes.contains(&only_on_fresh.as_str()), "a branch made since is walked");
-        assert!(!hashes.contains(&only_on_b.as_str()), "the muted branch is not");
+        assert!(
+            hashes.contains(&only_on_fresh.as_str()),
+            "a branch made since is walked"
+        );
+        assert!(
+            !hashes.contains(&only_on_b.as_str()),
+            "the muted branch is not"
+        );
         let search = Filter::Message {
             query: "main".to_string(),
         };
@@ -432,7 +438,10 @@ fn every_stash_is_in_the_graph_however_many_there_are() {
                 .count();
             assert_eq!(missing, 0, "in process {in_process}, {filter:?}, {scope:?}");
             assert!(
-                state.rows.iter().all(|r| !r.subject.starts_with("index on main")),
+                state
+                    .rows
+                    .iter()
+                    .all(|r| !r.subject.starts_with("index on main")),
                 "the snapshots stay out"
             );
         }

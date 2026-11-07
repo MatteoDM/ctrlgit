@@ -38,8 +38,8 @@ fn read_entries(root: &Path) -> Vec<Entry> {
 /// Writes the cache only when it changed: its mtime is part of the history fingerprint, so a
 /// fetch that finds the same tags must not cause a full refresh.
 fn write_entries(root: &Path, mut entries: Vec<Entry>) -> AppResult<()> {
-    let path = cache_path(root)
-        .ok_or_else(|| AppError::General("Not a Git working tree".to_string()))?;
+    let path =
+        cache_path(root).ok_or_else(|| AppError::General("Not a Git working tree".to_string()))?;
     entries.sort();
     entries.dedup();
     let content: String = entries
@@ -148,7 +148,9 @@ pub fn remote_only_tags(root: &str, local_tags: &[NamedRef]) -> Vec<RemoteTag> {
         if local.contains(tag.as_str()) {
             continue;
         }
-        let entry = by_name.entry(tag).or_insert_with(|| (commit, BTreeSet::new()));
+        let entry = by_name
+            .entry(tag)
+            .or_insert_with(|| (commit, BTreeSet::new()));
         entry.1.insert(remote);
     }
     by_name

@@ -1,14 +1,15 @@
-use super::word_completion::{Completion, set_caret, show_completion};
 use super::code_view::{
-    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent, RulerMark, RulerView, find_all,
-    find_bar, find_match_bg, find_query_id, overview_ruler, reveal_offset,
+    CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent,
+    RulerMark, RulerView, find_all, find_bar, find_match_bg, find_query_id, overview_ruler,
+    reveal_offset,
 };
+use super::word_completion::{Completion, set_caret, show_completion};
 use crate::theme::*;
 use ctrlgit_core::ai::{AiConfidence, AiConflict, AiConflictRequest, AiDoubt, AiResolution};
-use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 pub use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces};
 use ctrlgit_core::ops::ConflictVersions;
 use ctrlgit_core::text_diff::{LineHunk, line_hunks};
+use egui::{Color32, CornerRadius, FontId, Frame, Margin, Stroke, Ui, Vec2, vec2};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -165,7 +166,9 @@ impl ConflictEditorState {
             .any(|piece| matches!(piece, ConflictPiece::Conflict { .. }));
         let head: String = match pieces.first() {
             Some(ConflictPiece::Context(text)) => text.split_inclusive('\n').take(5).collect(),
-            Some(ConflictPiece::Conflict { current, .. }) => current.iter().take(5).map(String::as_str).collect(),
+            Some(ConflictPiece::Conflict { current, .. }) => {
+                current.iter().take(5).map(String::as_str).collect()
+            }
             None => String::new(),
         };
         let ai_refusal = ctrlgit_core::ai::conflict_file_refusal(&path, &head);
@@ -225,7 +228,10 @@ impl ConflictEditorState {
             completion: None,
             ai: AiMerge::default(),
             ai_refusal,
-            output_sync: OutputSync { off_by_stale: true, ..OutputSync::default() },
+            output_sync: OutputSync {
+                off_by_stale: true,
+                ..OutputSync::default()
+            },
             find: MergeFind::default(),
             fresh_output: true,
             conflict_pieces: Vec::new(),
@@ -250,7 +256,9 @@ impl ConflictEditorState {
             .pieces
             .iter()
             .filter_map(|piece| match piece {
-                ConflictPiece::Conflict { current, incoming, .. } => Some(align_block(current, incoming)),
+                ConflictPiece::Conflict {
+                    current, incoming, ..
+                } => Some(align_block(current, incoming)),
                 ConflictPiece::Context(_) => None,
             })
             .collect();
@@ -264,7 +272,9 @@ impl ConflictEditorState {
             .unwrap_or(0);
         for (index, row) in rows.iter().enumerate() {
             match row.conflict {
-                Some(conflict) if conflict < state.conflict_rows.len() => state.conflict_rows[conflict].end = index + 1,
+                Some(conflict) if conflict < state.conflict_rows.len() => {
+                    state.conflict_rows[conflict].end = index + 1
+                }
                 Some(_) => state.conflict_rows.push(index..index + 1),
                 None => {}
             }
@@ -289,7 +299,8 @@ impl ConflictEditorState {
     /// Whether the text field with the keyboard is the output or the find bar.
     pub fn has_text_focus(&self, ctx: &egui::Context) -> bool {
         ctx.memory(|memory| {
-            memory.has_focus(output_text_id()) || self.find.query_id.is_some_and(|id| memory.has_focus(id))
+            memory.has_focus(output_text_id())
+                || self.find.query_id.is_some_and(|id| memory.has_focus(id))
         })
     }
 
@@ -311,8 +322,14 @@ impl ConflictEditorState {
             return None;
         }
         let mut again = self.ai_conflict(conflict)?;
-        let note = self.ai.notes.iter().find(|note| note.answer.number == conflict + 1);
-        again.previous = note.and_then(|note| note.answer.text.clone()).unwrap_or_default();
+        let note = self
+            .ai
+            .notes
+            .iter()
+            .find(|note| note.answer.number == conflict + 1);
+        again.previous = note
+            .and_then(|note| note.answer.text.clone())
+            .unwrap_or_default();
         let mut request = self.ai_request_of(vec![again]);
         request.hint = hint.to_string();
         Some(request)
@@ -333,18 +350,35 @@ impl ConflictEditorState {
     fn ai_conflict(&self, conflict: usize) -> Option<AiConflict> {
         const LINES_AROUND: usize = 5;
         let index = *self.conflict_pieces.get(conflict)?;
-        let ConflictPiece::Conflict { current, base, incoming } = self.pieces.get(index)? else { return None };
+        let ConflictPiece::Conflict {
+            current,
+            base,
+            incoming,
+        } = self.pieces.get(index)?
+        else {
+            return None;
+        };
         let around = |piece: Option<&ConflictPiece>, last: bool| match piece {
             Some(ConflictPiece::Context(text)) => {
                 let lines: Vec<&str> = text.split_inclusive('\n').collect();
                 let kept = lines.len().min(LINES_AROUND);
-                (if last { &lines[lines.len() - kept..] } else { &lines[..kept] }).concat()
+                (if last {
+                    &lines[lines.len() - kept..]
+                } else {
+                    &lines[..kept]
+                })
+                .concat()
             }
             _ => String::new(),
         };
         Some(AiConflict {
             number: conflict + 1,
-            before: around(index.checked_sub(1).and_then(|before| self.pieces.get(before)), true),
+            before: around(
+                index
+                    .checked_sub(1)
+                    .and_then(|before| self.pieces.get(before)),
+                true,
+            ),
             current: current.concat(),
             base: base.concat(),
             incoming: incoming.concat(),
@@ -411,14 +445,21 @@ impl ConflictEditorState {
     pub fn apply_ai(&mut self, answers: Vec<AiResolution>) -> Result<usize, String> {
         let asked = self.ai.asked.take();
         if asked.map(|asked| asked.output).as_ref() != Some(&self.proposal) {
-            return Err("The output changed while the AI was working: its answer was left out.".to_string());
+            return Err(
+                "The output changed while the AI was working: its answer was left out.".to_string(),
+            );
         }
         // A new answer takes the place of the one it follows; no answer leaves that one there.
         let replaced: Vec<usize> = answers
             .iter()
             .filter(|answer| answer.text.is_some())
             .map(|answer| answer.number)
-            .filter(|number| self.ai.notes.iter().any(|note| note.answer.number == *number && note.answer.text.is_some()))
+            .filter(|number| {
+                self.ai
+                    .notes
+                    .iter()
+                    .any(|note| note.answer.number == *number && note.answer.text.is_some())
+            })
             .collect();
         self.restore_ai(&replaced);
         self.refresh_layout();
@@ -426,11 +467,20 @@ impl ConflictEditorState {
         let mut placed: Vec<(Range<usize>, String, usize)> = Vec::new();
         for (index, answer) in answers.iter().enumerate() {
             let Some(text) = &answer.text else { continue };
-            let Some(range) = answer.number.checked_sub(1).and_then(|conflict| self.conflict_bytes(conflict, &lines)) else { continue };
+            let Some(range) = answer
+                .number
+                .checked_sub(1)
+                .and_then(|conflict| self.conflict_bytes(conflict, &lines))
+            else {
+                continue;
+            };
             let block = &self.proposal[range.clone()];
             let lines_end = if block.contains("\r\n") { "\r\n" } else { "\n" };
             let keeps_lines = !text.is_empty();
-            let mut text = text.replace("\r\n", "\n").trim_end_matches('\n').replace('\n', lines_end);
+            let mut text = text
+                .replace("\r\n", "\n")
+                .trim_end_matches('\n')
+                .replace('\n', lines_end);
             // An empty answer takes the conflict out: it does not leave an empty line behind.
             if keeps_lines && block.ends_with('\n') {
                 text.push_str(lines_end);
@@ -447,14 +497,23 @@ impl ConflictEditorState {
             notes[index].placed = text;
             let note = &mut notes[index];
             if let Some(conflict) = self.ai_conflict(note.answer.number - 1) {
-                note.doubts = ctrlgit_core::ai::check_resolution(&conflict, &note.placed, &file_words);
-                note.answer.confidence = ctrlgit_core::ai::checked_confidence(note.reported, &note.doubts);
+                note.doubts =
+                    ctrlgit_core::ai::check_resolution(&conflict, &note.placed, &file_words);
+                note.answer.confidence =
+                    ctrlgit_core::ai::checked_confidence(note.reported, &note.doubts);
             }
         }
         notes.retain(|new| {
-            new.answer.text.is_some() || !self.ai.notes.iter().any(|note| note.answer.number == new.answer.number && note.answer.text.is_some())
+            new.answer.text.is_some()
+                || !self.ai.notes.iter().any(|note| {
+                    note.answer.number == new.answer.number && note.answer.text.is_some()
+                })
         });
-        self.ai.notes.retain(|note| !notes.iter().any(|new| new.answer.number == note.answer.number));
+        self.ai.notes.retain(|note| {
+            !notes
+                .iter()
+                .any(|new| new.answer.number == note.answer.number)
+        });
         self.ai.notes.extend(notes);
         self.ai.notes.sort_by_key(|note| note.answer.number);
         self.ai_changed();
@@ -465,12 +524,21 @@ impl ConflictEditorState {
     /// answer that uses them made nothing up.
     fn ai_file_words(&self) -> HashSet<String> {
         let mut words = HashSet::new();
-        let mut add = |text: &str| words.extend(ctrlgit_core::ai::checked_words(text).map(String::from));
+        let mut add =
+            |text: &str| words.extend(ctrlgit_core::ai::checked_words(text).map(String::from));
         for piece in &self.pieces {
             match piece {
                 ConflictPiece::Context(text) => add(text),
-                ConflictPiece::Conflict { current, base, incoming } => {
-                    current.iter().chain(base).chain(incoming).for_each(|line| add(line));
+                ConflictPiece::Conflict {
+                    current,
+                    base,
+                    incoming,
+                } => {
+                    current
+                        .iter()
+                        .chain(base)
+                        .chain(incoming)
+                        .for_each(|line| add(line));
                 }
             }
         }
@@ -484,7 +552,12 @@ impl ConflictEditorState {
         if self.ai.save_anyway || !self.ai.notes.iter().any(|note| note.answer.text.is_some()) {
             return None;
         }
-        ctrlgit_core::ai::check_whole_file(&self.path, &self.proposal, self.versions.current.as_deref(), self.versions.incoming.as_deref())
+        ctrlgit_core::ai::check_whole_file(
+            &self.path,
+            &self.proposal,
+            self.versions.current.as_deref(),
+            self.versions.incoming.as_deref(),
+        )
     }
 
     /// The bytes of the output a conflict takes up, given where its lines start and end.
@@ -507,16 +580,29 @@ impl ConflictEditorState {
         let lines = line_spans(&self.proposal);
         let text_lines = split_lines(Some(&self.proposal));
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-        for note in self.ai.notes.iter().filter(|note| numbers.contains(&note.answer.number) && note.answer.text.is_some()) {
-            let Some(range) = self.layout.conflict_lines.get(note.answer.number - 1) else { continue };
-            let range = placed_lines(&text_lines, range, &note.placed).unwrap_or_else(|| range.clone());
-            edits.push((bytes_of_lines(&range, &lines, self.proposal.len()), note.before.clone()));
+        for note in self
+            .ai
+            .notes
+            .iter()
+            .filter(|note| numbers.contains(&note.answer.number) && note.answer.text.is_some())
+        {
+            let Some(range) = self.layout.conflict_lines.get(note.answer.number - 1) else {
+                continue;
+            };
+            let range =
+                placed_lines(&text_lines, range, &note.placed).unwrap_or_else(|| range.clone());
+            edits.push((
+                bytes_of_lines(&range, &lines, self.proposal.len()),
+                note.before.clone(),
+            ));
         }
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         for (range, before) in edits {
             self.proposal.replace_range(range, &before);
         }
-        self.ai.notes.retain(|note| !numbers.contains(&note.answer.number));
+        self.ai
+            .notes
+            .retain(|note| !numbers.contains(&note.answer.number));
         self.ai_changed();
     }
 
@@ -527,13 +613,23 @@ impl ConflictEditorState {
 
     /// Takes all the AI's answers out of the output.
     fn reset_ai(&mut self) {
-        let numbers: Vec<usize> = self.ai.notes.iter().map(|note| note.answer.number).collect();
+        let numbers: Vec<usize> = self
+            .ai
+            .notes
+            .iter()
+            .map(|note| note.answer.number)
+            .collect();
         self.restore_ai(&numbers);
     }
 
     /// The user looked at this answer and keeps it.
     fn accept_ai(&mut self, conflict: usize) {
-        if let Some(note) = self.ai.notes.iter_mut().find(|note| note.answer.number == conflict + 1) {
+        if let Some(note) = self
+            .ai
+            .notes
+            .iter_mut()
+            .find(|note| note.answer.number == conflict + 1)
+        {
             note.accepted = true;
             self.selections_version += 1;
         }
@@ -541,7 +637,10 @@ impl ConflictEditorState {
 
     /// The user keeps all the answers as they are.
     pub fn accept_all_ai(&mut self) {
-        self.ai.notes.iter_mut().for_each(|note| note.accepted = true);
+        self.ai
+            .notes
+            .iter_mut()
+            .for_each(|note| note.accepted = true);
         self.ai.save_anyway = true;
         self.selections_version += 1;
     }
@@ -549,7 +648,10 @@ impl ConflictEditorState {
     /// Goes to the next answer nobody reviewed, after the conflict in view.
     fn next_ai_review(&mut self) {
         let waiting = self.current_layout().ai_review.clone();
-        let next = waiting.iter().find(|conflict| **conflict > self.active_conflict).or(waiting.first());
+        let next = waiting
+            .iter()
+            .find(|conflict| **conflict > self.active_conflict)
+            .or(waiting.first());
         if let Some(next) = next {
             self.active_conflict = *next;
             self.focus_request = true;
@@ -562,7 +664,10 @@ impl ConflictEditorState {
         self.ai
             .notes
             .iter()
-            .filter(|note| note.answer.confidence == AiConfidence::Low && layout.ai_review.contains(&(note.answer.number - 1)))
+            .filter(|note| {
+                note.answer.confidence == AiConfidence::Low
+                    && layout.ai_review.contains(&(note.answer.number - 1))
+            })
             .count()
     }
 
@@ -614,7 +719,10 @@ impl ConflictEditorState {
     /// as reviewed.
     fn is_picked(&self, conflict: usize) -> bool {
         self.completed.get(conflict).copied().unwrap_or(false)
-            || self.choices.get(conflict).is_some_and(|choices| !choices.is_empty())
+            || self
+                .choices
+                .get(conflict)
+                .is_some_and(|choices| !choices.is_empty())
     }
 
     /// The layout of the output as it is now: the cached one, or a fresh one if the text or the
@@ -656,7 +764,11 @@ impl ConflictEditorState {
     /// Whether text typed in the output changed this conflict's lines. Its A/B selections are
     /// then locked, so they do not overwrite what was typed; the other conflicts stay pickable.
     pub fn is_locked(&self, conflict: usize) -> bool {
-        self.current_layout().edited.get(conflict).copied().unwrap_or(false)
+        self.current_layout()
+            .edited
+            .get(conflict)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Saving needs every conflict resolved and no conflict marker typed by hand. An unresolved
@@ -702,8 +814,14 @@ impl ConflictEditorState {
     /// How much of `side` is in the output for `conflict`. An empty side counts through its
     /// placeholder row, selectable as index 0.
     fn taken(&self, conflict: usize, side: Side) -> Taken {
-        let picked = self.chosen.get(conflict).map_or(&[][..], |sides| &sides[side_slot(side)]);
-        match (picked.iter().any(|line| *line), picked.iter().all(|line| *line)) {
+        let picked = self
+            .chosen
+            .get(conflict)
+            .map_or(&[][..], |sides| &sides[side_slot(side)]);
+        match (
+            picked.iter().any(|line| *line),
+            picked.iter().all(|line| *line),
+        ) {
             (false, _) => Taken::Nothing,
             (true, true) => Taken::All,
             (true, false) => Taken::Partly,
@@ -730,17 +848,23 @@ impl ConflictEditorState {
     fn goes_first(&self, conflict: usize, side: Side) -> Option<bool> {
         let choices = self.choices.get(conflict)?;
         let first = choices.first()?.side;
-        choices.iter().any(|choice| choice.side != first).then_some(first == side)
+        choices
+            .iter()
+            .any(|choice| choice.side != first)
+            .then_some(first == side)
     }
 
     /// The lines `conflict` has on both sides alike.
     fn shared_lines(&self, conflict: usize) -> usize {
-        self.blocks.get(conflict).map_or(0, |rows| rows.iter().filter(|row| row.shared).count())
+        self.blocks
+            .get(conflict)
+            .map_or(0, |rows| rows.iter().filter(|row| row.shared).count())
     }
 
     /// Whether `side` comes first in every conflict not `locked`, if they all agree.
     fn order_everywhere(&self, side: Side, locked: &[bool]) -> Option<bool> {
-        let mut orders = unlocked(self.conflict_count(), locked).map(|conflict| self.goes_first(conflict, side));
+        let mut orders =
+            unlocked(self.conflict_count(), locked).map(|conflict| self.goes_first(conflict, side));
         let first = orders.next()??;
         orders.all(|order| order == Some(first)).then_some(first)
     }
@@ -760,10 +884,16 @@ impl ConflictEditorState {
                 lines.append(&mut incoming_run);
             }
             if let Some(index) = row.current {
-                lines.push(LineRef { side: Side::Current, index });
+                lines.push(LineRef {
+                    side: Side::Current,
+                    index,
+                });
             }
             if let (Some(index), false) = (row.incoming, row.shared) {
-                incoming_run.push(LineRef { side: Side::Incoming, index });
+                incoming_run.push(LineRef {
+                    side: Side::Incoming,
+                    index,
+                });
             }
         }
         lines.append(&mut incoming_run);
@@ -794,7 +924,12 @@ impl ConflictEditorState {
         self.delete_on_resolution = None;
         // One whole side left of a deleted file decides between keeping it and deleting it.
         let only_side = self.choices[conflict].first().map(|choice| choice.side);
-        if let Some(only) = only_side.filter(|only| self.synthetic_conflict && self.choices[conflict].iter().all(|choice| choice.side == *only)) {
+        if let Some(only) = only_side.filter(|only| {
+            self.synthetic_conflict
+                && self.choices[conflict]
+                    .iter()
+                    .all(|choice| choice.side == *only)
+        }) {
             self.pick_side(conflict, only);
         }
     }
@@ -927,14 +1062,19 @@ impl ConflictEditorState {
                 sides
             })
             .collect();
-        self.combined = (0..self.conflict_count()).map(|conflict| self.is_combined(conflict)).collect();
+        self.combined = (0..self.conflict_count())
+            .map(|conflict| self.is_combined(conflict))
+            .collect();
         self.selections_version += 1;
     }
 
     /// Whether the picks of `conflict` are what [`Self::combine`] makes of it.
     fn is_combined(&self, conflict: usize) -> bool {
         self.shared_lines(conflict) > 0
-            && self.choices.get(conflict).is_some_and(|choices| *choices == self.combined_lines(conflict))
+            && self
+                .choices
+                .get(conflict)
+                .is_some_and(|choices| *choices == self.combined_lines(conflict))
     }
 
     /// Brings the output up to date after the selections changed. Text typed by hand stays: the
@@ -968,11 +1108,15 @@ impl ConflictEditorState {
         let mut output = String::with_capacity(self.proposal.len());
         let mut cursor = 0;
         for (range, lines) in edits {
-            old_lines[cursor..range.start].iter().for_each(|line| output.push_str(line));
+            old_lines[cursor..range.start]
+                .iter()
+                .for_each(|line| output.push_str(line));
             lines.iter().for_each(|line| output.push_str(line));
             cursor = range.end;
         }
-        old_lines[cursor..].iter().for_each(|line| output.push_str(line));
+        old_lines[cursor..]
+            .iter()
+            .for_each(|line| output.push_str(line));
         self.proposal = output;
     }
 
@@ -982,7 +1126,11 @@ impl ConflictEditorState {
             return;
         }
         self.layout = output_layout(self);
-        let mut text = self.layout_key.take().map(|(_, text)| text).unwrap_or_default();
+        let mut text = self
+            .layout_key
+            .take()
+            .map(|(_, text)| text)
+            .unwrap_or_default();
         text.clone_from(&self.proposal);
         self.layout_key = Some((self.selections_version, text));
     }
@@ -1043,7 +1191,11 @@ struct BlockRow {
 /// The lines of a conflict's two sides, side by side: the lines they have alike on one row, so
 /// what differs stands out.
 fn align_block(current: &[String], incoming: &[String]) -> Vec<BlockRow> {
-    let shared = |a, b| BlockRow { current: Some(a), incoming: Some(b), shared: true };
+    let shared = |a, b| BlockRow {
+        current: Some(a),
+        incoming: Some(b),
+        shared: true,
+    };
     let mut rows = Vec::new();
     let (mut a, mut b) = (0, 0);
     for hunk in line_hunks(&current.concat(), &incoming.concat()) {
@@ -1100,19 +1252,25 @@ fn aligned_rows(state: &ConflictEditorState) -> Vec<AlignedRow> {
                 current, incoming, ..
             } => {
                 let conflict = Some(conflict_index);
-                rows.push(AlignedRow { conflict, header: true, current: None, incoming: None });
-                let side_line = |lines: &[String], index: Option<usize>, number: &mut usize, shared: bool| {
-                    index.map(|index| {
-                        *number += 1;
-                        PaneLine {
-                            text: lines[index].clone(),
-                            number: *number,
-                            index_in_conflict: index,
-                            placeholder: false,
-                            shared,
-                        }
-                    })
-                };
+                rows.push(AlignedRow {
+                    conflict,
+                    header: true,
+                    current: None,
+                    incoming: None,
+                });
+                let side_line =
+                    |lines: &[String], index: Option<usize>, number: &mut usize, shared: bool| {
+                        index.map(|index| {
+                            *number += 1;
+                            PaneLine {
+                                text: lines[index].clone(),
+                                number: *number,
+                                index_in_conflict: index,
+                                placeholder: false,
+                                shared,
+                            }
+                        })
+                    };
                 // A side with no lines at all still gets a row to pick it by.
                 let placeholder = |lines: &[String], first: bool| {
                     (lines.is_empty() && first).then(|| PaneLine {
@@ -1127,10 +1285,20 @@ fn aligned_rows(state: &ConflictEditorState) -> Vec<AlignedRow> {
                     rows.push(AlignedRow {
                         conflict,
                         header: false,
-                        current: side_line(current, block.current, &mut current_number, block.shared)
-                            .or_else(|| placeholder(current, row == 0)),
-                        incoming: side_line(incoming, block.incoming, &mut incoming_number, block.shared)
-                            .or_else(|| placeholder(incoming, row == 0)),
+                        current: side_line(
+                            current,
+                            block.current,
+                            &mut current_number,
+                            block.shared,
+                        )
+                        .or_else(|| placeholder(current, row == 0)),
+                        incoming: side_line(
+                            incoming,
+                            block.incoming,
+                            &mut incoming_number,
+                            block.shared,
+                        )
+                        .or_else(|| placeholder(incoming, row == 0)),
                     });
                 }
                 if state.blocks[conflict_index].is_empty() {
@@ -1191,7 +1359,12 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<Range<usize>
             } => {
                 let start = rows.len();
                 if state.is_picked(conflict_index) {
-                    for choice in state.choices.get(conflict_index).map(Vec::as_slice).unwrap_or_default() {
+                    for choice in state
+                        .choices
+                        .get(conflict_index)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                    {
                         if let Some(text) = state.line_text(conflict_index, *choice) {
                             rows.push(OutputRow {
                                 origin: Origin::Side(choice.side),
@@ -1220,7 +1393,11 @@ fn output_rows(state: &ConflictEditorState) -> (Vec<OutputRow>, Vec<Range<usize>
         }
     }
     // A side ending the file may have no final newline; another line after it would join it.
-    let eol = if rows.iter().any(|row| row.text.ends_with("\r\n")) { "\r\n" } else { "\n" };
+    let eol = if rows.iter().any(|row| row.text.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let last = rows.len().saturating_sub(1);
     for row in &mut rows[..last] {
         if !row.text.ends_with('\n') {
@@ -1303,7 +1480,11 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         let mut moved = line as isize;
         for hunk in &hunks {
             if hunk.before.start < line && line < hunk.before.end {
-                return if end { hunk.after.end } else { hunk.after.start };
+                return if end {
+                    hunk.after.end
+                } else {
+                    hunk.after.start
+                };
             }
             let before = if end {
                 hunk.before.end < line || (hunk.before.end == line && !hunk.before.is_empty())
@@ -1338,16 +1519,29 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         .map(|conflict| (conflict_lines[conflict].start, conflict))
         .collect();
     let mut ai_review = Vec::new();
-    for note in state.ai.notes.iter().filter(|note| note.answer.text.is_some() && !note.accepted) {
+    for note in state
+        .ai
+        .notes
+        .iter()
+        .filter(|note| note.answer.text.is_some() && !note.accepted)
+    {
         let conflict = note.answer.number - 1;
-        let Some(range) = conflict_lines.get(conflict).filter(|_| edited.get(conflict) == Some(&true)) else { continue };
+        let Some(range) = conflict_lines
+            .get(conflict)
+            .filter(|_| edited.get(conflict) == Some(&true))
+        else {
+            continue;
+        };
         if let Some(found) = placed_lines(&lines, range, &note.placed) {
             origins[found].fill(Origin::Ai(note.answer.confidence));
             ai_review.push(conflict);
         }
     }
     let typed = origins.contains(&Origin::Manual)
-        || edited.iter().enumerate().any(|(conflict, edited)| *edited && !ai_review.contains(&conflict))
+        || edited
+            .iter()
+            .enumerate()
+            .any(|(conflict, edited)| *edited && !ai_review.contains(&conflict))
         || (ai_review.is_empty() && state.has_manual_edits());
     let mut layout = OutputLayout {
         origins,
@@ -1361,8 +1555,16 @@ fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         ruler_marks: Vec::with_capacity(state.conflict_rows.len()),
     };
     for (conflict, rows) in state.conflict_rows.iter().enumerate() {
-        let kind = if state.resolved_in(&layout, conflict) { MarkKind::Added } else { MarkKind::Removed };
-        layout.ruler_marks.push(RulerMark { top: rows.start as f32, bottom: rows.end as f32, kind });
+        let kind = if state.resolved_in(&layout, conflict) {
+            MarkKind::Added
+        } else {
+            MarkKind::Removed
+        };
+        layout.ruler_marks.push(RulerMark {
+            top: rows.start as f32,
+            bottom: rows.end as f32,
+            kind,
+        });
     }
     layout
 }
@@ -1411,7 +1613,11 @@ struct OutputSync {
 
 /// A pane row and the output line that goes with it, at both ends of the file and of each
 /// conflict. Between two of them the text runs alike or, within a conflict, evenly.
-fn scroll_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLayout) -> Vec<(f32, f32)> {
+fn scroll_anchors(
+    conflict_rows: &[Range<usize>],
+    rows: usize,
+    lines: &OutputLayout,
+) -> Vec<(f32, f32)> {
     let mut anchors = Vec::with_capacity(2 * conflict_rows.len() + 2);
     anchors.push((0.0, 0.0));
     for (rows, lines) in conflict_rows.iter().zip(&lines.conflict_lines) {
@@ -1426,15 +1632,30 @@ fn scroll_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLay
 /// the value before the jump.
 fn along(points: &[(f32, f32)], at: f32) -> f32 {
     let next = points.partition_point(|point| point.0 < at);
-    let before = next.checked_sub(1).map_or((0.0, 0.0), |index| points[index]);
-    let Some(point) = points.get(next) else { return before.1 };
+    let before = next
+        .checked_sub(1)
+        .map_or((0.0, 0.0), |index| points[index]);
+    let Some(point) = points.get(next) else {
+        return before.1;
+    };
     let run = point.0 - before.0;
-    if run > 0.0 { before.1 + (at - before.0) / run * (point.1 - before.1) } else { before.1 }
+    if run > 0.0 {
+        before.1 + (at - before.0) / run * (point.1 - before.1)
+    } else {
+        before.1
+    }
 }
 
 /// `scroll_anchors` the other way round, to look an output line up in with `along`.
-fn output_anchors(conflict_rows: &[Range<usize>], rows: usize, lines: &OutputLayout) -> Vec<(f32, f32)> {
-    scroll_anchors(conflict_rows, rows, lines).into_iter().map(|(row, line)| (line, row)).collect()
+fn output_anchors(
+    conflict_rows: &[Range<usize>],
+    rows: usize,
+    lines: &OutputLayout,
+) -> Vec<(f32, f32)> {
+    scroll_anchors(conflict_rows, rows, lines)
+        .into_iter()
+        .map(|(row, line)| (line, row))
+        .collect()
 }
 
 /// What the AI was asked about this file, and what it answered.
@@ -1506,7 +1727,14 @@ struct AiNote {
 impl AiNote {
     fn new(answer: AiResolution) -> Self {
         let reported = answer.confidence;
-        Self { answer, before: String::new(), placed: String::new(), accepted: false, reported, doubts: Vec::new() }
+        Self {
+            answer,
+            before: String::new(),
+            placed: String::new(),
+            accepted: false,
+            reported,
+            doubts: Vec::new(),
+        }
     }
 }
 
@@ -1524,7 +1752,12 @@ fn line_spans(text: &str) -> Vec<Range<usize>> {
 /// The bytes of a range of lines, among the `spans` of a text of `length` bytes.
 fn bytes_of_lines(range: &Range<usize>, spans: &[Range<usize>], length: usize) -> Range<usize> {
     let start = spans.get(range.start).map_or(length, |span| span.start);
-    let end = range.end.checked_sub(1).filter(|last| *last >= range.start).and_then(|last| spans.get(last)).map_or(start, |span| span.end);
+    let end = range
+        .end
+        .checked_sub(1)
+        .filter(|last| *last >= range.start)
+        .and_then(|last| spans.get(last))
+        .map_or(start, |span| span.end);
     start..end
 }
 
@@ -1533,7 +1766,11 @@ fn bytes_of_lines(range: &Range<usize>, spans: &[Range<usize>], length: usize) -
 /// `None` when it is no longer there as it came.
 fn placed_lines(lines: &[String], range: &Range<usize>, placed: &str) -> Option<Range<usize>> {
     let wanted = split_lines(Some(placed));
-    let matches = |start: usize| lines.get(start..start + wanted.len()).is_some_and(|found| found == wanted);
+    let matches = |start: usize| {
+        lines
+            .get(start..start + wanted.len())
+            .is_some_and(|found| found == wanted)
+    };
     let reach = wanted.len() + 1;
     (0..=reach)
         .flat_map(|off| [range.start.checked_add(off), range.start.checked_sub(off)])
@@ -1552,13 +1789,20 @@ fn ai_color(confidence: AiConfidence) -> Color32 {
 
 /// How the AI's answers stand in this file: how many there are, how many wait for a review, the
 /// way to the next one and the way to take them all out; the list of them, when it is open.
-fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
+fn render_ai_summary(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    action: &mut Option<ConflictMergeAction>,
+) {
     if let Some(asked) = &state.ai.asked {
         let answered = asked.answered.load(Ordering::Relaxed);
         let waiting = if answered == 0 {
             "Waiting for the AI's answer".to_string()
         } else {
-            format!("Waiting for the AI's answers: {answered} of {} so far", asked.conflicts)
+            format!(
+                "Waiting for the AI's answers: {answered} of {} so far",
+                asked.conflicts
+            )
         };
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(text_dim(), waiting);
@@ -1572,7 +1816,12 @@ fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut 
     }
     let waiting = state.current_layout().ai_review.len();
     let low = state.ai_low_to_review();
-    let answered = state.ai.notes.iter().filter(|note| note.answer.text.is_some()).count();
+    let answered = state
+        .ai
+        .notes
+        .iter()
+        .filter(|note| note.answer.text.is_some())
+        .count();
     let total = state.ai.notes.len();
     let (mut next, mut reset, mut open) = (false, false, state.ai.list_open);
     ui.horizontal_wrapped(|ui| {
@@ -1593,19 +1842,38 @@ fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut 
     state.ai.list_open = open;
     if open {
         let mut go_to = None;
-        egui::ScrollArea::vertical().id_salt("merge-ai-answers").max_height(96.0).auto_shrink([false, true]).show(ui, |ui| {
-            for note in &state.ai.notes {
-                let what = if note.answer.text.is_some() { note.answer.confidence.label() } else { "Left to you" };
-                let checks = match note.doubts.len() {
-                    0 => String::new(),
-                    count => format!(" ({count} to check)"),
-                };
-                let line = egui::RichText::new(format!("Conflict {}: {what}{checks}. {}", note.answer.number, note.answer.summary)).color(text_dim());
-                if ui.add(egui::Label::new(line).truncate().sense(egui::Sense::click())).clicked() {
-                    go_to = Some(note.answer.number - 1);
+        egui::ScrollArea::vertical()
+            .id_salt("merge-ai-answers")
+            .max_height(96.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for note in &state.ai.notes {
+                    let what = if note.answer.text.is_some() {
+                        note.answer.confidence.label()
+                    } else {
+                        "Left to you"
+                    };
+                    let checks = match note.doubts.len() {
+                        0 => String::new(),
+                        count => format!(" ({count} to check)"),
+                    };
+                    let line = egui::RichText::new(format!(
+                        "Conflict {}: {what}{checks}. {}",
+                        note.answer.number, note.answer.summary
+                    ))
+                    .color(text_dim());
+                    if ui
+                        .add(
+                            egui::Label::new(line)
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        )
+                        .clicked()
+                    {
+                        go_to = Some(note.answer.number - 1);
+                    }
                 }
-            }
-        });
+            });
         if let Some(conflict) = go_to {
             state.active_conflict = conflict;
             state.focus_request = true;
@@ -1620,14 +1888,31 @@ fn render_ai_summary(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut 
 }
 
 /// The AI's words on the conflict in view: what it did, how sure it is, and what to do with it.
-fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
+fn render_ai_note(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    action: &mut Option<ConflictMergeAction>,
+) {
     let conflict = state.active_conflict;
-    let Some(note) = state.ai.notes.iter().find(|note| note.answer.number == conflict + 1) else { return };
+    let Some(note) = state
+        .ai
+        .notes
+        .iter()
+        .find(|note| note.answer.number == conflict + 1)
+    else {
+        return;
+    };
     let (what, confidence) = match (&note.answer.text, note.answer.summary.is_empty()) {
-        (Some(_), true) => ("Resolved by the AI.".to_string(), Some(note.answer.confidence)),
+        (Some(_), true) => (
+            "Resolved by the AI.".to_string(),
+            Some(note.answer.confidence),
+        ),
         (Some(_), false) => (note.answer.summary.clone(), Some(note.answer.confidence)),
         (None, true) => ("The AI left this conflict to you.".to_string(), None),
-        (None, false) => (format!("The AI left this conflict to you: {}", note.answer.summary), None),
+        (None, false) => (
+            format!("The AI left this conflict to you: {}", note.answer.summary),
+            None,
+        ),
     };
     let waiting = state.current_layout().ai_review.contains(&conflict);
     let answered = note.answer.text.is_some();
@@ -1638,12 +1923,20 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
             let label = if confidence == note.reported {
                 confidence.label().to_string()
             } else {
-                format!("{} (the AI said {})", confidence.label(), note.reported.label().to_lowercase())
+                format!(
+                    "{} (the AI said {})",
+                    confidence.label(),
+                    note.reported.label().to_lowercase()
+                )
             };
             ui.colored_label(ai_color(confidence), label);
         }
         ui.label(egui::RichText::new(what).color(text_dim()));
-        accept = waiting && ui.small_button("Accept").on_hover_text("You looked at this answer and keep it").clicked();
+        accept = waiting
+            && ui
+                .small_button("Accept")
+                .on_hover_text("You looked at this answer and keep it")
+                .clicked();
         discard = answered
             && ui
                 .small_button("Discard")
@@ -1655,7 +1948,14 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
             .clicked();
     });
     for doubt in &note.doubts {
-        ui.colored_label(if doubt.lowers_confidence() { warning() } else { text_dim() }, doubt.describe());
+        ui.colored_label(
+            if doubt.lowers_confidence() {
+                warning()
+            } else {
+                text_dim()
+            },
+            doubt.describe(),
+        );
     }
     if accept {
         state.accept_ai(conflict);
@@ -1664,7 +1964,11 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
         state.discard_ai(conflict);
     }
     if again {
-        state.ai.hint_open = if state.ai.hint_open == Some(conflict) { None } else { Some(conflict) };
+        state.ai.hint_open = if state.ai.hint_open == Some(conflict) {
+            None
+        } else {
+            Some(conflict)
+        };
     }
     if state.ai.hint_open != Some(conflict) {
         return;
@@ -1675,9 +1979,13 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
             .hint_text("What should it do differently?")
             .desired_width((ui.available_width() - 80.0).max(120.0))
             .show(ui);
-        let entered = edit.response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let entered =
+            edit.response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let written = !state.ai.hint.trim().is_empty() && !running;
-        send = ui.add_enabled(written, egui::Button::new("Ask").small()).clicked() || (entered && written);
+        send = ui
+            .add_enabled(written, egui::Button::new("Ask").small())
+            .clicked()
+            || (entered && written);
     });
     if send {
         *action = Some(ConflictMergeAction::AskAiAgain(conflict));
@@ -1687,7 +1995,11 @@ fn render_ai_note(ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Opt
 /// Where the output goes sideways for the panes at `pane_x`: the same column of the text at the
 /// left edge, past a line number column of another width. At the start both show their numbers.
 fn output_x_for(pane_x: f32) -> f32 {
-    if pane_x > 0.5 { pane_x + OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT } else { 0.0 }
+    if pane_x > 0.5 {
+        pane_x + OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT
+    } else {
+        0.0
+    }
 }
 
 /// Where the panes go sideways for the output at `output_x`.
@@ -1697,7 +2009,11 @@ fn pane_x_for(output_x: f32) -> f32 {
 
 /// How far through its range a scroll offset is.
 fn scrolled(offset: f32, range: f32) -> f32 {
-    if range > 0.0 { (offset / range).clamp(0.0, 1.0) } else { 0.0 }
+    if range > 0.0 {
+        (offset / range).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Where the output goes for the panes at `pane_y`. A view shows a stretch of its text and has
@@ -1706,7 +2022,10 @@ fn scrolled(offset: f32, range: f32) -> f32 {
 fn output_y_for(state: &ConflictEditorState, layout: &OutputLayout, pane_y: f32) -> f32 {
     let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
     let anchors = scroll_anchors(&state.conflict_rows, state.rows.len(), layout);
-    let line = along(&anchors, scrolled(pane_y, state.output_sync.pane_range) * rows);
+    let line = along(
+        &anchors,
+        scrolled(pane_y, state.output_sync.pane_range) * rows,
+    );
     scrolled(line, lines) * state.output_sync.output_range
 }
 
@@ -1714,7 +2033,10 @@ fn output_y_for(state: &ConflictEditorState, layout: &OutputLayout, pane_y: f32)
 fn pane_y_for(state: &ConflictEditorState, layout: &OutputLayout, output_y: f32) -> f32 {
     let (rows, lines) = (state.rows.len() as f32, layout.origins.len() as f32);
     let anchors = output_anchors(&state.conflict_rows, state.rows.len(), layout);
-    let row = along(&anchors, scrolled(output_y, state.output_sync.output_range) * lines);
+    let row = along(
+        &anchors,
+        scrolled(output_y, state.output_sync.output_range) * lines,
+    );
     scrolled(row, rows) * state.output_sync.pane_range
 }
 
@@ -1757,13 +2079,22 @@ impl MergeFind {
     /// The matches to mark in `zone`, with the index of the current one.
     fn shown(&self, zone: FindZone) -> Option<(&MatchList, Option<usize>)> {
         let open = self.view.find.open && self.zone == zone;
-        open.then(|| self.found.as_deref().map(|list| (list, self.view.find.current))).flatten()
+        open.then(|| {
+            self.found
+                .as_deref()
+                .map(|list| (list, self.view.find.current))
+        })
+        .flatten()
     }
 }
 
 /// The text of `line` in columns, as the editor draws a tab.
 fn drawn_line(line: &str) -> Cow<'_, str> {
-    if line.contains('\t') { Cow::Owned(line.replace('\t', "    ")) } else { Cow::Borrowed(line) }
+    if line.contains('\t') {
+        Cow::Owned(line.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(line)
+    }
 }
 
 /// One side of the panes, as the search sees it: a line per row, empty where the side has none.
@@ -1787,7 +2118,9 @@ impl CodeDocument for PaneDocument<'_> {
             Side::Current => row.current.as_ref(),
             Side::Incoming => row.incoming.as_ref(),
         };
-        shown.filter(|line| !line.placeholder).map_or("", |line| line.text.trim_end_matches(['\r', '\n']))
+        shown
+            .filter(|line| !line.placeholder)
+            .map_or("", |line| line.text.trim_end_matches(['\r', '\n']))
     }
 
     fn on_side(&self, _side: u8, _line: u32) -> bool {
@@ -1845,14 +2178,26 @@ fn search_merge(state: &mut ConflictEditorState, ctx: &egui::Context) {
         }
         find.searched = None;
     }
-    if find.searched.as_ref().is_some_and(|(zone, searched)| *zone == find.zone && *searched == key) {
+    if find
+        .searched
+        .as_ref()
+        .is_some_and(|(zone, searched)| *zone == find.zone && *searched == key)
+    {
         return;
     }
     // The ruler beside the panes counts in their rows.
     let list = match find.zone {
         FindZone::Pane(side) => {
             let span = |row: u32| Some((row as f32, row as f32 + 1.0));
-            find_all(&PaneDocument { rows: &state.rows, side }, &key, &span, MarkKind::FindMatch)
+            find_all(
+                &PaneDocument {
+                    rows: &state.rows,
+                    side,
+                },
+                &key,
+                &span,
+                MarkKind::FindMatch,
+            )
         }
         FindZone::Output => {
             let anchors = output_anchors(&state.conflict_rows, state.rows.len(), &state.layout);
@@ -1860,7 +2205,15 @@ fn search_merge(state: &mut ConflictEditorState, ctx: &egui::Context) {
                 let row = along(&anchors, line as f32);
                 Some((row, row + 1.0))
             };
-            find_all(&OutputDocument { text: &find.text, lines: &find.lines }, &key, &span, MarkKind::FindMatch)
+            find_all(
+                &OutputDocument {
+                    text: &find.text,
+                    lines: &find.lines,
+                },
+                &key,
+                &span,
+                MarkKind::FindMatch,
+            )
         }
     };
     find.found = Some(Arc::new(list));
@@ -1873,12 +2226,26 @@ fn search_merge(state: &mut ConflictEditorState, ctx: &egui::Context) {
 fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     if std::mem::take(&mut state.find.opening) {
         let pointer = ui.input(|input| input.pointer.hover_pos());
-        let zones = [FindZone::Pane(Side::Current), FindZone::Pane(Side::Incoming), FindZone::Output];
+        let zones = [
+            FindZone::Pane(Side::Current),
+            FindZone::Pane(Side::Incoming),
+            FindZone::Output,
+        ];
         let under_pointer = pointer
-            .and_then(|at| state.find.zones.iter().position(|zone| zone.is_some_and(|zone| zone.contains(at))))
+            .and_then(|at| {
+                state
+                    .find
+                    .zones
+                    .iter()
+                    .position(|zone| zone.is_some_and(|zone| zone.contains(at)))
+            })
             .map(|index| zones[index]);
         let typing = ui.ctx().memory(|memory| memory.has_focus(output_text_id()));
-        let zone = under_pointer.unwrap_or(if typing { FindZone::Output } else { state.find.zone });
+        let zone = under_pointer.unwrap_or(if typing {
+            FindZone::Output
+        } else {
+            state.find.zone
+        });
         if zone != state.find.zone {
             state.find.zone = zone;
             state.find.view.selection = None;
@@ -1895,7 +2262,9 @@ fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
         FindZone::Pane(Side::Incoming) => 1,
         FindZone::Output => 2,
     };
-    let Some(area) = state.find.zones[zone] else { return };
+    let Some(area) = state.find.zones[zone] else {
+        return;
+    };
     let id = ui.make_persistent_id("merge-find");
     state.find.query_id = Some(find_query_id(id));
     let step = match find_bar(ui, id, area, &mut state.find.view, found.as_deref()) {
@@ -1904,27 +2273,58 @@ fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
         Some(FindAction::Close) | None => None,
     };
     search_merge(state, ui.ctx());
-    let (Some(key), Some(found)) = (state.find.view.find.key(), state.find.found.clone()) else { return };
+    let (Some(key), Some(found)) = (state.find.view.find.key(), state.find.found.clone()) else {
+        return;
+    };
     let find = &mut state.find;
     match find.zone {
         FindZone::Pane(side) => {
-            find.view.follow_matches(&PaneDocument { rows: &state.rows, side }, &found, &key, step);
+            find.view.follow_matches(
+                &PaneDocument {
+                    rows: &state.rows,
+                    side,
+                },
+                &found,
+                &key,
+                step,
+            );
         }
         FindZone::Output => {
-            let doc = OutputDocument { text: &find.text, lines: &find.lines };
+            let doc = OutputDocument {
+                text: &find.text,
+                lines: &find.lines,
+            };
             find.view.follow_matches(&doc, &found, &key, step);
         }
     }
     if !std::mem::take(&mut find.view.reveal) {
         return;
     }
-    let Some((line, range)) = find.view.find.current.and_then(|current| found.hits.get(current)) else { return };
+    let Some((line, range)) = find
+        .view
+        .find
+        .current
+        .and_then(|current| found.hits.get(current))
+    else {
+        return;
+    };
     let line_text = match find.zone {
-        FindZone::Pane(side) => PaneDocument { rows: &state.rows, side }.text(*line).into_owned(),
-        FindZone::Output => OutputDocument { text: &find.text, lines: &find.lines }.text(*line).into_owned(),
+        FindZone::Pane(side) => PaneDocument {
+            rows: &state.rows,
+            side,
+        }
+        .text(*line)
+        .into_owned(),
+        FindZone::Output => OutputDocument {
+            text: &find.text,
+            lines: &find.lines,
+        }
+        .text(*line)
+        .into_owned(),
     };
     let char_width = monospace_char_width(ui);
-    let column = |at: usize| line_text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
+    let column =
+        |at: usize| line_text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
     let (from, to) = (column(range.start), column(range.end));
     let sideways = |offset: f32, view: f32, left: f32| {
         if left + from < offset {
@@ -1940,14 +2340,28 @@ fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     match state.find.zone {
         FindZone::Pane(_) => {
             let row_height = pane_row_height(ui);
-            let y = reveal_offset(top(row_height), top(row_height) + row_height, state.pane_scroll_y, sync.pane_view.y);
+            let y = reveal_offset(
+                top(row_height),
+                top(row_height) + row_height,
+                state.pane_scroll_y,
+                sync.pane_view.y,
+            );
             state.needs_pane_sync = y.or(state.needs_pane_sync);
-            state.needs_pane_sync_x = sideways(state.pane_scroll_x, sync.pane_view.x, PANE_TEXT_LEFT);
+            state.needs_pane_sync_x =
+                sideways(state.pane_scroll_x, sync.pane_view.x, PANE_TEXT_LEFT);
         }
         FindZone::Output => {
             let height = sync.line_height;
-            let y = reveal_offset(top(height), top(height) + height, sync.output_y, sync.output_view.y);
-            sync.output_reveal = (y, sideways(sync.output_x, sync.output_view.x, OUTPUT_TEXT_LEFT));
+            let y = reveal_offset(
+                top(height),
+                top(height) + height,
+                sync.output_y,
+                sync.output_view.y,
+            );
+            sync.output_reveal = (
+                y,
+                sideways(sync.output_x, sync.output_view.x, OUTPUT_TEXT_LEFT),
+            );
         }
     }
     ui.ctx().request_repaint();
@@ -1964,11 +2378,17 @@ fn match_rects(
     mut add: impl FnMut(egui::Rect, Color32),
 ) {
     let hits = list.on_line(line as u32);
-    let first = list.hits.partition_point(|(other, _)| (*other as usize) < line);
-    let column = |at: usize| text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
+    let first = list
+        .hits
+        .partition_point(|(other, _)| (*other as usize) < line);
+    let column =
+        |at: usize| text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
     for (index, (_, range)) in hits.iter().enumerate() {
         let x = egui::Rangef::new(left + column(range.start), left + column(range.end));
-        add(egui::Rect::from_x_y_ranges(x, rows), find_match_bg(current == Some(first + index)));
+        add(
+            egui::Rect::from_x_y_ranges(x, rows),
+            find_match_bg(current == Some(first + index)),
+        );
     }
 }
 
@@ -2169,15 +2589,25 @@ fn panes_height_for(room: f32, share: f32) -> f32 {
 
 /// The grip between the panes and the output. A double click puts it back in the middle.
 fn render_divider(ui: &mut Ui, state: &mut ConflictEditorState, panes_top: f32, room: f32) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 6.0),
+        egui::Sense::click_and_drag(),
+    );
     let active = response.hovered() || response.dragged();
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
-    let stroke = if active { Stroke::new(2.5, accent()) } else { Stroke::new(1.0, border()) };
+    let stroke = if active {
+        Stroke::new(2.5, accent())
+    } else {
+        Stroke::new(1.0, border())
+    };
     ui.painter().hline(rect.x_range(), rect.center().y, stroke);
-    let response = crate::icons::accessible(response, egui::Role::Splitter, None, "Resize the panes")
-        .on_hover_text("Drag to share the height between the panes and the output; double-click to reset");
+    let response =
+        crate::icons::accessible(response, egui::Role::Splitter, None, "Resize the panes")
+            .on_hover_text(
+                "Drag to share the height between the panes and the output; double-click to reset",
+            );
     if response.dragged()
         && let Some(pointer) = response.interact_pointer_pos()
     {
@@ -2191,7 +2621,11 @@ fn render_divider(ui: &mut Ui, state: &mut ConflictEditorState, panes_top: f32, 
 }
 
 /// File name, conflict count and the file-level actions, like the merge tool's title bar.
-fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<ConflictMergeAction>) {
+fn render_header(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    action: &mut Option<ConflictMergeAction>,
+) {
     let count = state.conflict_count();
     let step = crate::fit::row_with_trailing(
         ui,
@@ -2209,7 +2643,9 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 && state.versions.base.is_some()
                 && ui
                     .button("Keep base version")
-                    .on_hover_text("Keep the file as it was before either side changed it, and stage it")
+                    .on_hover_text(
+                        "Keep the file as it was before either side changed it, and stage it",
+                    )
                     .clicked()
             {
                 *action = Some(ConflictMergeAction::UseBase);
@@ -2231,11 +2667,14 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 ),
                 (Some(tool), false) => (
                     format!("Open in {tool}"),
-                    format!("Resolve this file in {tool}; when it closes, the file is marked resolved if no conflict markers are left"),
+                    format!(
+                        "Resolve this file in {tool}; when it closes, the file is marked resolved if no conflict markers are left"
+                    ),
                 ),
                 (None, _) => (
                     "Open in merge tool".to_string(),
-                    "No merge tool found: choose one in Settings → General → Merge Tool".to_string(),
+                    "No merge tool found: choose one in Settings → General → Merge Tool"
+                        .to_string(),
                 ),
             };
             if ui
@@ -2250,19 +2689,21 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
             let mut step = None;
             if let Some((position, files)) = state.file_position.filter(|(_, files)| *files > 1) {
                 step = crate::toolbar::conflict_file_steps(ui, !state.has_unsaved_work());
-                ui.label(egui::RichText::new(format!("file {} of {files}", position + 1)).color(conflict()))
-                    .on_hover_text(if state.has_unsaved_work() {
-                        "Save this file before going to another one: your picks are not saved"
-                    } else {
-                        "The conflicted files"
-                    });
+                ui.label(
+                    egui::RichText::new(format!("file {} of {files}", position + 1))
+                        .color(conflict()),
+                )
+                .on_hover_text(if state.has_unsaved_work() {
+                    "Save this file before going to another one: your picks are not saved"
+                } else {
+                    "The conflicted files"
+                });
                 ui.add_space(8.0);
             }
             let (badge, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
             crate::icons::paint_file_status(ui.painter(), badge, "C");
-            let count_text = (count > 0).then(|| {
-                format!("({} conflict{})", count, if count == 1 { "" } else { "s" })
-            });
+            let count_text = (count > 0)
+                .then(|| format!("({} conflict{})", count, if count == 1 { "" } else { "s" }));
             // The path is shortened with "…" to leave room for the conflict count.
             let body = egui::TextStyle::Body.resolve(ui.style());
             let count_width = count_text.as_deref().map_or(0.0, |text| {
@@ -2273,8 +2714,11 @@ fn render_header(ui: &mut Ui, state: &ConflictEditorState, action: &mut Option<C
                 vec2(path_width, ui.available_height()),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0)).truncate())
-                        .on_hover_text(&state.path);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0))
+                            .truncate(),
+                    )
+                    .on_hover_text(&state.path);
                 },
             );
             if let Some(text) = count_text {
@@ -2307,12 +2751,18 @@ fn render_output_toolbar(
                 state.request_find();
             }
             if !state.synthetic_conflict {
-                let label = if state.ai_running() { "Asking the AI…" } else { "Auto-resolve with AI" };
+                let label = if state.ai_running() {
+                    "Asking the AI…"
+                } else {
+                    "Auto-resolve with AI"
+                };
                 let open = (0..state.conflict_count()).any(|conflict| !state.is_resolved(conflict));
                 let why_not = if state.ai_running() {
                     "Waiting for the answer"
                 } else {
-                    state.ai_refusal().unwrap_or("No conflict is left to resolve")
+                    state
+                        .ai_refusal()
+                        .unwrap_or("No conflict is left to resolve")
                 };
                 if ui
                     .add_enabled(open && !state.ai_running() && state.ai_refusal().is_none(), egui::Button::new(label))
@@ -2331,9 +2781,15 @@ fn render_output_toolbar(
                 state.clear_conflict(active);
             }
             if state.shared_lines(active) > 0 {
-                let label = if state.combined.get(active).copied().unwrap_or(false) { "✓ Combine" } else { "Combine" };
+                let label = if state.combined.get(active).copied().unwrap_or(false) {
+                    "✓ Combine"
+                } else {
+                    "Combine"
+                };
                 if tool_button(ui, label, purple(), selections_enabled)
-                    .on_hover_text("Keep the changes of both sides, with the lines they have alike only once")
+                    .on_hover_text(
+                        "Keep the changes of both sides, with the lines they have alike only once",
+                    )
                     .clicked()
                 {
                     state.combine(active);
@@ -2356,10 +2812,15 @@ fn render_output_toolbar(
             );
         },
         |ui| {
-            ui.label(egui::RichText::new("Output").size(17.0).color(text_primary()));
+            ui.label(
+                egui::RichText::new("Output")
+                    .size(17.0)
+                    .color(text_primary()),
+            );
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(format!("{resolved} of {total} resolved")).color(Color32::GRAY),
+                    egui::RichText::new(format!("{resolved} of {total} resolved"))
+                        .color(Color32::GRAY),
                 )
                 .truncate(),
             );
@@ -2416,7 +2877,8 @@ fn render_panes(
     let width = ((ui.available_width() - 2.0 * gap - RULER_W) / 2.0).max(0.0);
     let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
     let content_width = inner_width.max(longest * char_width + fixed_width);
-    let resized = (height - std::mem::replace(&mut state.output_sync.pane_height, height)).abs() > 0.5;
+    let resized =
+        (height - std::mem::replace(&mut state.output_sync.pane_height, height)).abs() > 0.5;
     let led = resized || state.pending_pane_y.is_some() || state.output_sync.pane_target.is_some();
     let apply_y = match state.pending_pane_y.take() {
         Some(y) => {
@@ -2425,10 +2887,18 @@ fn render_panes(
             state.output_sync.pane_target = None;
             Some(y)
         }
-        None => state.output_sync.pane_target.take().or(state.needs_pane_sync.take()),
+        None => state
+            .output_sync
+            .pane_target
+            .take()
+            .or(state.needs_pane_sync.take()),
     };
     let led_x = state.output_sync.pane_target_x.is_some();
-    let apply_x = state.output_sync.pane_target_x.take().or(state.needs_pane_sync_x.take());
+    let apply_x = state
+        .output_sync
+        .pane_target_x
+        .take()
+        .or(state.needs_pane_sync_x.take());
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
 
@@ -2462,8 +2932,16 @@ fn render_panes(
             side: Side::Incoming,
             label: &labels.1,
             color: incoming_color(),
-            apply_y: if left_moved { Some(offsets.0.y) } else { apply_y },
-            apply_x: if left_moved_x { Some(offsets.0.x) } else { apply_x },
+            apply_y: if left_moved {
+                Some(offsets.0.y)
+            } else {
+                apply_y
+            },
+            apply_x: if left_moved_x {
+                Some(offsets.0.x)
+            } else {
+                apply_x
+            },
             ..left
         };
         (offsets.1, _, views.1) = render_pane(ui, state, rows, &right, events);
@@ -2505,7 +2983,12 @@ fn render_panes(
 /// The conflicts and the matches of the search over the whole file, in rows of the panes, which
 /// is what they are kept in: a change of font doesn't have to find them again. Returns where a
 /// click sends the panes.
-fn render_ruler(ui: &mut Ui, state: &mut ConflictEditorState, height: f32, row_height: f32) -> Option<f32> {
+fn render_ruler(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    height: f32,
+    row_height: f32,
+) -> Option<f32> {
     let (rect, _) = ui.allocate_exact_size(vec2(RULER_W, height), egui::Sense::hover());
     state.output_sync.ruler = Some(rect);
     let view = RulerView {
@@ -2513,10 +2996,25 @@ fn render_ruler(ui: &mut Ui, state: &mut ConflictEditorState, height: f32, row_h
         view_h: state.output_sync.pane_view.y / row_height,
         offset: state.pane_scroll_y / row_height,
     };
-    let matches = state.find.found.as_deref().filter(|_| state.find.view.find.open);
+    let matches = state
+        .find
+        .found
+        .as_deref()
+        .filter(|_| state.find.view.find.open);
     let matches: &[&[RulerMark]] = &[matches.map_or(&[], |found| found.marks.as_slice())];
-    let content = RulerContent { changes: Some(&state.layout.ruler_marks), matches, cursor: None };
-    overview_ruler(ui, ui.make_persistent_id("merge-ruler"), rect, &view, &content).map(|row| row * row_height)
+    let content = RulerContent {
+        changes: Some(&state.layout.ruler_marks),
+        matches,
+        cursor: None,
+    };
+    overview_ruler(
+        ui,
+        ui.make_persistent_id("merge-ruler"),
+        rect,
+        &view,
+        &content,
+    )
+    .map(|row| row * row_height)
 }
 
 fn render_pane(
@@ -2573,7 +3071,9 @@ fn render_pane(
                             spec.row_height,
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| match row.conflict {
-                                Some(conflict) if row.header => block_header_cell(ui, state, spec, conflict, events),
+                                Some(conflict) if row.header => {
+                                    block_header_cell(ui, state, spec, conflict, events)
+                                }
                                 _ => pane_cell(ui, state, spec, index, row.conflict, line, events),
                             },
                         );
@@ -2603,7 +3103,8 @@ fn render_pane_header(
         HEADER_HEIGHT,
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, HEADER_HEIGHT), egui::Sense::hover());
+            let (cell, _) =
+                ui.allocate_exact_size(vec2(SELECT_WIDTH, HEADER_HEIGHT), egui::Sense::hover());
             ui.add_space(2.0);
             let letter_rect = side_letter(ui, letter, spec.color);
             let enabled = spec.locked.iter().any(|locked| !locked);
@@ -2611,7 +3112,11 @@ fn render_pane_header(
             let response = ui.interact(
                 cell.union(letter_rect),
                 egui::Id::unique(("merge-side", side_slot(spec.side))),
-                if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+                if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
             );
             paint_check(ui, cell, taken, spec.color, enabled && response.hovered());
             if enabled && response.hovered() {
@@ -2637,7 +3142,11 @@ fn render_pane_header(
             if taken == Taken::All
                 && let Some(first) = state.order_everywhere(spec.side, spec.locked)
             {
-                ui.label(egui::RichText::new(if first { "1st" } else { "2nd" }).size(12.0).color(text_primary()));
+                ui.label(
+                    egui::RichText::new(if first { "1st" } else { "2nd" })
+                        .size(12.0)
+                        .color(text_primary()),
+                );
                 ui.add_space(2.0);
             }
             // "Commit abc on main": the branch gets the side's colour, like a ref label.
@@ -2654,16 +3163,26 @@ fn render_pane_header(
             let spacing = ui.spacing().item_spacing.x;
             let commit_width = crate::fit::text_width(ui, commit, body.clone());
             if commit_width > ui.available_width() {
-                ui.add(egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate())
-                    .on_hover_text(spec.label);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate(),
+                )
+                .on_hover_text(spec.label);
             } else {
-                ui.label(egui::RichText::new(commit).color(text_primary())).on_hover_text(spec.label);
+                ui.label(egui::RichText::new(commit).color(text_primary()))
+                    .on_hover_text(spec.label);
                 if let Some(place) = place {
                     let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
                     let room = ui.available_width() - joiner_width;
                     if room >= 40.0 {
                         ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
-                        crate::fit::chip_within(ui, None, place, spec.color, body, ui.available_width());
+                        crate::fit::chip_within(
+                            ui,
+                            None,
+                            place,
+                            spec.color,
+                            body,
+                            ui.available_width(),
+                        );
                     }
                 }
             }
@@ -2678,12 +3197,20 @@ fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered:
         ui.painter().rect_stroke(
             check,
             CornerRadius::same(3),
-            Stroke::new(1.2, if hovered { text_bright() } else { color.linear_multiply(0.9) }),
+            Stroke::new(
+                1.2,
+                if hovered {
+                    text_bright()
+                } else {
+                    color.linear_multiply(0.9)
+                },
+            ),
             egui::epaint::StrokeKind::Inside,
         );
         return;
     }
-    ui.painter().rect_filled(check, CornerRadius::same(3), diff_add());
+    ui.painter()
+        .rect_filled(check, CornerRadius::same(3), diff_add());
     ui.painter().text(
         check.center(),
         egui::Align2::CENTER_CENTER,
@@ -2695,7 +3222,8 @@ fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered:
 
 /// The band behind a conflict's rows and the side's colour along its left edge.
 fn paint_block_row(ui: &Ui, rect: egui::Rect, color: Color32, strength: f32) {
-    ui.painter().rect_filled(rect, CornerRadius::same(0), color.linear_multiply(strength));
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), color.linear_multiply(strength));
     let bar = egui::Rect::from_min_size(rect.min, vec2(ACCENT_BAR_WIDTH, rect.height()));
     ui.painter().rect_filled(bar, CornerRadius::same(0), color);
 }
@@ -2711,15 +3239,25 @@ fn block_header_cell(
 ) {
     ui.spacing_mut().item_spacing.x = 0.0;
     let row_rect = ui.max_rect();
-    paint_block_row(ui, row_rect, spec.color, if conflict == spec.active { 0.34 } else { 0.18 });
+    paint_block_row(
+        ui,
+        row_rect,
+        spec.color,
+        if conflict == spec.active { 0.34 } else { 0.18 },
+    );
     let locked = spec.locked.get(conflict).copied().unwrap_or(false);
     let response = ui.interact(
         row_rect,
         egui::Id::unique(("merge-block", side_slot(spec.side), conflict)),
-        if locked { egui::Sense::hover() } else { egui::Sense::click() },
+        if locked {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click()
+        },
     );
     ui.add_space(ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH);
-    let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    let (cell, _) =
+        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
     let taken = state.taken(conflict, spec.side);
     paint_check(ui, cell, taken, spec.color, response.hovered());
     ui.add_space(4.0);
@@ -2744,7 +3282,11 @@ fn block_header_cell(
         Some(false) => text.push_str("  ·  2nd in the output"),
         None => {}
     }
-    ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(text_primary())).selectable(false).extend());
+    ui.add(
+        egui::Label::new(egui::RichText::new(text).size(12.0).color(text_primary()))
+            .selectable(false)
+            .extend(),
+    );
 
     if response.hovered() && !locked {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2792,7 +3334,10 @@ fn pane_cell(
     ui.spacing_mut().item_spacing.x = 0.0;
     let row_rect = ui.max_rect();
     if let Some(conflict) = conflict {
-        let strength = match (conflict == spec.active, line.is_some_and(|line| line.shared)) {
+        let strength = match (
+            conflict == spec.active,
+            line.is_some_and(|line| line.shared),
+        ) {
             (true, false) => 0.20,
             (false, false) => 0.09,
             (true, true) => 0.08,
@@ -2827,8 +3372,10 @@ fn pane_cell(
     );
 
     // The tick: the whole row of a conflict's line answers, not only the box.
-    let locked = conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
-    let (cell, _) = ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    let locked =
+        conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
+    let (cell, _) =
+        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
     ui.add_space(4.0);
 
     if line.placeholder {
@@ -2841,9 +3388,17 @@ fn pane_cell(
         let text = line.text.trim_end_matches(['\r', '\n']);
         if let Some(found) = state.find.shown(FindZone::Pane(spec.side)) {
             let (left, rows) = (ui.cursor().left(), row_rect.y_range());
-            match_rects(found, row, &drawn_line(text), left, rows, spec.char_width, |rect, fill| {
-                ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
-            });
+            match_rects(
+                found,
+                row,
+                &drawn_line(text),
+                left,
+                rows,
+                spec.char_width,
+                |rect, fill| {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+                },
+            );
         }
         let color = match (selected, line.shared) {
             (true, _) => text_bright(),
@@ -2856,11 +3411,26 @@ fn pane_cell(
     if let Some(conflict) = conflict {
         let response = ui.interact(
             row_rect,
-            egui::Id::unique(("merge-line", side_slot(spec.side), conflict, line.index_in_conflict)),
-            if locked { egui::Sense::hover() } else { egui::Sense::click() },
+            egui::Id::unique((
+                "merge-line",
+                side_slot(spec.side),
+                conflict,
+                line.index_in_conflict,
+            )),
+            if locked {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            },
         );
         let hovered = response.hovered();
-        paint_check(ui, cell, if selected { Taken::All } else { Taken::Nothing }, spec.color, hovered);
+        paint_check(
+            ui,
+            cell,
+            if selected { Taken::All } else { Taken::Nothing },
+            spec.color,
+            hovered,
+        );
         if hovered && !locked {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -2871,7 +3441,11 @@ fn pane_cell(
             &format!(
                 "{} line {}",
                 side_name(spec.side),
-                if line.placeholder { "(empty)".to_string() } else { line.number.to_string() }
+                if line.placeholder {
+                    "(empty)".to_string()
+                } else {
+                    line.number.to_string()
+                }
             ),
         );
         let response = if locked {
@@ -2897,8 +3471,11 @@ fn take_completion_keys(ui: &Ui, state: &mut ConflictEditorState, text_id: egui:
     let caret = ui.input_mut(|input| {
         let mut caret = None;
         input.events.retain(|event| match event {
-            egui::Event::Key { key, pressed: true, .. } if Completion::uses_key(*key) => {
-                caret = Completion::take_key(&mut state.completion, *key, &mut state.proposal).or(caret);
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if Completion::uses_key(*key) => {
+                caret = Completion::take_key(&mut state.completion, *key, &mut state.proposal)
+                    .or(caret);
                 false
             }
             _ => true,
@@ -2959,7 +3536,8 @@ fn render_output_editor(
             sync.off_by = 0.0;
         }
         let off_by = sync.off_by;
-        scroll = scroll.vertical_scroll_offset(output_y_for(state, layout, state.pane_scroll_y) + off_by);
+        scroll = scroll
+            .vertical_scroll_offset(output_y_for(state, layout, state.pane_scroll_y) + off_by);
     }
     let shown = scroll.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -3189,7 +3767,10 @@ mod tests {
         );
         assert_eq!(editor.auto_resolve_trivial(), 3);
         assert!(editor.is_resolved(0) && editor.is_resolved(1) && editor.is_resolved(2));
-        assert!(!editor.is_resolved(3), "both sides changed it: the user decides");
+        assert!(
+            !editor.is_resolved(3),
+            "both sides changed it: the user decides"
+        );
         assert!(!editor.is_resolved(4), "no common ancestor to compare with");
         assert_eq!(editor.choices[1], vec![line(Side::Incoming, 0)]);
         assert_eq!(
@@ -3207,12 +3788,18 @@ mod tests {
         let whole = vec![
             ConflictPiece::Context("first\n".to_string()),
             ConflictPiece::Conflict {
-                current: ["\n", "fn a() {\n", "    one();\n", "}\n"].map(String::from).to_vec(),
+                current: ["\n", "fn a() {\n", "    one();\n", "}\n"]
+                    .map(String::from)
+                    .to_vec(),
                 base: Vec::new(),
-                incoming: ["\n", "fn b() {\n", "    two();\n", "}\n"].map(String::from).to_vec(),
+                incoming: ["\n", "fn b() {\n", "    two();\n", "}\n"]
+                    .map(String::from)
+                    .to_vec(),
             },
         ];
-        let mut versions = versions("first\n\n<<<<<<< a\nfn a() {\n    one();\n=======\nfn b() {\n    two();\n>>>>>>> b\n}\n");
+        let mut versions = versions(
+            "first\n\n<<<<<<< a\nfn a() {\n    one();\n=======\nfn b() {\n    two();\n>>>>>>> b\n}\n",
+        );
         versions.whole_conflicts = Some(whole);
         ConflictEditorState::new("file.rs".into(), versions)
     }
@@ -3222,23 +3809,35 @@ mod tests {
         let mut state = two_functions();
         state.toggle_side(Side::Current);
         state.toggle_side(Side::Incoming);
-        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n");
+        assert_eq!(
+            state.proposal,
+            "first\n\nfn a() {\n    one();\n}\n\nfn b() {\n    two();\n}\n"
+        );
         assert!(state.can_save());
 
         state.clear_conflict(0);
         state.toggle_side(Side::Incoming);
         state.toggle_side(Side::Current);
-        assert_eq!(state.proposal, "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n");
+        assert_eq!(
+            state.proposal,
+            "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n"
+        );
     }
 
     #[test]
     fn combining_keeps_each_change_and_the_shared_lines_once() {
         let mut state = two_functions();
         state.combine(0);
-        assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\nfn b() {\n    two();\n}\n");
+        assert_eq!(
+            state.proposal,
+            "first\n\nfn a() {\n    one();\nfn b() {\n    two();\n}\n"
+        );
         assert!(state.combined[0]);
         state.toggle_line(0, line(Side::Current, 0));
-        assert!(!state.combined[0], "lines picked by hand are not the combination any more");
+        assert!(
+            !state.combined[0],
+            "lines picked by hand are not the combination any more"
+        );
     }
 
     #[test]
@@ -3246,11 +3845,18 @@ mod tests {
         let mut state = two_functions();
         state.toggle_block(0, Side::Incoming);
         assert_eq!(state.taken(0, Side::Incoming), Taken::All);
-        assert_eq!(state.goes_first(0, Side::Incoming), None, "only one side so far");
+        assert_eq!(
+            state.goes_first(0, Side::Incoming),
+            None,
+            "only one side so far"
+        );
         state.toggle_block(0, Side::Current);
         assert_eq!(state.goes_first(0, Side::Incoming), Some(true));
         assert_eq!(state.goes_first(0, Side::Current), Some(false));
-        assert_eq!(state.proposal, "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n");
+        assert_eq!(
+            state.proposal,
+            "first\n\nfn b() {\n    two();\n}\n\nfn a() {\n    one();\n}\n"
+        );
 
         state.toggle_block(0, Side::Incoming);
         assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n");
@@ -3266,7 +3872,11 @@ mod tests {
         state.toggle_line(0, line(Side::Current, 0));
         assert_eq!(state.taken(0, Side::Current), Taken::Partly);
         state.toggle_block(0, Side::Current);
-        assert_eq!(state.taken(0, Side::Current), Taken::All, "the whole side, in its order");
+        assert_eq!(
+            state.taken(0, Side::Current),
+            Taken::All,
+            "the whole side, in its order"
+        );
         assert_eq!(state.proposal, "first\n\nfn a() {\n    one();\n}\n");
     }
 
@@ -3277,7 +3887,10 @@ mod tests {
         assert_eq!(shared, vec![true, false, false, true]);
         assert_eq!(state.shared_lines(0), 2);
         let rows = aligned_rows(&state);
-        let closing = rows.iter().rfind(|row| row.conflict == Some(0)).expect("the conflict's rows");
+        let closing = rows
+            .iter()
+            .rfind(|row| row.conflict == Some(0))
+            .expect("the conflict's rows");
         let number = |line: &Option<PaneLine>| line.as_ref().map(|line| line.number);
         assert_eq!(number(&closing.current), Some(5));
         assert_eq!(number(&closing.incoming), Some(5));
@@ -3292,9 +3905,21 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                BlockRow { current: Some(0), incoming: Some(0), shared: true },
-                BlockRow { current: Some(1), incoming: None, shared: false },
-                BlockRow { current: Some(2), incoming: Some(1), shared: true },
+                BlockRow {
+                    current: Some(0),
+                    incoming: Some(0),
+                    shared: true
+                },
+                BlockRow {
+                    current: Some(1),
+                    incoming: None,
+                    shared: false
+                },
+                BlockRow {
+                    current: Some(2),
+                    incoming: Some(1),
+                    shared: true
+                },
             ]
         );
     }
@@ -3322,13 +3947,19 @@ mod tests {
     fn the_tick_of_a_pane_title_goes_through_every_conflict_in_the_order_ticked() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
-            versions("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n<<<<<<< a\n3\n=======\n4\n>>>>>>> b\n"),
+            versions(
+                "<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nmid\n<<<<<<< a\n3\n=======\n4\n>>>>>>> b\n",
+            ),
         );
         let open = [false, false];
         state.toggle_side(Side::Current);
         assert_eq!(state.proposal, "1\nmid\n3\n");
         assert_eq!(state.taken_everywhere(Side::Current, &open), Taken::All);
-        assert_eq!(state.order_everywhere(Side::Current, &open), None, "one side only");
+        assert_eq!(
+            state.order_everywhere(Side::Current, &open),
+            None,
+            "one side only"
+        );
         assert!(state.can_save(), "one tick is what Take all was");
 
         state.toggle_side(Side::Incoming);
@@ -3351,7 +3982,11 @@ mod tests {
         // The title's tick fills in what is missing and leaves the rest in its order.
         state.toggle_side(Side::Incoming);
         assert_eq!(state.proposal, "2\n1\nmid\n3\n4\n");
-        assert_eq!(state.order_everywhere(Side::Current, &open), None, "the conflicts disagree");
+        assert_eq!(
+            state.order_everywhere(Side::Current, &open),
+            None,
+            "the conflicts disagree"
+        );
     }
 
     #[test]
@@ -3397,7 +4032,10 @@ mod tests {
         assert_eq!(state.proposal, "before\ntheirs\nafter\n");
         state.completed[0] = true;
         state.toggle_line(0, theirs);
-        assert_eq!(state.proposal, "before\n<<<<<<< A\nours\n=======\ntheirs\n>>>>>>> B\nafter\n");
+        assert_eq!(
+            state.proposal,
+            "before\n<<<<<<< A\nours\n=======\ntheirs\n>>>>>>> B\nafter\n"
+        );
         assert!(!state.completed[0]);
     }
 
@@ -3530,7 +4168,10 @@ mod tests {
         let mut output = None;
         for _ in 0..2 {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(620.0, 600.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(620.0, 600.0),
+                )),
                 ..Default::default()
             };
             let mut rendered = ctx.run_ui(input, |ui| {
@@ -3630,7 +4271,11 @@ mod tests {
         // per row.
         for (index, pitch) in pitches.iter().enumerate() {
             let rows = if index % 2 == 0 { 2.0 } else { 1.0 };
-            let expected = if index == pitches.len() - 1 { row_height } else { rows * row_height };
+            let expected = if index == pitches.len() - 1 {
+                row_height
+            } else {
+                rows * row_height
+            };
             assert!(
                 (pitch - expected).abs() < 0.75 * rows,
                 "pane rows must be stacked without gaps: pitches={pitches:?}, row height={row_height}"
@@ -3659,7 +4304,10 @@ mod tests {
         let mut output = None;
         for _ in 0..2 {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1440.0, 900.0),
+                )),
                 ..Default::default()
             };
             let mut rendered = ctx.run_ui(input, |ui| {
@@ -3679,11 +4327,18 @@ mod tests {
             .collect();
         // The output below the panes has the line too, further down.
         let highest = |pane: &dyn Fn(&egui::Pos2) -> bool| {
-            lines.iter().filter(|pos| pane(pos)).map(|pos| pos.y).fold(f32::INFINITY, f32::min)
+            lines
+                .iter()
+                .filter(|pos| pane(pos))
+                .map(|pos| pos.y)
+                .fold(f32::INFINITY, f32::min)
         };
         let left = highest(&|pos| pos.x < 720.0);
         let right = highest(&|pos| pos.x >= 720.0);
-        assert!(left.is_finite() && right.is_finite(), "both panes show the line: {lines:?}");
+        assert!(
+            left.is_finite() && right.is_finite(),
+            "both panes show the line: {lines:?}"
+        );
         assert!(
             (left - right).abs() < 0.5,
             "a line both panes have must sit at one height: A at {left}, B at {right}"
@@ -3715,20 +4370,28 @@ mod tests {
             "file.txt".into(),
             versions("a\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\nz\n"),
         );
-        assert_eq!(state.proposal, "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n");
+        assert_eq!(
+            state.proposal,
+            "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n"
+        );
         assert!(!state.has_manual_edits());
         assert_eq!(output_layout(&state).unresolved, vec![(1, 0)]);
         state.toggle_line(0, line(Side::Current, 0));
         assert_eq!(state.proposal, "a\nleft\nz\n");
         state.toggle_line(0, line(Side::Current, 0));
-        assert_eq!(state.proposal, "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n");
+        assert_eq!(
+            state.proposal,
+            "a\n<<<<<<< A\nleft\n=======\nright\n>>>>>>> B\nz\n"
+        );
     }
 
     #[test]
     fn hand_edits_keep_the_origin_of_untouched_lines() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
-            versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
+            versions(
+                "a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n",
+            ),
         );
         only(&mut state, 0, Side::Current);
         let layout = output_layout(&state);
@@ -3755,7 +4418,15 @@ mod tests {
         state.proposal = state.proposal.replacen("x\n", "x1\nx2\n", 1);
         assert!(state.has_manual_edits());
         let layout = output_layout(&state);
-        assert_eq!(&layout.origins[..4], &[Origin::Common, Origin::Manual, Origin::Manual, Origin::Common]);
+        assert_eq!(
+            &layout.origins[..4],
+            &[
+                Origin::Common,
+                Origin::Manual,
+                Origin::Manual,
+                Origin::Common
+            ]
+        );
         assert_eq!(layout.unresolved, vec![(4, 1)]);
         assert_eq!(layout.edited, vec![true, false]);
         assert!(!state.can_save(), "the second conflict is still unresolved");
@@ -3783,7 +4454,13 @@ mod tests {
 
         // The second conflict is still pickable, and the typed line stays.
         state.toggle_line(1, line(Side::Incoming, 0));
-        assert!(state.proposal.starts_with("a\nx\njjjj\nb\nw\nc\n<<<<<<< A\n"), "{:?}", state.proposal);
+        assert!(
+            state
+                .proposal
+                .starts_with("a\nx\njjjj\nb\nw\nc\n<<<<<<< A\n"),
+            "{:?}",
+            state.proposal
+        );
         assert!(!state.can_save());
         only(&mut state, 2, Side::Current);
         assert_eq!(state.proposal, "a\nx\njjjj\nb\nw\nc\nm\nd\n");
@@ -3797,7 +4474,10 @@ mod tests {
         assert_eq!(state.choices[0], vec![line(Side::Current, 0)]);
         state.toggle_side(Side::Incoming);
         assert_eq!(state.proposal, "a\nx edited\njjjj\nb\nw\nc\nm\nn\nd\n");
-        assert_eq!(state.taken_everywhere(Side::Incoming, &[true, false, false]), Taken::All);
+        assert_eq!(
+            state.taken_everywhere(Side::Incoming, &[true, false, false]),
+            Taken::All
+        );
         assert!(state.is_locked(0) && state.can_save());
 
         // Discarding the edits unlocks it.
@@ -3809,7 +4489,9 @@ mod tests {
     fn a_conflict_typed_by_hand_is_resolved_once_its_markers_are_gone() {
         let mut state = ConflictEditorState::new(
             "file.txt".into(),
-            versions("a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n"),
+            versions(
+                "a\n<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\nb\n<<<<<<< ours\nz\n=======\nw\n>>>>>>> theirs\nc\n",
+            ),
         );
         only(&mut state, 1, Side::Current);
         // Writing inside the markers is not a resolution yet.
@@ -3837,7 +4519,8 @@ mod tests {
     fn the_cached_layout_and_picks_follow_selections_and_typing() {
         let mut state = ConflictEditorState::new(
             "file.txt".to_string(),
-            versions("a
+            versions(
+                "a
 <<<<<<< ours
 x
 =======
@@ -3849,7 +4532,8 @@ m
 =======
 n
 >>>>>>> theirs
-"),
+",
+            ),
         );
         state.refresh_layout();
         assert_eq!(state.layout, output_layout(&state));
@@ -3857,9 +4541,15 @@ n
         state.refresh_layout();
         assert_eq!(state.layout, output_layout(&state));
         assert!(state.is_selected(0, line(Side::Incoming, 0)));
-        assert!(!state.is_selected(0, line(Side::Current, 0)) && !state.is_selected(1, line(Side::Incoming, 0)));
+        assert!(
+            !state.is_selected(0, line(Side::Current, 0))
+                && !state.is_selected(1, line(Side::Incoming, 0))
+        );
         assert_eq!(state.taken(0, Side::Incoming), Taken::All);
-        assert_eq!(state.taken_everywhere(Side::Incoming, &[false, false]), Taken::Partly);
+        assert_eq!(
+            state.taken_everywhere(Side::Incoming, &[false, false]),
+            Taken::Partly
+        );
 
         state.clear_conflict(0);
         state.toggle_side(Side::Current);
@@ -3868,11 +4558,16 @@ n
             only(&mut one_by_one, conflict, Side::Current);
         }
         assert_eq!(state.proposal, one_by_one.proposal);
-        assert_eq!(state.taken_everywhere(Side::Current, &[false, false]), Taken::All);
+        assert_eq!(
+            state.taken_everywhere(Side::Current, &[false, false]),
+            Taken::All
+        );
 
         // Typing changes the text without going through the selections.
-        state.proposal.push_str("typed
-");
+        state.proposal.push_str(
+            "typed
+",
+        );
         state.refresh_layout();
         assert_eq!(state.layout, output_layout(&state));
         assert_eq!(state.layout.origins.last(), Some(&Origin::Manual));
@@ -3889,7 +4584,10 @@ n
         state.toggle_side(Side::Current);
         assert_eq!(state.proposal, "one\nmid\ntwo\n");
         assert!((0..2).all(|conflict| state.is_picked(conflict)));
-        assert_eq!(state.taken_everywhere(Side::Current, &[false, false]), Taken::All);
+        assert_eq!(
+            state.taken_everywhere(Side::Current, &[false, false]),
+            Taken::All
+        );
 
         state.clear_conflict(0);
         state.clear_conflict(1);
@@ -4013,10 +4711,42 @@ n
 
         type Action = fn(&mut ConflictEditorState);
         let actions: [Action; 10] = [
-            |s| s.toggle_line(0, LineRef { side: Side::Current, index: 0 }),
-            |s| s.toggle_line(0, LineRef { side: Side::Current, index: 1 }),
-            |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 0 }),
-            |s| s.toggle_line(0, LineRef { side: Side::Incoming, index: 1 }),
+            |s| {
+                s.toggle_line(
+                    0,
+                    LineRef {
+                        side: Side::Current,
+                        index: 0,
+                    },
+                )
+            },
+            |s| {
+                s.toggle_line(
+                    0,
+                    LineRef {
+                        side: Side::Current,
+                        index: 1,
+                    },
+                )
+            },
+            |s| {
+                s.toggle_line(
+                    0,
+                    LineRef {
+                        side: Side::Incoming,
+                        index: 0,
+                    },
+                )
+            },
+            |s| {
+                s.toggle_line(
+                    0,
+                    LineRef {
+                        side: Side::Incoming,
+                        index: 1,
+                    },
+                )
+            },
             |s| only(s, 0, Side::Current),
             |s| only(s, 0, Side::Incoming),
             |s| s.toggle_side(Side::Incoming),
@@ -4072,7 +4802,9 @@ n
         assert_eq!(state.last_scrolled_conflict, Some(1));
         assert!(state.pending_pane_y.is_none());
         assert!(
-            state.pending_output_lines.is_some_and(|(first, count, _)| (first, count) == (7, 5)),
+            state
+                .pending_output_lines
+                .is_some_and(|(first, count, _)| (first, count) == (7, 5)),
             "the output keeps centring the second conflict for a few frames"
         );
     }
@@ -4109,7 +4841,10 @@ n
         let mut state = ConflictEditorState::new("file_long.txt".into(), versions(&text));
         let ctx = egui::Context::default();
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
             ..Default::default()
         };
         let mut output = ctx.run_ui(input.clone(), |ui| {
@@ -4134,14 +4869,20 @@ n
     /// `top` lines of context, then `conflicts` one-line conflicts, each after 20 lines of
     /// context, then 20 more. Every line is named after `name`, so two files never share one.
     fn long_conflict_file(name: &str, top: usize, conflicts: usize) -> String {
-        let mut text: String = (0..top).map(|line| format!("{name} top {line}\n")).collect();
+        let mut text: String = (0..top)
+            .map(|line| format!("{name} top {line}\n"))
+            .collect();
         for index in 0..conflicts {
             for line in 0..20 {
                 text += &format!("{name} context {index}.{line}\n");
             }
-            text += &format!("<<<<<<< ours\n{name} a{index}\n=======\n{name} b{index}\n>>>>>>> theirs\n");
+            text += &format!(
+                "<<<<<<< ours\n{name} a{index}\n=======\n{name} b{index}\n>>>>>>> theirs\n"
+            );
         }
-        text + &(0..20).map(|line| format!("{name} bottom {line}\n")).collect::<String>()
+        text + &(0..20)
+            .map(|line| format!("{name} bottom {line}\n"))
+            .collect::<String>()
     }
 
     /// What one frame of the editor showed.
@@ -4161,7 +4902,10 @@ n
     ) -> Drawn {
         *time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1440.0, 900.0),
+            )),
             time: Some(*time),
             predicted_dt: 1.0 / 60.0,
             events,
@@ -4183,14 +4927,19 @@ n
             output: f32::INFINITY,
         };
         for clipped in &output.shapes {
-            let egui::Shape::Text(shape) = &clipped.shape else { continue };
+            let egui::Shape::Text(shape) = &clipped.shape else {
+                continue;
+            };
             let middle = clipped.clip_rect.center().y;
             if shape.galley.job.text == active && drawn.pane.is_infinite() {
                 drawn.pane = (shape.pos.y + shape.galley.size().y / 2.0 - middle) / row_height;
             } else if shape.galley.job.text == state.proposal {
                 // The middle of the conflict's lines (all of an unresolved one's markers).
                 let last = line.end.max(line.start + 1) - 1;
-                if let (Some(first), Some(last)) = (shape.galley.rows.get(line.start), shape.galley.rows.get(last)) {
+                if let (Some(first), Some(last)) = (
+                    shape.galley.rows.get(line.start),
+                    shape.galley.rows.get(last),
+                ) {
                     let centre = (first.rect().min.y + last.rect().max.y) / 2.0;
                     drawn.output = (shape.pos.y + centre - middle) / row_height;
                 }
@@ -4206,13 +4955,16 @@ n
     fn opening_a_file_centres_its_conflict_in_the_panes_and_the_output() {
         let ctx = egui::Context::default();
         let mut time = 0.0;
-        let mut short = ConflictEditorState::new("short".into(), versions(&long_conflict_file("short", 0, 1)));
+        let mut short =
+            ConflictEditorState::new("short".into(), versions(&long_conflict_file("short", 0, 1)));
         for _ in 0..30 {
             draw_frame(&ctx, &mut short, &mut time, Vec::new());
         }
-        let mut long = ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 400, 3)));
-        let frames: Vec<Drawn> =
-            (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
+        let mut long =
+            ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 400, 3)));
+        let frames: Vec<Drawn> = (0..120)
+            .map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new()))
+            .collect();
         let panes: Vec<f32> = frames.iter().map(|frame| frame.pane).collect();
         // The block is centred, with the row of its ticks: the line itself sits half a row low.
         assert!(
@@ -4220,13 +4972,17 @@ n
             "the panes jump to the conflict and stay there: {panes:?}"
         );
         let output = frames.last().map(|frame| frame.output);
-        assert!(output.is_some_and(|offset| offset.abs() < 0.5), "the output scrolls to it: {output:?}");
+        assert!(
+            output.is_some_and(|offset| offset.abs() < 0.5),
+            "the output scrolls to it: {output:?}"
+        );
 
         // ▲ on the first conflict goes to the last one, centred the same way.
         long.step_conflict(false);
         assert_eq!(long.active_conflict, 2);
-        let frames: Vec<Drawn> =
-            (0..120).map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new())).collect();
+        let frames: Vec<Drawn> = (0..120)
+            .map(|_| draw_frame(&ctx, &mut long, &mut time, Vec::new()))
+            .collect();
         let last = frames.last().expect("drawn");
         assert!(
             last.pane.abs() <= 1.0 && last.output.abs() < 0.5,
@@ -4251,9 +5007,17 @@ n
 
     /// `first` lines of context, a conflict with `longer` lines in A and one in B, 400 lines.
     fn sync_file(first: usize, longer: usize) -> ConflictEditorState {
-        let context = |from: usize, count: usize| (from..from + count).map(|index| format!("line {index}\n")).collect::<String>();
+        let context = |from: usize, count: usize| {
+            (from..from + count)
+                .map(|index| format!("line {index}\n"))
+                .collect::<String>()
+        };
         let ours: String = (0..longer).map(|index| format!("ours {index}\n")).collect();
-        let text = format!("{}<<<<<<< a\n{ours}=======\ntheirs\n>>>>>>> b\n{}", context(0, first), context(first, 400));
+        let text = format!(
+            "{}<<<<<<< a\n{ours}=======\ntheirs\n>>>>>>> b\n{}",
+            context(0, first),
+            context(first, 400)
+        );
         ConflictEditorState::new("sync".into(), versions(&text))
     }
 
@@ -4294,9 +5058,15 @@ n
         let at_row = |row: usize| row as f32 / rows * 1000.0;
         let line_at = |y: f32| y / 500.0 * lines;
         let after = line_at(output_y_for(&state, &layout, at_row(conflict.end)));
-        assert!((after - layout.conflict_lines[0].end as f32).abs() < 0.01, "{after}");
+        assert!(
+            (after - layout.conflict_lines[0].end as f32).abs() < 0.01,
+            "{after}"
+        );
         let before = line_at(output_y_for(&state, &layout, at_row(conflict.start)));
-        assert!((before - layout.conflict_lines[0].start as f32).abs() < 0.01, "{before}");
+        assert!(
+            (before - layout.conflict_lines[0].start as f32).abs() < 0.01,
+            "{before}"
+        );
 
         // And back: a line of context finds its row.
         let line = layout.conflict_lines[0].end as f32 + 10.0;
@@ -4307,10 +5077,17 @@ n
     #[test]
     fn a_conflict_that_takes_no_room_in_the_output_is_jumped_over() {
         let anchors = [(0.0, 0.0), (10.0, 10.0), (30.0, 10.0), (40.0, 20.0)];
-        assert_eq!(along(&anchors, 20.0), 10.0, "the block passes with the output still");
+        assert_eq!(
+            along(&anchors, 20.0),
+            10.0,
+            "the block passes with the output still"
+        );
         let back = anchors.map(|(row, line)| (line, row));
         assert_eq!(along(&back, 10.0), 10.0, "before the block");
-        assert!((along(&back, 10.1) - 30.1).abs() < 0.001, "and just past it");
+        assert!(
+            (along(&back, 10.1) - 30.1).abs() < 0.001,
+            "and just past it"
+        );
     }
 
     #[test]
@@ -4322,27 +5099,61 @@ n
         only(&mut state, 0, Side::Current);
         settle(&ctx, &mut state, &mut time);
 
-        for (name, position) in [("A", egui::pos2(300.0, 300.0)), ("B", egui::pos2(1000.0, 300.0)), ("output", egui::pos2(500.0, 750.0))] {
+        for (name, position) in [
+            ("A", egui::pos2(300.0, 300.0)),
+            ("B", egui::pos2(1000.0, 300.0)),
+            ("output", egui::pos2(500.0, 750.0)),
+        ] {
             let before = (state.pane_scroll_y, state.output_sync.output_y);
             for _ in 0..4 {
                 draw_frame(&ctx, &mut state, &mut time, wheel(position, 3.0));
             }
             settle(&ctx, &mut state, &mut time);
             let after = (state.pane_scroll_y, state.output_sync.output_y);
-            assert!(after.0 > before.0 + 10.0, "{name}: the panes moved {before:?} -> {after:?}");
-            assert!(after.1 > before.1 + 10.0, "{name}: the output moved {before:?} -> {after:?}");
+            assert!(
+                after.0 > before.0 + 10.0,
+                "{name}: the panes moved {before:?} -> {after:?}"
+            );
+            assert!(
+                after.1 > before.1 + 10.0,
+                "{name}: the output moved {before:?} -> {after:?}"
+            );
             assert_eq!(state.needs_pane_sync, None, "{name}: A and B agree");
         }
 
         // All the way down, then up: the three reach both ends together, as they left them.
-        draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 2000.0));
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            wheel(egui::pos2(300.0, 300.0), 2000.0),
+        );
         settle(&ctx, &mut state, &mut time);
         let sync = state.output_sync.clone();
-        assert!((state.pane_scroll_y - sync.pane_range).abs() < 1.0, "{} of {}", state.pane_scroll_y, sync.pane_range);
-        assert!((sync.output_y - sync.output_range).abs() < 1.0, "{} of {}", sync.output_y, sync.output_range);
-        draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(500.0, 750.0), -2000.0));
+        assert!(
+            (state.pane_scroll_y - sync.pane_range).abs() < 1.0,
+            "{} of {}",
+            state.pane_scroll_y,
+            sync.pane_range
+        );
+        assert!(
+            (sync.output_y - sync.output_range).abs() < 1.0,
+            "{} of {}",
+            sync.output_y,
+            sync.output_range
+        );
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            wheel(egui::pos2(500.0, 750.0), -2000.0),
+        );
         settle(&ctx, &mut state, &mut time);
-        assert!(state.pane_scroll_y < 1.0 && state.output_sync.output_y < 1.0, "{:?}", lines_on_top(&state));
+        assert!(
+            state.pane_scroll_y < 1.0 && state.output_sync.output_y < 1.0,
+            "{:?}",
+            lines_on_top(&state)
+        );
     }
 
     fn wheel_sideways(position: egui::Pos2, lines: f32) -> Vec<egui::Event> {
@@ -4356,7 +5167,12 @@ n
     /// A conflict with a line of `width` characters in A and a short one in B.
     fn wide_file(width: usize) -> ConflictEditorState {
         let ours = "ours ".repeat(width / 5);
-        ConflictEditorState::new("wide".into(), versions(&format!("top\n<<<<<<< a\n{ours}\n=======\ntheirs\n>>>>>>> b\nend\n")))
+        ConflictEditorState::new(
+            "wide".into(),
+            versions(&format!(
+                "top\n<<<<<<< a\n{ours}\n=======\ntheirs\n>>>>>>> b\nend\n"
+            )),
+        )
     }
 
     #[test]
@@ -4367,22 +5183,43 @@ n
         only(&mut state, 0, Side::Current);
         settle(&ctx, &mut state, &mut time);
 
-        for (name, position) in [("A", egui::pos2(300.0, 300.0)), ("B", egui::pos2(1000.0, 300.0)), ("output", egui::pos2(500.0, 750.0))] {
+        for (name, position) in [
+            ("A", egui::pos2(300.0, 300.0)),
+            ("B", egui::pos2(1000.0, 300.0)),
+            ("output", egui::pos2(500.0, 750.0)),
+        ] {
             let before = state.pane_scroll_x;
             for _ in 0..4 {
                 draw_frame(&ctx, &mut state, &mut time, wheel_sideways(position, 3.0));
             }
             settle(&ctx, &mut state, &mut time);
-            assert!(state.pane_scroll_x > before + 10.0, "{name}: {before} -> {}", state.pane_scroll_x);
+            assert!(
+                state.pane_scroll_x > before + 10.0,
+                "{name}: {before} -> {}",
+                state.pane_scroll_x
+            );
             let shift = OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT;
             let sync = &state.output_sync;
-            assert!((sync.output_x - state.pane_scroll_x - shift).abs() < 1.0, "{name}: panes {}, output {}", state.pane_scroll_x, sync.output_x);
+            assert!(
+                (sync.output_x - state.pane_scroll_x - shift).abs() < 1.0,
+                "{name}: panes {}, output {}",
+                state.pane_scroll_x,
+                sync.output_x
+            );
             assert_eq!(state.needs_pane_sync_x, None, "{name}: A and B agree");
         }
 
-        draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(500.0, 750.0), -2000.0));
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            wheel_sideways(egui::pos2(500.0, 750.0), -2000.0),
+        );
         settle(&ctx, &mut state, &mut time);
-        assert!(state.pane_scroll_x < 1.0 && state.output_sync.output_x < 1.0, "the three go back to the start");
+        assert!(
+            state.pane_scroll_x < 1.0 && state.output_sync.output_x < 1.0,
+            "the three go back to the start"
+        );
     }
 
     #[test]
@@ -4394,7 +5231,12 @@ n
         settle(&ctx, &mut state, &mut time);
 
         for _ in 0..4 {
-            draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(300.0, 300.0), 3.0));
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                wheel_sideways(egui::pos2(300.0, 300.0), 3.0),
+            );
         }
         settle(&ctx, &mut state, &mut time);
         let reached = state.pane_scroll_x;
@@ -4412,7 +5254,12 @@ n
         only(&mut state, 0, Side::Current);
         settle(&ctx, &mut state, &mut time);
         for _ in 0..4 {
-            draw_frame(&ctx, &mut state, &mut time, wheel_sideways(egui::pos2(300.0, 300.0), 3.0));
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                wheel_sideways(egui::pos2(300.0, 300.0), 3.0),
+            );
         }
         settle(&ctx, &mut state, &mut time);
         let reached = state.pane_scroll_x;
@@ -4427,9 +5274,17 @@ n
     #[test]
     fn the_panes_keep_their_share_while_both_zones_have_room() {
         assert_eq!(panes_height_for(800.0, 0.5), 400.0);
-        assert_eq!(panes_height_for(800.0, 0.1), 160.0, "the panes keep a few rows");
+        assert_eq!(
+            panes_height_for(800.0, 0.1),
+            160.0,
+            "the panes keep a few rows"
+        );
         assert_eq!(panes_height_for(800.0, 0.9), 660.0, "the output too");
-        assert_eq!(panes_height_for(200.0, 0.9), 160.0, "a small window: the panes come first");
+        assert_eq!(
+            panes_height_for(200.0, 0.9),
+            160.0,
+            "a small window: the panes come first"
+        );
     }
 
     #[test]
@@ -4444,52 +5299,105 @@ n
 
         // In the middle of the file: nothing is pushed by the ends while the sizes change.
         for _ in 0..3 {
-            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 3.0));
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                wheel(egui::pos2(300.0, 300.0), 3.0),
+            );
         }
         settle(&ctx, &mut state, &mut time);
         let at = (state.pane_scroll_y, state.output_sync.output_y);
         assert!(at.0 > 10.0 && at.1 > 10.0, "{at:?}");
 
         let from = egui::pos2(300.0, panes.bottom() + 8.0);
-        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(from)]);
-        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
-            pos: from,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(from)],
+        );
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         let to = from + vec2(0.0, 90.0);
         for step in 1..=9 {
             let pointer = from + vec2(0.0, 10.0 * step as f32);
-            draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(pointer)]);
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                vec![egui::Event::PointerMoved(pointer)],
+            );
             assert!(!state.panes_share_dropped, "saved only when let go");
-            assert!((state.pane_scroll_y - at.0).abs() < 1.0, "the panes stay: {at:?} -> {}", state.pane_scroll_y);
-            assert!((state.output_sync.output_y - at.1).abs() < 1.0, "the output stays: {at:?} -> {}", state.output_sync.output_y);
+            assert!(
+                (state.pane_scroll_y - at.0).abs() < 1.0,
+                "the panes stay: {at:?} -> {}",
+                state.pane_scroll_y
+            );
+            assert!(
+                (state.output_sync.output_y - at.1).abs() < 1.0,
+                "the output stays: {at:?} -> {}",
+                state.output_sync.output_y
+            );
         }
-        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
-            pos: to,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         settle(&ctx, &mut state, &mut time);
         assert!(std::mem::take(&mut state.panes_share_dropped));
-        let (panes_after, output_after) = (state.find.zones[0].expect("drawn"), state.find.zones[2].expect("drawn"));
-        assert!((panes_after.height() - panes.height() - 90.0).abs() < 8.0, "{} -> {}", panes.height(), panes_after.height());
-        assert!(output_after.height() < output.height() - 60.0, "{} -> {}", output.height(), output_after.height());
+        let (panes_after, output_after) = (
+            state.find.zones[0].expect("drawn"),
+            state.find.zones[2].expect("drawn"),
+        );
+        assert!(
+            (panes_after.height() - panes.height() - 90.0).abs() < 8.0,
+            "{} -> {}",
+            panes.height(),
+            panes_after.height()
+        );
+        assert!(
+            output_after.height() < output.height() - 60.0,
+            "{} -> {}",
+            output.height(),
+            output_after.height()
+        );
 
         // The next scroll carries on from where they are, without a jump, and moves all of them.
         let before = (state.pane_scroll_y, state.output_sync.output_y);
         let mut most = 0.0f32;
         let mut last = before.1;
         for _ in 0..3 {
-            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 1.0));
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                wheel(egui::pos2(300.0, 300.0), 1.0),
+            );
             most = most.max((state.output_sync.output_y - last).abs());
             last = state.output_sync.output_y;
         }
         assert!(most < 100.0, "the output moved {most} in a frame");
         settle(&ctx, &mut state, &mut time);
-        assert!(state.pane_scroll_y > before.0 + 5.0 && state.output_sync.output_y > before.1 + 5.0);
+        assert!(
+            state.pane_scroll_y > before.0 + 5.0 && state.output_sync.output_y > before.1 + 5.0
+        );
     }
 
     #[test]
@@ -4501,22 +5409,48 @@ n
         let rows = state.conflict_rows[0].clone();
         let mark = |state: &ConflictEditorState| state.layout.ruler_marks[0];
         assert_eq!(state.layout.ruler_marks.len(), 1);
-        assert_eq!((mark(&state).top, mark(&state).bottom), (rows.start as f32, rows.end as f32));
-        assert_eq!(mark(&state).kind, MarkKind::Removed, "red until it is resolved");
+        assert_eq!(
+            (mark(&state).top, mark(&state).bottom),
+            (rows.start as f32, rows.end as f32)
+        );
+        assert_eq!(
+            mark(&state).kind,
+            MarkKind::Removed,
+            "red until it is resolved"
+        );
         only(&mut state, 0, Side::Current);
         settle(&ctx, &mut state, &mut time);
         assert_eq!(mark(&state).kind, MarkKind::Added, "green once it is");
 
         // A match of B, and of the output: the same line of context, at its row in the panes.
-        search(&ctx, &mut state, &mut time, egui::pos2(1000.0, 300.0), "line 500");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(1000.0, 300.0),
+            "line 500",
+        );
         let found = state.find.found.clone().expect("searched");
         let row = found.hits[0].0 as f32;
-        assert_eq!((found.marks[0].top, found.marks[0].kind), (row, MarkKind::FindMatch));
+        assert_eq!(
+            (found.marks[0].top, found.marks[0].kind),
+            (row, MarkKind::FindMatch)
+        );
         state.close_find();
-        search(&ctx, &mut state, &mut time, egui::pos2(500.0, 750.0), "line 500");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(500.0, 750.0),
+            "line 500",
+        );
         assert_eq!(state.find.zone, FindZone::Output);
         let found = state.find.found.clone().expect("searched");
-        assert!((found.marks[0].top - row).abs() < 0.01, "{} and {row}", found.marks[0].top);
+        assert!(
+            (found.marks[0].top - row).abs() < 0.01,
+            "{} and {row}",
+            found.marks[0].top
+        );
     }
 
     #[test]
@@ -4530,40 +5464,80 @@ n
 
         let ruler = state.output_sync.ruler.expect("drawn");
         let at = egui::pos2(ruler.center().x, ruler.top() + ruler.height() * 0.75);
-        assert!(ruler.right() <= 1440.5, "the ruler fits in the window: {ruler:?}");
-        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(at)]);
+        assert!(
+            ruler.right() <= 1440.5,
+            "the ruler fits in the window: {ruler:?}"
+        );
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(at)],
+        );
         for pressed in [true, false] {
-            draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
         }
         settle(&ctx, &mut state, &mut time);
         let pitch = pane_pitch(&ctx);
         let view = state.output_sync.pane_view.y;
         let middle = (state.pane_scroll_y + view / 2.0) / pitch / state.rows.len() as f32;
-        assert!((middle - 0.75).abs() < 0.02, "the middle of the panes at {middle}");
+        assert!(
+            (middle - 0.75).abs() < 0.02,
+            "the middle of the panes at {middle}"
+        );
         let (panes, output) = lines_on_top(&state);
-        assert!((panes - output).abs() < 3.0, "the output came too: {panes} and {output}");
+        assert!(
+            (panes - output).abs() < 3.0,
+            "the output came too: {panes} and {output}"
+        );
     }
 
     #[test]
     fn the_ruler_costs_its_pixels_however_many_matches() {
         let ctx = egui::Context::default();
         let mut time = 0.0;
-        let text: String = (0..15_000).map(|index| format!("hit {index}\nother {index}\n")).collect();
-        let mut state = ConflictEditorState::new("many".into(), versions(&format!("{text}<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n{text}")));
+        let text: String = (0..15_000)
+            .map(|index| format!("hit {index}\nother {index}\n"))
+            .collect();
+        let mut state = ConflictEditorState::new(
+            "many".into(),
+            versions(&format!(
+                "{text}<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n{text}"
+            )),
+        );
         settle(&ctx, &mut state, &mut time);
         search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "hit");
-        assert!(state.find.found.as_ref().is_some_and(|found| found.marks.len() > 10_000));
+        assert!(
+            state
+                .find
+                .found
+                .as_ref()
+                .is_some_and(|found| found.marks.len() > 10_000)
+        );
         let rects = ctx
             .run_ui(egui::RawInput::default(), |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(RULER_W, 400.0));
-                let view = RulerView { content_h: state.rows.len() as f32, view_h: 20.0, offset: 0.0 };
+                let view = RulerView {
+                    content_h: state.rows.len() as f32,
+                    view_h: 20.0,
+                    offset: 0.0,
+                };
                 let marks = &state.find.found.as_ref().expect("searched").marks;
-                let content = RulerContent { changes: Some(&state.layout.ruler_marks), matches: &[marks], cursor: None };
+                let content = RulerContent {
+                    changes: Some(&state.layout.ruler_marks),
+                    matches: &[marks],
+                    cursor: None,
+                };
                 overview_ruler(ui, egui::Id::unique("ruler-test"), rect, &view, &content);
             })
             .shapes
@@ -4574,12 +5548,19 @@ n
     }
 
     fn answer(number: usize, text: Option<&str>) -> AiResolution {
-        AiResolution { number, text: text.map(String::from), summary: "Kept both".into(), confidence: AiConfidence::High }
+        AiResolution {
+            number,
+            text: text.map(String::from),
+            summary: "Kept both".into(),
+            confidence: AiConfidence::High,
+        }
     }
 
     fn two_conflicts() -> ConflictEditorState {
         let lines: String = (0..8).map(|line| format!("line {line}\n")).collect();
-        let text = format!("{lines}<<<<<<< a\nours 1\n=======\ntheirs 1\n>>>>>>> b\nmiddle\n<<<<<<< a\nours 2\n=======\ntheirs 2\n>>>>>>> b\nend\n");
+        let text = format!(
+            "{lines}<<<<<<< a\nours 1\n=======\ntheirs 1\n>>>>>>> b\nmiddle\n<<<<<<< a\nours 2\n=======\ntheirs 2\n>>>>>>> b\nend\n"
+        );
         ConflictEditorState::new("two".into(), versions(&text))
     }
 
@@ -4587,22 +5568,48 @@ n
     fn the_ai_gets_only_the_conflicts_still_open_with_the_lines_around_them() {
         let mut state = two_conflicts();
         let request = state.ai_request().expect("two conflicts are open");
-        assert_eq!(request.conflicts.iter().map(|conflict| conflict.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            request
+                .conflicts
+                .iter()
+                .map(|conflict| conflict.number)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
         let first = &request.conflicts[0];
-        assert_eq!(first.before, "line 3\nline 4\nline 5\nline 6\nline 7\n", "the last lines before it");
-        assert_eq!((first.current.as_str(), first.incoming.as_str()), ("ours 1\n", "theirs 1\n"));
+        assert_eq!(
+            first.before, "line 3\nline 4\nline 5\nline 6\nline 7\n",
+            "the last lines before it"
+        );
+        assert_eq!(
+            (first.current.as_str(), first.incoming.as_str()),
+            ("ours 1\n", "theirs 1\n")
+        );
         assert_eq!(first.after, "middle\n");
         assert_eq!(request.conflicts[1].before, "middle\n");
 
         only(&mut state, 0, Side::Current);
         let request = state.ai_request().expect("one is open");
-        assert_eq!(request.conflicts.iter().map(|conflict| conflict.number).collect::<Vec<_>>(), [2], "a picked one stays private");
+        assert_eq!(
+            request
+                .conflicts
+                .iter()
+                .map(|conflict| conflict.number)
+                .collect::<Vec<_>>(),
+            [2],
+            "a picked one stays private"
+        );
         only(&mut state, 1, Side::Current);
         assert_eq!(state.ai_request(), None, "nothing to send");
     }
 
     fn low(number: usize, text: &str) -> AiResolution {
-        AiResolution { number, text: Some(text.into()), summary: "A guess".into(), confidence: AiConfidence::Low }
+        AiResolution {
+            number,
+            text: Some(text.into()),
+            summary: "A guess".into(),
+            confidence: AiConfidence::Low,
+        }
     }
 
     #[test]
@@ -4614,26 +5621,45 @@ n
         let before = state.proposal.clone();
         let _ = state.ai_asked(1, 2);
         assert!(state.ai_running());
-        let placed = state.apply_ai(vec![answer(2, Some("merged 2\n")), answer(1, None)]).expect("applied");
+        let placed = state
+            .apply_ai(vec![answer(2, Some("merged 2\n")), answer(1, None)])
+            .expect("applied");
         assert!(!state.ai_running());
 
         assert_eq!(placed, 1, "the conflict left to the user stays open");
-        assert!(state.proposal.contains("middle\nmerged 2\nend\n"), "{}", state.proposal);
-        assert!(state.proposal.contains("<<<<<<< A\nours 1\n"), "{}", state.proposal);
+        assert!(
+            state.proposal.contains("middle\nmerged 2\nend\n"),
+            "{}",
+            state.proposal
+        );
+        assert!(
+            state.proposal.contains("<<<<<<< A\nours 1\n"),
+            "{}",
+            state.proposal
+        );
         state.refresh_layout();
         assert!(state.has_manual_edits());
         assert!(state.is_locked(1), "as if typed: its lines are locked");
         assert!(state.is_resolved(1));
         assert!(!state.is_resolved(0));
         assert!(!state.can_save(), "the other one still waits");
-        assert!(state.ai_request().is_some_and(|request| request.conflicts.len() == 1 && request.conflicts[0].number == 1));
+        assert!(state.ai_request().is_some_and(
+            |request| request.conflicts.len() == 1 && request.conflicts[0].number == 1
+        ));
 
         only(&mut state, 0, Side::Incoming);
-        assert!(state.proposal.contains("merged 2\n"), "a pick elsewhere leaves it");
+        assert!(
+            state.proposal.contains("merged 2\n"),
+            "a pick elsewhere leaves it"
+        );
         assert!(state.can_save());
 
         state.reset_ai();
-        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "{}", state.proposal);
+        assert!(
+            state.proposal.contains("<<<<<<< A\nours 2\n"),
+            "{}",
+            state.proposal
+        );
         assert!(state.is_picked(0), "the pick is the user's, not the AI's");
         assert!(state.proposal.contains("theirs 1\n"), "{}", state.proposal);
         assert!(!state.has_manual_edits());
@@ -4649,20 +5675,45 @@ n
         state.refresh_layout();
         let before = state.proposal.clone();
         let _ = state.ai_asked(1, 2);
-        assert_eq!(state.apply_ai(vec![answer(1, Some("merged 1\n")), answer(2, None)]), Ok(1));
+        assert_eq!(
+            state.apply_ai(vec![answer(1, Some("merged 1\n")), answer(2, None)]),
+            Ok(1)
+        );
         state.refresh_layout();
-        assert_eq!(state.ai_request().map(|request| request.conflicts.len()), Some(1));
+        assert_eq!(
+            state.ai_request().map(|request| request.conflicts.len()),
+            Some(1)
+        );
 
         let _ = state.ai_asked(2, 2);
-        assert_eq!(state.apply_ai(vec![answer(2, None)]), Ok(0), "it left that one to the user again");
-        assert_eq!(state.ai.notes.iter().map(|note| note.answer.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            state.apply_ai(vec![answer(2, None)]),
+            Ok(0),
+            "it left that one to the user again"
+        );
+        assert_eq!(
+            state
+                .ai
+                .notes
+                .iter()
+                .map(|note| note.answer.number)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
 
         let _ = state.ai_asked(3, 2);
         assert_eq!(state.apply_ai(vec![answer(2, Some("merged 2\n"))]), Ok(1));
-        assert!(state.proposal.contains("merged 1\n") && state.proposal.contains("merged 2\n"), "{}", state.proposal);
+        assert!(
+            state.proposal.contains("merged 1\n") && state.proposal.contains("merged 2\n"),
+            "{}",
+            state.proposal
+        );
 
         state.reset_ai();
-        assert_eq!(state.proposal, before, "Reset takes out the answers of both requests");
+        assert_eq!(
+            state.proposal, before,
+            "Reset takes out the answers of both requests"
+        );
         assert!(!state.has_manual_edits());
     }
 
@@ -4672,14 +5723,27 @@ n
         state.refresh_layout();
         let before = state.proposal.clone();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![answer(1, Some("merged 1\nmore\n")), low(2, "guess\n")]).expect("applied");
+        state
+            .apply_ai(vec![answer(1, Some("merged 1\nmore\n")), low(2, "guess\n")])
+            .expect("applied");
         state.refresh_layout();
 
         state.discard_ai(1);
         state.refresh_layout();
-        assert!(state.proposal.contains("merged 1\nmore\n"), "{}", state.proposal);
-        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "{}", state.proposal);
-        assert!(!state.is_resolved(1) && !state.is_locked(1), "it is a conflict again");
+        assert!(
+            state.proposal.contains("merged 1\nmore\n"),
+            "{}",
+            state.proposal
+        );
+        assert!(
+            state.proposal.contains("<<<<<<< A\nours 2\n"),
+            "{}",
+            state.proposal
+        );
+        assert!(
+            !state.is_resolved(1) && !state.is_locked(1),
+            "it is a conflict again"
+        );
         assert!(state.is_resolved(0), "the other answer stays");
 
         state.discard_ai(0);
@@ -4694,7 +5758,11 @@ n
         let _ = state.ai_asked(1, 2);
         state.apply_ai(vec![answer(2, Some(""))]).expect("applied");
         state.refresh_layout();
-        assert!(state.proposal.contains("middle\nend\n"), "{}", state.proposal);
+        assert!(
+            state.proposal.contains("middle\nend\n"),
+            "{}",
+            state.proposal
+        );
         assert_eq!(state.layout.ai_review, [1]);
         state.discard_ai(1);
         assert_eq!(state.proposal, before);
@@ -4710,8 +5778,18 @@ n
             let _ = state.ai_asked(1, 2);
             state.apply_ai(vec![low(1, answer_text)]).expect("applied");
             state.refresh_layout();
-            assert_eq!(state.ai_low_to_review(), 1, "{answer_text:?} in {:?}", state.proposal);
-            let marked = state.layout.origins.iter().filter(|origin| matches!(origin, Origin::Ai(_))).count();
+            assert_eq!(
+                state.ai_low_to_review(),
+                1,
+                "{answer_text:?} in {:?}",
+                state.proposal
+            );
+            let marked = state
+                .layout
+                .origins
+                .iter()
+                .filter(|origin| matches!(origin, Origin::Ai(_)))
+                .count();
             assert_eq!(marked, 2, "{answer_text:?}");
             state.discard_ai(0);
             assert_eq!(state.proposal, before, "{answer_text:?}");
@@ -4723,13 +5801,33 @@ n
         let mut state = two_conflicts();
         state.refresh_layout();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![low(1, "guess 1\n"), answer(2, Some("ours 2 theirs 2\n"))]).expect("applied");
+        state
+            .apply_ai(vec![
+                low(1, "guess 1\n"),
+                answer(2, Some("ours 2 theirs 2\n")),
+            ])
+            .expect("applied");
         state.refresh_layout();
-        let marks = |state: &ConflictEditorState| state.layout.origins.iter().filter(|origin| matches!(origin, Origin::Ai(_))).count();
+        let marks = |state: &ConflictEditorState| {
+            state
+                .layout
+                .origins
+                .iter()
+                .filter(|origin| matches!(origin, Origin::Ai(_)))
+                .count()
+        };
         assert_eq!(marks(&state), 2);
-        assert!(state.layout.origins.contains(&Origin::Ai(AiConfidence::Low)));
+        assert!(
+            state
+                .layout
+                .origins
+                .contains(&Origin::Ai(AiConfidence::Low))
+        );
         assert_eq!(state.ai_low_to_review(), 1);
-        assert!(state.can_save(), "only a warning: saving stays the user's call");
+        assert!(
+            state.can_save(),
+            "only a warning: saving stays the user's call"
+        );
 
         state.next_ai_review();
         assert_eq!(state.active_conflict, 1, "after the conflict in view");
@@ -4745,13 +5843,18 @@ n
         assert_eq!(marks(&state), 1);
 
         // Changing an answer is reviewing it.
-        state.proposal = state.proposal.replace("ours 2 theirs 2\n", "ours 2 theirs 2 by hand\n");
+        state.proposal = state
+            .proposal
+            .replace("ours 2 theirs 2\n", "ours 2 theirs 2 by hand\n");
         state.refresh_layout();
         assert!(state.layout.ai_review.is_empty());
         assert_eq!(marks(&state), 0);
 
         state.discard_ai(1);
-        assert!(state.proposal.contains("<<<<<<< A\nours 2\n"), "Discard works on what was changed too");
+        assert!(
+            state.proposal.contains("<<<<<<< A\nours 2\n"),
+            "Discard works on what was changed too"
+        );
     }
 
     #[test]
@@ -4760,34 +5863,68 @@ n
         state.refresh_layout();
         let before = state.proposal.clone();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![answer(1, Some("first try\n")), answer(2, Some("other\n"))]).expect("applied");
+        state
+            .apply_ai(vec![
+                answer(1, Some("first try\n")),
+                answer(2, Some("other\n")),
+            ])
+            .expect("applied");
         state.refresh_layout();
 
-        assert_eq!(state.ai_request_again(0), None, "nothing written, nothing to ask");
+        assert_eq!(
+            state.ai_request_again(0),
+            None,
+            "nothing written, nothing to ask"
+        );
         state.ai.hint = "  Keep side B  ".into();
         let request = state.ai_request_again(0).expect("a request");
         assert_eq!(request.hint, "Keep side B");
         assert_eq!(request.conflicts.len(), 1);
         assert_eq!(request.conflicts[0].number, 1);
         assert_eq!(request.conflicts[0].previous, "first try\n");
-        assert_eq!(request.conflicts[0].current, "ours 1\n", "the sides, as for any conflict");
+        assert_eq!(
+            request.conflicts[0].current, "ours 1\n",
+            "the sides, as for any conflict"
+        );
 
         state.ai_hint_taken();
         assert!(state.ai.hint.is_empty() && state.ai.hint_open.is_none());
         let _ = state.ai_asked(2, 1);
         assert_eq!(state.apply_ai(vec![answer(1, None)]), Ok(0));
-        assert!(state.proposal.contains("first try\n"), "no new answer: the old one stays");
-        assert!(state.ai.notes.iter().any(|note| note.answer.number == 1 && note.answer.text.is_some()));
+        assert!(
+            state.proposal.contains("first try\n"),
+            "no new answer: the old one stays"
+        );
+        assert!(
+            state
+                .ai
+                .notes
+                .iter()
+                .any(|note| note.answer.number == 1 && note.answer.text.is_some())
+        );
 
         state.refresh_layout();
         let _ = state.ai_asked(3, 1);
-        assert_eq!(state.apply_ai(vec![answer(1, Some("second try\nmore\n"))]), Ok(1));
+        assert_eq!(
+            state.apply_ai(vec![answer(1, Some("second try\nmore\n"))]),
+            Ok(1)
+        );
         assert!(!state.proposal.contains("first try"), "{}", state.proposal);
-        assert!(state.proposal.contains("second try\nmore\nmiddle\n"), "{}", state.proposal);
-        assert!(state.proposal.contains("other\n"), "the other answer is not touched");
+        assert!(
+            state.proposal.contains("second try\nmore\nmiddle\n"),
+            "{}",
+            state.proposal
+        );
+        assert!(
+            state.proposal.contains("other\n"),
+            "the other answer is not touched"
+        );
 
         state.reset_ai();
-        assert_eq!(state.proposal, before, "Reset goes back to before the first answer");
+        assert_eq!(
+            state.proposal, before,
+            "Reset goes back to before the first answer"
+        );
     }
 
     #[test]
@@ -4796,7 +5933,10 @@ n
         let (_, answered) = state.ai_asked(1, 2);
         answered.store(1, Ordering::Relaxed);
         let asked = state.ai.asked.as_ref().expect("waiting");
-        assert_eq!((asked.answered.load(Ordering::Relaxed), asked.conflicts), (1, 2));
+        assert_eq!(
+            (asked.answered.load(Ordering::Relaxed), asked.conflicts),
+            (1, 2)
+        );
     }
 
     #[test]
@@ -4804,20 +5944,46 @@ n
         let mut state = two_conflicts();
         state.refresh_layout();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![answer(1, Some("ours 1 theirs 1\n")), answer(2, Some("ours 2 made_up_call(\n"))]).expect("applied");
+        state
+            .apply_ai(vec![
+                answer(1, Some("ours 1 theirs 1\n")),
+                answer(2, Some("ours 2 made_up_call(\n")),
+            ])
+            .expect("applied");
         state.refresh_layout();
 
         let fine = &state.ai.notes[0];
-        assert_eq!((fine.reported, fine.answer.confidence), (AiConfidence::High, AiConfidence::High));
+        assert_eq!(
+            (fine.reported, fine.answer.confidence),
+            (AiConfidence::High, AiConfidence::High)
+        );
         assert!(fine.doubts.is_empty(), "{:?}", fine.doubts);
 
         let doubted = &state.ai.notes[1];
         assert_eq!(doubted.reported, AiConfidence::High);
-        assert_eq!(doubted.answer.confidence, AiConfidence::Low, "made up, and brackets that do not add up: {:?}", doubted.doubts);
-        assert!(doubted.doubts.contains(&AiDoubt::LostSide("B")), "{:?}", doubted.doubts);
-        assert!(matches!(&doubted.doubts[0], AiDoubt::NewWords(words) if words.iter().any(|word| word == "made_up_call")), "{:?}", doubted.doubts);
+        assert_eq!(
+            doubted.answer.confidence,
+            AiConfidence::Low,
+            "made up, and brackets that do not add up: {:?}",
+            doubted.doubts
+        );
+        assert!(
+            doubted.doubts.contains(&AiDoubt::LostSide("B")),
+            "{:?}",
+            doubted.doubts
+        );
+        assert!(
+            matches!(&doubted.doubts[0], AiDoubt::NewWords(words) if words.iter().any(|word| word == "made_up_call")),
+            "{:?}",
+            doubted.doubts
+        );
         assert_eq!(state.ai_low_to_review(), 1, "what saving asks about");
-        assert!(state.layout.origins.contains(&Origin::Ai(AiConfidence::Low)));
+        assert!(
+            state
+                .layout
+                .origins
+                .contains(&Origin::Ai(AiConfidence::Low))
+        );
     }
 
     #[test]
@@ -4827,8 +5993,14 @@ n
         state.ai.hint = "use the_new_name please".into();
         state.ai_hint_taken();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![answer(1, Some("ours 1 theirs 1 the_new_name\n"))]).expect("applied");
-        assert!(state.ai.notes[0].doubts.is_empty(), "{:?}", state.ai.notes[0].doubts);
+        state
+            .apply_ai(vec![answer(1, Some("ours 1 theirs 1 the_new_name\n"))])
+            .expect("applied");
+        assert!(
+            state.ai.notes[0].doubts.is_empty(),
+            "{:?}",
+            state.ai.notes[0].doubts
+        );
     }
 
     #[test]
@@ -4841,9 +6013,15 @@ n
         state.refresh_layout();
         assert_eq!(state.ai_file_doubt(), None, "nothing of the AI's yet");
         let _ = state.ai_asked(1, 1);
-        state.apply_ai(vec![answer(1, Some("  \"a\": 1,\n  \"a\": 2,\n"))]).expect("applied");
+        state
+            .apply_ai(vec![answer(1, Some("  \"a\": 1,\n  \"a\": 2,\n"))])
+            .expect("applied");
         state.refresh_layout();
-        assert!(state.ai_file_doubt().is_some_and(|doubt| doubt.contains("valid JSON")));
+        assert!(
+            state
+                .ai_file_doubt()
+                .is_some_and(|doubt| doubt.contains("valid JSON"))
+        );
         state.accept_all_ai();
         assert_eq!(state.ai_file_doubt(), None, "the user read it and saves");
         state.discard_ai(0);
@@ -4864,18 +6042,36 @@ n
         let (cancel, _) = state.ai_asked(2, 2);
         let copy = state.clone();
         drop(state);
-        assert!(!cancel.load(Ordering::Relaxed), "a copy of the state still wants it");
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "a copy of the state still wants it"
+        );
         drop(copy);
-        assert!(cancel.load(Ordering::Relaxed), "closing the file stops the request");
+        assert!(
+            cancel.load(Ordering::Relaxed),
+            "closing the file stops the request"
+        );
     }
 
     #[test]
     fn a_file_written_by_a_tool_is_not_for_the_ai() {
         let text = "<<<<<<< a\nours\n=======\ntheirs\n>>>>>>> b\n";
-        assert!(ConflictEditorState::new("Cargo.lock".into(), versions(text)).ai_refusal().is_some());
-        assert!(ConflictEditorState::new("src/main.rs".into(), versions(text)).ai_refusal().is_none());
+        assert!(
+            ConflictEditorState::new("Cargo.lock".into(), versions(text))
+                .ai_refusal()
+                .is_some()
+        );
+        assert!(
+            ConflictEditorState::new("src/main.rs".into(), versions(text))
+                .ai_refusal()
+                .is_none()
+        );
         let marked = format!("// @generated\n{text}");
-        assert!(ConflictEditorState::new("src/api.rs".into(), versions(&marked)).ai_refusal().is_some());
+        assert!(
+            ConflictEditorState::new("src/api.rs".into(), versions(&marked))
+                .ai_refusal()
+                .is_some()
+        );
     }
 
     #[test]
@@ -4885,7 +6081,9 @@ n
         let _ = state.ai_asked(1, 2);
         state.proposal.push_str("typed meanwhile\n");
         let typed = state.proposal.clone();
-        let error = state.apply_ai(vec![answer(1, Some("merged\n"))]).expect_err("the text moved on");
+        let error = state
+            .apply_ai(vec![answer(1, Some("merged\n"))])
+            .expect_err("the text moved on");
         assert!(error.contains("left out"), "{error}");
         assert_eq!(state.proposal, typed, "what was typed stays");
         assert!(!state.ai_running());
@@ -4897,8 +6095,14 @@ n
         let mut state = ConflictEditorState::new("crlf".into(), versions(text));
         state.refresh_layout();
         let _ = state.ai_asked(1, 2);
-        state.apply_ai(vec![answer(1, Some("one\ntwo"))]).expect("applied");
-        assert!(state.proposal.contains("one\r\ntwo\r\n"), "{:?}", state.proposal);
+        state
+            .apply_ai(vec![answer(1, Some("one\ntwo"))])
+            .expect("applied");
+        assert!(
+            state.proposal.contains("one\r\ntwo\r\n"),
+            "{:?}",
+            state.proposal
+        );
     }
 
     /// A conflict centred by the arrows, a line away from where scrolling would put the others,
@@ -4907,7 +6111,8 @@ n
     fn the_first_scroll_after_a_jump_to_a_conflict_does_not_jump() {
         let ctx = egui::Context::default();
         let mut time = 0.0;
-        let mut state = ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 60, 3)));
+        let mut state =
+            ConflictEditorState::new("long".into(), versions(&long_conflict_file("long", 60, 3)));
         settle(&ctx, &mut state, &mut time);
         state.step_conflict(true);
         settle(&ctx, &mut state, &mut time);
@@ -4915,7 +6120,12 @@ n
         let mut most = 0.0f32;
         let mut last = before;
         for _ in 0..3 {
-            draw_frame(&ctx, &mut state, &mut time, wheel(egui::pos2(300.0, 300.0), 1.0));
+            draw_frame(
+                &ctx,
+                &mut state,
+                &mut time,
+                wheel(egui::pos2(300.0, 300.0), 1.0),
+            );
             most = most.max((state.output_sync.output_y - last).abs());
             last = state.output_sync.output_y;
         }
@@ -4924,7 +6134,13 @@ n
     }
 
     /// Opens the search over what is at `pointer` and types `query`.
-    fn search(ctx: &egui::Context, state: &mut ConflictEditorState, time: &mut f64, pointer: egui::Pos2, query: &str) {
+    fn search(
+        ctx: &egui::Context,
+        state: &mut ConflictEditorState,
+        time: &mut f64,
+        pointer: egui::Pos2,
+        query: &str,
+    ) {
         draw_frame(ctx, state, time, vec![egui::Event::PointerMoved(pointer)]);
         state.request_find();
         draw_frame(ctx, state, time, Vec::new());
@@ -4941,24 +6157,47 @@ n
         settle(&ctx, &mut state, &mut time);
         let before = (state.pane_scroll_y, state.output_sync.output_y);
 
-        search(&ctx, &mut state, &mut time, egui::pos2(1000.0, 300.0), "line 500");
-        assert_eq!(state.find.zone, FindZone::Pane(Side::Incoming), "the zone under the pointer");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(1000.0, 300.0),
+            "line 500",
+        );
+        assert_eq!(
+            state.find.zone,
+            FindZone::Pane(Side::Incoming),
+            "the zone under the pointer"
+        );
         let found = state.find.found.clone().expect("searched");
         assert_eq!(found.hits.len(), 1);
         assert_eq!(state.find.view.find.current, Some(0));
         let row = found.hits[0].0 as usize;
-        assert!(state.rows[row].incoming.as_ref().is_some_and(|line| line.text == "line 500\n"));
+        assert!(
+            state.rows[row]
+                .incoming
+                .as_ref()
+                .is_some_and(|line| line.text == "line 500\n")
+        );
         let view = state.find.zones[0].expect("drawn").height();
         let top = state.pane_scroll_y / pane_pitch(&ctx);
-        assert!(top < row as f32 && (row as f32) < top + view / pane_pitch(&ctx), "row {row} from {top}");
-        assert!(state.output_sync.output_y > before.1 + 100.0, "the output followed: {before:?}");
+        assert!(
+            top < row as f32 && (row as f32) < top + view / pane_pitch(&ctx),
+            "row {row} from {top}"
+        );
+        assert!(
+            state.output_sync.output_y > before.1 + 100.0,
+            "the output followed: {before:?}"
+        );
     }
 
     /// Row height as the tests draw it.
     fn pane_pitch(ctx: &egui::Context) -> f32 {
         let mut pitch = 0.0;
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
             pitch = pane_row_height(ui);
         });
         pitch
@@ -4970,15 +6209,33 @@ n
         let mut time = 0.0;
         let mut state = sync_file(5, 4);
         settle(&ctx, &mut state, &mut time);
-        search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "ours");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(300.0, 300.0),
+            "ours",
+        );
         assert_eq!(state.find.zone, FindZone::Pane(Side::Current));
-        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(4));
+        assert_eq!(
+            state.find.found.as_ref().map(|found| found.hits.len()),
+            Some(4)
+        );
 
-        draw_frame(&ctx, &mut state, &mut time, vec![egui::Event::PointerMoved(egui::pos2(1000.0, 300.0))]);
+        draw_frame(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(egui::pos2(1000.0, 300.0))],
+        );
         state.request_find();
         settle(&ctx, &mut state, &mut time);
         assert_eq!(state.find.zone, FindZone::Pane(Side::Incoming));
-        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(0), "B has no such line");
+        assert_eq!(
+            state.find.found.as_ref().map(|found| found.hits.len()),
+            Some(0),
+            "B has no such line"
+        );
         assert_eq!(state.find.view.find.query, "ours", "the query stays");
     }
 
@@ -4991,16 +6248,31 @@ n
         let mut state = sync_file(5, 4);
         only(&mut state, 0, Side::Current);
         settle(&ctx, &mut state, &mut time);
-        search(&ctx, &mut state, &mut time, egui::pos2(500.0, 750.0), "ours");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(500.0, 750.0),
+            "ours",
+        );
         assert_eq!(state.find.zone, FindZone::Output);
-        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(4));
+        assert_eq!(
+            state.find.found.as_ref().map(|found| found.hits.len()),
+            Some(4)
+        );
 
         state.proposal.push_str("ours again\n");
         settle(&ctx, &mut state, &mut time);
-        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(5));
+        assert_eq!(
+            state.find.found.as_ref().map(|found| found.hits.len()),
+            Some(5)
+        );
         state.proposal = state.proposal.replace("ours", "mine");
         settle(&ctx, &mut state, &mut time);
-        assert_eq!(state.find.found.as_ref().map(|found| found.hits.len()), Some(0));
+        assert_eq!(
+            state.find.found.as_ref().map(|found| found.hits.len()),
+            Some(0)
+        );
         assert_eq!(state.find.view.find.current, None);
     }
 
@@ -5013,20 +6285,37 @@ n
             versions("top\n<<<<<<< a\n\tneedle\n=======\nneedle\n>>>>>>> b\nend\n"),
         );
         settle(&ctx, &mut state, &mut time);
-        search(&ctx, &mut state, &mut time, egui::pos2(300.0, 300.0), "needle");
+        search(
+            &ctx,
+            &mut state,
+            &mut time,
+            egui::pos2(300.0, 300.0),
+            "needle",
+        );
         let (mut left, mut right) = (0, 0);
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1440.0, 900.0),
+            )),
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
-            ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+            ui.style_mut()
+                .text_styles
+                .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
             render_conflict_merge(ui, &mut state);
         });
         let fill = find_match_bg(true);
         for clipped in &output.shapes {
-            if let egui::Shape::Rect(shape) = &clipped.shape && shape.fill == fill {
-                if shape.rect.center().x < 720.0 { left += 1 } else { right += 1 }
+            if let egui::Shape::Rect(shape) = &clipped.shape
+                && shape.fill == fill
+            {
+                if shape.rect.center().x < 720.0 {
+                    left += 1
+                } else {
+                    right += 1
+                }
             }
         }
         assert_eq!((left, right), (1, 0), "marked in A, not in B");
@@ -5054,17 +6343,29 @@ n
                 draw_frame(&ctx, state, time, vec![event]);
             }
         };
-        let mut first = ConflictEditorState::new("first".into(), versions(&long_conflict_file("first", 0, 1)));
+        let mut first =
+            ConflictEditorState::new("first".into(), versions(&long_conflict_file("first", 0, 1)));
         click(&mut first, &mut time);
         for _ in 0..3 {
-            draw_frame(&ctx, &mut first, &mut time, vec![egui::Event::Text("typed ".into())]);
+            draw_frame(
+                &ctx,
+                &mut first,
+                &mut time,
+                vec![egui::Event::Text("typed ".into())],
+            );
             for _ in 0..90 {
                 draw_frame(&ctx, &mut first, &mut time, Vec::new());
             }
         }
-        assert!(first.proposal.contains("typed typed typed"), "the click focused the output");
+        assert!(
+            first.proposal.contains("typed typed typed"),
+            "the click focused the output"
+        );
 
-        let mut second = ConflictEditorState::new("second".into(), versions(&long_conflict_file("second", 0, 1)));
+        let mut second = ConflictEditorState::new(
+            "second".into(),
+            versions(&long_conflict_file("second", 0, 1)),
+        );
         click(&mut second, &mut time);
         let undo = egui::Event::Key {
             key: egui::Key::Z,
@@ -5078,13 +6379,20 @@ n
             for _ in 0..90 {
                 draw_frame(&ctx, &mut second, &mut time, Vec::new());
             }
-            assert!(!second.proposal.contains("first"), "undo brought back the other file: {}", second.proposal);
+            assert!(
+                !second.proposal.contains("first"),
+                "undo brought back the other file: {}",
+                second.proposal
+            );
         }
     }
 
     #[test]
     fn conflict_arrows_wrap_around() {
-        let mut state = ConflictEditorState::new("file.txt".into(), versions(&long_conflict_file("file", 0, 3)));
+        let mut state = ConflictEditorState::new(
+            "file.txt".into(),
+            versions(&long_conflict_file("file", 0, 3)),
+        );
         state.step_conflict(false);
         assert_eq!(state.active_conflict, 2, "▲ on the first goes to the last");
         assert!(state.focus_request);
@@ -5093,7 +6401,10 @@ n
         state.step_conflict(true);
         assert_eq!(state.active_conflict, 1);
 
-        let mut single = ConflictEditorState::new("file.txt".into(), versions(&long_conflict_file("file", 0, 1)));
+        let mut single = ConflictEditorState::new(
+            "file.txt".into(),
+            versions(&long_conflict_file("file", 0, 1)),
+        );
         single.step_conflict(true);
         single.step_conflict(false);
         assert_eq!(single.active_conflict, 0);

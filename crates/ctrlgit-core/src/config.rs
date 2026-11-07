@@ -168,9 +168,13 @@ impl Default for IntegrationsConfig {
 /// (`github.com.example.net`, `gitlab.attacker.io`).
 pub fn forge_host_name(raw: &str) -> String {
     let lower = raw.trim().to_lowercase();
-    let rest = lower.split_once("://").map_or(lower.as_str(), |(_, rest)| rest);
+    let rest = lower
+        .split_once("://")
+        .map_or(lower.as_str(), |(_, rest)| rest);
     let authority = rest.split('/').next().unwrap_or(rest);
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     let host = if let Some(bracketed) = host_port.strip_prefix('[') {
         bracketed.split(']').next().unwrap_or(bracketed)
     } else {
@@ -190,7 +194,11 @@ impl IntegrationsConfig {
         }
         let configured = |account: &ForgeAccountConfig, default: &str| {
             let host = forge_host_name(&account.host);
-            if host.is_empty() { default.to_string() } else { host }
+            if host.is_empty() {
+                default.to_string()
+            } else {
+                host
+            }
         };
         let token = |account: &ForgeAccountConfig| {
             Some(account.token.trim().to_string()).filter(|t| account.enabled && !t.is_empty())
@@ -208,7 +216,9 @@ impl IntegrationsConfig {
         }
         let azure = configured(&self.azure_devops, "dev.azure.com");
         let azure_cloud = azure == "dev.azure.com"
-            && (name == "ssh.dev.azure.com" || name == "visualstudio.com" || name.ends_with(".visualstudio.com"));
+            && (name == "ssh.dev.azure.com"
+                || name == "visualstudio.com"
+                || name.ends_with(".visualstudio.com"));
         if (name == azure || azure_cloud)
             && let Some(t) = token(&self.azure_devops)
         {
@@ -270,7 +280,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.confirm.discardFiles", default = "default_true")]
     pub confirm_discard_files: bool,
 
-    #[serde(rename = "ctrlgit.confirm.discardSelectedLines", default = "default_true")]
+    #[serde(
+        rename = "ctrlgit.confirm.discardSelectedLines",
+        default = "default_true"
+    )]
     pub confirm_discard_selected_lines: bool,
 
     #[serde(rename = "ctrlgit.confirm.hardReset", default = "default_true")]
@@ -298,7 +311,10 @@ pub struct AppConfig {
 
     /// What the toolbar's Fetch button runs: "fetchAll", "pull" (as `pull_mode` says),
     /// "pullFfOnly" or "pullRebase". Chosen from the arrow next to the button.
-    #[serde(rename = "ctrlgit.toolbar.fetchAction", default = "default_toolbar_fetch_action")]
+    #[serde(
+        rename = "ctrlgit.toolbar.fetchAction",
+        default = "default_toolbar_fetch_action"
+    )]
     pub toolbar_fetch_action: String,
 
     /// Minutes between background fetches of all remotes; 0 disables them.
@@ -350,7 +366,10 @@ pub struct AppConfig {
     pub auto_open_in_editor: bool,
 
     /// Font size of code in the diff viewer, blame view and conflict editor.
-    #[serde(rename = "ctrlgit.editor.fontSize", default = "default_editor_font_size")]
+    #[serde(
+        rename = "ctrlgit.editor.fontSize",
+        default = "default_editor_font_size"
+    )]
     pub editor_font_size: f32,
 
     /// Columns a tab advances to in the diff viewer, blame view and conflict editor.
@@ -359,7 +378,10 @@ pub struct AppConfig {
 
     /// Line endings of files CtrlGit writes (conflict resolutions): `auto` keeps the file's own,
     /// `lf` or `crlf` forces one.
-    #[serde(rename = "ctrlgit.editor.lineEnding", default = "default_editor_line_ending")]
+    #[serde(
+        rename = "ctrlgit.editor.lineEnding",
+        default = "default_editor_line_ending"
+    )]
     pub editor_line_ending: String,
 
     /// Read commit details and diffs between commits inside CtrlGit (gitoxide) instead of
@@ -370,7 +392,10 @@ pub struct AppConfig {
     /// Run rebase, cherry-pick and revert without the repository's hooks. Off by default, so
     /// hooks run as with git; for hooks that cannot work on a replayed commit (a detached HEAD,
     /// another branch's issue id).
-    #[serde(rename = "ctrlgit.git.skipHooksWhenReplaying", default = "default_false")]
+    #[serde(
+        rename = "ctrlgit.git.skipHooksWhenReplaying",
+        default = "default_false"
+    )]
     pub git_skip_hooks_when_replaying: bool,
 
     /// Save the HTTPS credentials a remote accepted in the system's keychain (Secret Service,
@@ -418,7 +443,10 @@ pub struct AppConfig {
     pub conflicts_hide_sidebar: bool,
 
     /// The share of the merge tool's height that goes to the panes, the rest to the output.
-    #[serde(rename = "ctrlgit.conflicts.panesShare", default = "default_conflicts_panes_share")]
+    #[serde(
+        rename = "ctrlgit.conflicts.panesShare",
+        default = "default_conflicts_panes_share"
+    )]
     pub conflicts_panes_share: f32,
 
     /// Hide the left sidebar while a file's diff, contents or history, or the Compare tab, fill
@@ -445,7 +473,10 @@ pub struct AppConfig {
 
     /// Hide changes that are only whitespace at the start or end of lines in the diff view
     /// (the diff header's "Show Leading/Trailing Whitespace Differences" toggle, off here).
-    #[serde(rename = "ctrlgit.diff.ignoreTrimWhitespace", default = "default_false")]
+    #[serde(
+        rename = "ctrlgit.diff.ignoreTrimWhitespace",
+        default = "default_false"
+    )]
     pub diff_ignore_trim_whitespace: bool,
 
     #[serde(
@@ -505,14 +536,21 @@ pub struct AppConfig {
 
     /// What each repository's graph hides, by repository folder; a repository with nothing
     /// hidden has no entry.
-    #[serde(rename = "ctrlgit.graph.hiddenRefs", default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        rename = "ctrlgit.graph.hiddenRefs",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub graph_hidden_refs: BTreeMap<String, HiddenRefs>,
 
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
 
     /// Most height the selected commit's message takes in the inspector before it scrolls.
-    #[serde(rename = "ctrlgit.inspector.commitMessageHeight", default = "default_commit_message_height")]
+    #[serde(
+        rename = "ctrlgit.inspector.commitMessageHeight",
+        default = "default_commit_message_height"
+    )]
     pub commit_message_height: f32,
 
     #[serde(rename = "ctrlgit.showInspector", default = "default_true")]
@@ -523,7 +561,11 @@ pub struct AppConfig {
 
     /// What the AI has to keep in mind on the conflicts of a repository, by its path. It is kept
     /// here and not in the repository, where any branch could change it.
-    #[serde(rename = "ctrlgit.ai.repositoryInstructions", default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        rename = "ctrlgit.ai.repositoryInstructions",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub ai_repository_instructions: BTreeMap<String, String>,
 
     #[serde(rename = "ctrlgit.graph.graphWidth", default)]
@@ -566,12 +608,18 @@ pub struct AppConfig {
     pub avatars_download: bool,
 
     /// How the graph's Date column writes the day: "yyyy-mm-dd", "dd/mm/yyyy" or "mm/dd/yyyy".
-    #[serde(rename = "ctrlgit.graph.dateFormat", default = "default_graph_date_format")]
+    #[serde(
+        rename = "ctrlgit.graph.dateFormat",
+        default = "default_graph_date_format"
+    )]
     pub graph_date_format: String,
 
     /// The time after the day in the graph's Date column: "none", "24h" (14:05) or
     /// "12h" (02:05 PM).
-    #[serde(rename = "ctrlgit.graph.timeFormat", default = "default_graph_time_format")]
+    #[serde(
+        rename = "ctrlgit.graph.timeFormat",
+        default = "default_graph_time_format"
+    )]
     pub graph_time_format: String,
 
     #[serde(rename = "ctrlgit.recentRepos", default)]
@@ -588,7 +636,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
     pub lfs_auto_prune: bool,
 
-    #[serde(rename = "ctrlgit.lfs.pruneOlderThanDays", default = "default_lfs_prune_days")]
+    #[serde(
+        rename = "ctrlgit.lfs.pruneOlderThanDays",
+        default = "default_lfs_prune_days"
+    )]
     pub lfs_prune_older_than_days: u32,
 
     #[serde(rename = "ctrlgit.integrations", default)]
@@ -596,11 +647,7 @@ pub struct AppConfig {
 
     /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
     /// downgrading or sharing config files never strips future keys.
-    #[serde(
-        flatten,
-        default,
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unknown_settings: BTreeMap<String, serde_json::Value>,
 }
 
@@ -684,7 +731,12 @@ impl AppConfig {
                 repaired = true;
             }
         };
-        clamp_f32(&mut self.ui_zoom_factor, UI_ZOOM_MIN, UI_ZOOM_MAX, default_ui_zoom_factor());
+        clamp_f32(
+            &mut self.ui_zoom_factor,
+            UI_ZOOM_MIN,
+            UI_ZOOM_MAX,
+            default_ui_zoom_factor(),
+        );
         clamp_f32(
             &mut self.editor_font_size,
             *EDITOR_FONT_SIZE_RANGE.start(),
@@ -697,15 +749,30 @@ impl AppConfig {
             *UI_FONT_SIZE_RANGE.end(),
             default_ui_font_size(),
         );
-        clamp_f32(&mut self.sidebar_width, 140.0, 600.0, default_sidebar_width());
-        clamp_f32(&mut self.inspector_width, 200.0, 750.0, default_inspector_width());
+        clamp_f32(
+            &mut self.sidebar_width,
+            140.0,
+            600.0,
+            default_sidebar_width(),
+        );
+        clamp_f32(
+            &mut self.inspector_width,
+            200.0,
+            750.0,
+            default_inspector_width(),
+        );
         clamp_f32(
             &mut self.commit_message_height,
             60.0,
             600.0,
             default_commit_message_height(),
         );
-        clamp_f32(&mut self.conflicts_panes_share, 0.1, 0.9, default_conflicts_panes_share());
+        clamp_f32(
+            &mut self.conflicts_panes_share,
+            0.1,
+            0.9,
+            default_conflicts_panes_share(),
+        );
         clamp_f32(&mut self.refs_width, 30.0, 600.0, default_refs_width());
         clamp_f32(&mut self.author_width, 80.0, 300.0, default_author_width());
         clamp_f32(&mut self.date_width, 60.0, 220.0, default_date_width());
@@ -754,7 +821,10 @@ impl AppConfig {
             repaired = true;
         }
 
-        if !matches!(self.pull_mode.as_str(), "gitConfig" | "merge" | "rebase" | "ffOnly") {
+        if !matches!(
+            self.pull_mode.as_str(),
+            "gitConfig" | "merge" | "rebase" | "ffOnly"
+        ) {
             self.pull_mode = default_pull_mode();
             repaired = true;
         }
@@ -876,9 +946,10 @@ impl AppConfig {
     pub fn rename_group(&mut self, old_name: &str, new_name: &str) {
         let trimmed = new_name.trim();
         if !trimmed.is_empty()
-            && let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name) {
-                group.name = trimmed.to_string();
-            }
+            && let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name)
+        {
+            group.name = trimmed.to_string();
+        }
     }
 
     pub fn move_repo_to_group(&mut self, repo_path: &str, target_group: &str) {
@@ -1273,14 +1344,24 @@ fn without_secrets(content: &str) -> Option<String> {
 /// backups next to it, once the keychain holds them.
 pub fn remove_secrets_from_files(path: &Path) {
     let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let backups = path.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten();
-    let backups = backups.filter_map(|entry| entry.ok()).map(|entry| entry.path()).filter(|file| {
-        file.file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("config.") && name.ends_with(".json.bak"))
-    });
+    let backups = path
+        .parent()
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten();
+    let backups = backups
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|file| {
+            file.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("config.") && name.ends_with(".json.bak"))
+        });
     for file in std::iter::once(path.to_path_buf()).chain(backups) {
-        if let Some(stripped) = fs::read_to_string(&file).ok().as_deref().and_then(without_secrets)
+        if let Some(stripped) = fs::read_to_string(&file)
+            .ok()
+            .as_deref()
+            .and_then(without_secrets)
             && write_atomic_json(&file, &stripped).is_err()
         {
             log::warn!("could not remove old secrets from {}", file.display());
@@ -1453,12 +1534,30 @@ mod tests {
             ..ForgeAccountConfig::default()
         });
 
-        assert_eq!(cfg.token_for_host("github.com").as_deref(), Some("gh-secret"));
-        assert_eq!(cfg.token_for_host("https://GitHub.com/").as_deref(), Some("gh-secret"));
-        assert_eq!(cfg.token_for_host("gitlab.com").as_deref(), Some("gl-secret"));
-        assert_eq!(cfg.token_for_host("dev.azure.com").as_deref(), Some("az-secret"));
-        assert_eq!(cfg.token_for_host("myorg.visualstudio.com").as_deref(), Some("az-secret"));
-        assert_eq!(cfg.token_for_host("git.corp.internal:8443").as_deref(), Some("corp-secret"));
+        assert_eq!(
+            cfg.token_for_host("github.com").as_deref(),
+            Some("gh-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("https://GitHub.com/").as_deref(),
+            Some("gh-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("gitlab.com").as_deref(),
+            Some("gl-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("dev.azure.com").as_deref(),
+            Some("az-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("myorg.visualstudio.com").as_deref(),
+            Some("az-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("git.corp.internal:8443").as_deref(),
+            Some("corp-secret")
+        );
 
         // Names that merely contain a configured server are other servers.
         for stranger in [
@@ -1470,14 +1569,21 @@ mod tests {
             "visualstudio.com.attacker.net",
             "corp.internal",
         ] {
-            assert_eq!(cfg.token_for_host(stranger), None, "{stranger} must get no token");
+            assert_eq!(
+                cfg.token_for_host(stranger),
+                None,
+                "{stranger} must get no token"
+            );
         }
 
         // A disabled account gives nothing; an enterprise host replaces github.com.
         cfg.gitlab.enabled = false;
         assert_eq!(cfg.token_for_host("gitlab.com"), None);
         cfg.github.host = "github.mycorp.com".into();
-        assert_eq!(cfg.token_for_host("github.mycorp.com").as_deref(), Some("gh-secret"));
+        assert_eq!(
+            cfg.token_for_host("github.mycorp.com").as_deref(),
+            Some("gh-secret")
+        );
         assert_eq!(cfg.token_for_host("github.com"), None);
     }
 
@@ -1544,10 +1650,17 @@ mod tests {
         assert_eq!(config.custom_git_executable(), None, "kept but off");
 
         config.git_use_custom_executable = true;
-        assert_eq!(config.custom_git_executable(), Some(Path::new("/opt/git/bin/git")));
+        assert_eq!(
+            config.custom_git_executable(),
+            Some(Path::new("/opt/git/bin/git"))
+        );
 
         config.git_executable_path = "  ".to_string();
-        assert_eq!(config.custom_git_executable(), None, "no path yet: the one on PATH");
+        assert_eq!(
+            config.custom_git_executable(),
+            None,
+            "no path yet: the one on PATH"
+        );
     }
 
     #[test]
@@ -1588,10 +1701,14 @@ mod tests {
         );
         assert_eq!(config.ui_zoom_factor, 1.36);
         assert_eq!(config.ui_font_size, 13.0);
-        assert_eq!(config.editor_font_size, 14.0, "a missing value takes the new default");
+        assert_eq!(
+            config.editor_font_size, 14.0,
+            "a missing value takes the new default"
+        );
 
         // Saved by this version: the zoom is already relative and stays as it is.
-        let (config, _) = parse_config(r#"{"ctrlgit.configVersion": 3, "ctrlgit.ui.zoomFactor": 1.2}"#);
+        let (config, _) =
+            parse_config(r#"{"ctrlgit.configVersion": 3, "ctrlgit.ui.zoomFactor": 1.2}"#);
         assert_eq!(config.ui_zoom_factor, 1.2);
     }
 
@@ -1630,20 +1747,32 @@ mod tests {
 
     #[test]
     fn keys_ctrlgit_no_longer_reads_still_load_and_are_written_back() {
-        let (config, _) = parse_config(r#"{"ctrlgit.commandPreview": "on", "ctrlgit.lfs.enabled": false}"#);
-        assert_eq!(config.unknown_settings.get("ctrlgit.commandPreview"), Some(&serde_json::json!("on")));
+        let (config, _) =
+            parse_config(r#"{"ctrlgit.commandPreview": "on", "ctrlgit.lfs.enabled": false}"#);
+        assert_eq!(
+            config.unknown_settings.get("ctrlgit.commandPreview"),
+            Some(&serde_json::json!("on"))
+        );
         let written = serde_json::to_string(&config).expect("serialize config");
-        assert!(written.contains("\"ctrlgit.lfs.enabled\":false"), "{written}");
+        assert!(
+            written.contains("\"ctrlgit.lfs.enabled\":false"),
+            "{written}"
+        );
     }
 
     #[test]
     fn older_config_files_get_the_default_ai_and_lfs_settings() {
-        let (config, repaired) = parse_config(
-            r#"{"ctrlgit.theme": "dark", "ctrlgit.graph.dateFormat": "yyyy-mm-dd"}"#,
-        );
+        let (config, repaired) =
+            parse_config(r#"{"ctrlgit.theme": "dark", "ctrlgit.graph.dateFormat": "yyyy-mm-dd"}"#);
         assert!(!repaired);
-        assert_eq!(config.ai.provider, crate::ai::detect_best_default_provider());
-        assert_eq!(config.ai.prompt_style, crate::ai::AiPromptStyle::ConventionalCommits);
+        assert_eq!(
+            config.ai.provider,
+            crate::ai::detect_best_default_provider()
+        );
+        assert_eq!(
+            config.ai.prompt_style,
+            crate::ai::AiPromptStyle::ConventionalCommits
+        );
         assert!(!config.lfs_auto_prune);
         assert_eq!(config.lfs_prune_older_than_days, 30);
     }
@@ -1662,11 +1791,22 @@ mod tests {
     fn instructions_of_a_repository_are_written_only_when_there_are_some() {
         let mut config: AppConfig = serde_json::from_str("{}").expect("an older file");
         assert!(config.ai_repository_instructions.is_empty());
-        assert!(!serde_json::to_string(&config).expect("json").contains("repositoryInstructions"));
-        config.ai_repository_instructions.insert("/work/repo".to_string(), "Keep imports sorted".to_string());
+        assert!(
+            !serde_json::to_string(&config)
+                .expect("json")
+                .contains("repositoryInstructions")
+        );
+        config
+            .ai_repository_instructions
+            .insert("/work/repo".to_string(), "Keep imports sorted".to_string());
         let json = serde_json::to_string(&config).expect("json");
         let read: AppConfig = serde_json::from_str(&json).expect("read");
-        assert_eq!(read.ai_repository_instructions.get("/work/repo").map(String::as_str), Some("Keep imports sorted"));
+        assert_eq!(
+            read.ai_repository_instructions
+                .get("/work/repo")
+                .map(String::as_str),
+            Some("Keep imports sorted")
+        );
     }
 
     #[test]
@@ -1677,7 +1817,9 @@ mod tests {
             all_tags: true,
             ..HiddenRefs::default()
         };
-        config.graph_hidden_refs.insert("/work/repo".to_string(), hidden.clone());
+        config
+            .graph_hidden_refs
+            .insert("/work/repo".to_string(), hidden.clone());
         let json = serde_json::to_string(&config).expect("serialize");
         assert!(json.contains(r#""ctrlgit.graph.hiddenRefs":{"/work/repo":{"branches":["origin/old"],"all_tags":true}}"#), "{json}");
         let (read, _) = parse_config(&json);
@@ -1798,7 +1940,9 @@ mod tests {
         assert_eq!(config.custom_theme_slot(1)["accent"], "#00bb00");
         assert_eq!(config.custom_theme_slot(2)["accent"], "#0000cc");
         assert_eq!(
-            config.unknown_settings.get("ctrlgit.futureVersion.experimentalFlag"),
+            config
+                .unknown_settings
+                .get("ctrlgit.futureVersion.experimentalFlag"),
             Some(&serde_json::Value::Bool(true))
         );
 
@@ -1831,7 +1975,10 @@ mod tests {
         assert_eq!(report.config.custom_theme_2["name"], "Cyberpunk");
         assert_eq!(report.config.custom_theme_2["accent"], "#ff007f");
         assert_eq!(report.config.recent_repos, vec!["/tmp/my-repo"]);
-        assert_eq!(report.config.last_opened_repo.as_deref(), Some("/tmp/my-repo"));
+        assert_eq!(
+            report.config.last_opened_repo.as_deref(),
+            Some("/tmp/my-repo")
+        );
 
         // Non-JSON or array input is rejected cleanly on import
         assert!(import_config_from_str("not json", None).is_err());
@@ -1904,10 +2051,8 @@ mod tests {
 
     #[test]
     fn disk_export_and_import_round_trip_with_file_paths() {
-        let dir = std::env::temp_dir().join(format!(
-            "ctrlgit_config_export_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_config_export_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file_path = dir.join("my-settings.json");

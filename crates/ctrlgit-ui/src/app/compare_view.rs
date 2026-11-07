@@ -15,12 +15,12 @@
 //!   one image in the image diff, whose whole images are never kept for more than one file.
 
 use super::*;
-use crate::inspector::image_diff::{ImagePreview, decode_preview};
+use crate::inspector::code_view::wheel_scroll_x;
 use crate::inspector::code_view::{
     RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
 };
-use crate::inspector::code_view::wheel_scroll_x;
 use crate::inspector::diff_view::{DrawnChanges, SharedScrollX, diff_content_heights};
+use crate::inspector::image_diff::{ImagePreview, decode_preview};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -104,12 +104,24 @@ pub(super) struct DiffQueue {
 impl DiffQueue {
     /// The queue of the stream's diffs.
     pub(super) fn for_diffs(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
-        Self { state: Arc::default(), tx, repaint, read: read_diff, workers: DIFF_WORKERS }
+        Self {
+            state: Arc::default(),
+            tx,
+            repaint,
+            read: read_diff,
+            workers: DIFF_WORKERS,
+        }
     }
 
     /// The queue of its images' previews.
     pub(super) fn for_previews(tx: Sender<CompareMessage>, repaint: egui::Context) -> Self {
-        Self { state: Arc::default(), tx, repaint, read: read_preview, workers: PREVIEW_WORKERS }
+        Self {
+            state: Arc::default(),
+            tx,
+            repaint,
+            read: read_preview,
+            workers: PREVIEW_WORKERS,
+        }
     }
 
     /// Makes `wanted` what is read next, in this order, for the comparison `job` describes;
@@ -140,8 +152,12 @@ impl DiffQueue {
             let spawned = std::thread::Builder::new()
                 .name("ctrlgit-compare-diff".into())
                 .spawn({
-                    let (shared, tx, repaint, read) =
-                        (Arc::clone(&self.state), self.tx.clone(), self.repaint.clone(), self.read);
+                    let (shared, tx, repaint, read) = (
+                        Arc::clone(&self.state),
+                        self.tx.clone(),
+                        self.repaint.clone(),
+                        self.read,
+                    );
                     move || read_queue(&shared, &tx, &repaint, read)
                 });
             if spawned.is_err() {
@@ -150,7 +166,12 @@ impl DiffQueue {
             }
             state.workers += 1;
         }
-        state.waiting.iter().chain(&state.reading).cloned().collect()
+        state
+            .waiting
+            .iter()
+            .chain(&state.reading)
+            .cloned()
+            .collect()
     }
 
     /// Forgets every diff still waiting; the ones being read finish and are ignored.
@@ -168,7 +189,8 @@ fn read_diff(job: &DiffJob, path: &str) -> CompareMessage {
     let mut diff = String::new();
     let mut whitespace_only = false;
     if !is_raster_image_path(path) {
-        diff = get_compare_change_diff(&job.root, &job.base, &job.target, &job.file(path)).unwrap_or_default();
+        diff = get_compare_change_diff(&job.root, &job.base, &job.target, &job.file(path))
+            .unwrap_or_default();
         if job.hide_trim_whitespace {
             let shown = ctrlgit_core::text_diff::hide_trim_whitespace_changes(&diff);
             whitespace_only = shown.trim().is_empty() && !diff.trim().is_empty();
@@ -186,12 +208,21 @@ fn read_diff(job: &DiffJob, path: &str) -> CompareMessage {
 
 /// An image's two versions, small, for the stream.
 fn read_preview(job: &DiffJob, path: &str) -> CompareMessage {
-    let source = DiffSource::Compare { from: job.base.clone(), to: job.target.clone() };
+    let source = DiffSource::Compare {
+        from: job.base.clone(),
+        to: job.target.clone(),
+    };
     let (old, new) = read_diff_images_raw_bytes(&job.root, &source, &job.file(path));
     let is_svg = is_svg_path(path);
     let decode = |bytes: Option<Vec<u8>>| bytes.map(|bytes| decode_preview(&bytes, is_svg));
     let (old, new) = (decode(old), decode(new));
-    CompareMessage::Preview { epoch: job.epoch, root: job.root.clone(), path: path.to_string(), old, new }
+    CompareMessage::Preview {
+        epoch: job.epoch,
+        root: job.root.clone(),
+        path: path.to_string(),
+        old,
+        new,
+    }
 }
 
 /// A worker: reads what waits in the queue until nothing does.
@@ -256,7 +287,11 @@ impl Preview {
     }
 
     fn height(self) -> f32 {
-        if self == Self::None { 0.0 } else { PREVIEW_H + PREVIEW_GAP }
+        if self == Self::None {
+            0.0
+        } else {
+            PREVIEW_H + PREVIEW_GAP
+        }
     }
 }
 
@@ -317,7 +352,10 @@ pub(super) struct Stream {
 /// Where a step through the stream's changes lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChangeStep {
-    Change { file: usize, block: usize },
+    Change {
+        file: usize,
+        block: usize,
+    },
     /// A file not drawn yet, whose changes are not known.
     File(usize),
 }
@@ -351,7 +389,10 @@ impl Stream {
 
     /// The change blocks of a file as last drawn, from the top of its diff.
     fn blocks(&self, file: usize) -> &[(f32, f32)] {
-        self.changes.get(file).and_then(|c| c.as_ref()).map_or(&[], |c| &c.blocks)
+        self.changes
+            .get(file)
+            .and_then(|c| c.as_ref())
+            .map_or(&[], |c| &c.blocks)
     }
 
     /// Where a change sits in the stream: its top and its bottom.
@@ -394,23 +435,37 @@ impl Stream {
             (top >= self.offset && top < self.offset + self.view_height).then_some(top)
         });
         let from = in_view.unwrap_or(self.offset + HEADER_H);
-        let start = self.tops.partition_point(|&t| t <= from).saturating_sub(1).min(count - 1);
+        let start = self
+            .tops
+            .partition_point(|&t| t <= from)
+            .saturating_sub(1)
+            .min(count - 1);
         for step in 0..=count {
-            let file = if forward { (start + step) % count } else { (start + count - step % count) % count };
+            let file = if forward {
+                (start + step) % count
+            } else {
+                (start + count - step % count) % count
+            };
             if collapsed(file) {
                 continue;
             }
             if !read(file) || self.measured[file].is_none() {
                 return Some(ChangeStep::File(file));
             }
-            let spans = (0..self.blocks(file).len()).filter_map(|block| Some((block, self.change_span(file, block)?.0)));
+            let spans = (0..self.blocks(file).len())
+                .filter_map(|block| Some((block, self.change_span(file, block)?.0)));
             // The file the step starts in is walked again last, for what it has on the other
             // side of `from`.
             let partial = step == 0;
             let found = if forward {
-                spans.into_iter().find(|&(_, top)| !partial || top > from + 1.0)
+                spans
+                    .into_iter()
+                    .find(|&(_, top)| !partial || top > from + 1.0)
             } else {
-                spans.into_iter().rev().find(|&(_, top)| !partial || top < from - 1.0)
+                spans
+                    .into_iter()
+                    .rev()
+                    .find(|&(_, top)| !partial || top < from - 1.0)
             };
             if let Some((block, _)) = found {
                 return Some(ChangeStep::Change { file, block });
@@ -480,7 +535,11 @@ impl Stream {
     /// The files with some part between `top` and `bottom`.
     fn files_in(&self, top: f32, bottom: f32) -> Range<usize> {
         let count = self.tops.len().saturating_sub(1);
-        let first = self.tops.partition_point(|&t| t <= top).saturating_sub(1).min(count);
+        let first = self
+            .tops
+            .partition_point(|&t| t <= top)
+            .saturating_sub(1)
+            .min(count);
         let end = self.tops.partition_point(|&t| t < bottom).min(count);
         first..end.max(first)
     }
@@ -501,7 +560,10 @@ impl Stream {
         self.offset = offset;
         self.anchor = (count > 0).then(|| {
             let idx = self.jumped.filter(|&idx| idx < count).unwrap_or_else(|| {
-                let top = self.tops.partition_point(|&t| t <= offset).saturating_sub(1);
+                let top = self
+                    .tops
+                    .partition_point(|&t| t <= offset)
+                    .saturating_sub(1);
                 top.min(count - 1)
             });
             (idx, self.tops[idx] - offset)
@@ -541,7 +603,12 @@ impl FileList {
             .filter(|(_, f)| filter.is_empty() || f.path.to_lowercase().contains(filter))
             .map(|(idx, _)| idx)
             .collect();
-        let tree = TreeNode::build_tree(&matched.iter().map(|&i| files[i].clone()).collect::<Vec<_>>());
+        let tree = TreeNode::build_tree(
+            &matched
+                .iter()
+                .map(|&i| files[i].clone())
+                .collect::<Vec<_>>(),
+        );
         Self {
             epoch,
             filter: filter.to_string(),
@@ -552,7 +619,11 @@ impl FileList {
     }
 
     /// The tree's rows with the folders in `closed` folded.
-    fn tree_rows(&mut self, index: &HashMap<String, usize>, closed: &HashSet<String>) -> &[ListRow] {
+    fn tree_rows(
+        &mut self,
+        index: &HashMap<String, usize>,
+        closed: &HashSet<String>,
+    ) -> &[ListRow] {
         fn walk(
             nodes: &crate::inspector::file_tree::FileTree,
             depth: usize,
@@ -713,15 +784,23 @@ impl CtrlGitApp {
 
     /// What the workers need to read `wanted`.
     fn compare_job(&self, base: String, target: String, wanted: &[String]) -> DiffJob {
-        let files = || wanted.iter().filter_map(|path| self.compare_files.get(*self.compare_index.get(path)?));
+        let files = || {
+            wanted
+                .iter()
+                .filter_map(|path| self.compare_files.get(*self.compare_index.get(path)?))
+        };
         DiffJob {
             epoch: self.compare_diff_epoch,
             root: self.repo_root.clone(),
             base,
             target,
-            renamed_from: files().filter_map(|f| Some((f.path.clone(), f.old_path.clone()?))).collect(),
+            renamed_from: files()
+                .filter_map(|f| Some((f.path.clone(), f.old_path.clone()?)))
+                .collect(),
             hide_trim_whitespace: self.config.diff_ignore_trim_whitespace,
-            statuses: files().map(|f| (f.path.clone(), f.status.clone())).collect(),
+            statuses: files()
+                .map(|f| (f.path.clone(), f.status.clone()))
+                .collect(),
         }
     }
 
@@ -747,7 +826,11 @@ impl CtrlGitApp {
 
     /// Shows an image in the image diff, in place of the stream.
     pub(crate) fn compare_open_image(&mut self, path: String) {
-        if let Some(file) = self.compare_index.get(&path).map(|&idx| self.compare_files[idx].clone()) {
+        if let Some(file) = self
+            .compare_index
+            .get(&path)
+            .map(|&idx| self.compare_files[idx].clone())
+        {
             self.compare_selected_file = Some(file);
         }
         self.compare_editing = None;
@@ -795,14 +878,20 @@ impl CtrlGitApp {
     /// known changes: the view goes there and the step ends once it is drawn.
     pub(super) fn compare_step_change(&mut self, forward: bool) {
         self.compare_stream.pending_change = None;
-        let (files, collapsed, cache) = (&self.compare_files, &self.compare_collapsed_files, &self.compare_diff_cache);
+        let (files, collapsed, cache) = (
+            &self.compare_files,
+            &self.compare_collapsed_files,
+            &self.compare_diff_cache,
+        );
         let target = self.compare_stream.step_change(
             forward,
             |idx| !collapsed.is_empty() && collapsed.contains(&files[idx].path),
             |idx| cache.contains_key(&files[idx].path),
         );
         match target {
-            Some(ChangeStep::Change { file, block }) => self.compare_stream.go_to_change(file, block),
+            Some(ChangeStep::Change { file, block }) => {
+                self.compare_stream.go_to_change(file, block)
+            }
             Some(ChangeStep::File(file)) => {
                 self.compare_stream.jump = Some(file);
                 self.compare_stream.pending_change = Some((file, forward));
@@ -819,11 +908,14 @@ impl CtrlGitApp {
         let path = &self.compare_files[file].path;
         if self.compare_collapsed_files.contains(path) {
             self.compare_stream.pending_change = None;
-        } else if self.compare_diff_cache.contains_key(path) && self.compare_stream.measured[file].is_some() {
+        } else if self.compare_diff_cache.contains_key(path)
+            && self.compare_stream.measured[file].is_some()
+        {
             self.compare_stream.pending_change = None;
             let blocks = self.compare_stream.blocks(file).len();
             if blocks > 0 {
-                self.compare_stream.go_to_change(file, if forward { 0 } else { blocks - 1 });
+                self.compare_stream
+                    .go_to_change(file, if forward { 0 } else { blocks - 1 });
             } else {
                 // Nothing to show here (a binary file, an empty diff): on to the next one.
                 self.compare_step_change(forward);
@@ -846,8 +938,17 @@ impl CtrlGitApp {
             Some(pos) if forward => order[if pos == last { 0 } else { pos + 1 }],
             Some(pos) => order[if pos == 0 { last } else { pos - 1 }],
             // Not in the list (filtered out or folded): the nearest one that is.
-            None if forward => order.iter().copied().find(|&idx| idx > current).unwrap_or(order[0]),
-            None => order.iter().copied().rev().find(|&idx| idx < current).unwrap_or(order[last]),
+            None if forward => order
+                .iter()
+                .copied()
+                .find(|&idx| idx > current)
+                .unwrap_or(order[0]),
+            None => order
+                .iter()
+                .copied()
+                .rev()
+                .find(|&idx| idx < current)
+                .unwrap_or(order[last]),
         };
         let file = self.compare_files[next].clone();
         self.compare_jump_to(&file);
@@ -862,7 +963,11 @@ impl CtrlGitApp {
             return self.compare_open_image(path);
         }
         self.compare_image = None;
-        if let Some(file) = self.compare_index.get(&path).map(|&idx| self.compare_files[idx].clone()) {
+        if let Some(file) = self
+            .compare_index
+            .get(&path)
+            .map(|&idx| self.compare_files[idx].clone())
+        {
             self.compare_selected_file = Some(file);
         }
         let first_change = self
@@ -872,7 +977,8 @@ impl CtrlGitApp {
         match self.editors.get_mut(&path) {
             Some(editor) => {
                 editor.reload_if_clean(&self.repo_root);
-                if first_change.is_some() && self.compare_editing.as_deref() != Some(path.as_str()) {
+                if first_change.is_some() && self.compare_editing.as_deref() != Some(path.as_str())
+                {
                     editor.pending_scroll_line = first_change;
                 }
             }
@@ -913,7 +1019,8 @@ impl CtrlGitApp {
                             .map(|(idx, f)| (f.path.clone(), idx))
                             .collect();
                         self.compare_stream = Stream::new(files.len());
-                        self.compare_stream.previews = files.iter().map(|f| Preview::of(&f.path)).collect();
+                        self.compare_stream.previews =
+                            files.iter().map(|f| Preview::of(&f.path)).collect();
                         self.compare_selected_file = files.first().cloned();
                         self.compare_files = files;
                     }
@@ -945,11 +1052,12 @@ impl CtrlGitApp {
                 }
                 self.compare_diff_pending.remove(&path);
                 if let Some(&idx) = self.compare_index.get(&path) {
-                    self.compare_stream.computed[idx] = Some(if self.compare_stream.preview(idx) == Preview::Alone {
-                        (0.0, 0.0)
-                    } else {
-                        diff_content_heights(&diff)
-                    });
+                    self.compare_stream.computed[idx] =
+                        Some(if self.compare_stream.preview(idx) == Preview::Alone {
+                            (0.0, 0.0)
+                        } else {
+                            diff_content_heights(&diff)
+                        });
                     self.compare_stream.measured[idx] = None;
                 }
                 self.compare_diff_bytes += diff.len();
@@ -957,7 +1065,13 @@ impl CtrlGitApp {
                     self.compare_diff_bytes -= old.len();
                 }
             }
-            CompareMessage::Preview { epoch, root, path, old, new } => {
+            CompareMessage::Preview {
+                epoch,
+                root,
+                path,
+                old,
+                new,
+            } => {
                 if epoch != self.compare_diff_epoch || root != self.repo_root {
                     return;
                 }
@@ -1043,7 +1157,10 @@ impl CtrlGitApp {
             // Editing, the plain arrows move the caret: Alt+arrows step through the files.
             let plain = !typing && !editing;
             let (step_up, step_down) = ui.input(|i| {
-                let alt = i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.shift;
+                let alt = i.modifiers.alt
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.command
+                    && !i.modifiers.shift;
                 let wanted = (plain && i.modifiers.is_none()) || alt;
                 (
                     wanted && i.key_pressed(egui::Key::ArrowUp),
@@ -1316,7 +1433,9 @@ impl CtrlGitApp {
                 if toolbar::whitespace_toggle(ui, !self.config.diff_ignore_trim_whitespace, true) {
                     self.toggle_trim_whitespace();
                 }
-                let target_path = self.compare_current_file().map(|idx| self.compare_files[idx].path.clone());
+                let target_path = self
+                    .compare_current_file()
+                    .map(|idx| self.compare_files[idx].path.clone());
                 if let Some(target_path) = target_path {
                     ui.separator();
                     if toolbar::edit_toggle(ui, false, true) {
@@ -1362,7 +1481,8 @@ impl CtrlGitApp {
         // The stream, the overview ruler on its right (as in the diff view) and, unified and
         // unwrapped, a slide bar under it for lines wider than the view.
         let full = ui.available_rect_before_wrap();
-        let split_slide = mode == DiffMode::SideBySide && !wrap && self.compare_stream.split_x.max > 0.0;
+        let split_slide =
+            mode == DiffMode::SideBySide && !wrap && self.compare_stream.split_x.max > 0.0;
         let slide = split_slide
             || (mode == DiffMode::Unified
                 && !wrap
@@ -1413,7 +1533,9 @@ impl CtrlGitApp {
         stream_ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let output = area.show_viewport(&mut stream_ui, |ui, viewport| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let files = self.compare_stream.files_in(viewport.top(), viewport.bottom());
+            let files = self
+                .compare_stream
+                .files_in(viewport.top(), viewport.bottom());
             let tops = &self.compare_stream.tops;
             let (before, end) = (tops[files.start], tops[tops.len() - 1]);
             let origin = ui.cursor().min.y;
@@ -1564,7 +1686,9 @@ impl CtrlGitApp {
         let above = files.start.saturating_sub(PREFETCH_ABOVE)..files.start;
         for idx in files.chain(below).chain(above.rev()) {
             let path = &self.compare_files[idx].path;
-            if !self.compare_collapsed_files.contains(path) && !self.compare_diff_cache.contains_key(path) {
+            if !self.compare_collapsed_files.contains(path)
+                && !self.compare_diff_cache.contains_key(path)
+            {
                 self.compare_diff_wanted.push(path.clone());
             }
         }
@@ -1617,8 +1741,8 @@ impl CtrlGitApp {
                     }
                 }
                 None => {
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), LOADING_H), Sense::hover());
+                    let (rect, _) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), LOADING_H), Sense::hover());
                     let spinner = Rect::from_min_size(
                         pos2(rect.left() + 8.0, rect.top() + 6.0),
                         vec2(18.0, 18.0),
@@ -1636,20 +1760,32 @@ impl CtrlGitApp {
     /// An image's before and after, small, or a spinner until they are read. A click opens the
     /// image diff.
     fn render_compare_preview(&mut self, ui: &mut egui::Ui, file: &FileChange) {
-        let width = ui.available_width().max(640.0).min(ui.clip_rect().width().max(640.0));
+        let width = ui
+            .available_width()
+            .max(640.0)
+            .min(ui.clip_rect().width().max(640.0));
         let (rect, response) = ui.allocate_exact_size(vec2(width, PREVIEW_H), Sense::click());
         if ui.is_rect_visible(rect) {
             let painter = ui.painter_at(rect);
             match self.compare_previews.get(&file.path) {
                 Some(preview) => preview.paint(&painter, rect),
-                None => egui::Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), vec2(18.0, 18.0))),
+                None => egui::Spinner::new()
+                    .paint_at(ui, Rect::from_center_size(rect.center(), vec2(18.0, 18.0))),
             }
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, accent()), egui::epaint::StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, accent()),
+                    egui::epaint::StrokeKind::Inside,
+                );
             }
         }
-        if response.on_hover_text("Open in the Image Diff (Swipe, Onion Skin, 1:1)").clicked() {
+        if response
+            .on_hover_text("Open in the Image Diff (Swipe, Onion Skin, 1:1)")
+            .clicked()
+        {
             self.compare_open_image(file.path.clone());
         }
         ui.add_space(PREVIEW_GAP);
@@ -1657,7 +1793,11 @@ impl CtrlGitApp {
 
     /// An image in the image diff, in place of the stream.
     fn render_compare_image(&mut self, ui: &mut egui::Ui, path: &str) {
-        let Some(file) = self.compare_index.get(path).map(|&idx| self.compare_files[idx].clone()) else {
+        let Some(file) = self
+            .compare_index
+            .get(path)
+            .map(|&idx| self.compare_files[idx].clone())
+        else {
             self.compare_image = None;
             return;
         };
@@ -1676,7 +1816,8 @@ impl CtrlGitApp {
                 reveal = toolbar::reveal_button(ui);
             },
             |ui| {
-                let back = render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
+                let back =
+                    render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
                 ui.separator();
                 let step = toolbar::file_steps(ui);
                 let (b_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -1690,9 +1831,10 @@ impl CtrlGitApp {
         let key = format!("{COMPARE_IMAGE_KEY}{}:{from}:{to}:{path}", self.repo_root);
         if !self.image_diff_state.is_for(&key) {
             let (root, change) = (self.repo_root.clone(), file.clone());
-            self.image_diff_state.load(ui.ctx(), key, is_svg_path(path), move || {
-                read_diff_images_raw_bytes(&root, &DiffSource::Compare { from, to }, &change)
-            });
+            self.image_diff_state
+                .load(ui.ctx(), key, is_svg_path(path), move || {
+                    read_diff_images_raw_bytes(&root, &DiffSource::Compare { from, to }, &change)
+                });
         }
         self.image_diff_state.render(ui, path);
         if reveal {
@@ -1737,10 +1879,20 @@ impl CtrlGitApp {
             .as_ref()
             .is_none_or(|list| list.epoch != self.compare_epoch || list.filter != filter)
         {
-            self.compare_list = Some(FileList::build(&self.compare_files, self.compare_epoch, &filter));
+            self.compare_list = Some(FileList::build(
+                &self.compare_files,
+                self.compare_epoch,
+                &filter,
+            ));
         }
-        let matched = self.compare_list.as_ref().map_or(0, |list| list.matched.len());
-        let has_folders = self.compare_list.as_ref().is_some_and(|list| TreeNode::has_folders(&list.tree));
+        let matched = self
+            .compare_list
+            .as_ref()
+            .map_or(0, |list| list.matched.len());
+        let has_folders = self
+            .compare_list
+            .as_ref()
+            .is_some_and(|list| TreeNode::has_folders(&list.tree));
         let mut fold_all = None;
 
         ui.horizontal(|ui| {
@@ -1775,14 +1927,20 @@ impl CtrlGitApp {
             self.compare_closed_folders.clear();
             if let Some(list) = self.compare_list.as_mut() {
                 if !open {
-                    self.compare_closed_folders.extend(TreeNode::collect_all_folder_paths(&list.tree));
+                    self.compare_closed_folders
+                        .extend(TreeNode::collect_all_folder_paths(&list.tree));
                 }
                 list.rows = None;
             }
         }
 
         ui.add_space(4.0);
-        toolbar::filter_row(ui, &mut self.compare_files_filter, "Filter files...", |_| {});
+        toolbar::filter_row(
+            ui,
+            &mut self.compare_files_filter,
+            "Filter files...",
+            |_| {},
+        );
         ui.add_space(4.0);
         ui.separator();
 
@@ -1801,14 +1959,15 @@ impl CtrlGitApp {
         let row_h = LIST_ROW_H + ui.spacing().item_spacing.y;
         let (offset, view_h) = self.compare_list_view;
         let reveal = |area: egui::ScrollArea, row: Option<usize>| match row {
-            Some(row) if (row as f32) * row_h < offset => area.vertical_scroll_offset(row as f32 * row_h),
+            Some(row) if (row as f32) * row_h < offset => {
+                area.vertical_scroll_offset(row as f32 * row_h)
+            }
             Some(row) if view_h > 0.0 && (row + 1) as f32 * row_h > offset + view_h => {
                 area.vertical_scroll_offset((row + 1) as f32 * row_h - view_h)
             }
             _ => area,
         };
         let revealing = std::mem::take(&mut self.compare_list_reveal);
-        
 
         let view = if self.inspector_state.tree_mode {
             let rows = list.tree_rows(&self.compare_index, &self.compare_closed_folders);
@@ -1821,94 +1980,109 @@ impl CtrlGitApp {
                 .id_salt("compare_files_tree_scroll")
                 .auto_shrink([false, false]);
             let output = reveal(area, row).show_rows(ui, LIST_ROW_H, rows.len(), |ui, range| {
-                    for row in &rows[range] {
-                        match row {
-                            ListRow::Folder {
-                                path,
-                                name,
-                                files,
-                                depth,
-                            } => {
-                                let open = !self.compare_closed_folders.contains(path);
-                                let resp = paint_folder_row(ui, name, *files, *depth, open);
-                                if resp.clicked() {
-                                    folder_to_toggle = Some(path.clone());
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui.button(if open { "Collapse Folder" } else { "Expand Folder" }).clicked() {
-                                        folder_to_toggle = Some(path.clone());
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Open in Folder").clicked() {
-                                        path_to_reveal = Some(path.clone());
-                                        ui.close();
-                                    }
-                                    if ui.button(format!("Filter Graph by Folder '{}'", path)).clicked() {
-                                        path_to_filter = Some(path.clone());
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button("Copy Folder Path").clicked() {
-                                        ui.ctx().copy_text(path.clone());
-                                        ui.close();
-                                    }
-                                });
+                for row in &rows[range] {
+                    match row {
+                        ListRow::Folder {
+                            path,
+                            name,
+                            files,
+                            depth,
+                        } => {
+                            let open = !self.compare_closed_folders.contains(path);
+                            let resp = paint_folder_row(ui, name, *files, *depth, open);
+                            if resp.clicked() {
+                                folder_to_toggle = Some(path.clone());
                             }
-                            ListRow::File { idx, name, depth } => {
-                                let file = &self.compare_files[*idx];
-                                let selected = active_path.as_deref() == Some(file.path.as_str());
-                                let resp = paint_file_row(ui, name, &file.status, *depth, selected);
-                                match file_row_menu(&resp, file) {
-                                    Some(CompareFileMenuAction::JumpToDiff) => {
-                                        file_to_select = Some(file.clone());
-                                    }
-                                    Some(CompareFileMenuAction::OpenInEditor(p)) => {
-                                        path_to_edit = Some(p);
-                                    }
-                                    Some(CompareFileMenuAction::RevealInFolder(p)) => {
-                                        path_to_reveal = Some(p);
-                                    }
-                                    Some(CompareFileMenuAction::FilterGraph(p)) => {
-                                        path_to_filter = Some(p);
-                                    }
-                                    None => {}
+                            resp.context_menu(|ui| {
+                                if ui
+                                    .button(if open {
+                                        "Collapse Folder"
+                                    } else {
+                                        "Expand Folder"
+                                    })
+                                    .clicked()
+                                {
+                                    folder_to_toggle = Some(path.clone());
+                                    ui.close();
                                 }
+                                ui.separator();
+                                if ui.button("Open in Folder").clicked() {
+                                    path_to_reveal = Some(path.clone());
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(format!("Filter Graph by Folder '{}'", path))
+                                    .clicked()
+                                {
+                                    path_to_filter = Some(path.clone());
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy Folder Path").clicked() {
+                                    ui.ctx().copy_text(path.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
+                        ListRow::File { idx, name, depth } => {
+                            let file = &self.compare_files[*idx];
+                            let selected = active_path.as_deref() == Some(file.path.as_str());
+                            let resp = paint_file_row(ui, name, &file.status, *depth, selected);
+                            match file_row_menu(&resp, file) {
+                                Some(CompareFileMenuAction::JumpToDiff) => {
+                                    file_to_select = Some(file.clone());
+                                }
+                                Some(CompareFileMenuAction::OpenInEditor(p)) => {
+                                    path_to_edit = Some(p);
+                                }
+                                Some(CompareFileMenuAction::RevealInFolder(p)) => {
+                                    path_to_reveal = Some(p);
+                                }
+                                Some(CompareFileMenuAction::FilterGraph(p)) => {
+                                    path_to_filter = Some(p);
+                                }
+                                None => {}
                             }
                         }
                     }
-                });
+                }
+            });
             (output.state.clamped_offset().y, output.inner_rect.height())
         } else {
             let matched = &list.matched;
-            let row = active_path.as_deref().filter(|_| revealing).and_then(|active| {
-                matched.iter().position(|&idx| self.compare_files[idx].path == active)
-            });
+            let row = active_path
+                .as_deref()
+                .filter(|_| revealing)
+                .and_then(|active| {
+                    matched
+                        .iter()
+                        .position(|&idx| self.compare_files[idx].path == active)
+                });
             let area = egui::ScrollArea::vertical()
                 .id_salt("compare_files_right_scroll")
                 .auto_shrink([false, false]);
             let output = reveal(area, row).show_rows(ui, LIST_ROW_H, matched.len(), |ui, range| {
-                    for &idx in &matched[range] {
-                        let file = &self.compare_files[idx];
-                        let selected = active_path.as_deref() == Some(file.path.as_str());
-                        let resp = paint_file_row(ui, &file.display_path(), &file.status, 0, selected);
-                        match file_row_menu(&resp, file) {
-                            Some(CompareFileMenuAction::JumpToDiff) => {
-                                file_to_select = Some(file.clone());
-                            }
-                            Some(CompareFileMenuAction::OpenInEditor(p)) => {
-                                path_to_edit = Some(p);
-                            }
-                            Some(CompareFileMenuAction::RevealInFolder(p)) => {
-                                path_to_reveal = Some(p);
-                            }
-                            Some(CompareFileMenuAction::FilterGraph(p)) => {
-                                path_to_filter = Some(p);
-                            }
-                            None => {}
+                for &idx in &matched[range] {
+                    let file = &self.compare_files[idx];
+                    let selected = active_path.as_deref() == Some(file.path.as_str());
+                    let resp = paint_file_row(ui, &file.display_path(), &file.status, 0, selected);
+                    match file_row_menu(&resp, file) {
+                        Some(CompareFileMenuAction::JumpToDiff) => {
+                            file_to_select = Some(file.clone());
                         }
+                        Some(CompareFileMenuAction::OpenInEditor(p)) => {
+                            path_to_edit = Some(p);
+                        }
+                        Some(CompareFileMenuAction::RevealInFolder(p)) => {
+                            path_to_reveal = Some(p);
+                        }
+                        Some(CompareFileMenuAction::FilterGraph(p)) => {
+                            path_to_filter = Some(p);
+                        }
+                        None => {}
                     }
-                });
+                }
+            });
             (output.state.clamped_offset().y, output.inner_rect.height())
         };
         self.compare_list_view = view;
@@ -1942,7 +2116,10 @@ impl CtrlGitApp {
     /// The edit mode: the working-tree copy of `path` in place of the stream, with a bar to
     /// save it, step through the changed files and go back to the stream.
     fn render_compare_editor(&mut self, ui: &mut egui::Ui, path: &str) {
-        let file = self.compare_index.get(path).map(|&idx| self.compare_files[idx].clone());
+        let file = self
+            .compare_index
+            .get(path)
+            .map(|&idx| self.compare_files[idx].clone());
         let dirty = self.editors.get(path).is_some_and(|e| e.is_dirty());
         let mut close = false;
         let mut save = false;
@@ -1965,7 +2142,8 @@ impl CtrlGitApp {
                 save = toolbar::edit_state(ui, dirty);
             },
             |ui| {
-                let back = render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
+                let back =
+                    render_tab_item(ui, false, Codicon::GitCompare, "Comparison (Esc)", None);
                 ui.separator();
                 let step = toolbar::file_steps(ui);
                 if let Some(file) = &file {
@@ -1973,7 +2151,14 @@ impl CtrlGitApp {
                     paint_file_status(ui.painter(), b_rect, &file.status);
                 }
                 let room = (ui.available_width() - 4.0).max(10.0);
-                let p_resp = crate::fit::path_label(ui, path, font_heading(), text_muted(), text_bright(), room);
+                let p_resp = crate::fit::path_label(
+                    ui,
+                    path,
+                    font_heading(),
+                    text_muted(),
+                    text_bright(),
+                    room,
+                );
                 p_resp.on_hover_text(format!(
                     "{path}\nThe copy in the working tree, not the one in '{target}': saving changes the file on disk."
                 ));
@@ -1994,7 +2179,9 @@ impl CtrlGitApp {
         ui.separator();
         match self.editors.get_mut(path) {
             Some(editor) => {
-                if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
+                if render_code_editor(ui, editor, self.config.diff_word_wrap)
+                    == Some(EditorAction::Save)
+                {
                     save = true;
                 }
             }
@@ -2003,9 +2190,15 @@ impl CtrlGitApp {
                     ui.add_space(40.0);
                     let on_disk = std::path::Path::new(&self.repo_root).join(path).exists();
                     let why = if on_disk {
-                        CodeEditor::open(&self.repo_root, path).err().unwrap_or_default()
+                        CodeEditor::open(&self.repo_root, path)
+                            .err()
+                            .unwrap_or_default()
                     } else {
-                        let head = self.repo_state.as_ref().and_then(|r| r.branch.clone().or_else(|| r.head.clone())).unwrap_or_default();
+                        let head = self
+                            .repo_state
+                            .as_ref()
+                            .and_then(|r| r.branch.clone().or_else(|| r.head.clone()))
+                            .unwrap_or_default();
                         format!(
                             "It is not in the working tree: the edit mode edits the files on disk, \
                              and '{head}' is checked out. Check out '{target}' to edit its files."
@@ -2016,7 +2209,14 @@ impl CtrlGitApp {
                             .font(font_heading())
                             .color(text_bright()),
                     );
-                    ui.add(egui::Label::new(egui::RichText::new(why).font(font_body()).color(text_muted())).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(why)
+                                .font(font_body())
+                                .color(text_muted()),
+                        )
+                        .wrap(),
+                    );
                 });
             }
         }
@@ -2101,10 +2301,15 @@ fn file_header(
             );
         }
     }
-    let bg_color = if h_resp.hovered() { bg_hover() } else { bg_tertiary() };
+    let bg_color = if h_resp.hovered() {
+        bg_hover()
+    } else {
+        bg_tertiary()
+    };
     // Pinned, it covers the diff under it, whatever the theme's surfaces are.
     let radius = if pinned {
-        ui.painter().rect_filled(h_rect, CornerRadius::ZERO, bg_primary());
+        ui.painter()
+            .rect_filled(h_rect, CornerRadius::ZERO, bg_primary());
         CornerRadius::ZERO
     } else {
         CornerRadius::same(3)
@@ -2147,26 +2352,43 @@ fn file_header(
         text_muted(),
         text_bright(),
     );
-    let edit_r = Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
-    let filter_r = Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
-    let reveal_r = Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
-    let edit_resp = ui.interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click()).on_hover_text(format!("Edit '{}' Here (its working-tree copy)", file.display_path()));
-    let reveal_resp = ui.interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click()).on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
-    let filter_resp = ui.interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click()).on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
+    let edit_r =
+        Rect::from_center_size(pos2(right_edge - 14.0, h_rect.center().y), vec2(20.0, 20.0));
+    let filter_r =
+        Rect::from_center_size(pos2(right_edge - 36.0, h_rect.center().y), vec2(20.0, 20.0));
+    let reveal_r =
+        Rect::from_center_size(pos2(right_edge - 58.0, h_rect.center().y), vec2(20.0, 20.0));
+    let edit_resp = ui
+        .interact(edit_r, ui.scope_id().with("hdr_edit"), Sense::click())
+        .on_hover_text(format!(
+            "Edit '{}' Here (its working-tree copy)",
+            file.display_path()
+        ));
+    let reveal_resp = ui
+        .interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click())
+        .on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
+    let filter_resp = ui
+        .interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click())
+        .on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
     for (r, resp, icon) in [
         (edit_r, &edit_resp, Codicon::Edit),
         (reveal_r, &reveal_resp, Codicon::FolderOpen),
         (filter_r, &filter_resp, Codicon::Filter),
     ] {
         if resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(3), bg_hover());
+            ui.painter()
+                .rect_filled(r, CornerRadius::same(3), bg_hover());
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         paint_codicon(
             ui.painter(),
             Rect::from_center_size(r.center(), vec2(13.0, 13.0)),
             icon,
-            if resp.hovered() { text_bright() } else { text_muted() },
+            if resp.hovered() {
+                text_bright()
+            } else {
+                text_muted()
+            },
         );
     }
     if edit_resp.clicked() {
@@ -2179,7 +2401,14 @@ fn file_header(
         clicked = Some(HeaderClick::Toggle);
     }
     h_resp.context_menu(|ui| {
-        if ui.button(if is_collapsed { "Expand File" } else { "Collapse File" }).clicked() {
+        if ui
+            .button(if is_collapsed {
+                "Expand File"
+            } else {
+                "Collapse File"
+            })
+            .clicked()
+        {
             clicked = Some(HeaderClick::Toggle);
             ui.close();
         }
@@ -2192,7 +2421,10 @@ fn file_header(
             clicked = Some(HeaderClick::Reveal);
             ui.close();
         }
-        if ui.button(format!("Filter Graph by '{}'", file_path)).clicked() {
+        if ui
+            .button(format!("Filter Graph by '{}'", file_path))
+            .clicked()
+        {
             clicked = Some(HeaderClick::Filter);
             ui.close();
         }
@@ -2205,11 +2437,18 @@ fn file_header(
     clicked
 }
 
-fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, open: bool) -> egui::Response {
+fn paint_folder_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    files: usize,
+    depth: usize,
+    open: bool,
+) -> egui::Response {
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter()
+            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let left = row_rect.left() + depth as f32 * 14.0;
@@ -2221,7 +2460,11 @@ fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, o
         } else {
             Codicon::ChevronRight
         },
-        if resp.hovered() { text_primary() } else { text_muted() },
+        if resp.hovered() {
+            text_primary()
+        } else {
+            text_muted()
+        },
     );
     paint_codicon(
         ui.painter(),
@@ -2249,31 +2492,46 @@ fn paint_folder_row(ui: &mut egui::Ui, name: &str, files: usize, depth: usize, o
 }
 
 /// A file row of the changed files list.
-fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, selected: bool) -> egui::Response {
+fn paint_file_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    status: &str,
+    depth: usize,
+    selected: bool,
+) -> egui::Response {
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     if selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
     } else if resp.hovered() {
-        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter()
+            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let left = row_rect.left() + depth as f32 * 14.0;
     paint_file_status(
         ui.painter(),
-        Rect::from_min_size(pos2(left + 4.0, row_rect.center().y - 8.0), vec2(16.0, 16.0)),
+        Rect::from_min_size(
+            pos2(left + 4.0, row_rect.center().y - 8.0),
+            vec2(16.0, 16.0),
+        ),
         status,
     );
     crate::inspector::file_tree::paint_file_icon(
         ui.painter(),
-        Rect::from_min_size(pos2(left + 24.0, row_rect.center().y - 7.0), vec2(14.0, 14.0)),
+        Rect::from_min_size(
+            pos2(left + 24.0, row_rect.center().y - 7.0),
+            vec2(14.0, 14.0),
+        ),
         name,
     );
     let text_left = left + 42.0;
-    let text_clip = ui.painter().with_clip_rect(
-        ui.clip_rect()
-            .intersect(Rect::from_min_max(pos2(text_left, row_rect.top()), row_rect.max)),
-    );
+    let text_clip = ui
+        .painter()
+        .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
+            pos2(text_left, row_rect.top()),
+            row_rect.max,
+        )));
     let shortened = crate::fit::paint_path(
         &text_clip,
         text_left,
@@ -2282,10 +2540,18 @@ fn paint_file_row(ui: &mut egui::Ui, name: &str, status: &str, depth: usize, sel
         name,
         font_small(),
         text_muted(),
-        if selected { text_bright() } else { text_primary() },
+        if selected {
+            text_bright()
+        } else {
+            text_primary()
+        },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    if shortened { resp.on_hover_text(name) } else { resp }
+    if shortened {
+        resp.on_hover_text(name)
+    } else {
+        resp
+    }
 }
 
 enum CompareFileMenuAction {
@@ -2315,7 +2581,10 @@ fn file_row_menu(resp: &egui::Response, file: &FileChange) -> Option<CompareFile
             action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));
             ui.close();
         }
-        if ui.button(format!("Filter Graph by '{}'", file.path)).clicked() {
+        if ui
+            .button(format!("Filter Graph by '{}'", file.path))
+            .clicked()
+        {
             action = Some(CompareFileMenuAction::FilterGraph(file.path.clone()));
             ui.close();
         }
@@ -2379,12 +2648,20 @@ mod tests {
     fn the_changes_of_the_stream_are_stepped_through_across_files_and_around_the_ends() {
         let mut stream = stream_with_changes([&[100.0, 300.0], &[], &[50.0]]);
         let change = |file, block| Some(ChangeStep::Change { file, block });
-        assert_eq!(step(&stream, true), change(0, 0), "the first change of the stream");
+        assert_eq!(
+            step(&stream, true),
+            change(0, 0),
+            "the first change of the stream"
+        );
         assert_eq!(step(&stream, false), change(2, 0), "around the start");
 
         stream.go_to_change(0, 0);
         stream.layout([1000.0; 3].into_iter());
-        assert_eq!(step(&stream, true), change(0, 1), "the change stepped to is in view");
+        assert_eq!(
+            step(&stream, true),
+            change(0, 1),
+            "the change stepped to is in view"
+        );
 
         // From the last change of the first file, over the file without changes.
         stream.active_change = Some((0, 1));
@@ -2392,7 +2669,11 @@ mod tests {
         stream.active_change = Some((2, 0));
         stream.offset = 2000.0;
         assert_eq!(step(&stream, true), change(0, 0), "around the end");
-        assert_eq!(step(&stream, false), change(0, 1), "back over the file without changes");
+        assert_eq!(
+            step(&stream, false),
+            change(0, 1),
+            "back over the file without changes"
+        );
     }
 
     #[test]
@@ -2400,8 +2681,14 @@ mod tests {
         let mut stream = stream_with_changes([&[100.0, 300.0], &[100.0, 300.0], &[100.0]]);
         stream.active_change = Some((0, 0));
         stream.offset = 1250.0;
-        assert_eq!(step(&stream, true), Some(ChangeStep::Change { file: 1, block: 1 }));
-        assert_eq!(step(&stream, false), Some(ChangeStep::Change { file: 1, block: 0 }));
+        assert_eq!(
+            step(&stream, true),
+            Some(ChangeStep::Change { file: 1, block: 1 })
+        );
+        assert_eq!(
+            step(&stream, false),
+            Some(ChangeStep::Change { file: 1, block: 0 })
+        );
     }
 
     #[test]
@@ -2410,12 +2697,19 @@ mod tests {
         let past_first = |stream: &Stream, collapsed: usize, read: usize| {
             stream.step_change(true, |file| file == collapsed, |file| file != read)
         };
-        assert_eq!(past_first(&stream, 0, 9), Some(ChangeStep::Change { file: 1, block: 0 }));
+        assert_eq!(
+            past_first(&stream, 0, 9),
+            Some(ChangeStep::Change { file: 1, block: 0 })
+        );
         assert_eq!(past_first(&stream, 0, 1), Some(ChangeStep::File(1)));
 
         let mut stream = stream_with_changes([&[], &[100.0], &[]]);
         stream.measured[1] = None;
-        assert_eq!(step(&stream, true), Some(ChangeStep::File(1)), "drawn only with its spinner");
+        assert_eq!(
+            step(&stream, true),
+            Some(ChangeStep::File(1)),
+            "drawn only with its spinner"
+        );
 
         let nothing = stream_with_changes([&[], &[], &[]]);
         assert_eq!(step(&nothing, true), None);
@@ -2429,7 +2723,10 @@ mod tests {
         // Scrolled past it, with the diff still running under the top of the view.
         assert_eq!(pinned_header_top(100.0, 2000.0, 900.0), Some(900.0));
         // The diff ends within a header's height of the top: the header goes up with it.
-        assert_eq!(pinned_header_top(100.0, 2000.0, 1990.0), Some(2000.0 - HEADER_H));
+        assert_eq!(
+            pinned_header_top(100.0, 2000.0, 1990.0),
+            Some(2000.0 - HEADER_H)
+        );
         // A diff no taller than the header has nothing to pin it over.
         assert_eq!(pinned_header_top(100.0, 100.0 + HEADER_H, 110.0), None);
     }

@@ -451,7 +451,13 @@ fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<Vec<PathBuf>>>
     let mut cmd = std::process::Command::new(git);
     crate::git::exec::hide_console_window(&mut cmd);
     let output = cmd
-        .args(["config", "-lz", "--show-origin", "--show-scope", "--name-only"])
+        .args([
+            "config",
+            "-lz",
+            "--show-origin",
+            "--show-scope",
+            "--name-only",
+        ])
         .current_dir(std::env::temp_dir())
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_DIR", null)
@@ -537,13 +543,24 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
         .iter()
         .any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256")
     {
-        match crate::git_exec(root, &["show", "-s", "-z", "--format=%G?%x1f%GS%x1f%GK", hash]) {
+        match crate::git_exec(
+            root,
+            &["show", "-s", "-z", "--format=%G?%x1f%GS%x1f%GK", hash],
+        ) {
             Ok(out) => {
                 let parts: Vec<&str> = out.trim_end_matches('\0').split('\x1f').collect();
                 let flag = parts.first().and_then(|s| s.chars().next()).unwrap_or('N');
                 let status = crate::types::SignatureStatus::from_flag(flag);
-                let signer = parts.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
-                let key = parts.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from);
+                let signer = parts
+                    .get(1)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let key = parts
+                    .get(2)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
                 (status, signer, key)
             }
             Err(_) => (crate::types::SignatureStatus::None, None, None),
@@ -720,13 +737,21 @@ pub fn short_id(root: &str, rev: &str) -> InprocResult<Option<String>> {
             None => return Ok(None),
         },
     };
-    Ok(Some(gix::prelude::ObjectIdExt::attach(id, &repo).shorten().map_err(err)?.to_string()))
+    Ok(Some(
+        gix::prelude::ObjectIdExt::attach(id, &repo)
+            .shorten()
+            .map_err(err)?
+            .to_string(),
+    ))
 }
 
 /// `git config --get <key>`: the value, `None` when it is not set.
 pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
     let repo = open(root)?;
-    Ok(repo.config_snapshot().string(key).map(|value| lossy(value.as_ref())))
+    Ok(repo
+        .config_snapshot()
+        .string(key)
+        .map(|value| lossy(value.as_ref())))
 }
 
 /// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is
@@ -751,7 +776,11 @@ pub fn head_branch(root: &str) -> InprocResult<Option<String>> {
         format!("refs/remotes/{short}"),
         format!("refs/remotes/{short}/HEAD"),
     ] {
-        if repo.try_find_reference(other.as_str()).map_err(err)?.is_some() {
+        if repo
+            .try_find_reference(other.as_str())
+            .map_err(err)?
+            .is_some()
+        {
             return Err(format!("'{short}' is ambiguous"));
         }
     }
@@ -1629,7 +1658,10 @@ pub fn signed_commits(root: &str, hashes: &[String]) -> InprocResult<Vec<bool>> 
             let object = repo.find_object(id).map_err(err)?;
             let commit = object.try_into_commit().map_err(err)?;
             let decoded = commit.decode().map_err(err)?;
-            Ok(decoded.extra_headers.iter().any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256"))
+            Ok(decoded
+                .extra_headers
+                .iter()
+                .any(|(k, _)| *k == "gpgsig" || *k == "gpgsig-sha256"))
         })
         .collect()
 }

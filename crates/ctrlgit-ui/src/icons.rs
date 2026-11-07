@@ -1,6 +1,5 @@
 use egui::{
-    Align2, Color32, CornerRadius, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo,
-    pos2, vec2,
+    Align2, Color32, CornerRadius, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +84,10 @@ pub fn install_icon_font(ctx: &egui::Context) {
         ICON_FONT_NAME.to_owned(),
         egui::FontData::from_static(ICON_FONT).into(),
     );
-    let proportional = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    let proportional = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
     let at = proportional.len().min(1);
     proportional.insert(at, ICON_FONT_NAME.to_owned());
     ctx.set_fonts(fonts);
@@ -165,7 +167,13 @@ impl Codicon {
 pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: Color32) {
     let size = rect.width().min(rect.height());
     if let Codicon::LayoutSidebarLeft | Codicon::LayoutSidebarRight = icon {
-        paint_sidebar_icon(painter, rect, icon == Codicon::LayoutSidebarLeft, size, color);
+        paint_sidebar_icon(
+            painter,
+            rect,
+            icon == Codicon::LayoutSidebarLeft,
+            size,
+            color,
+        );
         return;
     }
     if icon == Codicon::EyeClosed {
@@ -181,7 +189,10 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         );
         painter.galley(pos, galley, color);
         painter.line_segment(
-            [pos2(rect.left() + 2.0, rect.top() + 2.0), pos2(rect.right() - 2.0, rect.bottom() - 2.0)],
+            [
+                pos2(rect.left() + 2.0, rect.top() + 2.0),
+                pos2(rect.right() - 2.0, rect.bottom() - 2.0),
+            ],
             Stroke::new(1.5, color),
         );
         return;
@@ -191,7 +202,11 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
         egui::FontId::proportional(size),
         color,
     );
-    let bounds = if galley.mesh_bounds.is_positive() { galley.mesh_bounds } else { galley.rect };
+    let bounds = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
     painter.galley(rect.center() - bounds.center().to_vec2(), galley, color);
 }
 
@@ -200,8 +215,17 @@ pub fn paint_codicon(painter: &egui::Painter, rect: Rect, icon: Codicon, color: 
 fn paint_sidebar_icon(painter: &egui::Painter, rect: Rect, left: bool, size: f32, color: Color32) {
     let stroke = Stroke::new((size / 16.0).max(1.0), color);
     let frame = Rect::from_center_size(rect.center(), vec2(size * 0.8125, size * 0.6875));
-    painter.rect_stroke(frame, CornerRadius::same((size * 0.09) as u8), stroke, egui::epaint::StrokeKind::Middle);
-    let x = if left { frame.left() + frame.width() * 0.34 } else { frame.right() - frame.width() * 0.34 };
+    painter.rect_stroke(
+        frame,
+        CornerRadius::same((size * 0.09) as u8),
+        stroke,
+        egui::epaint::StrokeKind::Middle,
+    );
+    let x = if left {
+        frame.left() + frame.width() * 0.34
+    } else {
+        frame.right() - frame.width() * 0.34
+    };
     painter.line_segment([pos2(x, frame.top()), pos2(x, frame.bottom())], stroke);
 }
 
@@ -244,10 +268,18 @@ pub fn paint_file_status(painter: &egui::Painter, rect: Rect, status: &str) {
         "C" | "U" => '\u{E4E0}',
         _ => '\u{ECE0}',
     };
-    painter.rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), color.gamma_multiply(0.16));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS),
+        color.gamma_multiply(0.16),
+    );
     let size = rect.height() * 0.72;
     let galley = painter.layout_no_wrap(glyph.to_string(), egui::FontId::proportional(size), color);
-    let bounds = if galley.mesh_bounds.is_positive() { galley.mesh_bounds } else { galley.rect };
+    let bounds = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds
+    } else {
+        galley.rect
+    };
     painter.galley(rect.center() - bounds.center().to_vec2(), galley, color);
 }
 
@@ -296,7 +328,8 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
             )
         };
 
-        ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), bg);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), bg);
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(crate::theme::RADIUS),
@@ -325,30 +358,63 @@ pub fn codicon_button(ui: &mut Ui, icon: Codicon, label: &str) -> Response {
 
 /// Toolbar button with the icon above its label. A disabled button is dimmed and ignores clicks;
 /// `compact` drops the label on narrow toolbars.
-pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, compact: bool) -> Response {
+pub fn toolbar_button(
+    ui: &mut Ui,
+    icon: Codicon,
+    label: &str,
+    enabled: bool,
+    compact: bool,
+) -> Response {
     let font = crate::theme::font_small();
-    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
     // The icon grows with the interface's text, as the label does.
     let icon_size = crate::theme::ui_px(16.0);
     let size = if compact {
         vec2(icon_size + 14.0, icon_size + 14.0)
     } else {
         // Room for the icon and the label at the interface's font size.
-        vec2(text_w.max(icon_size + 2.0) + 16.0, (icon_size + 10.0 + font.size * 1.2).round().max(40.0))
+        vec2(
+            text_w.max(icon_size + 2.0) + 16.0,
+            (icon_size + 10.0 + font.size * 1.2).round().max(40.0),
+        )
     };
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     if ui.is_rect_visible(rect) {
         let fg = if !enabled {
-            ui.visuals().widgets.noninteractive.fg_stroke.color.linear_multiply(0.45)
+            ui.visuals()
+                .widgets
+                .noninteractive
+                .fg_stroke
+                .color
+                .linear_multiply(0.45)
         } else if resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), ui.visuals().widgets.hovered.bg_fill);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::RADIUS),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
             ui.visuals().widgets.hovered.fg_stroke.color
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         };
-        let icon_center_y = if compact { rect.center().y } else { rect.top() + 4.0 + icon_size / 2.0 };
-        let icon_rect = Rect::from_center_size(pos2(rect.center().x, icon_center_y), vec2(icon_size, icon_size));
+        let icon_center_y = if compact {
+            rect.center().y
+        } else {
+            rect.top() + 4.0 + icon_size / 2.0
+        };
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.center().x, icon_center_y),
+            vec2(icon_size, icon_size),
+        );
         paint_codicon(ui.painter(), icon_rect, icon, fg);
         if !compact {
             ui.painter().text(
@@ -364,7 +430,12 @@ pub fn toolbar_button(ui: &mut Ui, icon: Codicon, label: &str, enabled: bool, co
 }
 
 /// Gives a widget an accessible name, so tests and assistive tech can find icon-only buttons.
-pub(crate) fn accessible(resp: Response, role: Role, selected: Option<bool>, label: &str) -> Response {
+pub(crate) fn accessible(
+    resp: Response,
+    role: Role,
+    selected: Option<bool>,
+    label: &str,
+) -> Response {
     if !label.is_empty() {
         resp.widget_info(|| WidgetInfo {
             selected,
@@ -389,7 +460,11 @@ pub fn codicon_icon_button_enabled(
 ) -> Response {
     // Sized for the 13 px interface text, growing with it like the text beside it.
     let size = crate::theme::ui_px(size);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), sense);
     if ui.is_rect_visible(rect) {
         let fg = if !enabled {
@@ -446,11 +521,21 @@ pub fn codicon_icon_toggle_button_enabled(
 ) -> Response {
     // Sized for the 13 px interface text, growing with it like the text beside it.
     let size = crate::theme::ui_px(size);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(size + 6.0, size + 6.0), sense);
     if ui.is_rect_visible(rect) {
         let (bg, fg) = if !enabled {
-            let fg = ui.visuals().widgets.noninteractive.fg_stroke.color.linear_multiply(0.45);
+            let fg = ui
+                .visuals()
+                .widgets
+                .noninteractive
+                .fg_stroke
+                .color
+                .linear_multiply(0.45);
             (None, fg)
         } else if active {
             (Some(crate::theme::bg_selected()), crate::theme::info())

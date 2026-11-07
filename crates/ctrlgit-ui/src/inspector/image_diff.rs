@@ -4,12 +4,12 @@
 
 use crate::icons::{Codicon, paint_codicon};
 use crate::theme::{
-    accent, bg_secondary, danger, font_code, font_heading, font_small, success,
-    text_dim, text_primary, text_secondary, warning,
+    accent, bg_secondary, danger, font_code, font_heading, font_small, success, text_dim,
+    text_primary, text_secondary, warning,
 };
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Rect, Sense, Stroke, TextureHandle,
-    TextureOptions, Ui, pos2, vec2,
+    Align2, Color32, ColorImage, CornerRadius, Rect, Sense, Stroke, TextureHandle, TextureOptions,
+    Ui, pos2, vec2,
 };
 
 /// Returns whether a given path is an image file supported by visual image diffing.
@@ -91,7 +91,10 @@ fn preview_size(size: (u32, u32)) -> Option<(u32, u32)> {
         return None;
     }
     let scale = (PREVIEW_MAX.0 as f32 / size.0 as f32).min(PREVIEW_MAX.1 as f32 / size.1 as f32);
-    Some((((size.0 as f32 * scale) as u32).max(1), ((size.1 as f32 * scale) as u32).max(1)))
+    Some((
+        ((size.0 as f32 * scale) as u32).max(1),
+        ((size.1 as f32 * scale) as u32).max(1),
+    ))
 }
 
 /// Decodes `bytes` into a small image. Run it on a worker thread: the whole image is decoded.
@@ -104,17 +107,28 @@ pub fn decode_preview(bytes: &[u8], is_svg: bool) -> Result<DecodedPreview, Stri
         let [width, height] = image.size;
         let small = match preview_size((width as u32, height as u32)) {
             Some((w, h)) => {
-                let raw = image::RgbaImage::from_raw(width as u32, height as u32, image.as_raw().to_vec())
-                    .ok_or("The SVG has no pixels")?;
+                let raw = image::RgbaImage::from_raw(
+                    width as u32,
+                    height as u32,
+                    image.as_raw().to_vec(),
+                )
+                .ok_or("The SVG has no pixels")?;
                 let small = image::imageops::thumbnail(&raw, w, h);
                 ColorImage::from_rgba_premultiplied([w as usize, h as usize], small.as_raw())
             }
             None => image,
         };
-        return Ok(DecodedPreview { image: small, width, height, byte_size: bytes.len() });
+        return Ok(DecodedPreview {
+            image: small,
+            width,
+            height,
+            byte_size: bytes.len(),
+        });
     }
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
-    if let Ok((w, h)) = reader.map_err(|_| ()).and_then(|r| r.into_dimensions().map_err(|_| ()))
+    if let Ok((w, h)) = reader
+        .map_err(|_| ())
+        .and_then(|r| r.into_dimensions().map_err(|_| ()))
         && u64::from(w) * u64::from(h) > PREVIEW_MAX_PIXELS
     {
         return Err("Too large to preview".to_string());
@@ -128,7 +142,12 @@ pub fn decode_preview(bytes: &[u8], is_svg: bool) -> Result<DecodedPreview, Stri
     let rgba = small.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     let image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Ok(DecodedPreview { image, width, height, byte_size: bytes.len() })
+    Ok(DecodedPreview {
+        image,
+        width,
+        height,
+        byte_size: bytes.len(),
+    })
 }
 
 /// The before and after of an image, small, as a list of diffs shows them. What each side's
@@ -155,24 +174,38 @@ impl ImagePreview {
                 })
             })
         };
-        Self { old: upload("image_preview_before", old), new: upload("image_preview_after", new) }
+        Self {
+            old: upload("image_preview_before", old),
+            new: upload("image_preview_after", new),
+        }
     }
 
     /// The memory its textures take.
     pub fn bytes(&self) -> usize {
         let side = |side: &Option<Result<ImageEntry, String>>| {
-            side.as_ref().and_then(|s| s.as_ref().ok()).map_or(0, |entry| {
-                let [w, h] = entry.texture.size();
-                w * h * 4
-            })
+            side.as_ref()
+                .and_then(|s| s.as_ref().ok())
+                .map_or(0, |entry| {
+                    let [w, h] = entry.texture.size();
+                    w * h * 4
+                })
         };
         side(&self.old) + side(&self.new)
     }
 
     /// Paints the two images side by side, with what they weigh under them.
     pub fn paint(&self, painter: &egui::Painter, rect: Rect) {
-        paint_checkerboard(painter, rect, 16.0, Color32::from_gray(26), Color32::from_gray(36));
-        let (old, new) = (side_of(&self.old, NO_OLD_IMAGE), side_of(&self.new, NO_NEW_IMAGE));
+        paint_checkerboard(
+            painter,
+            rect,
+            16.0,
+            Color32::from_gray(26),
+            Color32::from_gray(36),
+        );
+        let (old, new) = (
+            side_of(&self.old, NO_OLD_IMAGE),
+            side_of(&self.new, NO_NEW_IMAGE),
+        );
         paint_two_up(painter, rect, old, new, &|bounds, image| {
             let (w, h) = (image.width as f32, image.height as f32);
             let fitted = fit_aspect_ratio(bounds, w, h, true);
@@ -184,14 +217,26 @@ impl ImagePreview {
         });
         let half = rect.width() / 2.0;
         let bottom = rect.bottom() - 6.0;
-        let lines = [(rect.left() + half / 2.0, old), (rect.right() - half / 2.0, new)];
+        let lines = [
+            (rect.left() + half / 2.0, old),
+            (rect.right() - half / 2.0, new),
+        ];
         for (x, side) in lines {
             let Ok(image) = side else { continue };
-            let details = format!("{}×{} px · {}", image.width, image.height, format_bytes(image.byte_size));
+            let details = format!(
+                "{}×{} px · {}",
+                image.width,
+                image.height,
+                format_bytes(image.byte_size)
+            );
             let at = pos2(x, bottom);
             let galley = painter.layout_no_wrap(details, font_small(), Color32::WHITE);
             let text = Align2::CENTER_BOTTOM.anchor_size(at, galley.size());
-            painter.rect_filled(text.expand2(vec2(5.0, 1.0)), CornerRadius::same(3), Color32::from_black_alpha(170));
+            painter.rect_filled(
+                text.expand2(vec2(5.0, 1.0)),
+                CornerRadius::same(3),
+                Color32::from_black_alpha(170),
+            );
             painter.galley(text.min, galley, Color32::WHITE);
         }
     }
@@ -310,13 +355,19 @@ impl ImageDiffState {
 
     /// Whether the images shown, or being read, have a key that starts this way.
     pub fn is_for_prefix(&self, prefix: &str) -> bool {
-        self.current_key.as_deref().is_some_and(|k| k.starts_with(prefix))
-            || self.pending.as_ref().is_some_and(|(k, _)| k.starts_with(prefix))
+        self.current_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(prefix))
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(k, _)| k.starts_with(prefix))
     }
 
     /// Whether the images shown, or being read, are those of `key`.
     pub fn is_for(&self, key: &str) -> bool {
-        self.current_key.as_deref() == Some(key) || self.pending.as_ref().is_some_and(|(k, _)| k == key)
+        self.current_key.as_deref() == Some(key)
+            || self.pending.as_ref().is_some_and(|(k, _)| k == key)
     }
 
     pub fn is_loading(&self) -> bool {
@@ -333,12 +384,17 @@ impl ImageDiffState {
         self.reset_cache();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("ctrlgit-image-diff".into()).spawn(move || {
-            let (old, new) = read();
-            let decoded = (decode_side(old.as_deref(), is_svg), decode_side(new.as_deref(), is_svg));
-            let _ = tx.send(decoded);
-            ctx.request_repaint();
-        });
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-image-diff".into())
+            .spawn(move || {
+                let (old, new) = read();
+                let decoded = (
+                    decode_side(old.as_deref(), is_svg),
+                    decode_side(new.as_deref(), is_svg),
+                );
+                let _ = tx.send(decoded);
+                ctx.request_repaint();
+            });
         match spawned {
             Ok(_) => self.pending = Some((key, rx)),
             Err(e) => {
@@ -351,8 +407,12 @@ impl ImageDiffState {
     /// Takes the images [`Self::load`] read, once they are decoded.
     pub fn poll(&mut self, ctx: &egui::Context) {
         let Some((_, rx)) = &self.pending else { return };
-        let Ok((old, new)) = rx.try_recv() else { return };
-        let Some((key, _)) = self.pending.take() else { return };
+        let Ok((old, new)) = rx.try_recv() else {
+            return;
+        };
+        let Some((key, _)) = self.pending.take() else {
+            return;
+        };
         self.old_image = upload(ctx, "image_diff_before", old);
         self.new_image = upload(ctx, "image_diff_after", new);
         self.current_key = Some(key);
@@ -387,7 +447,11 @@ impl ImageDiffState {
             ui.spacing_mut().item_spacing.x = 4.0;
 
             // Mode Selector Buttons
-            for m in [ImageDiffMode::TwoUp, ImageDiffMode::Swipe, ImageDiffMode::OnionSkin] {
+            for m in [
+                ImageDiffMode::TwoUp,
+                ImageDiffMode::Swipe,
+                ImageDiffMode::OnionSkin,
+            ] {
                 let selected = self.mode == m;
                 let btn = if selected {
                     egui::Button::new(
@@ -424,9 +488,12 @@ impl ImageDiffState {
                     let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     paint_codicon(ui.painter(), ic_rect, Codicon::GitCompare, accent());
                     ui.label(
-                        egui::RichText::new(format!("Swipe: {}%", (self.swipe_position * 100.0) as i32))
-                            .font(font_small())
-                            .color(text_dim()),
+                        egui::RichText::new(format!(
+                            "Swipe: {}%",
+                            (self.swipe_position * 100.0) as i32
+                        ))
+                        .font(font_small())
+                        .color(text_dim()),
                     );
                     if ui
                         .button(egui::RichText::new("Reset").font(font_small()))
@@ -438,13 +505,21 @@ impl ImageDiffState {
                 }
                 ImageDiffMode::OnionSkin => {
                     ui.separator();
-                    ui.label(egui::RichText::new("Before").font(font_small()).color(danger()));
+                    ui.label(
+                        egui::RichText::new("Before")
+                            .font(font_small())
+                            .color(danger()),
+                    );
                     ui.add(
                         egui::Slider::new(&mut self.onion_opacity, 0.0..=1.0)
                             .show_value(false)
                             .text(""),
                     );
-                    ui.label(egui::RichText::new("After").font(font_small()).color(success()));
+                    ui.label(
+                        egui::RichText::new("After")
+                            .font(font_small())
+                            .color(success()),
+                    );
                 }
                 ImageDiffMode::TwoUp => {}
             }
@@ -456,8 +531,12 @@ impl ImageDiffState {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (full, short, color) in details {
                     let room = ui.available_width();
-                    let fits = |text: &&String| crate::fit::text_width(ui, text, font_code()) + 8.0 <= room;
-                    let Some(text) = [&full, &short].into_iter().find(fits) else { break };
+                    let fits = |text: &&String| {
+                        crate::fit::text_width(ui, text, font_code()) + 8.0 <= room
+                    };
+                    let Some(text) = [&full, &short].into_iter().find(fits) else {
+                        break;
+                    };
                     ui.label(egui::RichText::new(text).font(font_code()).color(color));
                 }
             });
@@ -475,16 +554,25 @@ impl ImageDiffState {
 
         let painter = ui.painter().with_clip_rect(viewport_rect);
         if self.is_loading() {
-            painter.text(viewport_rect.center(), Align2::CENTER_CENTER, "Loading images…", font_heading(), text_dim());
+            painter.text(
+                viewport_rect.center(),
+                Align2::CENTER_CENTER,
+                "Loading images…",
+                font_heading(),
+                text_dim(),
+            );
             return;
         }
 
         // Handle swipe dragging interaction before borrowing images
-        if self.mode == ImageDiffMode::Swipe && (response.dragged() || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos() {
-                let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
-                self.swipe_position = ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
-            }
+        if self.mode == ImageDiffMode::Swipe
+            && (response.dragged() || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
+            self.swipe_position =
+                ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
+        }
 
         // Transparent Checkerboard Background
         paint_checkerboard(
@@ -500,7 +588,10 @@ impl ImageDiffState {
 
         match self.mode {
             ImageDiffMode::TwoUp => {
-                let (old, new) = (side_of(&self.old_image, NO_OLD_IMAGE), side_of(&self.new_image, NO_NEW_IMAGE));
+                let (old, new) = (
+                    side_of(&self.old_image, NO_OLD_IMAGE),
+                    side_of(&self.new_image, NO_NEW_IMAGE),
+                );
                 let fit_to_view = self.fit_to_view;
                 paint_two_up(&painter, viewport_rect, old, new, &|bounds, image| {
                     fit_aspect_ratio(bounds, image.width as f32, image.height as f32, fit_to_view)
@@ -524,7 +615,13 @@ impl ImageDiffState {
             (Some(old), Some(new)) => {
                 // Dimension diff
                 let (size, size_color) = if old.width != new.width || old.height != new.height {
-                    (format!("{}×{} → {}×{} px", old.width, old.height, new.width, new.height), warning())
+                    (
+                        format!(
+                            "{}×{} → {}×{} px",
+                            old.width, old.height, new.width, new.height
+                        ),
+                        warning(),
+                    )
                 } else {
                     (format!("{}×{} px", new.width, new.height), text_dim())
                 };
@@ -536,16 +633,31 @@ impl ImageDiffState {
                     1.. => (format!("+{}", format_bytes(delta as usize)), warning()),
                     _ => (format!("-{}", format_bytes(-delta as usize)), success()),
                 };
-                let bytes = format!("{} → {} ({delta_text})", format_bytes(old.byte_size), format_bytes(new.byte_size));
-                vec![(size.clone(), size, size_color), (bytes, delta_text, delta_color)]
+                let bytes = format!(
+                    "{} → {} ({delta_text})",
+                    format_bytes(old.byte_size),
+                    format_bytes(new.byte_size)
+                );
+                vec![
+                    (size.clone(), size, size_color),
+                    (bytes, delta_text, delta_color),
+                ]
             }
             (None, Some(new)) => {
                 let size = format!("{}×{} px", new.width, new.height);
-                vec![(format!("Added: {size} · {}", format_bytes(new.byte_size)), size, success())]
+                vec![(
+                    format!("Added: {size} · {}", format_bytes(new.byte_size)),
+                    size,
+                    success(),
+                )]
             }
             (Some(old), None) => {
                 let size = format!("{}×{} px", old.width, old.height);
-                vec![(format!("Deleted: {size} · {}", format_bytes(old.byte_size)), size, danger())]
+                vec![(
+                    format!("Deleted: {size} · {}", format_bytes(old.byte_size)),
+                    size,
+                    danger(),
+                )]
             }
             (None, None) => Vec::new(),
         }
@@ -572,14 +684,27 @@ impl ImageDiffState {
     pub fn render_single(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
 
-        let details = self.new_image.as_ref().and_then(|r| r.as_ref().ok()).map(|image| {
-            format!("{}×{} px · {}", image.width, image.height, format_bytes(image.byte_size))
-        });
+        let details = self
+            .new_image
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|image| {
+                format!(
+                    "{}×{} px · {}",
+                    image.width,
+                    image.height,
+                    format_bytes(image.byte_size)
+                )
+            });
         ui.horizontal(|ui| {
             self.fit_toggle(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(details) = details {
-                    ui.label(egui::RichText::new(details).font(font_code()).color(text_dim()));
+                    ui.label(
+                        egui::RichText::new(details)
+                            .font(font_code())
+                            .color(text_dim()),
+                    );
                 }
             });
         });
@@ -587,25 +712,55 @@ impl ImageDiffState {
         ui.add_space(4.0);
         ui.separator();
 
-        let (viewport_rect, _) = ui.allocate_exact_size(ui.available_size().max(vec2(100.0, 100.0)), Sense::hover());
+        let (viewport_rect, _) =
+            ui.allocate_exact_size(ui.available_size().max(vec2(100.0, 100.0)), Sense::hover());
         let painter = ui.painter().with_clip_rect(viewport_rect);
         let center = viewport_rect.center();
         if self.is_loading() {
-            painter.text(center, Align2::CENTER_CENTER, "Loading image…", font_heading(), text_dim());
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                "Loading image…",
+                font_heading(),
+                text_dim(),
+            );
             return;
         }
         match &self.new_image {
             Some(Ok(image)) => {
-                paint_checkerboard(&painter, viewport_rect, 16.0, Color32::from_gray(26), Color32::from_gray(36));
-                let target = fit_aspect_ratio(viewport_rect, image.width as f32, image.height as f32, self.fit_to_view);
+                paint_checkerboard(
+                    &painter,
+                    viewport_rect,
+                    16.0,
+                    Color32::from_gray(26),
+                    Color32::from_gray(36),
+                );
+                let target = fit_aspect_ratio(
+                    viewport_rect,
+                    image.width as f32,
+                    image.height as f32,
+                    self.fit_to_view,
+                );
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 painter.image(image.texture.id(), target, uv, Color32::WHITE);
             }
             Some(Err(error)) => {
-                painter.text(center, Align2::CENTER_CENTER, error, font_heading(), danger());
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    error,
+                    font_heading(),
+                    danger(),
+                );
             }
             None => {
-                painter.text(center, Align2::CENTER_CENTER, "Could not read the image", font_heading(), danger());
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    "Could not read the image",
+                    font_heading(),
+                    danger(),
+                );
             }
         }
     }
@@ -617,7 +772,6 @@ impl ImageDiffState {
         old_img: Option<&ImageEntry>,
         new_img: Option<&ImageEntry>,
     ) {
-
         let (max_w, max_h) = match (old_img, new_img) {
             (Some(o), Some(n)) => (o.width.max(n.width) as f32, o.height.max(n.height) as f32),
             (Some(o), None) => (o.width as f32, o.height as f32),
@@ -677,7 +831,10 @@ impl ImageDiffState {
         );
 
         painter.rect_filled(
-            Rect::from_min_size(pos2(rect.right() - 68.0, rect.top() + 8.0), vec2(60.0, 20.0)),
+            Rect::from_min_size(
+                pos2(rect.right() - 68.0, rect.top() + 8.0),
+                vec2(60.0, 20.0),
+            ),
             CornerRadius::same(3),
             Color32::from_rgba_unmultiplied(40, 160, 60, 200),
         );
@@ -736,7 +893,10 @@ const NO_OLD_IMAGE: &str = "No previous version\n(New file added)";
 const NO_NEW_IMAGE: &str = "File deleted";
 
 /// One side of a comparison as [`paint_two_up`] takes it: the image, or what to say instead.
-fn side_of<'a>(side: &'a Option<Result<ImageEntry, String>>, missing: &'a str) -> Result<&'a ImageEntry, &'a str> {
+fn side_of<'a>(
+    side: &'a Option<Result<ImageEntry, String>>,
+    missing: &'a str,
+) -> Result<&'a ImageEntry, &'a str> {
     match side {
         Some(Ok(image)) => Ok(image),
         Some(Err(error)) => Err(error),
@@ -754,12 +914,17 @@ fn paint_two_up(
 ) {
     let half_w = rect.width() / 2.0;
     let left_rect = Rect::from_min_size(rect.min, vec2(half_w - 1.0, rect.height()));
-    let right_rect =
-        Rect::from_min_size(pos2(rect.left() + half_w + 1.0, rect.top()), vec2(half_w - 1.0, rect.height()));
+    let right_rect = Rect::from_min_size(
+        pos2(rect.left() + half_w + 1.0, rect.top()),
+        vec2(half_w - 1.0, rect.height()),
+    );
 
     // Divider line between sides
     painter.line_segment(
-        [pos2(rect.left() + half_w, rect.top()), pos2(rect.left() + half_w, rect.bottom())],
+        [
+            pos2(rect.left() + half_w, rect.top()),
+            pos2(rect.left() + half_w, rect.bottom()),
+        ],
         Stroke::new(1.0, Color32::from_gray(50)),
     );
 
@@ -769,7 +934,12 @@ fn paint_two_up(
             painter.image(image.texture.id(), place(bounds, image), uv, Color32::WHITE);
         }
         Err(text) => {
-            let galley = painter.layout(text.to_string(), font_heading(), color, bounds.width() - 16.0);
+            let galley = painter.layout(
+                text.to_string(),
+                font_heading(),
+                color,
+                bounds.width() - 16.0,
+            );
             let at = Align2::CENTER_CENTER.anchor_size(bounds.center(), galley.size());
             painter.galley(at.min, galley, color);
         }
@@ -778,7 +948,10 @@ fn paint_two_up(
     // Left: Before
     paint_side(left_rect, old, text_dim());
     painter.rect_filled(
-        Rect::from_min_size(pos2(left_rect.left() + 8.0, left_rect.top() + 8.0), vec2(60.0, 20.0)),
+        Rect::from_min_size(
+            pos2(left_rect.left() + 8.0, left_rect.top() + 8.0),
+            vec2(60.0, 20.0),
+        ),
         CornerRadius::same(3),
         Color32::from_rgba_unmultiplied(180, 40, 40, 200),
     );
@@ -793,7 +966,10 @@ fn paint_two_up(
     // Right: After
     paint_side(right_rect, new, danger());
     painter.rect_filled(
-        Rect::from_min_size(pos2(right_rect.right() - 68.0, right_rect.top() + 8.0), vec2(60.0, 20.0)),
+        Rect::from_min_size(
+            pos2(right_rect.right() - 68.0, right_rect.top() + 8.0),
+            vec2(60.0, 20.0),
+        ),
         CornerRadius::same(3),
         Color32::from_rgba_unmultiplied(40, 160, 60, 200),
     );
@@ -897,7 +1073,9 @@ mod tests {
     fn png_header(width: u32, height: u32) -> Vec<u8> {
         fn crc(bytes: &[u8]) -> u32 {
             !bytes.iter().fold(!0u32, |crc, byte| {
-                (0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1)))
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1))
+                })
             })
         }
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -918,13 +1096,18 @@ mod tests {
         let encoded = |width, height| {
             let image = image::RgbaImage::from_pixel(width, height, image::Rgba([10, 20, 30, 255]));
             let mut bytes = std::io::Cursor::new(Vec::new());
-            image.write_to(&mut bytes, image::ImageFormat::Png).expect("encode png");
+            image
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .expect("encode png");
             bytes.into_inner()
         };
 
         let bytes = encoded(1280, 400);
         let large = decode_preview(&bytes, false).expect("decoded");
-        assert_eq!((large.width, large.height, large.byte_size), (1280, 400, bytes.len()));
+        assert_eq!(
+            (large.width, large.height, large.byte_size),
+            (1280, 400, bytes.len())
+        );
         assert_eq!(large.image.size, [640, 200]);
 
         let small = decode_preview(&encoded(32, 16), false).expect("decoded");
@@ -937,9 +1120,15 @@ mod tests {
 
         assert!(decode_preview(b"not an image", false).is_err());
         let refused = |result: Result<DecodedPreview, String>| result.err();
-        assert_eq!(refused(decode_preview(&png_header(9000, 9000), false)).as_deref(), Some("Too large to preview"));
+        assert_eq!(
+            refused(decode_preview(&png_header(9000, 9000), false)).as_deref(),
+            Some("Too large to preview")
+        );
         let heavy = vec![0u8; PREVIEW_MAX_BYTES + 1];
-        assert_eq!(refused(decode_preview(&heavy, false)).as_deref(), Some("Too large to preview"));
+        assert_eq!(
+            refused(decode_preview(&heavy, false)).as_deref(),
+            Some("Too large to preview")
+        );
     }
 
     #[test]
@@ -976,7 +1165,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(150));
         state.poll(&ctx);
         assert_eq!(state.current_key.as_deref(), Some("new"));
-        let width = |side: &Option<Result<ImageEntry, String>>| side.as_ref().unwrap().as_ref().unwrap().width;
+        let width = |side: &Option<Result<ImageEntry, String>>| {
+            side.as_ref().unwrap().as_ref().unwrap().width
+        };
         assert_eq!((width(&state.old_image), width(&state.new_image)), (30, 40));
     }
 
@@ -1027,7 +1218,11 @@ mod tests {
         assert_eq!(new_entry.width, 20);
 
         // Test rendering across all 3 modes
-        for mode in [ImageDiffMode::TwoUp, ImageDiffMode::Swipe, ImageDiffMode::OnionSkin] {
+        for mode in [
+            ImageDiffMode::TwoUp,
+            ImageDiffMode::Swipe,
+            ImageDiffMode::OnionSkin,
+        ] {
             state.mode = mode;
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 ui.set_height(400.0);

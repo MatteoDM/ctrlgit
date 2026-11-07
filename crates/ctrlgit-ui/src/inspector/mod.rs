@@ -3,17 +3,18 @@ pub mod code_editor;
 pub mod code_view;
 pub mod commit_info;
 pub mod conflict_merge;
-pub mod word_completion;
 pub mod diff_view;
 pub mod file_tree;
 pub mod history_view;
+pub mod image_diff;
 pub mod operation_panel;
 pub mod panel_kit;
-pub mod image_diff;
+pub mod word_completion;
 pub use image_diff::*;
 pub mod hex_diff;
 pub use hex_diff::*;
 
+use crate::buttons::*;
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
@@ -21,16 +22,17 @@ use crate::inspector::file_tree::{
     FileRowAction, FolderFold, TreeNode, fold_all_button, render_commit_tree_node,
     render_working_tree_node,
 };
-use crate::buttons::*;
 use crate::theme::*;
-use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
+use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
     /// Show the lists of changed files as a tree, or one path per file.
-    SetFileView { tree: bool },
+    SetFileView {
+        tree: bool,
+    },
     /// Apply, pop or drop the stash shown (its `stash@{n}`), or branch from it.
     ApplyStash(String),
     PopStash(String),
@@ -38,7 +40,10 @@ pub enum InspectorAction {
     BranchFromStash(String),
     /// Filter commit graph by path.
     FilterGraphByPath(String),
-    SelectWorkingFile { file: FileChange, is_staged: bool },
+    SelectWorkingFile {
+        file: FileChange,
+        is_staged: bool,
+    },
     SelectConflictFile(FileChange),
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
@@ -48,15 +53,28 @@ pub enum InspectorAction {
     AddToGitignore(String),
     /// Add multiple patterns to the repository's `.gitignore`.
     AddToGitignoreMultiple(Vec<String>),
-    SetAssumeUnchanged { paths: Vec<String>, assume: bool },
-    SetSkipWorktree { paths: Vec<String>, skip: bool },
+    SetAssumeUnchanged {
+        paths: Vec<String>,
+        assume: bool,
+    },
+    SetSkipWorktree {
+        paths: Vec<String>,
+        skip: bool,
+    },
     ClearAllLocallyIgnored,
     OpenLocallyIgnoredModal,
     GenerateAiCommitMessage,
-    Commit { message: String, amend: bool, signoff: bool, gpg_sign: bool },
+    Commit {
+        message: String,
+        amend: bool,
+        signoff: bool,
+        gpg_sign: bool,
+    },
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
-    RewordCommitPrompt { hash: String },
+    RewordCommitPrompt {
+        hash: String,
+    },
     /// Bring one file of the stash shown back into the working tree, the stash kept.
     ApplyStashFile(FileChange),
     CopyHash(String),
@@ -64,7 +82,11 @@ pub enum InspectorAction {
     SelectCommit(String),
     /// Finish the in-progress operation; `message` is the merge commit message.
     /// `skip_hooks`: this once without the repository's hooks, after one stopped the replay.
-    ContinueOperation { kind: String, message: Option<String>, skip_hooks: bool },
+    ContinueOperation {
+        kind: String,
+        message: Option<String>,
+        skip_hooks: bool,
+    },
     /// Skip the commit the rebase, cherry-pick or revert stopped at.
     SkipOperation(String),
     AbortOperation(String),
@@ -236,7 +258,10 @@ pub fn render_inspector(
     multi_detail: Option<&MultiCommitDetail>,
 ) -> Option<InspectorAction> {
     ui.ctx().data_mut(|d| {
-        d.insert_temp(egui::Id::unique("ctrlgit_active_repo_root"), repo.root.clone());
+        d.insert_temp(
+            egui::Id::unique("ctrlgit_active_repo_root"),
+            repo.root.clone(),
+        );
     });
     let mut requested_action = None;
 
@@ -314,20 +339,31 @@ pub fn render_inspector(
             ui.separator();
 
             // The tree of these files as last built; until it is, the button shows.
-            let multi_has_folders = state.cached_multi_key.as_ref() != Some(&(md.base.clone(), md.target.clone(), md.files.len()))
-                || state.cached_multi_tree.as_ref().is_none_or(TreeNode::has_folders);
+            let multi_has_folders = state.cached_multi_key.as_ref()
+                != Some(&(md.base.clone(), md.target.clone(), md.files.len()))
+                || state
+                    .cached_multi_tree
+                    .as_ref()
+                    .is_none_or(TreeNode::has_folders);
             // Changed Files Header with Layout Toggle (Flat List vs Tree View)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
                 let has_files = !md.files.is_empty();
                 let show_compact_diff = avail_w < ui_px(260.0);
                 let buttons_w = if has_files {
-                    if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
+                    if show_compact_diff {
+                        ui_px(74.0)
+                    } else {
+                        ui_px(108.0)
+                    }
                 } else {
                     ui_px(48.0)
                 };
                 // Only where it leaves the title some room: the panel must not grow for it.
-                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0) && multi_has_folders;
+                let show_fold = has_files
+                    && state.tree_mode
+                    && avail_w - buttons_w >= ui_px(90.0)
+                    && multi_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
                 let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
@@ -369,18 +405,20 @@ pub fn render_inspector(
                                     "View diff in center stage",
                                 )
                                 .clicked()
-                                    && let Some(first) = md.files.first() {
-                                        requested_action =
-                                            Some(InspectorAction::SelectFile(first.clone()));
-                                    }
+                                    && let Some(first) = md.files.first()
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::SelectFile(first.clone()));
+                                }
                             } else {
                                 if codicon_button(ui, Codicon::DiffUnified, "Diff")
                                     .on_hover_text("View diff in center stage")
                                     .clicked()
-                                    && let Some(first) = md.files.first() {
-                                        requested_action =
-                                            Some(InspectorAction::SelectFile(first.clone()));
-                                    }
+                                    && let Some(first) = md.files.first()
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::SelectFile(first.clone()));
+                                }
                             }
                         }
                     },
@@ -408,7 +446,14 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_multi_tree {
                             for node in tree.values() {
-                                if let Some(act) = render_commit_tree_node(ui, node, selected_path, false, &mut state.commit_folders, &mut state.scroll_to_selected) {
+                                if let Some(act) = render_commit_tree_node(
+                                    ui,
+                                    node,
+                                    selected_path,
+                                    false,
+                                    &mut state.commit_folders,
+                                    &mut state.scroll_to_selected,
+                                ) {
                                     requested_action = Some(act.into());
                                 }
                             }
@@ -417,7 +462,9 @@ pub fn render_inspector(
                         for file in &md.files {
                             let is_selected = selected_path == Some(&file.path);
 
-                            if !(is_selected && state.scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+                            if !(is_selected && state.scroll_to_selected)
+                                && panel_kit::skip_offscreen_row(ui, ui_px(20.0))
+                            {
                                 continue;
                             }
                             let (row_rect, resp) = ui.allocate_exact_size(
@@ -471,7 +518,9 @@ pub fn render_inspector(
                                 ui.separator();
                                 if ui
                                     .button(format!("Filter Graph by '{}'", f_path))
-                                    .on_hover_text("Show only commits modifying this file in the commit graph")
+                                    .on_hover_text(
+                                        "Show only commits modifying this file in the commit graph",
+                                    )
                                     .clicked()
                                 {
                                     requested_action =
@@ -500,23 +549,36 @@ pub fn render_inspector(
                 let is_head = repo.head.as_deref() == Some(&d.hash);
                 let compact = ui.available_width() < 300.0;
                 let on_branch = repo.branch.is_some()
-                    && repo.head.as_deref().is_some_and(|head| on_head(state, repo, &d.hash, head));
+                    && repo
+                        .head
+                        .as_deref()
+                        .is_some_and(|head| on_head(state, repo, &d.hash, head));
                 let stash = repo.stashes.iter().find(|stash| stash.hash == d.hash);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // A stash: what can be done with it, and which one it is.
                     if let Some(stash) = stash {
                         let r = &stash.r#ref;
-                        if codicon_icon_button(ui, Codicon::Discard, 14.0, &format!("Drop {r}...")).clicked() {
+                        if codicon_icon_button(ui, Codicon::Discard, 14.0, &format!("Drop {r}..."))
+                            .clicked()
+                        {
                             requested_action = Some(InspectorAction::DropStash(r.clone()));
                         }
-                        if codicon_icon_button(ui, Codicon::GitBranch, 14.0, &format!("Create a Branch from {r}...")).clicked() {
+                        if codicon_icon_button(
+                            ui,
+                            Codicon::GitBranch,
+                            14.0,
+                            &format!("Create a Branch from {r}..."),
+                        )
+                        .clicked()
+                        {
                             requested_action = Some(InspectorAction::BranchFromStash(r.clone()));
                         }
                         let pop = if compact {
                             codicon_icon_button(ui, Codicon::StashPop, 14.0, "Pop: apply and drop")
                         } else {
-                            codicon_button(ui, Codicon::StashPop, "Pop").on_hover_text(format!("Apply {r} and drop it"))
+                            codicon_button(ui, Codicon::StashPop, "Pop")
+                                .on_hover_text(format!("Apply {r} and drop it"))
                         };
                         if pop.clicked() {
                             requested_action = Some(InspectorAction::PopStash(r.clone()));
@@ -524,17 +586,24 @@ pub fn render_inspector(
                         let apply = if compact {
                             codicon_icon_button(ui, Codicon::Check, 14.0, "Apply: keep the stash")
                         } else {
-                            codicon_button(ui, Codicon::Check, "Apply").on_hover_text(format!("Apply {r} and keep it"))
+                            codicon_button(ui, Codicon::Check, "Apply")
+                                .on_hover_text(format!("Apply {r} and keep it"))
                         };
                         if apply.clicked() {
                             requested_action = Some(InspectorAction::ApplyStash(r.clone()));
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::Stash, purple());
                             ui.add(
-                                egui::Label::new(egui::RichText::new(r).font(font_heading()).strong().color(purple()))
-                                    .truncate(),
+                                egui::Label::new(
+                                    egui::RichText::new(r)
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(purple()),
+                                )
+                                .truncate(),
                             )
                             .on_hover_text(format!("{r}: {}", stash.message));
                         });
@@ -544,7 +613,8 @@ pub fn render_inspector(
                     let copy = if compact {
                         codicon_icon_button(ui, Codicon::GitCommit, 14.0, "Copy full commit SHA")
                     } else {
-                        codicon_button(ui, Codicon::GitCommit, short_sha).on_hover_text("Copy full SHA")
+                        codicon_button(ui, Codicon::GitCommit, short_sha)
+                            .on_hover_text("Copy full SHA")
                     };
                     if copy.clicked() {
                         requested_action = Some(InspectorAction::CopyHash(d.hash.clone()));
@@ -555,7 +625,8 @@ pub fn render_inspector(
                         let reword = if compact {
                             codicon_icon_button(ui, Codicon::Edit, 14.0, "Edit commit message")
                         } else {
-                            codicon_button(ui, Codicon::Edit, "Reword").on_hover_text("Edit commit message")
+                            codicon_button(ui, Codicon::Edit, "Reword")
+                                .on_hover_text("Edit commit message")
                         };
                         if reword.clicked() {
                             requested_action = Some(InspectorAction::RewordCommitPrompt {
@@ -565,10 +636,16 @@ pub fn render_inspector(
                     }
 
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let title = if ui.available_width() < 110.0 { "Commit" } else { "Commit Details" };
+                        let title = if ui.available_width() < 110.0 {
+                            "Commit"
+                        } else {
+                            "Commit Details"
+                        };
                         ui.add(
-                            egui::Label::new(egui::RichText::new(title).font(font_heading()).strong())
-                                .truncate(),
+                            egui::Label::new(
+                                egui::RichText::new(title).font(font_heading()).strong(),
+                            )
+                            .truncate(),
                         );
                     });
                 });
@@ -583,8 +660,14 @@ pub fn render_inspector(
 
             // The trees of these files as last built; until they are, the button shows.
             let commit_has_folders = state.cached_commit_hash.as_deref() != Some(d.hash.as_str())
-                || state.cached_commit_tree.as_ref().is_none_or(TreeNode::has_folders)
-                || state.cached_untracked_tree.as_ref().is_some_and(TreeNode::has_folders);
+                || state
+                    .cached_commit_tree
+                    .as_ref()
+                    .is_none_or(TreeNode::has_folders)
+                || state
+                    .cached_untracked_tree
+                    .as_ref()
+                    .is_some_and(TreeNode::has_folders);
             // Changed Files Header with Layout Toggle (Flat List vs Tree View)
             ui.horizontal(|ui| {
                 let avail_w = ui.available_width();
@@ -595,12 +678,19 @@ pub fn render_inspector(
                 let has_files = first_file.is_some();
                 let show_compact_diff = avail_w < ui_px(260.0);
                 let buttons_w = if has_files {
-                    if show_compact_diff { ui_px(74.0) } else { ui_px(108.0) }
+                    if show_compact_diff {
+                        ui_px(74.0)
+                    } else {
+                        ui_px(108.0)
+                    }
                 } else {
                     ui_px(48.0)
                 };
                 // Only where it leaves the title some room: the panel must not grow for it.
-                let show_fold = has_files && state.tree_mode && avail_w - buttons_w >= ui_px(90.0) && commit_has_folders;
+                let show_fold = has_files
+                    && state.tree_mode
+                    && avail_w - buttons_w >= ui_px(90.0)
+                    && commit_has_folders;
                 let right_w = buttons_w + if show_fold { ui_px(26.0) } else { 0.0 };
                 let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
@@ -611,7 +701,8 @@ pub fn render_inspector(
                         ui.set_clip_rect(ui.max_rect());
                         // A stash's untracked files count too: a stash of only those has no
                         // changed files.
-                        let count = d.files.len() + d.untracked.as_ref().map_or(0, |u| u.files.len());
+                        let count =
+                            d.files.len() + d.untracked.as_ref().map_or(0, |u| u.files.len());
                         let label_text = if left_w < 100.0 {
                             format!("Files ({count})")
                         } else {
@@ -634,7 +725,10 @@ pub fn render_inspector(
                             requested_action = Some(InspectorAction::SetFileView { tree });
                         }
                         if show_fold {
-                            fold_all_button(ui, &mut [&mut state.commit_folders, &mut state.untracked_folders]);
+                            fold_all_button(
+                                ui,
+                                &mut [&mut state.commit_folders, &mut state.untracked_folders],
+                            );
                         }
                         if has_files {
                             if show_compact_diff {
@@ -645,18 +739,20 @@ pub fn render_inspector(
                                     "View diff in center stage",
                                 )
                                 .clicked()
-                                    && let Some(first) = first_file {
-                                        requested_action =
-                                            Some(InspectorAction::SelectFile(first.clone()));
-                                    }
+                                    && let Some(first) = first_file
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::SelectFile(first.clone()));
+                                }
                             } else {
                                 if codicon_button(ui, Codicon::DiffUnified, "Diff")
                                     .on_hover_text("View diff in center stage")
                                     .clicked()
-                                    && let Some(first) = first_file {
-                                        requested_action =
-                                            Some(InspectorAction::SelectFile(first.clone()));
-                                    }
+                                    && let Some(first) = first_file
+                                {
+                                    requested_action =
+                                        Some(InspectorAction::SelectFile(first.clone()));
+                                }
                             }
                         }
                     },
@@ -683,7 +779,14 @@ pub fn render_inspector(
                         }
                         if let Some(ref tree) = state.cached_commit_tree {
                             for node in tree.values() {
-                                if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.commit_folders, &mut state.scroll_to_selected) {
+                                if let Some(action) = render_commit_tree_node(
+                                    ui,
+                                    node,
+                                    selected_path,
+                                    is_stash,
+                                    &mut state.commit_folders,
+                                    &mut state.scroll_to_selected,
+                                ) {
                                     requested_action = Some(action.into());
                                 }
                             }
@@ -693,7 +796,14 @@ pub fn render_inspector(
                             // Its folders can share names with the changed files' ones.
                             ui.push_id("stash_untracked_tree", |ui| {
                                 for node in tree.values() {
-                                    if let Some(action) = render_commit_tree_node(ui, node, selected_path, is_stash, &mut state.untracked_folders, &mut state.scroll_to_selected) {
+                                    if let Some(action) = render_commit_tree_node(
+                                        ui,
+                                        node,
+                                        selected_path,
+                                        is_stash,
+                                        &mut state.untracked_folders,
+                                        &mut state.scroll_to_selected,
+                                    ) {
                                         requested_action = Some(action.into());
                                     }
                                 }
@@ -702,14 +812,26 @@ pub fn render_inspector(
                     } else {
                         let selected = state.selected_file.as_ref();
                         for file in &d.files {
-                            if let Some(action) = commit_file_row(ui, file, selected, is_stash, &mut state.scroll_to_selected) {
+                            if let Some(action) = commit_file_row(
+                                ui,
+                                file,
+                                selected,
+                                is_stash,
+                                &mut state.scroll_to_selected,
+                            ) {
                                 requested_action = Some(action.into());
                             }
                         }
                         if let Some(untracked) = &d.untracked {
                             untracked_files_heading(ui, d);
                             for file in &untracked.files {
-                                if let Some(action) = commit_file_row(ui, file, selected, is_stash, &mut state.scroll_to_selected) {
+                                if let Some(action) = commit_file_row(
+                                    ui,
+                                    file,
+                                    selected,
+                                    is_stash,
+                                    &mut state.scroll_to_selected,
+                                ) {
                                     requested_action = Some(action.into());
                                 }
                             }
@@ -1901,7 +2023,15 @@ impl From<FileRowAction> for InspectorAction {
 
 /// The path of a flat list's row, between `left` and `right` from the row's edges: the folders
 /// quieter than the file's name, which stays whole when the path has to be shortened.
-fn paint_row_path(ui: &Ui, resp: &egui::Response, row_rect: Rect, left: f32, right: f32, file: &FileChange, is_selected: bool) {
+fn paint_row_path(
+    ui: &Ui,
+    resp: &egui::Response,
+    row_rect: Rect,
+    left: f32,
+    right: f32,
+    file: &FileChange,
+    is_selected: bool,
+) {
     let path = file.display_path();
     let shortened = crate::fit::paint_path(
         ui.painter(),
@@ -1911,7 +2041,11 @@ fn paint_row_path(ui: &Ui, resp: &egui::Response, row_rect: Rect, left: f32, rig
         &path,
         font_small(),
         text_muted(),
-        if is_selected { text_bright() } else { text_primary() },
+        if is_selected {
+            text_bright()
+        } else {
+            text_primary()
+        },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &*path));
     if shortened {
@@ -1921,12 +2055,19 @@ fn paint_row_path(ui: &Ui, resp: &egui::Response, row_rect: Rect, left: f32, rig
 
 /// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
 /// a click or its menu asked for.
-fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>, stash: bool, scroll_to_selected: &mut bool) -> Option<FileRowAction> {
+fn commit_file_row(
+    ui: &mut Ui,
+    file: &FileChange,
+    selected: Option<&FileChange>,
+    stash: bool,
+    scroll_to_selected: &mut bool,
+) -> Option<FileRowAction> {
     let is_selected = selected.is_some_and(|s| s.path == file.path && s.status == file.status);
     if !(is_selected && *scroll_to_selected) && panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
         return None;
     }
-    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
+    let (row_rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click());
     if is_selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
         if *scroll_to_selected {
@@ -1934,7 +2075,8 @@ fn commit_file_row(ui: &mut Ui, file: &FileChange, selected: Option<&FileChange>
             *scroll_to_selected = false;
         }
     } else if resp.hovered() {
-        ui.painter().rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter()
+            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
@@ -2001,16 +2143,27 @@ pub fn render_lfs_menu(
                 *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
                 ui.close();
             }
-            if let Some(ext) = std::path::Path::new(file_path).extension().and_then(|e| e.to_str()) {
+            if let Some(ext) = std::path::Path::new(file_path)
+                .extension()
+                .and_then(|e| e.to_str())
+            {
                 let pat = format!("*.{ext}");
                 if lfs.tracked_patterns.iter().any(|p| p == &pat) {
                     if ui.button(format!("Untrack '{pat}' from Git LFS")).clicked() {
-                        ui.ctx().data_mut(|d| d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id));
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(
+                                cache_id,
+                            )
+                        });
                         *requested_action = Some(InspectorAction::LfsUntrackPattern(pat));
                         ui.close();
                     }
                 } else if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
-                    ui.ctx().data_mut(|d| d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id));
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(
+                            cache_id,
+                        )
+                    });
                     *requested_action = Some(InspectorAction::LfsTrackPattern(pat));
                     ui.close();
                 }
@@ -2037,37 +2190,55 @@ pub fn render_local_ignore_menu(
 
     ui.menu_button("Local Ignore (update-index)", |ui| {
         if !is_assumed {
-            if ui.button("Assume Unchanged (--assume-unchanged)")
-                .on_hover_text("Ignore local modifications to this file without modifying .gitignore")
+            if ui
+                .button("Assume Unchanged (--assume-unchanged)")
+                .on_hover_text(
+                    "Ignore local modifications to this file without modifying .gitignore",
+                )
                 .clicked()
             {
-                *requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![file_path.to_string()], assume: true });
+                *requested_action = Some(InspectorAction::SetAssumeUnchanged {
+                    paths: vec![file_path.to_string()],
+                    assume: true,
+                });
                 ui.close();
             }
         } else {
-            if ui.button("Stop Assuming Unchanged (--no-assume-unchanged)")
+            if ui
+                .button("Stop Assuming Unchanged (--no-assume-unchanged)")
                 .on_hover_text("Resume normal tracking of local changes for this file")
                 .clicked()
             {
-                *requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![file_path.to_string()], assume: false });
+                *requested_action = Some(InspectorAction::SetAssumeUnchanged {
+                    paths: vec![file_path.to_string()],
+                    assume: false,
+                });
                 ui.close();
             }
         }
 
         if !is_skipped {
-            if ui.button("Skip Worktree (--skip-worktree)")
+            if ui
+                .button("Skip Worktree (--skip-worktree)")
                 .on_hover_text("Tell Git this file should not be updated from worktree")
                 .clicked()
             {
-                *requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![file_path.to_string()], skip: true });
+                *requested_action = Some(InspectorAction::SetSkipWorktree {
+                    paths: vec![file_path.to_string()],
+                    skip: true,
+                });
                 ui.close();
             }
         } else {
-            if ui.button("Stop Skipping Worktree (--no-skip-worktree)")
+            if ui
+                .button("Stop Skipping Worktree (--no-skip-worktree)")
                 .on_hover_text("Resume normal worktree tracking for this file")
                 .clicked()
             {
-                *requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![file_path.to_string()], skip: false });
+                *requested_action = Some(InspectorAction::SetSkipWorktree {
+                    paths: vec![file_path.to_string()],
+                    skip: false,
+                });
                 ui.close();
             }
         }
@@ -2084,10 +2255,7 @@ pub fn render_gitignore_menu(
     if selected_files.len() > 1 && selected_files.contains(&file_path.to_string()) {
         ui.menu_button("Add to .gitignore", |ui| {
             if ui
-                .button(format!(
-                    "Add {} Selected Files",
-                    selected_files.len()
-                ))
+                .button(format!("Add {} Selected Files", selected_files.len()))
                 .clicked()
             {
                 let patterns: Vec<String> = selected_files
@@ -2102,25 +2270,29 @@ pub fn render_gitignore_menu(
         let opts = ctrlgit_core::GitignoreOptions::for_path(file_path);
         ui.menu_button("Add to .gitignore", |ui| {
             if ui.button(format!("File '{}'", opts.file_pattern)).clicked() {
-                *requested_action = Some(InspectorAction::AddToGitignore(opts.file_pattern.clone()));
+                *requested_action =
+                    Some(InspectorAction::AddToGitignore(opts.file_pattern.clone()));
                 ui.close();
             }
             if let Some(ext) = &opts.ext_pattern
-                && ui.button(format!("All '{}' Files", ext)).clicked() {
-                    *requested_action = Some(InspectorAction::AddToGitignore(ext.clone()));
-                    ui.close();
-                }
+                && ui.button(format!("All '{}' Files", ext)).clicked()
+            {
+                *requested_action = Some(InspectorAction::AddToGitignore(ext.clone()));
+                ui.close();
+            }
             if let Some(dir) = &opts.dir_pattern
-                && ui.button(format!("Directory '{}'", dir)).clicked() {
-                    *requested_action = Some(InspectorAction::AddToGitignore(dir.clone()));
-                    ui.close();
-                }
+                && ui.button(format!("Directory '{}'", dir)).clicked()
+            {
+                *requested_action = Some(InspectorAction::AddToGitignore(dir.clone()));
+                ui.close();
+            }
             if let Some(top_dir) = &opts.top_dir_pattern
                 && Some(top_dir) != opts.dir_pattern.as_ref()
-                    && ui.button(format!("Top Directory '{}'", top_dir)).clicked() {
-                        *requested_action = Some(InspectorAction::AddToGitignore(top_dir.clone()));
-                        ui.close();
-                    }
+                && ui.button(format!("Top Directory '{}'", top_dir)).clicked()
+            {
+                *requested_action = Some(InspectorAction::AddToGitignore(top_dir.clone()));
+                ui.close();
+            }
         });
     }
 }
@@ -2140,10 +2312,20 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow { col: 0, color: 0, top: Vec::new(), bottom: Vec::new() },
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: Vec::new(),
+                bottom: Vec::new(),
+            },
         };
         let mut repo = RepoState {
-            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["a"]), row("a", &[])],
+            rows: vec![
+                row("c", &["b"]),
+                row("d", &["a"]),
+                row("b", &["a"]),
+                row("a", &[]),
+            ],
             ..RepoState::default()
         };
         let mut state = InspectorState::default();
@@ -2154,7 +2336,10 @@ mod tests {
         // Rows read again (b rewritten on top of d): the answer is found again.
         assert!(!on_head(&mut state, &repo, "d", "b"));
         repo.rows[2].parents = vec!["d".into()];
-        assert!(!on_head(&mut state, &repo, "d", "b"), "found once for the same rows");
+        assert!(
+            !on_head(&mut state, &repo, "d", "b"),
+            "found once for the same rows"
+        );
         state.rows_epoch += 1;
         assert!(on_head(&mut state, &repo, "d", "b"));
     }

@@ -8,8 +8,16 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) {
-    let output = Command::new("git").args(args).current_dir(root).output().expect("start git");
-    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("start git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn commit(repo: &Path, file: &str, message: &str) {
@@ -22,8 +30,12 @@ fn commit(repo: &Path, file: &str, message: &str) {
 fn the_empty_hooks_directory_is_private() {
     // Another user of the machine creates the folder CtrlGit used to share in the temporary
     // directory, with a hook in it (docs/GIT_SEMANTICS_AUDIT.md, 6).
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-    let area: PathBuf = std::env::temp_dir().join(format!("ctrlgit_hooks_dir_{}_{nanos}", std::process::id()));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let area: PathBuf =
+        std::env::temp_dir().join(format!("ctrlgit_hooks_dir_{}_{nanos}", std::process::id()));
     let shared_tmp = area.join("tmp");
     let planted = shared_tmp.join("ctrlgit-no-hooks");
     fs::create_dir_all(&planted).expect("create planted folder");
@@ -60,11 +72,18 @@ fn the_empty_hooks_directory_is_private() {
     // Only "Skip hooks when replaying commits" points core.hooksPath at the empty folder.
     ctrlgit_core::git::exec::set_skip_hooks_when_replaying(true);
     ctrlgit_core::ops::rebase(repo.to_str().expect("UTF-8"), "main", None).expect("rebase");
-    assert!(!marker.exists(), "a hook planted in the shared temporary directory ran");
+    assert!(
+        !marker.exists(),
+        "a hook planted in the shared temporary directory ran"
+    );
 
     let dir = ctrlgit_core::git::exec::no_hooks_dir().expect("hooks path");
     assert_ne!(dir, planted.as_path());
-    assert!(fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_none()), "no hook in {}", dir.display());
+    assert!(
+        fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_none()),
+        "no hook in {}",
+        dir.display()
+    );
 
     fs::remove_dir_all(&area).expect("remove test area");
 }

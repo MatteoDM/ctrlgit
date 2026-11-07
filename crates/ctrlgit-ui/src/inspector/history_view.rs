@@ -112,9 +112,13 @@ impl FileHistoryState {
     /// Moves the selection to the commit opened from once it comes along. True when the
     /// selected commit's diff is to be read: a commit that shows up after it gets there.
     pub fn settle(&mut self) -> bool {
-        let Some(Ok(entries)) = &self.entries else { return false };
+        let Some(Ok(entries)) = &self.entries else {
+            return false;
+        };
         if self.awaiting_viewed {
-            let viewed = entries[self.searched..].iter().position(|e| Some(&e.hash) == self.at.as_ref());
+            let viewed = entries[self.searched..]
+                .iter()
+                .position(|e| Some(&e.hash) == self.at.as_ref());
             if let Some(found) = viewed {
                 self.selected = self.searched + found;
                 self.awaiting_viewed = false;
@@ -134,7 +138,10 @@ impl FileHistoryState {
 
     /// The first diff is held back for the commit opened from.
     pub fn waits_for_viewed(&self) -> bool {
-        self.awaiting_viewed && !self.diff_started && self.loading && self.opened.elapsed() < VIEWED_COMMIT_WAIT
+        self.awaiting_viewed
+            && !self.diff_started
+            && self.loading
+            && self.opened.elapsed() < VIEWED_COMMIT_WAIT
     }
 
     /// The user went to another commit, which stays selected whatever is read next.
@@ -158,7 +165,10 @@ pub enum HistoryAction {
 
 /// A reference's name as the graph shows it.
 fn branch_name(reference: &str) -> &str {
-    reference.strip_prefix("refs/heads/").or_else(|| reference.strip_prefix("refs/remotes/")).unwrap_or(reference)
+    reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/remotes/"))
+        .unwrap_or(reference)
 }
 
 fn relative_date(seconds: i64) -> String {
@@ -185,12 +195,23 @@ fn render_history_source(ui: &mut Ui, state: &FileHistoryState) -> Option<String
         [] if start.rev == "HEAD" => None,
         [] => {
             let short = &start.rev[..7.min(start.rev.len())];
-            ui.label(egui::RichText::new(format!("up to {short}")).font(font_small()).color(text_dim()))
-                .on_hover_text("No branch holds this commit: the history is the one it has behind it");
+            ui.label(
+                egui::RichText::new(format!("up to {short}"))
+                    .font(font_small())
+                    .color(text_dim()),
+            )
+            .on_hover_text("No branch holds this commit: the history is the one it has behind it");
             None
         }
         [branch] => {
-            ui.add(egui::Label::new(egui::RichText::new(format!("on {}", branch_name(branch))).font(font_small()).color(text_dim())).truncate());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("on {}", branch_name(branch)))
+                        .font(font_small())
+                        .color(text_dim()),
+                )
+                .truncate(),
+            );
             None
         }
         branches => {
@@ -200,12 +221,18 @@ fn render_history_source(ui: &mut Ui, state: &FileHistoryState) -> Option<String
                 .truncate()
                 .show_ui(ui, |ui| {
                     for branch in branches {
-                        if ui.selectable_label(*branch == start.rev, branch_name(branch)).clicked() && *branch != start.rev {
+                        if ui
+                            .selectable_label(*branch == start.rev, branch_name(branch))
+                            .clicked()
+                            && *branch != start.rev
+                        {
                             chosen = Some(branch.clone());
                         }
                     }
                 });
-            combo.response.on_hover_text("The history is read from this branch: others hold the commit too");
+            combo
+                .response
+                .on_hover_text("The history is read from this branch: others hold the commit too");
             chosen
         }
     }
@@ -229,8 +256,19 @@ pub fn render_file_history(
         Some(Err(error)) => {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.label(egui::RichText::new(format!("Git could not read the history of '{}'.", state.path)).font(font_heading()).color(danger()));
-                ui.label(egui::RichText::new(error).font(font_small()).color(text_muted()));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Git could not read the history of '{}'.",
+                        state.path
+                    ))
+                    .font(font_heading())
+                    .color(danger()),
+                );
+                ui.label(
+                    egui::RichText::new(error)
+                        .font(font_small())
+                        .color(text_muted()),
+                );
             });
             return None;
         }
@@ -240,7 +278,11 @@ pub fn render_file_history(
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.label(egui::RichText::new("No commit has this file yet.").font(font_body()).color(text_muted()));
+                    ui.label(
+                        egui::RichText::new("No commit has this file yet.")
+                            .font(font_body())
+                            .color(text_muted()),
+                    );
                 });
             }
             return None;
@@ -250,7 +292,8 @@ pub fn render_file_history(
 
     if !ui.ctx().egui_wants_keyboard_input() {
         ui.input_mut(|i| {
-            if i.consume_key(Modifiers::NONE, Key::ArrowDown) && state.selected + 1 < entries.len() {
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) && state.selected + 1 < entries.len()
+            {
                 state.select(state.selected + 1);
                 state.reveal = true;
                 action = Some(HistoryAction::LoadDiff);
@@ -265,74 +308,125 @@ pub fn render_file_history(
     let available = ui.available_rect_before_wrap();
     let list_w = (available.width() * 0.32).clamp(220.0, 420.0);
     let list_rect = egui::Rect::from_min_size(available.min, vec2(list_w, available.height()));
-    let diff_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 1.0, available.top()), available.max);
-    ui.painter().vline(list_rect.right() + 0.5, available.y_range(), egui::Stroke::new(1.0, diff_gutter_sep()));
+    let diff_rect = egui::Rect::from_min_max(
+        egui::pos2(list_rect.right() + 1.0, available.top()),
+        available.max,
+    );
+    ui.painter().vline(
+        list_rect.right() + 0.5,
+        available.y_range(),
+        egui::Stroke::new(1.0, diff_gutter_sep()),
+    );
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
         ui.horizontal(|ui| {
-            let count = format!("{} commit{}", entries.len(), if entries.len() == 1 { "" } else { "s" });
-            ui.label(egui::RichText::new(count).font(font_small()).color(text_dim()));
+            let count = format!(
+                "{} commit{}",
+                entries.len(),
+                if entries.len() == 1 { "" } else { "s" }
+            );
+            ui.label(
+                egui::RichText::new(count)
+                    .font(font_small())
+                    .color(text_dim()),
+            );
             if state.loading {
-                ui.add(egui::Spinner::new().size(ui_px(12.0))).on_hover_text("Reading the rest of the history");
+                ui.add(egui::Spinner::new().size(ui_px(12.0)))
+                    .on_hover_text("Reading the rest of the history");
             }
             if let Some(chosen) = render_history_source(ui, state) {
                 action = Some(HistoryAction::ReadFrom(chosen));
             }
         });
         let row_h = ui_px(44.0);
-        let mut list = egui::ScrollArea::vertical().id_salt(("file_history_list", &state.path)).auto_shrink([false, false]);
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt(("file_history_list", &state.path))
+            .auto_shrink([false, false]);
         if std::mem::take(&mut state.jump) {
-            list = list.vertical_scroll_offset(state.selected as f32 * (row_h + ui.spacing().item_spacing.y));
+            list = list.vertical_scroll_offset(
+                state.selected as f32 * (row_h + ui.spacing().item_spacing.y),
+            );
         }
-        list.show_rows(
-            ui,
-            row_h,
-            entries.len(),
-            |ui, rows| {
-                for index in rows {
-                    let entry = &entries[index];
-                    let selected = index == state.selected;
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                    if state.reveal && selected {
-                        response.scroll_to_me(None);
-                        state.reveal = false;
-                    }
-                    let fill = if selected {
-                        bg_selected()
-                    } else if response.hovered() {
-                        bg_hover()
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    };
-                    ui.painter().rect_filled(rect, 0.0, fill);
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 4.0))));
-                    child.horizontal(|ui| {
-                        avatar(ui, &entry.author, &entry.email, 26.0);
-                        ui.vertical(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&entry.subject).font(font_body()).color(if selected { text_bright() } else { text_primary() })).truncate().selectable(false));
-                            let mut details = format!("{} · {} · {}", &entry.hash[..7.min(entry.hash.len())], entry.author, relative_date(entry.date));
-                            if let Some(old) = &entry.old_path {
-                                let how = if entry.status == "C" { "copied" } else { "renamed" };
-                                details = format!("{details} · {how} from {old}");
-                            }
-                            ui.add(egui::Label::new(egui::RichText::new(details).font(font_small()).color(text_dim())).truncate().selectable(false));
-                        });
-                    });
-                    let response = response.on_hover_text(format!("{}\n{}\nDouble-click to show it in the graph", entry.hash, entry.subject));
-                    if response.clicked() && !selected {
-                        state.select(index);
-                        action = Some(HistoryAction::LoadDiff);
-                    }
-                    if response.double_clicked() {
-                        action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
-                    }
+        list.show_rows(ui, row_h, entries.len(), |ui, rows| {
+            for index in rows {
+                let entry = &entries[index];
+                let selected = index == state.selected;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                if state.reveal && selected {
+                    response.scroll_to_me(None);
+                    state.reveal = false;
                 }
-            },
-        );
+                let fill = if selected {
+                    bg_selected()
+                } else if response.hovered() {
+                    bg_hover()
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, 0.0, fill);
+                let mut child =
+                    ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 4.0))));
+                child.horizontal(|ui| {
+                    avatar(ui, &entry.author, &entry.email, 26.0);
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&entry.subject).font(font_body()).color(
+                                    if selected {
+                                        text_bright()
+                                    } else {
+                                        text_primary()
+                                    },
+                                ),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                        let mut details = format!(
+                            "{} · {} · {}",
+                            &entry.hash[..7.min(entry.hash.len())],
+                            entry.author,
+                            relative_date(entry.date)
+                        );
+                        if let Some(old) = &entry.old_path {
+                            let how = if entry.status == "C" {
+                                "copied"
+                            } else {
+                                "renamed"
+                            };
+                            details = format!("{details} · {how} from {old}");
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(details)
+                                    .font(font_small())
+                                    .color(text_dim()),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    });
+                });
+                let response = response.on_hover_text(format!(
+                    "{}\n{}\nDouble-click to show it in the graph",
+                    entry.hash, entry.subject
+                ));
+                if response.clicked() && !selected {
+                    state.select(index);
+                    action = Some(HistoryAction::LoadDiff);
+                }
+                if response.double_clicked() {
+                    action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
+                }
+            }
+        });
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(diff_rect), |ui| {
-        let Some(entry) = entries.get(state.selected) else { return };
+        let Some(entry) = entries.get(state.selected) else {
+            return;
+        };
         if is_image_path(&entry.path) {
             if state.waits_for_viewed() {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -345,12 +439,25 @@ pub fn render_file_history(
             Some((hash, Ok(diff))) if *hash == entry.hash => {
                 let diff = diff.clone();
                 // The diff of a commit: nothing to stage.
-                render_diff_viewer(ui, &diff, &entry.path, mode, &mut state.diff_selection, false, false, options);
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    &entry.path,
+                    mode,
+                    &mut state.diff_selection,
+                    false,
+                    false,
+                    options,
+                );
             }
             Some((hash, Err(error))) if *hash == entry.hash => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.label(egui::RichText::new(error).font(font_small()).color(text_muted()));
+                    ui.label(
+                        egui::RichText::new(error)
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
                 });
             }
             _ => {

@@ -1,7 +1,7 @@
 use crate::icons::{Codicon, paint_codicon};
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::{GitCommandLogEntry, clear_git_command_log, get_git_command_log};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleTab {
@@ -51,12 +51,8 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 }
 
 fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
-
     let all_logs = get_git_command_log();
-    let error_count = all_logs
-        .iter()
-        .filter(|e| e.needs_attention())
-        .count();
+    let error_count = all_logs.iter().filter(|e| e.needs_attention()).count();
 
     // Top Resize Drag Handle
     let handle_h = 6.0;
@@ -149,86 +145,83 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 }
             },
             |ui| {
-            let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, accent());
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, accent());
 
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new("Git Console & Diagnostics")
-                        .font(font_body())
-                        .strong()
-                        .color(text_bright()),
-                )
-                .truncate(),
-            );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Git Console & Diagnostics")
+                            .font(font_body())
+                            .strong()
+                            .color(text_bright()),
+                    )
+                    .truncate(),
+                );
 
-            ui.add_space(10.0);
+                ui.add_space(10.0);
 
-            // Tab 1: All
-            let all_label = format!("All ({})", all_logs.len());
-            let is_all = state.active_tab == ConsoleTab::All;
-            let all_btn = ui.add(
-                egui::Button::new(
-                    egui::RichText::new(all_label)
-                        .font(font_small())
-                        .color(if is_all {
-                            text_bright()
-                        } else {
-                            text_muted()
-                        })
-                        .strong(),
-                )
-                .fill(if is_all {
-                    bg_selected()
+                // Tab 1: All
+                let all_label = format!("All ({})", all_logs.len());
+                let is_all = state.active_tab == ConsoleTab::All;
+                let all_btn = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(all_label)
+                            .font(font_small())
+                            .color(if is_all { text_bright() } else { text_muted() })
+                            .strong(),
+                    )
+                    .fill(if is_all { bg_selected() } else { bg_tertiary() })
+                    .corner_radius(CornerRadius::same(3)),
+                );
+                if all_btn.clicked() {
+                    state.active_tab = ConsoleTab::All;
+                }
+
+                // Tab 2: Errors
+                let err_label = format!("Errors & Warnings ({})", error_count);
+                let is_err = state.active_tab == ConsoleTab::Errors;
+                let err_color = if error_count > 0 {
+                    danger()
+                } else if is_err {
+                    text_bright()
+                } else {
+                    text_muted()
+                };
+                let err_fill = if is_err {
+                    if error_count > 0 {
+                        mix(bg_primary(), danger(), 0.2)
+                    } else {
+                        bg_selected()
+                    }
+                } else if error_count > 0 {
+                    mix(bg_primary(), danger(), 0.12)
                 } else {
                     bg_tertiary()
-                })
-                .corner_radius(CornerRadius::same(3)),
-            );
-            if all_btn.clicked() {
-                state.active_tab = ConsoleTab::All;
-            }
-
-            // Tab 2: Errors
-            let err_label = format!("Errors & Warnings ({})", error_count);
-            let is_err = state.active_tab == ConsoleTab::Errors;
-            let err_color = if error_count > 0 {
-                danger()
-            } else if is_err {
-                text_bright()
-            } else {
-                text_muted()
-            };
-            let err_fill = if is_err {
-                if error_count > 0 {
-                    mix(bg_primary(), danger(), 0.2)
-                } else {
-                    bg_selected()
+                };
+                let err_btn = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(err_label)
+                            .font(font_small())
+                            .color(err_color)
+                            .strong(),
+                    )
+                    .fill(err_fill)
+                    .corner_radius(CornerRadius::same(3)),
+                );
+                if err_btn.clicked() {
+                    state.active_tab = ConsoleTab::Errors;
                 }
-            } else if error_count > 0 {
-                mix(bg_primary(), danger(), 0.12)
-            } else {
-                bg_tertiary()
-            };
-            let err_btn = ui.add(
-                egui::Button::new(
-                    egui::RichText::new(err_label)
-                        .font(font_small())
-                        .color(err_color)
-                        .strong(),
-                )
-                .fill(err_fill)
-                .corner_radius(CornerRadius::same(3)),
-            );
-            if err_btn.clicked() {
-                state.active_tab = ConsoleTab::Errors;
-            }
 
-            ui.add_space(8.0);
+                ui.add_space(8.0);
 
-            // Search filter with clear button
-            let width = ui_px(230.0).min(ui.available_width()).max(60.0);
-            crate::toolbar::filter_field(ui, &mut state.filter, "Filter command or output...", width);
+                // Search filter with clear button
+                let width = ui_px(230.0).min(ui.available_width()).max(60.0);
+                crate::toolbar::filter_field(
+                    ui,
+                    &mut state.filter,
+                    "Filter command or output...",
+                    width,
+                );
             },
         );
 
@@ -270,9 +263,10 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 
         // If no selection yet, select the last executed command
         if state.selected_id.is_none()
-            && let Some(last) = filtered_entries.last() {
-                state.selected_id = Some(last.id);
-            }
+            && let Some(last) = filtered_entries.last()
+        {
+            state.selected_id = Some(last.id);
+        }
 
         // Split view: Left = Master Command Table, Right = Output / Details Inspector
         let avail_w = ui.available_width();
@@ -298,10 +292,9 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     // milliseconds at the interface's font size.
                     let col_status_w =
                         crate::fit::text_width(left_ui, "Stat", font_small()).max(16.0) + 8.0;
-                    let col_time_w =
-                        crate::fit::text_width(left_ui, "00:00:00.000", font_small()).max(
-                            crate::fit::text_width(left_ui, "Time", font_small()),
-                        ) + 12.0;
+                    let col_time_w = crate::fit::text_width(left_ui, "00:00:00.000", font_small())
+                        .max(crate::fit::text_width(left_ui, "Time", font_small()))
+                        + 12.0;
                     let col_dur_w = crate::fit::text_width(left_ui, "Duration", font_small())
                         .max(crate::fit::text_width(left_ui, "00000ms", font_small()))
                         + 12.0;
@@ -386,21 +379,16 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     vec2(12.0, 12.0),
                                 );
                                 if entry.has_warning() {
-                                    paint_codicon(ui.painter(), icon_r, Codicon::Warning, warning());
+                                    paint_codicon(
+                                        ui.painter(),
+                                        icon_r,
+                                        Codicon::Warning,
+                                        warning(),
+                                    );
                                 } else if entry.success {
-                                    paint_codicon(
-                                        ui.painter(),
-                                        icon_r,
-                                        Codicon::Check,
-                                        success(),
-                                    );
+                                    paint_codicon(ui.painter(), icon_r, Codicon::Check, success());
                                 } else {
-                                    paint_codicon(
-                                        ui.painter(),
-                                        icon_r,
-                                        Codicon::Error,
-                                        danger(),
-                                    );
+                                    paint_codicon(ui.painter(), icon_r, Codicon::Error, danger());
                                 }
 
                                 // Column 2: Timestamp
@@ -513,66 +501,75 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     }
                                 },
                                 |ui| {
-                                let (status_bg, status_fg, status_text) = if entry.success {
-                                    (
-                                        diff_add_code_bg(),
-                                        success(),
-                                        format!(
-                                            "✔ Success (exit {})",
-                                            entry.exit_code.unwrap_or(0)
-                                        ),
-                                    )
-                                } else {
-                                    (
-                                        diff_del_code_bg(),
-                                        danger(),
-                                        format!(
-                                            "✘ Failed (exit {})",
-                                            entry.exit_code.unwrap_or(-1)
-                                        ),
-                                    )
-                                };
+                                    let (status_bg, status_fg, status_text) = if entry.success {
+                                        (
+                                            diff_add_code_bg(),
+                                            success(),
+                                            format!(
+                                                "✔ Success (exit {})",
+                                                entry.exit_code.unwrap_or(0)
+                                            ),
+                                        )
+                                    } else {
+                                        (
+                                            diff_del_code_bg(),
+                                            danger(),
+                                            format!(
+                                                "✘ Failed (exit {})",
+                                                entry.exit_code.unwrap_or(-1)
+                                            ),
+                                        )
+                                    };
 
-                                let badge_w =
-                                    crate::fit::text_width(ui, &status_text, font_small()) + 16.0;
-                                let (badge_rect, _) =
-                                    ui.allocate_exact_size(vec2(badge_w, ui_px(20.0)), Sense::hover());
-                                ui.painter().rect_filled(
-                                    badge_rect,
-                                    CornerRadius::same(3),
-                                    status_bg,
-                                );
-                                ui.painter().rect_stroke(
-                                    badge_rect,
-                                    CornerRadius::same(3),
-                                    Stroke::new(1.0, status_fg),
-                                    egui::epaint::StrokeKind::Inside,
-                                );
-                                ui.painter().text(
-                                    badge_rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    status_text,
-                                    font_small(),
-                                    status_fg,
-                                );
+                                    let badge_w =
+                                        crate::fit::text_width(ui, &status_text, font_small())
+                                            + 16.0;
+                                    let (badge_rect, _) = ui.allocate_exact_size(
+                                        vec2(badge_w, ui_px(20.0)),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        badge_rect,
+                                        CornerRadius::same(3),
+                                        status_bg,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        badge_rect,
+                                        CornerRadius::same(3),
+                                        Stroke::new(1.0, status_fg),
+                                        egui::epaint::StrokeKind::Inside,
+                                    );
+                                    ui.painter().text(
+                                        badge_rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        status_text,
+                                        font_small(),
+                                        status_fg,
+                                    );
 
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("• {}ms", entry.duration_ms))
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "• {}ms",
+                                                entry.duration_ms
+                                            ))
                                             .font(font_small())
                                             .color(text_muted()),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("• {}", entry.timestamp_str))
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "• {}",
+                                                entry.timestamp_str
+                                            ))
                                             .font(font_small())
                                             .color(text_muted()),
-                                    )
-                                    .truncate(),
-                                );
+                                        )
+                                        .truncate(),
+                                    );
                                 },
                             );
 
@@ -631,9 +628,9 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 egui::RichText::new(stderr_title)
-                                                .font(font_small())
-                                                .color(stderr_tone)
-                                                .strong(),
+                                                    .font(font_small())
+                                                    .color(stderr_tone)
+                                                    .strong(),
                                             );
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -653,7 +650,10 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         ui.add_space(2.0);
                                         egui::Frame::new()
                                             .fill(mix(diff_code_bg(), stderr_tone, 0.05))
-                                            .stroke(Stroke::new(1.0, mix(diff_code_bg(), stderr_tone, 0.3)))
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                mix(diff_code_bg(), stderr_tone, 0.3),
+                                            ))
                                             .corner_radius(CornerRadius::same(3))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
@@ -663,7 +663,13 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     )
                                                     .id_salt("console_stderr_text")
                                                     .font(font_code())
-                                                    .text_color(if entry.success && !entry.has_warning() { text_primary() } else { stderr_tone })
+                                                    .text_color(
+                                                        if entry.success && !entry.has_warning() {
+                                                            text_primary()
+                                                        } else {
+                                                            stderr_tone
+                                                        },
+                                                    )
                                                     .desired_width(ui.available_width()),
                                                 );
                                             });

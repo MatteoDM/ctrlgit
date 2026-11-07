@@ -132,7 +132,8 @@ impl TerminalDrawerState {
 
     /// The directory the shell in view started in.
     pub fn session_cwd(&self) -> Option<&str> {
-        self.shown_index().map(|index| self.sessions[index].cwd.as_str())
+        self.shown_index()
+            .map(|index| self.sessions[index].cwd.as_str())
     }
 
     /// How many shells the repository in view has, and how many there are in all.
@@ -262,8 +263,12 @@ impl TerminalSession {
         let exited = Arc::new(AtomicBool::new(false));
         let in_view = Arc::new(AtomicBool::new(true));
 
-        let (thread_parser, thread_writer, thread_exited, thread_in_view) =
-            (parser.clone(), writer.clone(), exited.clone(), in_view.clone());
+        let (thread_parser, thread_writer, thread_exited, thread_in_view) = (
+            parser.clone(),
+            writer.clone(),
+            exited.clone(),
+            in_view.clone(),
+        );
         let ctx = ctx.clone();
         std::thread::Builder::new()
             .name("terminal-reader".into())
@@ -465,13 +470,30 @@ fn shell_tab(ui: &mut Ui, name: &str, title: Option<&str>, selected: bool) -> Sh
     let (mut clicked, mut killed) = (false, false);
     let frame = egui::Frame::new()
         .fill(if selected { chrome() } else { bg_secondary() })
-        .stroke(Stroke::new(1.0, if selected { accent() } else { border_subtle() }))
-        .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 })
-        .inner_margin(egui::Margin { left: 8, right: 2, top: 0, bottom: 0 });
+        .stroke(Stroke::new(
+            1.0,
+            if selected { accent() } else { border_subtle() },
+        ))
+        .corner_radius(egui::CornerRadius {
+            nw: 4,
+            ne: 4,
+            sw: 2,
+            se: 2,
+        })
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 2,
+            top: 0,
+            bottom: 0,
+        });
     let response = frame
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let color = if selected { text_bright() } else { text_muted() };
+            let color = if selected {
+                text_bright()
+            } else {
+                text_muted()
+            };
             let label = egui::Label::new(egui::RichText::new(name).font(font_small()).color(color))
                 .sense(Sense::click())
                 .selectable(false);
@@ -484,10 +506,15 @@ fn shell_tab(ui: &mut Ui, name: &str, title: Option<&str>, selected: bool) -> Sh
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             clicked = label.clicked();
-            killed = codicon_icon_button(ui, Codicon::Close, 10.0, &format!("Kill {name}")).clicked();
+            killed =
+                codicon_icon_button(ui, Codicon::Close, 10.0, &format!("Kill {name}")).clicked();
         })
         .response;
-    ShellTab { response, selected: clicked, killed }
+    ShellTab {
+        response,
+        selected: clicked,
+        killed,
+    }
 }
 
 fn ordered(selection: ((u16, u16), (u16, u16))) -> ((u16, u16), (u16, u16)) {
@@ -506,7 +533,9 @@ pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd:
     }
     let shown = state.shown_index().filter(|_| state.is_open);
     for (index, session) in state.sessions.iter().enumerate() {
-        session.in_view.store(shown == Some(index), Ordering::Relaxed);
+        session
+            .in_view
+            .store(shown == Some(index), Ordering::Relaxed);
     }
 
     let max_height = (ui.available_height() - 60.0).clamp(MIN_HEIGHT, MAX_HEIGHT);
@@ -584,7 +613,12 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, max_height: f32
         .collect();
     let exited = shown.is_some_and(|index| state.sessions[index].has_exited());
     let title = shown
-        .and_then(|index| lock(&state.sessions[index].parser).callbacks().title.clone())
+        .and_then(|index| {
+            lock(&state.sessions[index].parser)
+                .callbacks()
+                .title
+                .clone()
+        })
         .filter(|t| !t.trim().is_empty());
 
     // Header: icon, a tab for each shell of this repository, a new shell, the folder the shell
@@ -642,11 +676,13 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, max_height: f32
             None => title.unwrap_or_else(|| state.cwd.clone()),
         };
         ui.add(
-            egui::Label::new(
-                egui::RichText::new(detail)
-                    .font(font_small())
-                    .color(if error.is_some() { danger() } else { text_muted() }),
-            )
+            egui::Label::new(egui::RichText::new(detail).font(font_small()).color(
+                if error.is_some() {
+                    danger()
+                } else {
+                    text_muted()
+                },
+            ))
             .truncate(),
         );
     });

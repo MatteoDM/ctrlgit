@@ -4,14 +4,13 @@
 
 use crate::inspector::code_view::char_width;
 use crate::theme::{
-    bg_secondary, border_subtle, danger, diff_add_code_bg,
-    diff_add_text, diff_del_code_bg, diff_del_text, editor_row_height, font_code,
-    font_small, success, text_dim, text_muted, text_primary, text_secondary,
-    warning,
+    bg_secondary, border_subtle, danger, diff_add_code_bg, diff_add_text, diff_del_code_bg,
+    diff_del_text, editor_row_height, font_code, font_small, success, text_dim, text_muted,
+    text_primary, text_secondary, warning,
 };
 use ctrlgit_core::hex_diff::{
-    ByteDiffKind, HexDiffResult, HexRow, UnifiedHexRow, compute_hex_diff,
-    format_ascii_char, format_byte_hex, format_byte_size, format_hex_offset,
+    ByteDiffKind, HexDiffResult, HexRow, UnifiedHexRow, compute_hex_diff, format_ascii_char,
+    format_byte_hex, format_byte_size, format_hex_offset,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2,
@@ -37,7 +36,8 @@ impl HexDiffUiState {
 
     /// Whether the diff shown, or being read, is that of `key`.
     pub fn is_for(&self, key: &str) -> bool {
-        self.current_key.as_deref() == Some(key) || self.pending.as_ref().is_some_and(|(k, _)| k == key)
+        self.current_key.as_deref() == Some(key)
+            || self.pending.as_ref().is_some_and(|(k, _)| k == key)
     }
 
     pub fn is_loading(&self) -> bool {
@@ -53,11 +53,13 @@ impl HexDiffUiState {
         self.reset_cache();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("ctrlgit-hex-diff".into()).spawn(move || {
-            let (old, new) = read();
-            let _ = tx.send(compute_hex_diff(old.as_deref(), new.as_deref()));
-            ctx.request_repaint();
-        });
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-hex-diff".into())
+            .spawn(move || {
+                let (old, new) = read();
+                let _ = tx.send(compute_hex_diff(old.as_deref(), new.as_deref()));
+                ctx.request_repaint();
+            });
         match spawned {
             Ok(_) => self.pending = Some((key, rx)),
             Err(_) => self.current_key = Some(key),
@@ -68,18 +70,15 @@ impl HexDiffUiState {
     pub fn poll(&mut self) {
         let Some((_, rx)) = &self.pending else { return };
         let Ok(result) = rx.try_recv() else { return };
-        let Some((key, _)) = self.pending.take() else { return };
+        let Some((key, _)) = self.pending.take() else {
+            return;
+        };
         self.diff_result = result;
         self.current_key = Some(key);
     }
 
     /// Updates the diff result if the key changed.
-    pub fn update_diff(
-        &mut self,
-        key: String,
-        old_bytes: Option<&[u8]>,
-        new_bytes: Option<&[u8]>,
-    ) {
+    pub fn update_diff(&mut self, key: String, old_bytes: Option<&[u8]>, new_bytes: Option<&[u8]>) {
         if self.current_key.as_deref() == Some(&key) {
             return;
         }
@@ -94,7 +93,11 @@ impl HexDiffUiState {
         if self.is_loading() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(egui::RichText::new("Reading both versions…").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("Reading both versions…")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
             });
             return;
         }
@@ -125,7 +128,8 @@ impl HexDiffUiState {
 
                         for idx in row_range {
                             let pair = &self.diff_result.split_rows[idx];
-                            let (row_rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+                            let (row_rect, _) =
+                                ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
                             let painter = ui.painter();
 
                             // Subtle zebra background for alternate rows
@@ -138,7 +142,10 @@ impl HexDiffUiState {
                             }
 
                             // Left side (Old version)
-                            let left_rect = Rect::from_min_size(pos2(left_x, row_rect.top()), vec2(half_w, row_h));
+                            let left_rect = Rect::from_min_size(
+                                pos2(left_x, row_rect.top()),
+                                vec2(half_w, row_h),
+                            );
                             if let Some(old_row) = &pair.old {
                                 paint_hex_row(painter, left_rect, old_row, char_w, &font, true);
                             } else {
@@ -152,7 +159,10 @@ impl HexDiffUiState {
                             );
 
                             // Right side (New version)
-                            let right_rect = Rect::from_min_size(pos2(mid_x + 8.0, row_rect.top()), vec2(half_w, row_h));
+                            let right_rect = Rect::from_min_size(
+                                pos2(mid_x + 8.0, row_rect.top()),
+                                vec2(half_w, row_h),
+                            );
                             if let Some(new_row) = &pair.new {
                                 paint_hex_row(painter, right_rect, new_row, char_w, &font, false);
                             } else {
@@ -169,7 +179,8 @@ impl HexDiffUiState {
                         let avail_w = ui.available_width();
                         for idx in row_range {
                             let item = &self.diff_result.unified_rows[idx];
-                            let (row_rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+                            let (row_rect, _) =
+                                ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
                             let painter = ui.painter();
 
                             match item {
@@ -181,10 +192,16 @@ impl HexDiffUiState {
                                             Color32::from_rgba_unmultiplied(255, 255, 255, 3),
                                         );
                                     }
-                                    paint_unified_hex_row(painter, row_rect, row, " ", char_w, &font, None);
+                                    paint_unified_hex_row(
+                                        painter, row_rect, row, " ", char_w, &font, None,
+                                    );
                                 }
                                 UnifiedHexRow::Removed(row) => {
-                                    painter.rect_filled(row_rect, CornerRadius::ZERO, diff_del_code_bg());
+                                    painter.rect_filled(
+                                        row_rect,
+                                        CornerRadius::ZERO,
+                                        diff_del_code_bg(),
+                                    );
                                     paint_unified_hex_row(
                                         painter,
                                         row_rect,
@@ -196,7 +213,11 @@ impl HexDiffUiState {
                                     );
                                 }
                                 UnifiedHexRow::Added(row) => {
-                                    painter.rect_filled(row_rect, CornerRadius::ZERO, diff_add_code_bg());
+                                    painter.rect_filled(
+                                        row_rect,
+                                        CornerRadius::ZERO,
+                                        diff_add_code_bg(),
+                                    );
                                     paint_unified_hex_row(
                                         painter,
                                         row_rect,
@@ -235,7 +256,10 @@ fn render_hex_stats_bar(ui: &mut Ui, _file_path: &str, stats: &HexDiffResult) {
         if stats.truncated {
             render_chip(
                 ui,
-                &format!("Showing the first {}", format_byte_size(ctrlgit_core::hex_diff::HEX_DIFF_MAX_BYTES)),
+                &format!(
+                    "Showing the first {}",
+                    format_byte_size(ctrlgit_core::hex_diff::HEX_DIFF_MAX_BYTES)
+                ),
                 bg_secondary(),
                 warning(),
             );
@@ -284,16 +308,14 @@ fn render_hex_stats_bar(ui: &mut Ui, _file_path: &str, stats: &HexDiffResult) {
 fn render_chip(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
     let padding = vec2(8.0, 3.0);
     let font = font_small();
-    let text_size = ui.painter().layout_no_wrap(text.to_string(), font.clone(), fg).size();
+    let text_size = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), fg)
+        .size();
     let (rect, _) = ui.allocate_exact_size(text_size + padding * 2.0, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        fg,
-    );
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, text, font, fg);
 }
 
 /// Renders column header labels above hex columns.
@@ -399,9 +421,15 @@ fn paint_hex_row(
             }
             ByteDiffKind::Modified => {
                 if is_old_side {
-                    (danger(), Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)))
+                    (
+                        danger(),
+                        Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)),
+                    )
                 } else {
-                    (success(), Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)))
+                    (
+                        success(),
+                        Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)),
+                    )
                 }
             }
             ByteDiffKind::Added => (
@@ -461,9 +489,15 @@ fn paint_hex_row(
             }
             ByteDiffKind::Modified => {
                 if is_old_side {
-                    (danger(), Some(Color32::from_rgba_unmultiplied(248, 81, 73, 40)))
+                    (
+                        danger(),
+                        Some(Color32::from_rgba_unmultiplied(248, 81, 73, 40)),
+                    )
                 } else {
-                    (success(), Some(Color32::from_rgba_unmultiplied(46, 160, 67, 40)))
+                    (
+                        success(),
+                        Some(Color32::from_rgba_unmultiplied(46, 160, 67, 40)),
+                    )
                 }
             }
             ByteDiffKind::Added => (
@@ -687,7 +721,9 @@ mod tests {
     fn both_versions_are_read_and_compared_on_a_thread() {
         let ctx = egui::Context::default();
         let mut state = HexDiffUiState::default();
-        state.load(&ctx, "key".into(), || (Some(b"abcd".to_vec()), Some(b"abXde".to_vec())));
+        state.load(&ctx, "key".into(), || {
+            (Some(b"abcd".to_vec()), Some(b"abXde".to_vec()))
+        });
         assert!(state.is_for("key") && state.is_loading());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while state.is_loading() && std::time::Instant::now() < deadline {
@@ -695,6 +731,9 @@ mod tests {
             state.poll();
         }
         assert_eq!(state.current_key.as_deref(), Some("key"));
-        assert_eq!((state.diff_result.old_len, state.diff_result.new_len), (4, 5));
+        assert_eq!(
+            (state.diff_result.old_len, state.diff_result.new_len),
+            (4, 5)
+        );
     }
 }

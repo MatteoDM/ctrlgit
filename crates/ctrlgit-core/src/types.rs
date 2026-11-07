@@ -188,7 +188,9 @@ pub struct Stash {
 /// `git stash store` for one, is all title.
 pub fn split_stash_message(message: &str) -> (&str, &str) {
     if let Some((place, typed)) = message.split_once(": ") {
-        let branch = place.strip_prefix("On ").filter(|branch| !branch.contains(' '));
+        let branch = place
+            .strip_prefix("On ")
+            .filter(|branch| !branch.contains(' '));
         if branch.is_some() {
             return (typed, place);
         }
@@ -444,10 +446,18 @@ pub struct OperationDetail {
     #[serde(default)]
     pub commit: Option<String>,
     /// Current commit step (1-based) in a multi-step operation (rebase, cherry-pick, revert).
-    #[serde(default, rename = "currentStep", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "currentStep",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub current_step: Option<usize>,
     /// Total number of commit steps in the operation.
-    #[serde(default, rename = "totalSteps", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "totalSteps",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub total_steps: Option<usize>,
 }
 
@@ -541,7 +551,10 @@ impl CommitDetail {
     pub fn is_untracked_file(&self, file: &FileChange) -> bool {
         let same = |f: &FileChange| f.path == file.path && f.status == file.status;
         !self.files.iter().any(same)
-            && self.untracked.as_ref().is_some_and(|u| u.files.iter().any(same))
+            && self
+                .untracked
+                .as_ref()
+                .is_some_and(|u| u.files.iter().any(same))
     }
 
     /// The diff that shows `file` as this commit has it: a stash's untracked file is shown as
@@ -635,7 +648,11 @@ impl FileHistoryEntry {
     /// the two names would bring in whatever else the commit changed in it.
     pub fn file_change(&self) -> FileChange {
         FileChange {
-            status: if self.status.is_empty() { "M".to_string() } else { self.status.clone() },
+            status: if self.status.is_empty() {
+                "M".to_string()
+            } else {
+                self.status.clone()
+            },
             path: self.path.clone(),
             old_path: self.old_path.clone().filter(|_| self.status != "C"),
         }
@@ -705,7 +722,9 @@ mod tests {
         assert!(detail.is_untracked_file(&change("A", "x.txt")));
         assert!(detail.is_untracked_file(&change("A", "y.txt")));
         let saved = detail.diff_source_for(&change("A", "x.txt"));
-        assert!(matches!(saved, DiffSource::Commit { ref hash, parent: None } if hash == "untracked"));
+        assert!(
+            matches!(saved, DiffSource::Commit { ref hash, parent: None } if hash == "untracked")
+        );
         let deleted = detail.diff_source_for(&change("D", "x.txt"));
         assert!(matches!(deleted, DiffSource::Commit { ref hash, parent: Some(_) } if hash == "w"));
     }
@@ -738,8 +757,14 @@ mod stash_message_tests {
 
     #[test]
     fn a_typed_message_is_the_title() {
-        assert_eq!(split_stash_message("On main: fix: the login"), ("fix: the login", "On main"));
-        assert_eq!(split_stash_message("On (no branch): try"), ("On (no branch): try", ""));
+        assert_eq!(
+            split_stash_message("On main: fix: the login"),
+            ("fix: the login", "On main")
+        );
+        assert_eq!(
+            split_stash_message("On (no branch): try"),
+            ("On (no branch): try", "")
+        );
     }
 
     #[test]
@@ -757,7 +782,10 @@ mod stash_message_tests {
     #[test]
     fn any_other_message_is_all_title() {
         assert_eq!(split_stash_message("autostash"), ("autostash", ""));
-        assert_eq!(split_stash_message("On the road: again"), ("On the road: again", ""));
+        assert_eq!(
+            split_stash_message("On the road: again"),
+            ("On the road: again", "")
+        );
     }
 }
 
@@ -769,13 +797,31 @@ mod natural_order_tests {
     fn numbers_go_by_value_and_letters_ignore_case() {
         let mut names = vec!["m10.txt", "m2.txt", "M1.txt", "m1.txt", "a", "B", "m02.txt"];
         names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(names, ["a", "B", "M1.txt", "m1.txt", "m02.txt", "m2.txt", "m10.txt"]);
+        assert_eq!(
+            names,
+            ["a", "B", "M1.txt", "m1.txt", "m02.txt", "m2.txt", "m10.txt"]
+        );
     }
 
     #[test]
     fn paths_follow_their_tree() {
-        let mut paths = vec!["src/ui/u2.rs", "src/f10.rs", "a-b.txt", "a/x.txt", "src/f2.rs"];
+        let mut paths = vec![
+            "src/ui/u2.rs",
+            "src/f10.rs",
+            "a-b.txt",
+            "a/x.txt",
+            "src/f2.rs",
+        ];
         paths.sort_by(|a, b| natural_path_cmp(a, b));
-        assert_eq!(paths, ["a/x.txt", "a-b.txt", "src/f2.rs", "src/f10.rs", "src/ui/u2.rs"]);
+        assert_eq!(
+            paths,
+            [
+                "a/x.txt",
+                "a-b.txt",
+                "src/f2.rs",
+                "src/f10.rs",
+                "src/ui/u2.rs"
+            ]
+        );
     }
 }

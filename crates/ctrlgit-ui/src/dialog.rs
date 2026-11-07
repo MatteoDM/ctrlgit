@@ -191,13 +191,13 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                         cmd.arg(format!("--filename={}/", d.to_string_lossy()));
                     }
                     if let Ok(output) = cmd.output()
-                        && output.status.success() {
-                            let path_str =
-                                String::from_utf8_lossy(&output.stdout).trim().to_string();
-                            if !path_str.is_empty() {
-                                picked = Some(PathBuf::from(path_str));
-                            }
+                        && output.status.success()
+                    {
+                        let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !path_str.is_empty() {
+                            picked = Some(PathBuf::from(path_str));
                         }
+                    }
                 }
 
                 if picked.is_none() && which::which("kdialog").is_ok() {
@@ -208,13 +208,13 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                     }
                     cmd.args(["--title", &title_string]);
                     if let Ok(output) = cmd.output()
-                        && output.status.success() {
-                            let path_str =
-                                String::from_utf8_lossy(&output.stdout).trim().to_string();
-                            if !path_str.is_empty() {
-                                picked = Some(PathBuf::from(path_str));
-                            }
+                        && output.status.success()
+                    {
+                        let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !path_str.is_empty() {
+                            picked = Some(PathBuf::from(path_str));
                         }
+                    }
                 }
             }
 

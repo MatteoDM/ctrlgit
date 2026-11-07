@@ -500,7 +500,10 @@ fn git_status_ok(dir: &PathBuf, args: &[&str]) -> String {
 #[test]
 fn configuration_booleans_go_through_git_when_in_process_reads_are_off() {
     let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("ctrlgit_inproc_setting_bool_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_inproc_setting_bool_{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create repository");
     git(&dir, &["init", "-q", "-b", "main"]);
@@ -512,7 +515,10 @@ fn configuration_booleans_go_through_git_when_in_process_reads_are_off() {
     inproc::set_enabled(false);
     clear_git_command_log();
     let with_git = ctrlgit_core::ops::config_bool(root, "rerere.enabled");
-    assert!(ran(&["config", "--type=bool", "rerere.enabled"]), "the setting off asks git");
+    assert!(
+        ran(&["config", "--type=bool", "rerere.enabled"]),
+        "the setting off asks git"
+    );
     inproc::set_enabled(true);
     assert_eq!(in_process, Some(true));
     assert_eq!(with_git, in_process);
@@ -527,7 +533,10 @@ fn reading_a_file_at_a_commit_follows_the_setting() {
     fs::create_dir_all(&dir).expect("create repository");
     git(&dir, &["init", "-q", "-b", "main"]);
     git(&dir, &["config", "user.name", "CtrlGit Test"]);
-    git(&dir, &["config", "user.email", "ctrlgit-test@example.invalid"]);
+    git(
+        &dir,
+        &["config", "user.email", "ctrlgit-test@example.invalid"],
+    );
     fs::write(dir.join("pic.png"), [1u8, 0, 2]).unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-qm", "pic"]);

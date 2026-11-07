@@ -320,7 +320,13 @@ fn merges_and_stashes_match_git() {
         "-m",
         "Signed-off-by: Someone <someone@example.invalid>",
     ]);
-    fx.git(&["commit", "-q", "--allow-empty", "-m", "\n\nOnly a subject after blank lines\n\n"]);
+    fx.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "\n\nOnly a subject after blank lines\n\n",
+    ]);
 
     fx.write("a.txt", "a1\nstashed\na3\n");
     fx.write("untracked.txt", "not tracked yet\n");
@@ -1215,8 +1221,13 @@ fn diffs_and_details_between_fixed_commits_are_cached_until_the_config_changes()
         diff,
         get_file_diff_cli(fx.root(), &source, "a.txt", "M").expect("git diff")
     );
-    assert_eq!(cached_file_diff(fx.root(), &source, "a.txt").as_deref(), Some(diff.as_str()));
-    let detail = get_commit_detail(fx.root(), &hash).expect("detail").expect("commit");
+    assert_eq!(
+        cached_file_diff(fx.root(), &source, "a.txt").as_deref(),
+        Some(diff.as_str())
+    );
+    let detail = get_commit_detail(fx.root(), &hash)
+        .expect("detail")
+        .expect("commit");
     assert_eq!(
         cached_commit_detail(fx.root(), &hash).map(|d| d.files.len()),
         Some(detail.files.len())
@@ -1302,7 +1313,9 @@ fn blame_of_a_commit_is_read_once_for_each_set_of_options() {
     let commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
     let blames = || {
         let log = ctrlgit_core::git::exec::get_git_command_log();
-        log.iter().filter(|c| c.repo_path == fx.root() && c.command.starts_with("git blame")).count()
+        log.iter()
+            .filter(|c| c.repo_path == fx.root() && c.command.starts_with("git blame"))
+            .count()
     };
     let plain = get_file_blame_at(fx.root(), &commit, "a.txt", false).expect("blame");
     assert_eq!(blames(), 1);
@@ -1545,7 +1558,10 @@ fn submodule_config_and_gitlinks_match_git() {
         .filter(|line| line.contains(' '))
         .map(|line| format!("{line}\n"))
         .collect();
-    assert_eq!(gitmodules_output(fx.root()).expect("in-process .gitmodules"), with_values);
+    assert_eq!(
+        gitmodules_output(fx.root()).expect("in-process .gitmodules"),
+        with_values
+    );
 
     let links = gitlinks(fx.root(), &["lib/core", "tools", "plain.txt"]).expect("gitlinks");
     assert_eq!(links.len(), 1, "{links:?}");
@@ -1566,7 +1582,10 @@ fn blame_can_ignore_whitespace_changes() {
     let plain = get_file_blame_with(fx.root(), "a.txt", false).expect("blame");
     assert_eq!(plain.lines[0].hash, spaces);
     let ignoring = get_file_blame_with(fx.root(), "a.txt", true).expect("blame -w -M");
-    assert_eq!(ignoring.lines[0].hash, first, "cached apart from the plain blame");
+    assert_eq!(
+        ignoring.lines[0].hash, first,
+        "cached apart from the plain blame"
+    );
 }
 
 /// What the conflict editor reads for every conflicted file of `fx`: the stages, the three
@@ -1582,7 +1601,13 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
     assert!(!paths.is_empty(), "{what}: no conflicts");
     for path in paths {
         let expected: Vec<(u8, String, String)> = fx
-            .git(&["ls-files", "--unmerged", "-z", "--", &format!(":(literal){path}")])
+            .git(&[
+                "ls-files",
+                "--unmerged",
+                "-z",
+                "--",
+                &format!(":(literal){path}"),
+            ])
             .split('\0')
             .filter_map(|entry| {
                 let (metadata, _) = entry.split_once('\t')?;
@@ -1602,29 +1627,67 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
             assert_eq!(text, vec![shown], "{what}: stage {stage} of {path}");
         }
     }
-    assert!(inproc::unmerged_entries(root, "not-conflicted.txt").is_err(), "{what}: git answers");
+    assert!(
+        inproc::unmerged_entries(root, "not-conflicted.txt").is_err(),
+        "{what}: git answers"
+    );
 
-    for rev in ["HEAD", "MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "refs/heads/nope"] {
+    for rev in [
+        "HEAD",
+        "MERGE_HEAD",
+        "REBASE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "refs/heads/nope",
+    ] {
         let expected = Command::new("git")
             .args(["rev-parse", "--verify", "--quiet", "--short", rev])
             .current_dir(fx.path())
             .output()
             .expect("run git rev-parse");
         let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
-        let short = inproc::short_id(root, rev).expect("in-process short id").unwrap_or_default();
+        let short = inproc::short_id(root, rev)
+            .expect("in-process short id")
+            .unwrap_or_default();
         assert_eq!(short, expected, "{what}: short id of {rev}");
         let full = fx.git(&["rev-parse", "--verify", "--quiet", "HEAD"]);
         if expected.is_empty() {
             // git fails on a missing reference, which the caller reads as no branch.
-            assert_eq!(inproc::branches_at(root, rev).expect("in-process branches"), Vec::<String>::new());
+            assert_eq!(
+                inproc::branches_at(root, rev).expect("in-process branches"),
+                Vec::<String>::new()
+            );
         } else {
-            let expected_branches = fx.git(&["for-each-ref", "--points-at", rev, "--format=%(refname)", "refs/heads", "refs/remotes"]);
+            let expected_branches = fx.git(&[
+                "for-each-ref",
+                "--points-at",
+                rev,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ]);
             let branches = inproc::branches_at(root, rev).expect("in-process branches");
-            assert_eq!(branches.join("\n"), expected_branches.trim(), "{what}: branches at {rev}");
+            assert_eq!(
+                branches.join("\n"),
+                expected_branches.trim(),
+                "{what}: branches at {rev}"
+            );
         }
-        let branches = inproc::branches_at(root, full.trim()).expect("in-process branches at an id");
-        let expected = fx.git(&["for-each-ref", "--points-at", full.trim(), "--format=%(refname)", "refs/heads", "refs/remotes"]);
-        assert_eq!(branches.join("\n"), expected.trim(), "{what}: branches at HEAD's id");
+        let branches =
+            inproc::branches_at(root, full.trim()).expect("in-process branches at an id");
+        let expected = fx.git(&[
+            "for-each-ref",
+            "--points-at",
+            full.trim(),
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ]);
+        assert_eq!(
+            branches.join("\n"),
+            expected.trim(),
+            "{what}: branches at HEAD's id"
+        );
     }
     let expected = Command::new("git")
         .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -1633,8 +1696,15 @@ fn conflict_reads_match_git(fx: &Fixture, what: &str) {
         .expect("run git symbolic-ref");
     let expected = String::from_utf8_lossy(&expected.stdout).trim().to_string();
     match inproc::head_branch(root) {
-        Ok(branch) => assert_eq!(branch.unwrap_or_default(), expected, "{what}: HEAD's branch"),
-        Err(_) => assert!(expected.contains('/'), "{what}: only an ambiguous name is left to git: {expected}"),
+        Ok(branch) => assert_eq!(
+            branch.unwrap_or_default(),
+            expected,
+            "{what}: HEAD's branch"
+        ),
+        Err(_) => assert!(
+            expected.contains('/'),
+            "{what}: only an ambiguous name is left to git: {expected}"
+        ),
     }
 }
 
@@ -1662,10 +1732,18 @@ fn conflict_reads_match_git_test() {
     fx.commit("ours");
     fx.git(&["branch", "also-ours"]);
     fx.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    fx.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
 
     let run = |args: &[&str]| {
-        let out = Command::new("git").args(args).current_dir(fx.path()).output().expect("run git");
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(fx.path())
+            .output()
+            .expect("run git");
         assert!(!out.status.success(), "{args:?} stops at conflicts");
     };
     run(&["merge", "-q", "theirs"]);
@@ -1783,9 +1861,18 @@ fn configuration_booleans_match_git() {
         }
     }
     // A key from an included file, and the public helper that falls back to git.
-    assert_eq!(ctrlgit_core::git::inproc_state::config_bool(fx.root(), "rerere.enabled").ok(), Some(Some(true)));
-    assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "rerere.enabled"), Some(true));
-    assert_eq!(ctrlgit_core::ops::config_bool(fx.root(), "commit.gpgSign"), Some(false));
+    assert_eq!(
+        ctrlgit_core::git::inproc_state::config_bool(fx.root(), "rerere.enabled").ok(),
+        Some(Some(true))
+    );
+    assert_eq!(
+        ctrlgit_core::ops::config_bool(fx.root(), "rerere.enabled"),
+        Some(true)
+    );
+    assert_eq!(
+        ctrlgit_core::ops::config_bool(fx.root(), "commit.gpgSign"),
+        Some(false)
+    );
 }
 
 /// `git show <commit>:<path>`, the bytes as stored, whatever the attributes say.
@@ -1800,10 +1887,24 @@ fn a_file_at_a_commit_matches_git_show() {
     let root = fx.path().to_string_lossy().into_owned();
     let commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
     for path in [".gitattributes", "dir/a b.txt", "image.bin", "empty.bin"] {
-        let shown = ctrlgit_core::git_exec_bytes(&root, &["show", &format!("{commit}:{path}")]).expect("git show");
-        assert_eq!(inproc::blob_at(&root, &commit, path).expect("in-process blob"), shown, "{path}");
+        let shown = ctrlgit_core::git_exec_bytes(&root, &["show", &format!("{commit}:{path}")])
+            .expect("git show");
+        assert_eq!(
+            inproc::blob_at(&root, &commit, path).expect("in-process blob"),
+            shown,
+            "{path}"
+        );
     }
-    assert!(inproc::blob_at(&root, &commit, "missing.txt").is_err(), "no such file");
-    assert!(inproc::blob_at(&root, &commit, "dir").is_err(), "git says what a tree shows");
-    assert!(inproc::blob_at(&root, "HEAD", "image.bin").is_err(), "git resolves a name");
+    assert!(
+        inproc::blob_at(&root, &commit, "missing.txt").is_err(),
+        "no such file"
+    );
+    assert!(
+        inproc::blob_at(&root, &commit, "dir").is_err(),
+        "git says what a tree shows"
+    );
+    assert!(
+        inproc::blob_at(&root, "HEAD", "image.bin").is_err(),
+        "git resolves a name"
+    );
 }

@@ -4,7 +4,9 @@
 
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::git::parse::detect_submodules;
-use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget, run_interactive_rebase};
+use ctrlgit_core::interactive_rebase::{
+    PlanStep, RebaseAction, RebaseTarget, run_interactive_rebase,
+};
 use ctrlgit_core::ops::{
     abort_operation, cherry_pick_multiple, continue_operation, is_lock_file_error, rebase,
     remove_stale_lock_file, skip_operation, stage_all, stale_lock_file,
@@ -58,7 +60,11 @@ impl Drop for TestArea {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").args(args).current_dir(root).output().expect("run git");
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
@@ -138,11 +144,17 @@ fn a_lock_file_is_stale_only_once_old_and_is_removed_on_request() {
 
     let lock = repo.join(".git/index.lock");
     let file = fs::File::create(&lock).expect("leave a lock file");
-    assert!(stale_lock_file(root(&repo)).is_none(), "a fresh lock may belong to a running git");
-    let error = stage_all(root(&repo)).expect_err("the lock blocks staging").to_string();
+    assert!(
+        stale_lock_file(root(&repo)).is_none(),
+        "a fresh lock may belong to a running git"
+    );
+    let error = stage_all(root(&repo))
+        .expect_err("the lock blocks staging")
+        .to_string();
     assert!(is_lock_file_error(&error), "{error}");
 
-    file.set_modified(SystemTime::now() - Duration::from_secs(120)).expect("age the lock");
+    file.set_modified(SystemTime::now() - Duration::from_secs(120))
+        .expect("age the lock");
     drop(file);
     let (found, age) = stale_lock_file(root(&repo)).expect("an old lock is stale");
     assert_eq!(found.file_name().unwrap(), "index.lock");
@@ -151,7 +163,10 @@ fn a_lock_file_is_stale_only_once_old_and_is_removed_on_request() {
     remove_stale_lock_file(root(&repo)).expect("remove the lock");
     assert!(!lock.exists());
     stage_all(root(&repo)).expect("staging works again");
-    assert!(remove_stale_lock_file(root(&repo)).is_err(), "nothing left to remove");
+    assert!(
+        remove_stale_lock_file(root(&repo)).is_err(),
+        "nothing left to remove"
+    );
     assert!(!is_lock_file_error("fatal: not a git repository"));
 }
 
@@ -172,13 +187,30 @@ fn the_message_files_of_an_interactive_rebase_go_once_it_is_over() {
     let work_dir = repo.join(".git/ctrlgit-rebase");
 
     // Aborted.
-    assert!(run_interactive_rebase(root(&repo), &RebaseTarget::OntoHead, &[reword(&conflicting)]).is_err());
-    assert!(work_dir.is_dir(), "kept while the rebase is stopped: its exec lines read them");
+    assert!(
+        run_interactive_rebase(
+            root(&repo),
+            &RebaseTarget::OntoHead,
+            &[reword(&conflicting)]
+        )
+        .is_err()
+    );
+    assert!(
+        work_dir.is_dir(),
+        "kept while the rebase is stopped: its exec lines read them"
+    );
     abort_operation(root(&repo), "rebase").expect("abort");
     assert!(!work_dir.exists());
 
     // Finished after resolving.
-    assert!(run_interactive_rebase(root(&repo), &RebaseTarget::OntoHead, &[reword(&conflicting)]).is_err());
+    assert!(
+        run_interactive_rebase(
+            root(&repo),
+            &RebaseTarget::OntoHead,
+            &[reword(&conflicting)]
+        )
+        .is_err()
+    );
     fs::write(repo.join("f.txt"), "resolved\n").unwrap();
     git(&repo, &["add", "f.txt"]);
     continue_operation(root(&repo), "rebase", None).expect("continue");
@@ -197,12 +229,22 @@ fn an_operation_inside_a_submodule_or_another_worktree_is_reported() {
     commit_file(&parent, "readme.txt", "parent\n", "parent base");
     git(
         &parent,
-        &["-c", "protocol.file.allow=always", "submodule", "add", root(&source), "deps/source"],
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            root(&source),
+            "deps/source",
+        ],
     );
     git(&parent, &["commit", "-qm", "add submodule"]);
     let submodule = parent.join("deps/source");
     git(&submodule, &["config", "user.name", "CtrlGit Test"]);
-    git(&submodule, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(
+        &submodule,
+        &["config", "user.email", "ctrlgit@example.invalid"],
+    );
     let pick = Command::new("git")
         .args(["cherry-pick", &conflicting])
         .current_dir(&submodule)
@@ -215,11 +257,17 @@ fn an_operation_inside_a_submodule_or_another_worktree_is_reported() {
 
     // A linked worktree stopped in a rebase.
     let worktree = area.path().join("topic-worktree");
-    git(&source, &["worktree", "add", "-q", root(&worktree), "topic"]);
+    git(
+        &source,
+        &["worktree", "add", "-q", root(&worktree), "topic"],
+    );
     assert!(rebase(root(&worktree), "main", None).is_err());
     let state = assemble_repo_state(root(&source), 1, None, None, &CtrlGitConfig::default())
         .expect("read the main worktree");
-    assert_eq!(state.operation, None, "the main worktree itself is not rebasing");
+    assert_eq!(
+        state.operation, None,
+        "the main worktree itself is not rebasing"
+    );
     let linked = state
         .worktrees
         .iter()

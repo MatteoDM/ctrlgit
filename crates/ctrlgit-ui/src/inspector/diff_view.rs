@@ -1,10 +1,12 @@
 use super::code_view::*;
 use crate::syntax::{Highlights, SyntaxLine, colored_ranges, highlights};
 use crate::theme::*;
-use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_diff};
 #[cfg(test)]
 use ctrlgit_core::inline_diff::inline_block_changes;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use ctrlgit_core::inline_diff::{MAX_BLOCK_CHARS, TO_LINE_END, inline_block_diff};
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2,
+};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -101,18 +103,26 @@ impl DiffSelectionState {
 
     /// The gap rows of the selection on screen, unless it changed since (a key, a click).
     fn gaps(&self) -> Option<SelectionGaps> {
-        self.gaps.filter(|g| Some(g.selection) == self.view.selection)
+        self.gaps
+            .filter(|g| Some(g.selection) == self.view.selection)
     }
 
     /// The line at the top of the view: its number in the new file (in the old one for a
     /// removed line).
     pub fn top_line(&self) -> Option<u32> {
-        self.anchor.map(|a| if a.kind == LineKind::Del { a.old_num } else { a.new_num })
+        self.anchor.map(|a| {
+            if a.kind == LineKind::Del {
+                a.old_num
+            } else {
+                a.new_num
+            }
+        })
     }
 
     /// Returns the target line in the new/working file for seamless edit mode transition.
     pub fn target_file_line(&self) -> Option<usize> {
-        self.active_file_line.or_else(|| self.top_line().map(|l| l as usize))
+        self.active_file_line
+            .or_else(|| self.top_line().map(|l| l as usize))
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -163,7 +173,10 @@ pub fn header_only_message(diff_text: &str) -> Option<String> {
         return None;
     }
     let value = |prefix: &str| {
-        diff_text.lines().find_map(|line| line.strip_prefix(prefix)).map(str::trim)
+        diff_text
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::trim)
     };
     let mut said = Vec::new();
     if let (Some(from), Some(to)) = (value("rename from "), value("rename to ")) {
@@ -174,7 +187,10 @@ pub fn header_only_message(diff_text: &str) -> Option<String> {
     if let (Some(old), Some(new)) = (value("old mode "), value("new mode ")) {
         said.push(format!("mode changed from {old} to {new}"));
     }
-    if diff_text.lines().any(|line| line.starts_with("Binary files ")) {
+    if diff_text
+        .lines()
+        .any(|line| line.starts_with("Binary files "))
+    {
         said.push("binary content changed".to_string());
     } else if !said.is_empty() {
         said.push("the content is unchanged".to_string());
@@ -205,9 +221,13 @@ pub fn render_diff_viewer(
         ui.vertical_centered(|ui| {
             ui.add_space(40.0);
             ui.label(
-                egui::RichText::new(header_only.as_deref().unwrap_or(empty_diff_message(options)))
-                    .font(font_heading())
-                    .color(text_dim()),
+                egui::RichText::new(
+                    header_only
+                        .as_deref()
+                        .unwrap_or(empty_diff_message(options)),
+                )
+                .font(font_heading())
+                .color(text_dim()),
             );
             if options.whitespace_only_hidden {
                 ui.add_space(8.0);
@@ -266,21 +286,29 @@ pub fn render_diff_content(
         ui.vertical_centered(|ui| {
             ui.add_space(10.0);
             ui.label(
-                egui::RichText::new(header_only.as_deref().unwrap_or(empty_diff_message(options)))
-                    .font(font_body())
-                    .color(text_dim()),
+                egui::RichText::new(
+                    header_only
+                        .as_deref()
+                        .unwrap_or(empty_diff_message(options)),
+                )
+                .font(font_body())
+                .color(text_dim()),
             );
         });
         return None;
     }
     let layout = match mode {
         DiffMode::Unified => render_unified_embedded(ui, diff_text, file_path, options),
-        DiffMode::SideBySide => render_side_by_side_embedded(ui, diff_text, file_path, options, shared),
+        DiffMode::SideBySide => {
+            render_side_by_side_embedded(ui, diff_text, file_path, options, shared)
+        }
     };
     (known != Some(layout.serial)).then(|| DrawnChanges {
         serial: layout.serial,
         marks: layout.changes.as_slice().into(),
-        blocks: (0..layout.blocks.len()).filter_map(|block| layout.block_span(block)).collect(),
+        blocks: (0..layout.blocks.len())
+            .filter_map(|block| layout.block_span(block))
+            .collect(),
     })
 }
 
@@ -332,7 +360,11 @@ pub fn parse_diff(diff_text: &str) -> Vec<ParsedHunk<'_>> {
     (0..parsed.hunks.len())
         .map(|hunk| ParsedHunk {
             header: parsed.header(diff_text, hunk),
-            lines: parsed.hunk_lines(hunk).iter().map(|span| span.line(diff_text)).collect(),
+            lines: parsed
+                .hunk_lines(hunk)
+                .iter()
+                .map(|span| span.line(diff_text))
+                .collect(),
         })
         .collect()
 }
@@ -361,9 +393,19 @@ impl LineSpan {
         let line = &text[self.start as usize..self.end as usize];
         let (old_num, new_num) = (self.old_num as usize, self.new_num as usize);
         match self.kind {
-            LineKind::Context => DiffLine::Context { old_num, new_num, text: line },
-            LineKind::Add => DiffLine::Add { new_num, text: line },
-            LineKind::Del => DiffLine::Del { old_num, text: line },
+            LineKind::Context => DiffLine::Context {
+                old_num,
+                new_num,
+                text: line,
+            },
+            LineKind::Add => DiffLine::Add {
+                new_num,
+                text: line,
+            },
+            LineKind::Del => DiffLine::Del {
+                old_num,
+                text: line,
+            },
         }
     }
 
@@ -405,7 +447,9 @@ impl ParsedDiff {
                 break;
             }
             // As `str::lines`: without the `\n`, or the `\r\n`.
-            let line = piece.strip_suffix('\n').map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
+            let line = piece
+                .strip_suffix('\n')
+                .map_or(piece, |l| l.strip_suffix('\r').unwrap_or(l));
             let span = |from: usize| (start + from) as u32..(start + line.len()) as u32;
             // A file's header ends the hunk before it; its lines until the next `@@` are skipped
             // below. Inside a hunk every line is the file's, `--- x` (a removed `-- x`) included.
@@ -419,7 +463,10 @@ impl ParsedDiff {
             if line.starts_with("@@") {
                 parse_hunk_numbers(line, &mut old_line, &mut new_line);
                 let first = parsed.lines.len() as u32;
-                parsed.hunks.push(HunkSpan { header: span(0), lines: first..first });
+                parsed.hunks.push(HunkSpan {
+                    header: span(0),
+                    lines: first..first,
+                });
                 in_hunk = true;
                 continue;
             }
@@ -466,7 +513,8 @@ impl ParsedDiff {
     }
 
     fn heap_bytes(&self) -> usize {
-        self.hunks.capacity() * std::mem::size_of::<HunkSpan>() + self.lines.capacity() * std::mem::size_of::<LineSpan>()
+        self.hunks.capacity() * std::mem::size_of::<HunkSpan>()
+            + self.lines.capacity() * std::mem::size_of::<LineSpan>()
     }
 }
 
@@ -483,9 +531,9 @@ const BANNER_BOTTOM_GAP: f32 = 2.0;
 
 fn line_text<'a>(line: &DiffLine<'a>) -> &'a str {
     match line {
-        DiffLine::Context { text, .. } | DiffLine::Add { text, .. } | DiffLine::Del { text, .. } => {
-            text.trim_end_matches(['\r', '\n'])
-        }
+        DiffLine::Context { text, .. }
+        | DiffLine::Add { text, .. }
+        | DiffLine::Del { text, .. } => text.trim_end_matches(['\r', '\n']),
     }
 }
 
@@ -738,7 +786,12 @@ impl BlockChanges {
     fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         let side = |lines: &[Box<[Range<usize>]>]| {
-            lines.iter().map(|ranges| size_of::<Box<[Range<usize>]>>() + ranges.len() * size_of::<Range<usize>>()).sum::<usize>()
+            lines
+                .iter()
+                .map(|ranges| {
+                    size_of::<Box<[Range<usize>]>>() + ranges.len() * size_of::<Range<usize>>()
+                })
+                .sum::<usize>()
         };
         match self {
             BlockChanges::Whole => 0,
@@ -877,8 +930,10 @@ impl DiffLayout {
         if let Some(previous) = previous.filter(|p| p.compares_like(text, &key)) {
             // The blocks are the same: the changed parts found so far stay valid.
             let found = previous.inline.lock().unwrap_or_else(|e| e.into_inner());
-            *layout.inline.lock().unwrap_or_else(|e| e.into_inner()) =
-                InlineCache { blocks: found.blocks.clone(), bytes: found.bytes };
+            *layout.inline.lock().unwrap_or_else(|e| e.into_inner()) = InlineCache {
+                blocks: found.blocks.clone(),
+                bytes: found.bytes,
+            };
         }
         if let Some(found) = found {
             let mut cache = layout.inline.lock().unwrap_or_else(|e| e.into_inner());
@@ -924,16 +979,23 @@ impl DiffLayout {
                 }
                 let index = layout.blocks.len() as u32;
                 let flat = |i: usize| base + i as u32;
-                layout.blocks.push((flat(start)..flat(middle), flat(middle)..flat(at)));
+                layout
+                    .blocks
+                    .push((flat(start)..flat(middle), flat(middle)..flat(at)));
                 layout.block_of[flat(start) as usize..flat(at) as usize].fill(index);
             }
-            let mut push_row = |layout: &mut DiffLayout, left: Option<usize>, right: Option<usize>, rows: usize| {
+            let mut push_row = |layout: &mut DiffLayout,
+                                left: Option<usize>,
+                                right: Option<usize>,
+                                rows: usize| {
                 let height = rows as f32 * row_h;
                 let index = layout.rows.len() as u32;
                 for line in left.iter().chain(right.iter()) {
                     layout.line_row[base as usize + line] = index;
                 }
-                let is = |line: Option<usize>, kind: LineKind| line.is_some_and(|i| lines[i].kind == kind);
+                let is = |line: Option<usize>, kind: LineKind| {
+                    line.is_some_and(|i| lines[i].kind == kind)
+                };
                 let removed = is(left, LineKind::Del) || is(right, LineKind::Del);
                 let added = is(left, LineKind::Add) || is(right, LineKind::Add);
                 let kind = match (removed, added) {
@@ -960,7 +1022,11 @@ impl DiffLayout {
                 let mut at = 0;
                 while at < lines.len() {
                     if lines[at].kind != LineKind::Del {
-                        let (left, right) = if lines[at].kind == LineKind::Add { (None, Some(at)) } else { (Some(at), Some(at)) };
+                        let (left, right) = if lines[at].kind == LineKind::Add {
+                            (None, Some(at))
+                        } else {
+                            (Some(at), Some(at))
+                        };
                         let rows = rows_of(left, key.wrap.0).max(rows_of(right, key.wrap.1));
                         push_row(&mut layout, left, right, rows);
                         at += 1;
@@ -997,7 +1063,12 @@ impl DiffLayout {
                 }
             } else {
                 for line in 0..lines.len() {
-                    push_row(&mut layout, Some(line), None, rows_of(Some(line), key.wrap.0));
+                    push_row(
+                        &mut layout,
+                        Some(line),
+                        None,
+                        rows_of(Some(line), key.wrap.0),
+                    );
                 }
             }
         }
@@ -1067,8 +1138,14 @@ impl DiffLayout {
             self.alignments.resize(index + 1, None);
         }
         let reused = previous
-            .filter(|p| p.source_len == self.source_len && std::ptr::addr_eq(p.source.as_ptr(), self.source.as_ptr()))
-            .filter(|p| p.key.tab == self.key.tab && p.key.ignore_trim_whitespace == self.key.ignore_trim_whitespace)
+            .filter(|p| {
+                p.source_len == self.source_len
+                    && std::ptr::addr_eq(p.source.as_ptr(), self.source.as_ptr())
+            })
+            .filter(|p| {
+                p.key.tab == self.key.tab
+                    && p.key.ignore_trim_whitespace == self.key.ignore_trim_whitespace
+            })
             .and_then(|p| p.alignments.get(index).cloned().flatten());
         if let Some(reused) = reused {
             self.alignments[index] = Some(reused.clone());
@@ -1103,8 +1180,13 @@ impl DiffLayout {
     /// The line at position `index` among all the lines.
     fn line_at(&self, index: usize) -> (usize, usize) {
         let hunks = &self.parsed.hunks;
-        let hunk = hunks.partition_point(|h| h.lines.start as usize <= index).saturating_sub(1);
-        (hunk, index - hunks.get(hunk).map_or(0, |h| h.lines.start as usize))
+        let hunk = hunks
+            .partition_point(|h| h.lines.start as usize <= index)
+            .saturating_sub(1);
+        (
+            hunk,
+            index - hunks.get(hunk).map_or(0, |h| h.lines.start as usize),
+        )
     }
 
     /// The lines of the row `line` is on: side by side, a removed line and the added line
@@ -1144,7 +1226,10 @@ impl DiffLayout {
 
     #[cfg(test)]
     fn position(&self, (hunk, line): (usize, usize)) -> Option<usize> {
-        self.parsed.hunks.get(hunk).map(|h| h.lines.start as usize + line)
+        self.parsed
+            .hunks
+            .get(hunk)
+            .map(|h| h.lines.start as usize + line)
     }
 
     #[cfg(test)]
@@ -1167,7 +1252,11 @@ impl DiffLayout {
         };
         let mut cache = self.inline.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache.blocks.get(&block) {
-            return InlineRanges { block: Some(found.clone()), side, at };
+            return InlineRanges {
+                block: Some(found.clone()),
+                side,
+                at,
+            };
         }
         let changes = Arc::new(self.block_changes(text, removed, added));
         let bytes = changes.heap_bytes();
@@ -1176,7 +1265,11 @@ impl DiffLayout {
         }
         cache.bytes += bytes;
         cache.blocks.insert(block, changes.clone());
-        InlineRanges { block: Some(changes), side, at }
+        InlineRanges {
+            block: Some(changes),
+            side,
+            at,
+        }
     }
 
     /// The changed parts of the removed and the added lines of a block. A block with nothing
@@ -1196,7 +1289,12 @@ impl DiffLayout {
             for span in &self.parsed.lines[hunk.lines.start as usize..hunk.lines.end as usize] {
                 let mut push = |stream: u8, keep: bool| {
                     let restart = !std::mem::replace(&mut started[stream as usize], true);
-                    out.push(SyntaxLine { range: span.start..span.end, stream, restart, keep });
+                    out.push(SyntaxLine {
+                        range: span.start..span.end,
+                        stream,
+                        restart,
+                        keep,
+                    });
                 };
                 match span.kind {
                     LineKind::Del => push(0, true),
@@ -1215,7 +1313,11 @@ impl DiffLayout {
     fn anchor_at(&self, offset: f32) -> Option<ScrollAnchor> {
         let first = self.rows.partition_point(|r| r.top + r.height <= offset);
         let row = self.rows.get(first)?;
-        let line = if row.left != NO_LINE { row.left } else { row.right };
+        let line = if row.left != NO_LINE {
+            row.left
+        } else {
+            row.right
+        };
         let span = self.span(self.hunk_base(row.hunk as usize) + line);
         Some(ScrollAnchor {
             serial: self.serial,
@@ -1253,7 +1355,9 @@ impl DiffLayout {
 
     /// Where line `index` sits in the content: its row's top and bottom.
     fn line_span(&self, index: u32) -> Option<(f32, f32)> {
-        let row = self.rows.get(*self.line_row.get(index as usize)? as usize)?;
+        let row = self
+            .rows
+            .get(*self.line_row.get(index as usize)? as usize)?;
         Some((row.top, row.top + row.height))
     }
 
@@ -1261,7 +1365,10 @@ impl DiffLayout {
     fn block_span(&self, index: usize) -> Option<(f32, f32)> {
         let (removed, added) = self.blocks.get(index)?;
         let (top, mut bottom) = self.line_span(removed.start)?;
-        for last in [removed.end.checked_sub(1), added.end.checked_sub(1)].into_iter().flatten() {
+        for last in [removed.end.checked_sub(1), added.end.checked_sub(1)]
+            .into_iter()
+            .flatten()
+        {
             if last >= removed.start
                 && let Some((_, b)) = self.line_span(last)
             {
@@ -1297,13 +1404,24 @@ fn compare_block(
     }
     // The lines are compared as written, tabs included, as VS Code compares them; the changed
     // parts are then placed in the lines as shown, tabs expanded.
-    let texts = |range: Range<u32>| -> Vec<&str> { range.map(|index| lines[index as usize].text(text)).collect() };
+    let texts = |range: Range<u32>| -> Vec<&str> {
+        range
+            .map(|index| lines[index as usize].text(text))
+            .collect()
+    };
     let (old, new) = (texts(removed), texts(added));
     let diff = inline_block_diff(&old, &new, trim);
     let ranges = |lines: &[&str], changes: Vec<Vec<Range<usize>>>| {
-        lines.iter().zip(changes).map(|(line, ranges)| expanded_ranges(line, ranges)).collect()
+        lines
+            .iter()
+            .zip(changes)
+            .map(|(line, ranges)| expanded_ranges(line, ranges))
+            .collect()
     };
-    (BlockChanges::Lines(ranges(&old, diff.removed), ranges(&new, diff.added)), Some(diff.alignment))
+    (
+        BlockChanges::Lines(ranges(&old, diff.removed), ranges(&new, diff.added)),
+        Some(diff.alignment),
+    )
 }
 
 /// The byte ranges `ranges` of `line` as written, in the line with its tabs expanded; an end of
@@ -1312,7 +1430,11 @@ fn expanded_ranges(line: &str, mut ranges: Vec<Range<usize>>) -> Box<[Range<usiz
     if line.contains('\t') {
         let at = |offset: usize| expanded_len(&line[..offset.min(line.len())]);
         for range in &mut ranges {
-            *range = at(range.start)..if range.end == TO_LINE_END { TO_LINE_END } else { at(range.end) };
+            *range = at(range.start)..if range.end == TO_LINE_END {
+                TO_LINE_END
+            } else {
+                at(range.end)
+            };
         }
     }
     ranges.into_boxed_slice()
@@ -1343,14 +1465,21 @@ impl CacheSize for DiffLayout {
         use std::mem::size_of;
         // The text counts: holding `source` keeps its memory once the view has let it go.
         let text = self.source_len;
-        let inline = self.inline.lock().map_or(0, |cache| cache.bytes + cache.blocks.capacity() * 16);
+        let inline = self
+            .inline
+            .lock()
+            .map_or(0, |cache| cache.bytes + cache.blocks.capacity() * 16);
         let matches = |cache: &MatchCache| {
-            cache.lock().ok().and_then(|found| {
-                found.as_ref().map(|(_, list)| {
-                    list.hits.capacity() * size_of::<(u32, Range<usize>)>() + list.marks.capacity() * size_of::<RulerMark>()
+            cache
+                .lock()
+                .ok()
+                .and_then(|found| {
+                    found.as_ref().map(|(_, list)| {
+                        list.hits.capacity() * size_of::<(u32, Range<usize>)>()
+                            + list.marks.capacity() * size_of::<RulerMark>()
+                    })
                 })
-            })
-            .unwrap_or(0)
+                .unwrap_or(0)
         };
         text + inline
             + self.parsed.heap_bytes()
@@ -1460,9 +1589,15 @@ fn touched_lines(doc: &DiffDoc, selection: &TextSelection) -> HashSet<(usize, us
 
 /// The lines the stage actions take for `selection`: side by side, every line of the rows it
 /// covers, those with no line on its side included; unified, the lines it touches.
-fn selection_lines(doc: &DiffDoc, selection: &TextSelection, gaps: Option<SelectionGaps>) -> HashSet<(usize, usize)> {
+fn selection_lines(
+    doc: &DiffDoc,
+    selection: &TextSelection,
+    gaps: Option<SelectionGaps>,
+) -> HashSet<(usize, usize)> {
     match selection_rows(doc.layout, selection, gaps).filter(|_| doc.split) {
-        Some((rows, _)) => rows.flat_map(|index| doc.layout.lines_of_row(index)).collect(),
+        Some((rows, _)) => rows
+            .flat_map(|index| doc.layout.lines_of_row(index))
+            .collect(),
         None => touched_lines(doc, selection),
     }
 }
@@ -1509,7 +1644,10 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
     });
     let column = &view.columns[(side as usize).min(view.columns.len() - 1)];
     let y = pos.y - view.top;
-    let index = layout.rows.partition_point(|r| r.top + r.height <= y).min(layout.rows.len() - 1);
+    let index = layout
+        .rows
+        .partition_point(|r| r.top + r.height <= y)
+        .min(layout.rows.len() - 1);
     let line_of = |row: &LayoutRow| {
         let line = if side == 1 { row.right } else { row.left };
         (line != NO_LINE).then(|| layout.hunk_base(row.hunk as usize) + line)
@@ -1529,16 +1667,28 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
             tokens: &[],
         };
         let col = nearest_byte(ui.painter(), editor_row_height(), &code, pos);
-        return Some(Hit { side, at: TextPos::new(line, col), in_gutter, gap: None });
+        return Some(Hit {
+            side,
+            at: TextPos::new(line, col),
+            in_gutter,
+            gap: None,
+        });
     }
     // No line on this side here (an addition seen from the left): the end of the line above,
     // else the start of the line below. Side by side the layout knows those rows; a run of
     // thousands of added lines is not walked on every frame the pointer is over it.
-    let side_rows = layout.prev_on_side.get(index).map(|prev| (prev[side as usize], layout.first_on_side[side as usize]));
+    let side_rows = layout
+        .prev_on_side
+        .get(index)
+        .map(|prev| (prev[side as usize], layout.first_on_side[side as usize]));
     let (above, below) = match side_rows {
         Some((above, below)) => (
-            (above != NO_LINE).then(|| line_of(&layout.rows[above as usize])).flatten(),
-            (below != NO_LINE).then(|| line_of(&layout.rows[below as usize])).flatten(),
+            (above != NO_LINE)
+                .then(|| line_of(&layout.rows[above as usize]))
+                .flatten(),
+            (below != NO_LINE)
+                .then(|| line_of(&layout.rows[below as usize]))
+                .flatten(),
         ),
         None => (
             layout.rows[..index].iter().rev().find_map(line_of),
@@ -1547,9 +1697,19 @@ fn hit_test(ui: &Ui, view: &RowsView, pos: Pos2, side: Option<u8>) -> Option<Hit
     };
     let gap = Some(index);
     if let Some(line) = above {
-        return Some(Hit { side, at: TextPos::new(line, view.doc.text(line).len()), in_gutter, gap });
+        return Some(Hit {
+            side,
+            at: TextPos::new(line, view.doc.text(line).len()),
+            in_gutter,
+            gap,
+        });
     }
-    Some(Hit { side, at: TextPos::new(below?, 0), in_gutter, gap })
+    Some(Hit {
+        side,
+        at: TextPos::new(below?, 0),
+        in_gutter,
+        gap,
+    })
 }
 
 /// Draws the hunk banners and the rows of the diff that are inside the clip rect, and turns
@@ -1563,8 +1723,13 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
 
     // Register text content interaction first, so hunk buttons registered later take click precedence
     let content_response = view.interactive.then(|| {
-        let content = Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
-        ui.interact(content.intersect(clip), ui.make_persistent_id("diff_text"), Sense::click_and_drag())
+        let content =
+            Rect::from_min_size(pos2(view.left, view.top), vec2(view.width, layout.height));
+        ui.interact(
+            content.intersect(clip),
+            ui.make_persistent_id("diff_text"),
+            Sense::click_and_drag(),
+        )
     });
 
     for (hunk, top) in layout.banner_tops.iter().enumerate() {
@@ -1572,7 +1737,8 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         if !rect.intersects(clip) {
             continue;
         }
-        ui.painter().rect_filled(rect, CornerRadius::same(3), hunk_bg());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(3), hunk_bg());
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(3),
@@ -1585,7 +1751,12 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             let btn_h = 18.0;
             let btn_y = rect.top() + (BANNER_H - btn_h) * 0.5;
 
-            let mut draw_btn = |right: f32, w: f32, label: &'static str, color: Color32, id_tag: &str| -> (Rect, bool) {
+            let mut draw_btn = |right: f32,
+                                w: f32,
+                                label: &'static str,
+                                color: Color32,
+                                id_tag: &str|
+             -> (Rect, bool) {
                 let btn_rect = Rect::from_min_size(pos2(right - w, btn_y), vec2(w, btn_h));
                 let btn_id = ui.make_persistent_id(("hunk_btn", hunk, id_tag));
                 let resp = ui.interact(btn_rect.intersect(clip), btn_id, Sense::click());
@@ -1602,10 +1773,17 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 } else {
                     0.10
                 });
-                let stroke = Stroke::new(1.0, color.gamma_multiply(if hovered { 0.90 } else { 0.60 }));
+                let stroke =
+                    Stroke::new(1.0, color.gamma_multiply(if hovered { 0.90 } else { 0.60 }));
                 let text_col = if hovered { text_bright() } else { color };
-                ui.painter().rect_filled(btn_rect, CornerRadius::same(3), fill);
-                ui.painter().rect_stroke(btn_rect, CornerRadius::same(3), stroke, egui::epaint::StrokeKind::Inside);
+                ui.painter()
+                    .rect_filled(btn_rect, CornerRadius::same(3), fill);
+                ui.painter().rect_stroke(
+                    btn_rect,
+                    CornerRadius::same(3),
+                    stroke,
+                    egui::epaint::StrokeKind::Inside,
+                );
                 ui.painter().text(
                     btn_rect.center(),
                     Align2::CENTER_CENTER,
@@ -1617,19 +1795,22 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             };
 
             if view.is_staged {
-                let (_, clicked) = draw_btn(right_cursor, 96.0, "- Unstage Hunk", warning(), "unstage");
+                let (_, clicked) =
+                    draw_btn(right_cursor, 96.0, "- Unstage Hunk", warning(), "unstage");
                 right_cursor -= 96.0 + 8.0;
                 if clicked {
                     requested_action = Some(DiffAction::UnstageHunk(hunk));
                 }
             } else {
-                let (_, clicked_stage) = draw_btn(right_cursor, 86.0, "+ Stage Hunk", success(), "stage");
+                let (_, clicked_stage) =
+                    draw_btn(right_cursor, 86.0, "+ Stage Hunk", success(), "stage");
                 right_cursor -= 86.0 + 6.0;
                 if clicked_stage {
                     requested_action = Some(DiffAction::StageHunk(hunk));
                 }
 
-                let (_, clicked_discard) = draw_btn(right_cursor, 80.0, "Discard Hunk", danger(), "discard");
+                let (_, clicked_discard) =
+                    draw_btn(right_cursor, 80.0, "Discard Hunk", danger(), "discard");
                 right_cursor -= 80.0 + 8.0;
                 if clicked_discard {
                     requested_action = Some(DiffAction::DiscardHunk(hunk));
@@ -1637,14 +1818,17 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             }
         }
 
-        let header_clip = Rect::from_min_max(rect.min, pos2(right_cursor.max(rect.left()), rect.bottom()));
-        ui.painter().with_clip_rect(header_clip.intersect(clip)).text(
-            pos2(rect.left() + 10.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            layout.parsed.header(view.doc.text, hunk),
-            font_editor(),
-            hunk_text(),
-        );
+        let header_clip =
+            Rect::from_min_max(rect.min, pos2(right_cursor.max(rect.left()), rect.bottom()));
+        ui.painter()
+            .with_clip_rect(header_clip.intersect(clip))
+            .text(
+                pos2(rect.left() + 10.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                layout.parsed.header(view.doc.text, hunk),
+                font_editor(),
+                hunk_text(),
+            );
     }
 
     if let Some(response) = content_response {
@@ -1666,7 +1850,10 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         if let Some(pos) = pointer {
             // Where the pointer is, found once a frame (each lookup lays out the line under
             // it); a drag keeps to its side, which is found again only when it is the other.
-            let hovered = response.hovered().then(|| hit_test(ui, view, pos, None)).flatten();
+            let hovered = response
+                .hovered()
+                .then(|| hit_test(ui, view, pos, None))
+                .flatten();
             if pressed && response.hovered() && !on_hunk_btn && requested_action.is_none() {
                 if let Some(hit) = &hovered {
                     if view.selectable && ctrl {
@@ -1684,7 +1871,11 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                             state.picked_lines.extend(row);
                             let caret = TextSelection::caret(hit.side, hit.at);
                             state.view.selection = Some(caret);
-                            state.gaps = Some(SelectionGaps { selection: caret, anchor: hit.gap, caret: hit.gap });
+                            state.gaps = Some(SelectionGaps {
+                                selection: caret,
+                                anchor: hit.gap,
+                                caret: hit.gap,
+                            });
                         } else {
                             for key in &row {
                                 state.picked_lines.remove(key);
@@ -1705,8 +1896,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                             Some(gaps) if shift && gaps.selection.side == hit.side => gaps.anchor,
                             _ => hit.gap,
                         };
-                        state.view.press(doc, hit.side, hit.at, hit.in_gutter, shift);
-                        state.gaps = state.view.selection.map(|selection| SelectionGaps { selection, anchor, caret: hit.gap });
+                        state
+                            .view
+                            .press(doc, hit.side, hit.at, hit.in_gutter, shift);
+                        state.gaps = state.view.selection.map(|selection| SelectionGaps {
+                            selection,
+                            anchor,
+                            caret: hit.gap,
+                        });
                         let span = layout.span(hit.at.line);
                         if span.kind != LineKind::Del && span.new_num > 0 {
                             state.active_file_line = Some(span.new_num as usize);
@@ -1714,11 +1911,18 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                             state.active_file_line = Some(span.old_num as usize);
                         }
                     }
-                    let block = layout.block_of.get(hit.at.line as usize).copied().unwrap_or(NO_LINE);
+                    let block = layout
+                        .block_of
+                        .get(hit.at.line as usize)
+                        .copied()
+                        .unwrap_or(NO_LINE);
                     state.active_change = (block != NO_LINE).then_some(block as usize);
                 }
             } else if down
-                && let Some(selection) = state.view.selection.filter(|_| state.view.dragging.is_some())
+                && let Some(selection) = state
+                    .view
+                    .selection
+                    .filter(|_| state.view.dragging.is_some())
                 && let Some((at, gap)) = match &hovered {
                     Some(hit) if hit.side == selection.side => Some((hit.at, hit.gap)),
                     _ => hit_test(ui, view, pos, Some(selection.side)).map(|hit| (hit.at, hit.gap)),
@@ -1726,7 +1930,11 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
             {
                 let anchor = state.gaps().and_then(|gaps| gaps.anchor);
                 state.view.drag_to(doc, at);
-                state.gaps = state.view.selection.map(|selection| SelectionGaps { selection, anchor, caret: gap });
+                state.gaps = state.view.selection.map(|selection| SelectionGaps {
+                    selection,
+                    anchor,
+                    caret: gap,
+                });
             }
             if let Some(hit) = hovered {
                 if !ctrl {
@@ -1738,16 +1946,20 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 }
                 if response.secondary_clicked()
                     && state.picked_lines.is_empty()
-                    && !state.view.selection.is_some_and(|s| s.contains(hit.side, hit.at))
+                    && !state
+                        .view
+                        .selection
+                        .is_some_and(|s| s.contains(hit.side, hit.at))
                 {
                     state.view.selection = Some(TextSelection::caret(hit.side, hit.at));
                 }
                 if state.view.dragging.is_none() && !on_hunk_btn {
-                    ui.ctx().set_cursor_icon(if hit.in_gutter || (view.selectable && ctrl) {
-                        CursorIcon::Default
-                    } else {
-                        CursorIcon::Text
-                    });
+                    ui.ctx()
+                        .set_cursor_icon(if hit.in_gutter || (view.selectable && ctrl) {
+                            CursorIcon::Default
+                        } else {
+                            CursorIcon::Text
+                        });
                 }
             }
         }
@@ -1757,20 +1969,33 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         // What the actions take, derived again only when the selection, the picked lines or
         // the diff change: a whole-file selection touches every line.
         let gaps = state.gaps();
-        let seen = (state.view.selection, gaps, state.picked_version, layout.serial);
+        let seen = (
+            state.view.selection,
+            gaps,
+            state.picked_version,
+            layout.serial,
+        );
         if view.selectable && state.selection_seen != Some(seen) {
             state.selection_seen = Some(seen);
             if state.picked_lines.is_empty() {
-                state.selected_lines = state.view.selection.map(|s| selection_lines(doc, &s, gaps)).unwrap_or_default();
+                state.selected_lines = state
+                    .view
+                    .selection
+                    .map(|s| selection_lines(doc, &s, gaps))
+                    .unwrap_or_default();
             } else {
                 state.selected_lines = state.picked_lines.clone();
                 if let Some(sel) = state.view.selection.filter(|s| !s.is_empty()) {
-                    state.selected_lines.extend(selection_lines(doc, &sel, gaps));
+                    state
+                        .selected_lines
+                        .extend(selection_lines(doc, &sel, gaps));
                 }
             }
             // Side by side, a selection on one side takes the whole rows it touches.
             let touched: Vec<_> = state.selected_lines.iter().copied().collect();
-            state.selected_lines.extend(touched.into_iter().flat_map(|key| layout.row_lines(key)));
+            state
+                .selected_lines
+                .extend(touched.into_iter().flat_map(|key| layout.row_lines(key)));
             state.selected_changes = state
                 .selected_lines
                 .iter()
@@ -1805,7 +2030,10 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
     {
         let (top, bottom) = (view.top + row.top, view.top + row.top + row.height);
         let cell = |column: &Column| {
-            Rect::from_min_max(pos2(column.left, top), pos2(column.left + column.width, bottom))
+            Rect::from_min_max(
+                pos2(column.left, top),
+                pos2(column.left + column.width, bottom),
+            )
         };
         match view.columns {
             [left, right] => {
@@ -1820,13 +2048,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     row.left,
                     mirrored(Side::Left, index, row.left),
                 );
-                let divider = Rect::from_min_max(
-                    pos2(left.left + left.width, top),
-                    pos2(right.left, bottom),
-                );
+                let divider =
+                    Rect::from_min_max(pos2(left.left + left.width, top), pos2(right.left, bottom));
                 fill_crisp(ui.painter(), divider, diff_empty_bg());
                 ui.painter().line_segment(
-                    [pos2(divider.center().x, top), pos2(divider.center().x, bottom)],
+                    [
+                        pos2(divider.center().x, top),
+                        pos2(divider.center().x, bottom),
+                    ],
                     Stroke::new(1.0, diff_gutter_sep()),
                 );
                 diff_cell(
@@ -1870,9 +2099,17 @@ struct Mirror {
 }
 
 /// The rows `selection` covers, which the other side marks.
-fn mirrored_rows(layout: &DiffLayout, selection: &TextSelection, gaps: Option<SelectionGaps>) -> Option<Mirror> {
+fn mirrored_rows(
+    layout: &DiffLayout,
+    selection: &TextSelection,
+    gaps: Option<SelectionGaps>,
+) -> Option<Mirror> {
     let (rows, caret_only) = selection_rows(layout, selection, gaps)?;
-    Some(Mirror { side: 1 - selection.side.min(1), rows, caret_only })
+    Some(Mirror {
+        side: 1 - selection.side.min(1),
+        rows,
+        caret_only,
+    })
 }
 
 /// Side by side, the rows `selection` covers, and whether it is only a caret: from the row of
@@ -1904,7 +2141,10 @@ fn selection_rows(
             .map_or(first, |r| r as usize)
             .max(first);
     }
-    Some((first.min(last)..=first.max(last), selection.is_empty() && first == last))
+    Some((
+        first.min(last)..=first.max(last),
+        selection.is_empty() && first == last,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1937,7 +2177,10 @@ fn diff_cell(
 ) {
     let row_h = editor_row_height();
     let paint_rect = rect;
-    let gutter_rect = Rect::from_min_max(paint_rect.min, pos2(rect.left() + column.gutter, paint_rect.bottom()));
+    let gutter_rect = Rect::from_min_max(
+        paint_rect.min,
+        pos2(rect.left() + column.gutter, paint_rect.bottom()),
+    );
     let separator = [
         pos2(gutter_rect.right(), paint_rect.top()),
         pos2(gutter_rect.right(), paint_rect.bottom()),
@@ -1952,7 +2195,8 @@ fn diff_cell(
                 text_selection_bg().linear_multiply(0.5),
             );
         }
-        ui.painter().line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
+        ui.painter()
+            .line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
         return;
     }
     let key = (hunk as usize, line as usize);
@@ -1976,7 +2220,13 @@ fn diff_cell(
             diff_del_text(),
             diff_del_word_bg(),
         ),
-        DiffLine::Context { .. } => (diff_gutter_bg(), diff_code_bg(), None, text_primary(), Color32::TRANSPARENT),
+        DiffLine::Context { .. } => (
+            diff_gutter_bg(),
+            diff_code_bg(),
+            None,
+            text_primary(),
+            Color32::TRANSPARENT,
+        ),
     };
 
     let raw = line_text(&diff_line);
@@ -1990,17 +2240,33 @@ fn diff_cell(
     let mut code_bg = code_bg;
     if !matches!(diff_line, DiffLine::Context { .. }) {
         let ranges = layout.inline_ranges(view.doc.text, index);
-        if ranges.first().is_some_and(|r| r.start == 0 && r.end == TO_LINE_END) {
+        if ranges
+            .first()
+            .is_some_and(|r| r.start == 0 && r.end == TO_LINE_END)
+        {
             // Changed as a whole (no line on the other side): the whole row takes the tint.
             code_bg = word_bg;
         } else {
-            highlights.extend(ranges.iter().map(|range| Highlight { range: range.clone(), color: word_bg }));
+            highlights.extend(ranges.iter().map(|range| Highlight {
+                range: range.clone(),
+                color: word_bg,
+            }));
         }
     }
     let side_index = side.index();
-    line_highlights(&mut highlights, &state.view, side_index, index, text.len(), view.find, view.occurrences);
+    line_highlights(
+        &mut highlights,
+        &state.view,
+        side_index,
+        index,
+        text.len(),
+        view.find,
+        view.occurrences,
+    );
     let selection = state.view.selection.filter(|s| s.side == side_index);
-    let caret = selection.filter(|s| s.caret.line == index).map(|s| s.caret.col);
+    let caret = selection
+        .filter(|s| s.caret.line == index)
+        .map(|s| s.caret.col);
     let code = CodeLine {
         text: &text,
         color: text_color,
@@ -2014,7 +2280,11 @@ fn diff_cell(
 
     fill_crisp(ui.painter(), paint_rect, code_bg);
     if view.selectable && state.picked_lines.contains(&key) {
-        fill_crisp(ui.painter(), paint_rect, selection_bg().linear_multiply(0.45));
+        fill_crisp(
+            ui.painter(),
+            paint_rect,
+            selection_bg().linear_multiply(0.45),
+        );
         ui.painter().rect_stroke(
             paint_rect,
             CornerRadius::ZERO,
@@ -2037,12 +2307,17 @@ fn diff_cell(
     }
     let hovered = view.interactive
         && state.view.dragging.is_none()
-        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
+        && ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
     if hovered {
         fill_crisp(ui.painter(), paint_rect, overlay(6));
     }
     // The caret's line, when nothing is selected, gets a frame (VS Code's line highlight).
-    if caret.is_some() && selection.is_some_and(|s| s.is_empty()) && !state.picked_lines.contains(&key) {
+    if caret.is_some()
+        && selection.is_some_and(|s| s.is_empty())
+        && !state.picked_lines.contains(&key)
+    {
         ui.painter().rect_stroke(
             paint_rect,
             CornerRadius::ZERO,
@@ -2056,19 +2331,40 @@ fn diff_cell(
     // The gutter stays put: its background, the change stripe, line numbers and sign. The
     // lines the actions take are marked here.
     if is_selected {
-        fill_crisp(ui.painter(), gutter_rect, selection_bg().linear_multiply(0.85));
+        fill_crisp(
+            ui.painter(),
+            gutter_rect,
+            selection_bg().linear_multiply(0.85),
+        );
     } else {
         fill_crisp(ui.painter(), gutter_rect, gutter_bg);
     }
-    let stripe_color = if is_selected { Some(selection_stripe()) } else { stripe };
+    let stripe_color = if is_selected {
+        Some(selection_stripe())
+    } else {
+        stripe
+    };
     if let Some(color) = stripe_color {
-        let stripe_rect = Rect::from_min_max(paint_rect.min, pos2(paint_rect.left() + 3.0, paint_rect.bottom()));
+        let stripe_rect = Rect::from_min_max(
+            paint_rect.min,
+            pos2(paint_rect.left() + 3.0, paint_rect.bottom()),
+        );
         fill_crisp(ui.painter(), stripe_rect, color);
     }
     let first_row_y = rect.top() + row_h * 0.5;
-    let number_color = if is_selected { mix(info(), text_bright(), 0.6) } else { diff_linenum() };
+    let number_color = if is_selected {
+        mix(info(), text_bright(), 0.6)
+    } else {
+        diff_linenum()
+    };
     let number = |ui: &Ui, x: f32, n: usize| {
-        ui.painter().text(pos2(rect.left() + x, first_row_y), Align2::RIGHT_CENTER, n.to_string(), font_editor(), number_color);
+        ui.painter().text(
+            pos2(rect.left() + x, first_row_y),
+            Align2::RIGHT_CENTER,
+            n.to_string(),
+            font_editor(),
+            number_color,
+        );
     };
     let (sign, sign_x) = match (&diff_line, side) {
         (DiffLine::Add { new_num, .. }, Side::Unified) => {
@@ -2079,7 +2375,12 @@ fn diff_cell(
             number(ui, 38.0, *old_num);
             ("-", 88.0)
         }
-        (DiffLine::Context { old_num, new_num, .. }, Side::Unified) => {
+        (
+            DiffLine::Context {
+                old_num, new_num, ..
+            },
+            Side::Unified,
+        ) => {
             number(ui, 38.0, *old_num);
             number(ui, 80.0, *new_num);
             ("", 0.0)
@@ -2105,9 +2406,16 @@ fn diff_cell(
         } else {
             diff_del()
         };
-        ui.painter().text(pos2(rect.left() + sign_x, first_row_y), Align2::CENTER_CENTER, sign, font_editor(), sign_color);
+        ui.painter().text(
+            pos2(rect.left() + sign_x, first_row_y),
+            Align2::CENTER_CENTER,
+            sign,
+            font_editor(),
+            sign_color,
+        );
     }
-    ui.painter().line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
+    ui.painter()
+        .line_segment(separator, Stroke::new(1.0, diff_gutter_sep()));
 }
 
 /// The right-click menu: stage, unstage or discard the selected lines (in a working-tree
@@ -2129,7 +2437,10 @@ fn selection_menu(
                 }
             };
             let mut item = |ui: &mut Ui, text: String, action: DiffAction| {
-                if ui.add_enabled(changes > 0, egui::Button::new(text)).clicked() {
+                if ui
+                    .add_enabled(changes > 0, egui::Button::new(text))
+                    .clicked()
+                {
                     *requested_action = Some(action);
                     ui.close();
                 }
@@ -2138,13 +2449,20 @@ fn selection_menu(
                 item(ui, label("Unstage", ""), DiffAction::UnstageSelectedLines);
             } else {
                 item(ui, label("Stage", ""), DiffAction::StageSelectedLines);
-                item(ui, label("Discard", "..."), DiffAction::DiscardSelectedLines);
+                item(
+                    ui,
+                    label("Discard", "..."),
+                    DiffAction::DiscardSelectedLines,
+                );
             }
             ui.separator();
         }
         let selected = state.view.selected(view.doc);
         if ui
-            .add_enabled(selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+            .add_enabled(
+                selected.is_some(),
+                egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+            )
             .clicked()
         {
             if let Some(text) = selected {
@@ -2152,7 +2470,10 @@ fn selection_menu(
             }
             ui.close();
         }
-        if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+        if ui
+            .add(egui::Button::new("Select All").shortcut_text("Ctrl+A"))
+            .clicked()
+        {
             state.view.select_all(view.doc);
             ui.close();
         }
@@ -2198,7 +2519,12 @@ fn render_scrolled_diff(
         let right_w = (content_w - left_w).max(80.0);
         vec![
             Column::new(full.left(), left_w, SPLIT_GUTTER, 10.0),
-            Column::new(full.left() + left_w + DIVIDER_W, right_w, SPLIT_GUTTER, 10.0),
+            Column::new(
+                full.left() + left_w + DIVIDER_W,
+                right_w,
+                SPLIT_GUTTER,
+                10.0,
+            ),
         ]
     } else {
         vec![Column::new(full.left(), code_w, UNIFIED_GUTTER, 14.0)]
@@ -2236,10 +2562,24 @@ fn render_scrolled_diff(
         // Switching modes builds the other layout again (a few ms on 100k lines) rather than
         // keeping both of a long diff.
         let other = if split { "unified" } else { "split" };
-        forget_cached::<DiffLayout>(ui.ctx(), DIFF_SLOT, ui.make_persistent_id(("diff_layout", other, file_path)));
+        forget_cached::<DiffLayout>(
+            ui.ctx(),
+            DIFF_SLOT,
+            ui.make_persistent_id(("diff_layout", other, file_path)),
+        );
     }
-    let doc = DiffDoc { text, layout: &layout, split };
-    let syntax = highlights(ui.ctx(), ui.make_persistent_id(("diff_syntax", file_path)), text, file_path, || layout.syntax_lines());
+    let doc = DiffDoc {
+        text,
+        layout: &layout,
+        split,
+    };
+    let syntax = highlights(
+        ui.ctx(),
+        ui.make_persistent_id(("diff_syntax", file_path)),
+        text,
+        file_path,
+        || layout.syntax_lines(),
+    );
 
     // The keyboard moves the caret before anything is drawn.
     if let Some(text) = state.view.handle_keys(ui, &doc) {
@@ -2251,18 +2591,38 @@ fn render_scrolled_diff(
 
     if !options.word_wrap {
         let (left_len, right_len) = layout.widths;
-        let caret = state.view.selection.filter(|_| state.view.reveal).map(|s| (s.side as usize, s.caret));
+        let caret = state
+            .view
+            .selection
+            .filter(|_| state.view.reveal)
+            .map(|s| (s.side as usize, s.caret));
         if split && columns.len() >= 2 {
             let max_len = left_len.max(right_len);
             for column in &mut columns {
                 column.content_w = max_len as f32 * char_w + 20.0;
             }
-            let max_scroll = columns.iter().map(|c| (c.content_w - c.view_w).max(0.0)).fold(0.0, f32::max);
+            let max_scroll = columns
+                .iter()
+                .map(|c| (c.content_w - c.view_w).max(0.0))
+                .fold(0.0, f32::max);
             let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", mode, file_path));
-            let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
-                .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", mode, 0usize, file_path)))))
+            let mut scroll_x: f32 = ui
+                .data(|d| d.get_temp(shared_id))
+                .or_else(|| {
+                    ui.data(|d| {
+                        d.get_temp(ui.make_persistent_id((
+                            "diff_scroll_x",
+                            mode,
+                            0usize,
+                            file_path,
+                        )))
+                    })
+                })
                 .unwrap_or(0.0);
-            let total_area = Rect::from_x_y_ranges(columns[0].left..=columns[1].left + columns[1].width, full.y_range());
+            let total_area = Rect::from_x_y_ranges(
+                columns[0].left..=columns[1].left + columns[1].width,
+                full.y_range(),
+            );
             scroll_x -= wheel_scroll_x(ui, total_area);
             // Keep a caret moved by the keyboard or the search in view sideways too.
             if let Some((side, at)) = caret {
@@ -2288,7 +2648,8 @@ fn render_scrolled_diff(
                 column.content_w = lengths[index.min(lengths.len() - 1)] as f32 * char_w + 20.0;
                 let max_scroll = (column.content_w - column.view_w).max(0.0);
                 let id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
-                let area = Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
+                let area =
+                    Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
                 let mut scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
                 scroll_x -= wheel_scroll_x(ui, area);
                 // Keep a caret moved by the keyboard or the search in view sideways too.
@@ -2309,17 +2670,30 @@ fn render_scrolled_diff(
     let show_slides = columns.iter().any(|c| c.content_w > c.view_w);
     let scroll_rect = Rect::from_min_size(
         full.min,
-        vec2(code_w, full.height() - if show_slides { SLIDE_BAR_H } else { 0.0 }),
+        vec2(
+            code_w,
+            full.height() - if show_slides { SLIDE_BAR_H } else { 0.0 },
+        ),
     );
 
     // The Ctrl+F bar and its matches, and the occurrences of the selection.
     let span = |line: u32| layout.line_span(line);
-    let search = |key: &MatchKey| cached_matches(&layout.find, key, || find_all(&doc, key, &span, MarkKind::FindMatch));
+    let search = |key: &MatchKey| {
+        cached_matches(&layout.find, key, || {
+            find_all(&doc, key, &span, MarkKind::FindMatch)
+        })
+    };
     state.view.prefill_find(&doc);
     let shown = state.view.find.key().map(|key| search(&key));
     let mut find_step = None;
     if state.view.find.open
-        && let Some(action) = find_bar(ui, ui.make_persistent_id(("diff_find", file_path)), scroll_rect, &mut state.view, shown.as_deref())
+        && let Some(action) = find_bar(
+            ui,
+            ui.make_persistent_id(("diff_find", file_path)),
+            scroll_rect,
+            &mut state.view,
+            shown.as_deref(),
+        )
     {
         match action {
             FindAction::Next => find_step = Some(true),
@@ -2332,10 +2706,11 @@ fn render_scrolled_diff(
         state.view.follow_matches(&doc, &list, &key, find_step);
         list
     });
-    let occurrences = state
-        .view
-        .occurrence_query(&doc)
-        .map(|key| cached_matches(&layout.occurrences, &key, || find_all(&doc, &key, &span, MarkKind::Occurrence)));
+    let occurrences = state.view.occurrence_query(&doc).map(|key| {
+        cached_matches(&layout.occurrences, &key, || {
+            find_all(&doc, &key, &span, MarkKind::Occurrence)
+        })
+    });
 
     let offset_id = ui.make_persistent_id(("diff_ruler_offset", mode, file_path));
     let mut area = egui::ScrollArea::vertical()
@@ -2394,7 +2769,10 @@ fn render_scrolled_diff(
     // blocks from the header arrows (wrapping around), and scroll while a selection is dragged
     // past the top or the bottom.
     let mut scroll_to = None;
-    if state.active_change.is_some_and(|i| i >= layout.blocks.len()) {
+    if state
+        .active_change
+        .is_some_and(|i| i >= layout.blocks.len())
+    {
         state.active_change = None;
     }
     if let Some(forward) = state.change_step.take()
@@ -2414,11 +2792,23 @@ fn render_scrolled_diff(
                 (current + count - 1) % count
             }
         } else if let Some(sel) = state.view.selection {
-            let line = if forward { sel.end().line } else { sel.start().line };
-            let block = layout.block_of.get(line as usize).copied().unwrap_or(NO_LINE);
+            let line = if forward {
+                sel.end().line
+            } else {
+                sel.start().line
+            };
+            let block = layout
+                .block_of
+                .get(line as usize)
+                .copied()
+                .unwrap_or(NO_LINE);
             if block != NO_LINE {
                 let b = block as usize;
-                if forward { (b + 1) % count } else { (b + count - 1) % count }
+                if forward {
+                    (b + 1) % count
+                } else {
+                    (b + count - 1) % count
+                }
             } else {
                 let after = layout.blocks.partition_point(|(rem, _)| rem.start <= line);
                 if forward {
@@ -2441,7 +2831,10 @@ fn render_scrolled_diff(
         scroll_to = Some(desired_offset(next));
     }
     if std::mem::take(&mut state.view.reveal)
-        && let Some((top, bottom)) = state.view.selection.and_then(|s| layout.line_span(s.caret.line))
+        && let Some((top, bottom)) = state
+            .view
+            .selection
+            .and_then(|s| layout.line_span(s.caret.line))
     {
         scroll_to = reveal_offset(top, bottom, offset, view_h);
     }
@@ -2456,7 +2849,10 @@ fn render_scrolled_diff(
         }
     }
 
-    let ruler_rect = Rect::from_min_max(pos2(scroll_rect.right(), full.top()), pos2(full.right(), scroll_rect.bottom()));
+    let ruler_rect = Rect::from_min_max(
+        pos2(scroll_rect.right(), full.top()),
+        pos2(full.right(), scroll_rect.bottom()),
+    );
     let cursor = state
         .view
         .selection
@@ -2468,9 +2864,17 @@ fn render_scrolled_diff(
         occurrences.as_deref().unwrap_or(&empty).marks.as_slice(),
         find.as_deref().unwrap_or(&empty).marks.as_slice(),
     ];
-    let view = RulerView { content_h: output.content_size.y, view_h, offset };
+    let view = RulerView {
+        content_h: output.content_size.y,
+        view_h,
+        offset,
+    };
     let ruler_id = ui.make_persistent_id(("diff_ruler", mode, file_path));
-    let content = RulerContent { changes: Some(&layout.changes), matches: &matches, cursor };
+    let content = RulerContent {
+        changes: Some(&layout.changes),
+        matches: &matches,
+        cursor,
+    };
     if let Some(offset) = overview_ruler(ui, ruler_id, ruler_rect, &view, &content) {
         scroll_to = Some(offset);
     }
@@ -2480,7 +2884,10 @@ fn render_scrolled_diff(
     }
 
     if show_slides {
-        let bar = Rect::from_min_max(pos2(full.left(), scroll_rect.bottom()), pos2(scroll_rect.right(), full.bottom()));
+        let bar = Rect::from_min_max(
+            pos2(full.left(), scroll_rect.bottom()),
+            pos2(scroll_rect.right(), full.bottom()),
+        );
         paint_slide_bars(ui, bar, &mut columns, file_path, mode);
         ui.painter().rect_filled(
             Rect::from_min_max(pos2(scroll_rect.right(), scroll_rect.bottom()), full.max),
@@ -2503,7 +2910,8 @@ fn render_scrolled_diff(
         }
         let content_w = (code_w - DIVIDER_W).max(200.0);
         if response.dragged() {
-            let ratio = ((columns[0].width + response.drag_delta().x) / content_w).clamp(0.15, 0.85);
+            let ratio =
+                ((columns[0].width + response.drag_delta().x) / content_w).clamp(0.15, 0.85);
             ui.data_mut(|d| d.insert_temp(split_id, ratio));
             ui.ctx().request_repaint();
         }
@@ -2518,7 +2926,8 @@ fn render_scrolled_diff(
 }
 
 fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &str, mode: &str) {
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
+    ui.painter()
+        .rect_filled(bar, CornerRadius::ZERO, diff_empty_bg());
     ui.painter().line_segment(
         [bar.left_top(), bar.right_top()],
         Stroke::new(1.0, diff_gutter_sep()),
@@ -2526,25 +2935,44 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
     let is_split = columns.len() >= 2;
     let mut updated_scroll = None;
     for (index, column) in columns.iter_mut().enumerate() {
-        let gutter = Rect::from_min_max(pos2(column.left, bar.top()), pos2(column.left + column.gutter, bar.bottom()));
-        ui.painter().rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
+        let gutter = Rect::from_min_max(
+            pos2(column.left, bar.top()),
+            pos2(column.left + column.gutter, bar.bottom()),
+        );
+        ui.painter()
+            .rect_filled(gutter, CornerRadius::ZERO, diff_gutter_bg());
         ui.painter().line_segment(
             [gutter.right_top(), gutter.right_bottom()],
             Stroke::new(1.0, diff_gutter_sep()),
         );
         if index > 0 {
             let x = column.left - DIVIDER_W * 0.5;
-            ui.painter().line_segment([pos2(x, bar.top()), pos2(x, bar.bottom())], Stroke::new(1.0, diff_gutter_sep()));
+            ui.painter().line_segment(
+                [pos2(x, bar.top()), pos2(x, bar.bottom())],
+                Stroke::new(1.0, diff_gutter_sep()),
+            );
         }
-        let track = Rect::from_min_max(pos2(gutter.right(), bar.top()), pos2(column.left + column.width, bar.bottom()));
+        let track = Rect::from_min_max(
+            pos2(gutter.right(), bar.top()),
+            pos2(column.left + column.width, bar.bottom()),
+        );
         let id = ui.make_persistent_id(("diff_slide", mode, index, file_path));
-        if slide_bar(ui, id, track, column.view_w, column.content_w, &mut column.scroll_x) {
+        if slide_bar(
+            ui,
+            id,
+            track,
+            column.view_w,
+            column.content_w,
+            &mut column.scroll_x,
+        ) {
             updated_scroll = Some(column.scroll_x);
             let scroll_id = ui.make_persistent_id(("diff_scroll_x", mode, index, file_path));
             ui.data_mut(|d| d.insert_temp(scroll_id, column.scroll_x));
         }
     }
-    if let Some(new_scroll) = updated_scroll && is_split {
+    if let Some(new_scroll) = updated_scroll
+        && is_split
+    {
         let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", mode, file_path));
         ui.data_mut(|d| d.insert_temp(shared_id, new_scroll));
         for (index, col) in columns.iter_mut().enumerate() {
@@ -2554,7 +2982,6 @@ fn paint_slide_bars(ui: &mut Ui, bar: Rect, columns: &mut [Column], file_path: &
         }
     }
 }
-
 
 /// A unified diff drawn into the surrounding layout (the Compare tab's stream), which scrolls
 /// it: rows as wide as the longest line, the gutter pinned to the left of the view; with word
@@ -2606,8 +3033,18 @@ fn render_unified_embedded(
         column.scroll_x = view.left() - start.x;
     }
     let columns = [column];
-    let doc = DiffDoc { text, layout: &layout, split: false };
-    let syntax = highlights(ui.ctx(), embedded_layout_id(text, false).with("syntax"), text, file_path, || layout.syntax_lines());
+    let doc = DiffDoc {
+        text,
+        layout: &layout,
+        split: false,
+    };
+    let syntax = highlights(
+        ui.ctx(),
+        embedded_layout_id(text, false).with("syntax"),
+        text,
+        file_path,
+        || layout.syntax_lines(),
+    );
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -2627,7 +3064,11 @@ fn render_unified_embedded(
 
 /// The cache id of the Compare stream's layout of `text`, unified or side by side.
 fn embedded_layout_id(text: &Arc<str>, split: bool) -> Id {
-    Id::unique(("embedded_diff_layout", Arc::as_ptr(text) as *const u8 as usize, split))
+    Id::unique((
+        "embedded_diff_layout",
+        Arc::as_ptr(text) as *const u8 as usize,
+        split,
+    ))
 }
 
 /// A side-by-side diff drawn into the surrounding layout (the Compare tab's stream), with a
@@ -2691,7 +3132,10 @@ fn render_side_by_side_embedded(
             columns[0].left..=columns[1].left + columns[1].width,
             ui.clip_rect().y_range(),
         );
-        let max_scroll = columns.iter().map(|c| (c.content_w - c.view_w).max(0.0)).fold(0.0, f32::max);
+        let max_scroll = columns
+            .iter()
+            .map(|c| (c.content_w - c.view_w).max(0.0))
+            .fold(0.0, f32::max);
         if let Some(shared) = shared.as_deref_mut() {
             shared.max = shared.max.max(max_scroll);
             for column in columns.iter_mut() {
@@ -2699,8 +3143,18 @@ fn render_side_by_side_embedded(
             }
         } else {
             let shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
-            let mut scroll_x: f32 = ui.data(|d| d.get_temp(shared_id))
-                .or_else(|| ui.data(|d| d.get_temp(ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path)))))
+            let mut scroll_x: f32 = ui
+                .data(|d| d.get_temp(shared_id))
+                .or_else(|| {
+                    ui.data(|d| {
+                        d.get_temp(ui.make_persistent_id((
+                            "diff_scroll_x",
+                            "embedded",
+                            0usize,
+                            file_path,
+                        )))
+                    })
+                })
                 .unwrap_or(0.0);
             scroll_x = (scroll_x - wheel_scroll_x(ui, total_area)).clamp(0.0, max_scroll);
             ui.data_mut(|d| d.insert_temp(shared_id, scroll_x));
@@ -2714,8 +3168,18 @@ fn render_side_by_side_embedded(
 
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
     let mut dummy_sel = DiffSelectionState::default();
-    let doc = DiffDoc { text, layout: &layout, split: true };
-    let syntax = highlights(ui.ctx(), embedded_layout_id(text, true).with("syntax"), text, file_path, || layout.syntax_lines());
+    let doc = DiffDoc {
+        text,
+        layout: &layout,
+        split: true,
+    };
+    let syntax = highlights(
+        ui.ctx(),
+        embedded_layout_id(text, true).with("syntax"),
+        text,
+        file_path,
+        || layout.syntax_lines(),
+    );
     let rows = RowsView {
         doc: &doc,
         top: rect.top(),
@@ -2771,7 +3235,10 @@ fn walk_split_rows(lines: &[LineSpan], mut row: impl FnMut(Option<usize>, Option
                 }
                 let (del_count, add_count) = (adds - dels, idx - adds);
                 for k in 0..del_count.max(add_count) {
-                    row((k < del_count).then_some(dels + k), (k < add_count).then_some(adds + k));
+                    row(
+                        (k < del_count).then_some(dels + k),
+                        (k < add_count).then_some(adds + k),
+                    );
                 }
             }
         }
@@ -2799,17 +3266,19 @@ fn line_widths(text: &str, lines: &[LineSpan]) -> (usize, usize) {
 
 fn parse_hunk_numbers(line: &str, old_num: &mut usize, new_num: &mut usize) {
     if let Some(start) = line.find('-')
-        && let Some(space) = line[start + 1..].find(' ') {
-            let old_part = &line[start + 1..start + 1 + space];
-            let num = old_part.split(',').next().unwrap_or("0");
-            *old_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
-        }
+        && let Some(space) = line[start + 1..].find(' ')
+    {
+        let old_part = &line[start + 1..start + 1 + space];
+        let num = old_part.split(',').next().unwrap_or("0");
+        *old_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
+    }
     if let Some(start) = line.find('+')
-        && let Some(space) = line[start + 1..].find(' ') {
-            let new_part = &line[start + 1..start + 1 + space];
-            let num = new_part.split(',').next().unwrap_or("0");
-            *new_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
-        }
+        && let Some(space) = line[start + 1..].find(' ')
+    {
+        let new_part = &line[start + 1..start + 1 + space];
+        let num = new_part.split(',').next().unwrap_or("0");
+        *new_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
+    }
 }
 
 #[cfg(test)]
@@ -2818,7 +3287,8 @@ mod tests {
 
     #[test]
     fn unified_view_draws_only_the_rows_in_view() {
-        let mut diff = String::from("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,6000 +1,6000 @@\n");
+        let mut diff =
+            String::from("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,6000 +1,6000 @@\n");
         for i in 0..6000 {
             diff.push_str(&format!("-old line {i}\n+new line {i}\n"));
         }
@@ -2831,7 +3301,16 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false, DiffViewOptions::default());
+            render_diff_viewer(
+                ui,
+                &diff,
+                "f.rs",
+                &mut mode,
+                &mut selection,
+                true,
+                false,
+                DiffViewOptions::default(),
+            );
         });
         output.textures_delta.clear();
         let texts = output
@@ -2854,10 +3333,15 @@ mod tests {
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
             let rects = render(&diff, mode, false, &mut DiffSelectionState::default())
                 .iter()
-                .filter(|clipped| matches!(clipped.shape, egui::Shape::Rect(_) | egui::Shape::Mesh(_)))
+                .filter(|clipped| {
+                    matches!(clipped.shape, egui::Shape::Rect(_) | egui::Shape::Mesh(_))
+                })
                 .count();
             // ~30 rows on screen with a few rectangles each, and a 600px ruler.
-            assert!(rects < 1500, "{mode:?}: {rects} rectangles for 18,000 lines");
+            assert!(
+                rects < 1500,
+                "{mode:?}: {rects} rectangles for 18,000 lines"
+            );
         }
     }
 
@@ -2868,17 +3352,27 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(rect) => Some((rect.rect, rect.fill)),
-                egui::Shape::Mesh(mesh) => mesh.vertices.first().map(|v| (mesh.calc_bounds(), v.color)),
+                egui::Shape::Mesh(mesh) => {
+                    mesh.vertices.first().map(|v| (mesh.calc_bounds(), v.color))
+                }
                 _ => None,
             })
             .collect()
     }
 
     fn rect_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
-        filled_rects(shapes).into_iter().map(|(_, fill)| fill).collect()
+        filled_rects(shapes)
+            .into_iter()
+            .map(|(_, fill)| fill)
+            .collect()
     }
 
-    fn render(diff: &str, mode: DiffMode, wrap: bool, selection: &mut DiffSelectionState) -> Vec<egui::epaint::ClippedShape> {
+    fn render(
+        diff: &str,
+        mode: DiffMode,
+        wrap: bool,
+        selection: &mut DiffSelectionState,
+    ) -> Vec<egui::epaint::ClippedShape> {
         let diff: Arc<str> = diff.into();
         let ctx = egui::Context::default();
         let mut mode = mode;
@@ -2890,7 +3384,19 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                render_diff_viewer(ui, &diff, "f.rs", &mut mode, selection, false, false, DiffViewOptions { word_wrap: wrap, ..Default::default() });
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "f.rs",
+                    &mut mode,
+                    selection,
+                    false,
+                    false,
+                    DiffViewOptions {
+                        word_wrap: wrap,
+                        ..Default::default()
+                    },
+                );
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -2902,18 +3408,42 @@ mod tests {
     fn the_words_that_changed_get_a_darker_tint_in_both_modes() {
         let diff = "@@ -1,2 +1,2 @@\n-let total = price * quantity;\n+let total = price * amount;\n keep\n";
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
-            let fills = rect_fills(&render(diff, mode, false, &mut DiffSelectionState::default()));
-            assert!(fills.contains(&diff_del_word_bg()), "{mode:?}: the removed word is tinted");
-            assert!(fills.contains(&diff_add_word_bg()), "{mode:?}: the added word is tinted");
+            let fills = rect_fills(&render(
+                diff,
+                mode,
+                false,
+                &mut DiffSelectionState::default(),
+            ));
+            assert!(
+                fills.contains(&diff_del_word_bg()),
+                "{mode:?}: the removed word is tinted"
+            );
+            assert!(
+                fills.contains(&diff_add_word_bg()),
+                "{mode:?}: the added word is tinted"
+            );
         }
         // As in VS Code, lines with nothing in common are tinted as a whole, and so are added
         // lines that replace nothing: the whole row.
         let diff = "@@ -1 +1,2 @@\n-alpha beta gamma\n+one two three\n";
-        let fills = rect_fills(&render(diff, DiffMode::Unified, false, &mut DiffSelectionState::default()));
+        let fills = rect_fills(&render(
+            diff,
+            DiffMode::Unified,
+            false,
+            &mut DiffSelectionState::default(),
+        ));
         assert!(fills.contains(&diff_add_word_bg()) && fills.contains(&diff_del_word_bg()));
         let diff = "@@ -1 +1,2 @@\n keep\n+brand new line\n";
-        let fills = rect_fills(&render(diff, DiffMode::SideBySide, false, &mut DiffSelectionState::default()));
-        assert!(fills.contains(&diff_add_word_bg()), "a pure addition takes the darker tint");
+        let fills = rect_fills(&render(
+            diff,
+            DiffMode::SideBySide,
+            false,
+            &mut DiffSelectionState::default(),
+        ));
+        assert!(
+            fills.contains(&diff_add_word_bg()),
+            "a pure addition takes the darker tint"
+        );
         assert!(!fills.contains(&diff_add_code_bg()), "on the whole row");
     }
 
@@ -2924,7 +3454,10 @@ mod tests {
         let diff: Arc<str> = "@@ -1 +1 @@\n-    let x = old;\n+        let x = new;\n".into();
         let leftmost_tint = |mode, ignore_trim_whitespace| {
             let ctx = egui::Context::default();
-            let options = DiffViewOptions { ignore_trim_whitespace, ..Default::default() };
+            let options = DiffViewOptions {
+                ignore_trim_whitespace,
+                ..Default::default()
+            };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 render_diff_content(ui, &diff, "f.rs", mode, options, None, None);
             });
@@ -2937,8 +3470,14 @@ mod tests {
         };
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
             let (counted, ignored) = (leftmost_tint(mode, false), leftmost_tint(mode, true));
-            assert!(counted.is_finite() && ignored.is_finite(), "{mode:?}: the change is tinted");
-            assert!(ignored > counted + 20.0, "{mode:?}: the indentation is not tinted ({ignored} vs {counted})");
+            assert!(
+                counted.is_finite() && ignored.is_finite(),
+                "{mode:?}: the change is tinted"
+            );
+            assert!(
+                ignored > counted + 20.0,
+                "{mode:?}: the indentation is not tinted ({ignored} vs {counted})"
+            );
         }
     }
 
@@ -2949,7 +3488,16 @@ mod tests {
         let mut selection = DiffSelectionState::default();
         for mut mode in [DiffMode::Unified, DiffMode::SideBySide, DiffMode::Unified] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "f.rs",
+                    &mut mode,
+                    &mut selection,
+                    false,
+                    false,
+                    DiffViewOptions::default(),
+                );
             });
             output.textures_delta.clear();
             assert_eq!(diff_layouts_kept(&ctx), 1, "{mode:?}");
@@ -2970,7 +3518,16 @@ mod tests {
             });
             let mut mode = mode;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, true, false, DiffViewOptions::default());
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "f.rs",
+                    &mut mode,
+                    &mut selection,
+                    true,
+                    false,
+                    DiffViewOptions::default(),
+                );
             });
             output.textures_delta.clear();
             let mut lines: Vec<_> = selection.selected_lines.into_iter().collect();
@@ -2978,8 +3535,14 @@ mod tests {
             (lines, selection.selected_changes)
         };
         // `-b` on the left, or `+C` on the right: the line beside it comes too.
-        assert_eq!(selected(DiffMode::SideBySide, 0, 1), (vec![(0, 1), (0, 3)], 2));
-        assert_eq!(selected(DiffMode::SideBySide, 1, 4), (vec![(0, 2), (0, 4)], 2));
+        assert_eq!(
+            selected(DiffMode::SideBySide, 0, 1),
+            (vec![(0, 1), (0, 3)], 2)
+        );
+        assert_eq!(
+            selected(DiffMode::SideBySide, 1, 4),
+            (vec![(0, 2), (0, 4)], 2)
+        );
         // Unified, each line is its own row.
         assert_eq!(selected(DiffMode::Unified, 0, 1), (vec![(0, 1)], 1));
     }
@@ -3001,23 +3564,45 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                render_diff_viewer(ui, &diff, "f.txt", &mut mode, &mut selection, true, false, DiffViewOptions::default());
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "f.txt",
+                    &mut mode,
+                    &mut selection,
+                    true,
+                    false,
+                    DiffViewOptions::default(),
+                );
             });
             output.textures_delta.clear();
-            let mut lines: Vec<_> = selection.selected_lines.iter().map(|&(_, line)| line).collect();
+            let mut lines: Vec<_> = selection
+                .selected_lines
+                .iter()
+                .map(|&(_, line)| line)
+                .collect();
             lines.sort();
             let texts = output
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.visual_bounding_rect().center().y)),
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_string(),
+                        text.visual_bounding_rect().center().y,
+                    )),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
             (texts, lines)
         };
         let (texts, _) = frame(Vec::new());
-        let row_y = |text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, y)| *y).unwrap();
+        let row_y = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, y)| *y)
+                .unwrap()
+        };
         let (top, a, x, y) = (row_y("top"), row_y("a"), row_y("x"), row_y("y"));
         // A drag on the left side from `from` to `to` (rows, by the text on them).
         let mut drag = |from: f32, to: f32| {
@@ -3104,7 +3689,13 @@ mod tests {
             caret: TextPos::new(0, 5),
         });
         let fills = rect_fills(&render(diff, DiffMode::Unified, false, &mut selection));
-        assert!(fills.iter().filter(|fill| **fill == occurrence_bg()).count() >= 3);
+        assert!(
+            fills
+                .iter()
+                .filter(|fill| **fill == occurrence_bg())
+                .count()
+                >= 3
+        );
     }
 
     #[test]
@@ -3124,14 +3715,27 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                render_diff_viewer(ui, &diff, "f.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "f.rs",
+                    &mut mode,
+                    &mut selection,
+                    false,
+                    false,
+                    DiffViewOptions::default(),
+                );
             });
             output.textures_delta.clear();
             output
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if clipped.clip_rect.contains(text.visual_bounding_rect().center()) => {
+                    egui::Shape::Text(text)
+                        if clipped
+                            .clip_rect
+                            .contains(text.visual_bounding_rect().center()) =>
+                    {
                         Some(text.galley.text().to_string())
                     }
                     _ => None,
@@ -3150,20 +3754,32 @@ mod tests {
             }]);
         }
         let texts = frame(Vec::new());
-        assert!(texts.contains(&"row 299".to_string()), "scrolled to the end: {texts:?}");
+        assert!(
+            texts.contains(&"row 299".to_string()),
+            "scrolled to the end: {texts:?}"
+        );
         assert!(!texts.contains(&"row 0".to_string()));
     }
 
     #[test]
     fn a_layout_belongs_to_its_text_and_keeps_its_address() {
         let diff = "@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
-        let key = LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = LayoutKey {
+            split: false,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let a: Arc<str> = diff.into();
         let layout = DiffLayout::build(&a, key, 22.0);
         assert!(layout.is_for(&a, &key));
         assert!(!layout.is_for(&a, &LayoutKey { split: true, ..key }));
         let b: Arc<str> = diff.into();
-        assert!(!layout.is_for(&b, &key), "the same text read again is another diff");
+        assert!(
+            !layout.is_for(&b, &key),
+            "the same text read again is another diff"
+        );
         // While the layout is kept, the memory of `a` can't be given to another text: an
         // address it was built for is never another diff's.
         assert_eq!(Arc::weak_count(&a), 1);
@@ -3174,15 +3790,31 @@ mod tests {
         // Two added lines first (nothing on the left), a context line, three more added.
         let diff = "@@ -1,1 +1,6 @@\n+a\n+b\n same\n+c\n+d\n+e\n";
         let text: Arc<str> = diff.into();
-        let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = LayoutKey {
+            split: true,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let layout = DiffLayout::build(&text, key, 22.0);
         assert_eq!(layout.first_on_side, [2, 0]);
         let left: Vec<u32> = layout.prev_on_side.iter().map(|prev| prev[0]).collect();
         assert_eq!(left, [NO_LINE, NO_LINE, 2, 2, 2, 2]);
         let right: Vec<u32> = layout.prev_on_side.iter().map(|prev| prev[1]).collect();
         assert_eq!(right, [0, 1, 2, 3, 4, 5]);
-        let unified = DiffLayout::build(&text, LayoutKey { split: false, ..key }, 22.0);
-        assert!(unified.prev_on_side.is_empty(), "every unified row has a line");
+        let unified = DiffLayout::build(
+            &text,
+            LayoutKey {
+                split: false,
+                ..key
+            },
+            22.0,
+        );
+        assert!(
+            unified.prev_on_side.is_empty(),
+            "every unified row has a line"
+        );
     }
 
     #[test]
@@ -3205,8 +3837,15 @@ mod tests {
         assert_eq!(wrapped.rows[2].height, 22.0);
         assert_eq!(wrapped.rows[2].top, 30.0 + 16.0 * 22.0);
         assert_eq!(
-            wrapped.changes.iter().map(|m| (m.top, m.bottom, m.kind)).collect::<Vec<_>>(),
-            [(30.0, 30.0 + 8.0 * 22.0, MarkKind::Removed), (30.0 + 8.0 * 22.0, 30.0 + 16.0 * 22.0, MarkKind::Added)]
+            wrapped
+                .changes
+                .iter()
+                .map(|m| (m.top, m.bottom, m.kind))
+                .collect::<Vec<_>>(),
+            [
+                (30.0, 30.0 + 8.0 * 22.0, MarkKind::Removed),
+                (30.0 + 8.0 * 22.0, 30.0 + 16.0 * 22.0, MarkKind::Added)
+            ]
         );
 
         // Side by side, the two lines share a row as tall as the taller one.
@@ -3214,10 +3853,29 @@ mod tests {
         assert_eq!(split.rows.len(), 2);
         assert_eq!(split.rows[0].height, 16.0 * 22.0);
         assert_eq!(split.changes[0].kind, MarkKind::Modified);
-        assert_eq!(split.row_of((0, 1)).map(|row| row.top), Some(30.0), "the added line is on the first row");
-        let doc = DiffDoc { text: &text, layout: &split, split: true };
-        let key = MatchKey { query: "same".into(), match_case: true, whole_word: false, regex: false, scope: None };
-        let found = find_all(&doc, &key, &|line| split.line_span(line), MarkKind::Occurrence);
+        assert_eq!(
+            split.row_of((0, 1)).map(|row| row.top),
+            Some(30.0),
+            "the added line is on the first row"
+        );
+        let doc = DiffDoc {
+            text: &text,
+            layout: &split,
+            split: true,
+        };
+        let key = MatchKey {
+            query: "same".into(),
+            match_case: true,
+            whole_word: false,
+            regex: false,
+            scope: None,
+        };
+        let found = find_all(
+            &doc,
+            &key,
+            &|line| split.line_span(line),
+            MarkKind::Occurrence,
+        );
         assert_eq!(found.hits, vec![(2, 0..4)]);
         assert_eq!(found.marks.len(), 1);
         assert_eq!(found.marks[0].top, 30.0 + 16.0 * 22.0);
@@ -3233,19 +3891,37 @@ mod tests {
         assert_eq!(hunks.len(), 2);
         let texts: Vec<&str> = hunks[0].lines.iter().map(line_text).collect();
         assert_eq!(texts, ["a", "-- old", "++ new", "b"]);
-        assert!(matches!(hunks[0].lines[1], DiffLine::Del { old_num: 2, .. }));
-        assert!(matches!(hunks[0].lines[2], DiffLine::Add { new_num: 2, .. }));
-        assert_eq!(hunks[1].lines.len(), 1, "the header of r.txt is not part of q.sql's hunk");
+        assert!(matches!(
+            hunks[0].lines[1],
+            DiffLine::Del { old_num: 2, .. }
+        ));
+        assert!(matches!(
+            hunks[0].lines[2],
+            DiffLine::Add { new_num: 2, .. }
+        ));
+        assert_eq!(
+            hunks[1].lines.len(),
+            1,
+            "the header of r.txt is not part of q.sql's hunk"
+        );
     }
 
     /// The lines (as `(text, old or new number)`) on the left and the right of each row of a
     /// side-by-side layout.
     fn split_sides(text: &Arc<str>) -> Vec<[Option<(String, usize)>; 2]> {
-        let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = LayoutKey {
+            split: true,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let layout = DiffLayout::build(text, key, 22.0);
         let side = |row: &LayoutRow, line: u32, left: bool| {
             (line != NO_LINE).then(|| {
-                let line = layout.span(layout.hunk_base(row.hunk as usize) + line).line(text);
+                let line = layout
+                    .span(layout.hunk_base(row.hunk as usize) + line)
+                    .line(text);
                 let number = match line {
                     DiffLine::Context { old_num, .. } if left => old_num,
                     DiffLine::Context { new_num, .. } | DiffLine::Add { new_num, .. } => new_num,
@@ -3254,7 +3930,11 @@ mod tests {
                 (line_text(&line).to_string(), number)
             })
         };
-        layout.rows.iter().map(|row| [side(row, row.left, true), side(row, row.right, false)]).collect()
+        layout
+            .rows
+            .iter()
+            .map(|row| [side(row, row.left, true), side(row, row.right, false)])
+            .collect()
     }
 
     #[test]
@@ -3277,11 +3957,20 @@ mod tests {
             ]
         );
         // A new width reuses the comparison instead of running it again.
-        let key = |wrap| LayoutKey { split: true, wrap, row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = |wrap| LayoutKey {
+            split: true,
+            wrap,
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let first = DiffLayout::build(&text, key((0, 0)), 22.0);
         assert!(first.alignments[0].is_some());
         let second = DiffLayout::build_from(&text, key((30, 30)), 22.0, Some(&first));
-        assert!(Arc::ptr_eq(first.alignments[0].as_ref().unwrap(), second.alignments[0].as_ref().unwrap()));
+        assert!(Arc::ptr_eq(
+            first.alignments[0].as_ref().unwrap(),
+            second.alignments[0].as_ref().unwrap()
+        ));
     }
 
     #[test]
@@ -3351,29 +4040,55 @@ mod tests {
         }
         let changes: Arc<str> = changes.into();
         let whole: Arc<str> = whole.into();
-        let key = |split, wrap| LayoutKey { split, wrap, row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = |split, wrap| LayoutKey {
+            split,
+            wrap,
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let flat = DiffLayout::build(&changes, key(false, (0, 0)), 22.0);
         let (top, _) = flat.line_span(249).unwrap();
         let anchor = flat.anchor_at(top + 11.0).unwrap();
         assert_eq!(anchor.new_num, 250);
-        for (text, key) in [(&changes, key(false, (40, 40))), (&changes, key(true, (20, 20))), (&whole, key(false, (0, 0)))] {
+        for (text, key) in [
+            (&changes, key(false, (40, 40))),
+            (&changes, key(true, (20, 20))),
+            (&whole, key(false, (0, 0))),
+        ] {
             let other = DiffLayout::build(text, key, 22.0);
             let offset = other.offset_of(&anchor).unwrap();
             let back = other.anchor_at(offset).unwrap();
             assert_eq!(back.new_num, 250, "{key:?}");
             // Half way into the row it was, whatever the row's height now.
-            let (row_top, row_bottom) = other.line_span(other.parsed.lines.iter().position(|l| l.new_num == 250).unwrap() as u32).unwrap();
-            assert!((offset - (row_top + (row_bottom - row_top) * 0.5)).abs() < 1.0, "{key:?}: {offset} in {row_top}..{row_bottom}");
+            let (row_top, row_bottom) = other
+                .line_span(
+                    other
+                        .parsed
+                        .lines
+                        .iter()
+                        .position(|l| l.new_num == 250)
+                        .unwrap() as u32,
+                )
+                .unwrap();
+            assert!(
+                (offset - (row_top + (row_bottom - row_top) * 0.5)).abs() < 1.0,
+                "{key:?}: {offset} in {row_top}..{row_bottom}"
+            );
         }
         // Past the last line of the other diff: nothing to go back to.
-        let gone = ScrollAnchor { new_num: 1000, ..anchor };
+        let gone = ScrollAnchor {
+            new_num: 1000,
+            ..anchor
+        };
         assert_eq!(flat.offset_of(&gone), None);
     }
 
     #[test]
     fn the_code_of_a_diff_takes_its_syntax_colours_once_highlighted() {
         // Plain text until the worker has highlighted the diff, then VS Code's colours.
-        let diff: Arc<str> = "@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() { let s = \"text\"; }\n // done\n".into();
+        let diff: Arc<str> =
+            "@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() { let s = \"text\"; }\n // done\n".into();
         let ctx = egui::Context::default();
         let mut mode = DiffMode::Unified;
         let mut selection = DiffSelectionState::default();
@@ -3383,7 +4098,14 @@ mod tests {
             shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) => Some(text.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>()),
+                    egui::Shape::Text(text) => Some(
+                        text.galley
+                            .job
+                            .sections
+                            .iter()
+                            .map(|s| s.format.color)
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => None,
                 })
                 .flatten()
@@ -3392,14 +4114,26 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_viewer(ui, &diff, "src/lib.rs", &mut mode, &mut selection, false, false, DiffViewOptions::default());
+                render_diff_viewer(
+                    ui,
+                    &diff,
+                    "src/lib.rs",
+                    &mut mode,
+                    &mut selection,
+                    false,
+                    false,
+                    DiffViewOptions::default(),
+                );
             });
             output.textures_delta.clear();
             let found = colours(&output.shapes);
             if found.contains(&keyword) && found.contains(&string) {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "no syntax colours: {found:?}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no syntax colours: {found:?}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
@@ -3410,15 +4144,31 @@ mod tests {
         // and rows with a soft edge: a lighter line showed between consecutive changed lines.
         let diff = "@@ -1,3 +1,3 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n+let c = 30;\n";
         for mode in [DiffMode::Unified, DiffMode::SideBySide] {
-            let rects = filled_rects(&render(diff, mode, false, &mut DiffSelectionState::default()));
+            let rects = filled_rects(&render(
+                diff,
+                mode,
+                false,
+                &mut DiffSelectionState::default(),
+            ));
             let row_h = editor_row_height();
             // "1" became "10": the added "0" is the changed text.
-            let words: Vec<Rect> = rects.iter().filter(|(_, c)| *c == diff_add_word_bg()).map(|(r, _)| *r).collect();
+            let words: Vec<Rect> = rects
+                .iter()
+                .filter(|(_, c)| *c == diff_add_word_bg())
+                .map(|(r, _)| *r)
+                .collect();
             assert_eq!(words.len(), 3, "{mode:?}");
             for word in &words {
-                assert!((word.height() - row_h).abs() < 0.01, "{mode:?}: a highlight takes the whole row: {word:?}");
+                assert!(
+                    (word.height() - row_h).abs() < 0.01,
+                    "{mode:?}: a highlight takes the whole row: {word:?}"
+                );
             }
-            let mut rows: Vec<Rect> = rects.iter().filter(|(_, c)| *c == diff_del_code_bg()).map(|(r, _)| *r).collect();
+            let mut rows: Vec<Rect> = rects
+                .iter()
+                .filter(|(_, c)| *c == diff_del_code_bg())
+                .map(|(r, _)| *r)
+                .collect();
             rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
             assert_eq!(rows.len(), 3, "{mode:?}");
             for pair in rows.windows(2) {
@@ -3452,10 +4202,20 @@ index 1234567..89abcdef 100644
         // A context line on both sides, with its old and new numbers.
         assert_eq!(rows[0], [line("fn main() {", 1), line("fn main() {", 1)]);
         // The removed line next to the added one that replaces it.
-        assert_eq!(rows[1], [line("    let old_var = 42;", 2), line("    let new_var = 100;", 2)]);
+        assert_eq!(
+            rows[1],
+            [
+                line("    let old_var = 42;", 2),
+                line("    let new_var = 100;", 2)
+            ]
+        );
         // An addition with nothing on the left.
         assert!(rows[2][0].is_none());
-        assert!(rows[2][1].as_ref().is_some_and(|(text, n)| text.contains("horizontal scrolling") && *n == 3));
+        assert!(
+            rows[2][1]
+                .as_ref()
+                .is_some_and(|(text, n)| text.contains("horizontal scrolling") && *n == 3)
+        );
         assert_eq!(rows[3], [line("}", 3), line("}", 4)]);
     }
 
@@ -3464,7 +4224,13 @@ index 1234567..89abcdef 100644
         let diff = "@@ -1,2 +1,2 @@\n-short\n+\tlet very_long_line_with_tabs = \"this is a long string that definitely overflows regular column bounds and needs horizontal scrolling!\";\n";
         let text: Arc<str> = diff.into();
         assert_eq!(split_sides(&text).len(), 1);
-        let key = LayoutKey { split: true, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = LayoutKey {
+            split: true,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let (left, right) = DiffLayout::build(&text, key, 22.0).widths;
         // At least 20 characters, and the tab expanded on the right.
         assert_eq!(left, 20);
@@ -3481,10 +4247,24 @@ index 1234567..89abcdef 100644
         assert_eq!(
             hunks[0].lines,
             [
-                DiffLine::Context { old_num: 10, new_num: 20, text: "ctx" },
-                DiffLine::Del { old_num: 11, text: "old" },
-                DiffLine::Context { old_num: 12, new_num: 21, text: "" },
-                DiffLine::Add { new_num: 22, text: "new" },
+                DiffLine::Context {
+                    old_num: 10,
+                    new_num: 20,
+                    text: "ctx"
+                },
+                DiffLine::Del {
+                    old_num: 11,
+                    text: "old"
+                },
+                DiffLine::Context {
+                    old_num: 12,
+                    new_num: 21,
+                    text: ""
+                },
+                DiffLine::Add {
+                    new_num: 22,
+                    text: "new"
+                },
             ]
         );
     }
@@ -3502,23 +4282,37 @@ index 1234567..89abcdef 100644
             diff.push_str(&format!("+{}{i}\n", "b".repeat(49)));
         }
         let text: Arc<str> = diff.into();
-        let key = LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: false };
+        let key = LayoutKey {
+            split: false,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: false,
+        };
         let layout = DiffLayout::build(&text, key, 22.0);
         assert_eq!(&*layout.inline_ranges(&text, 5), &[0..TO_LINE_END]);
         assert_eq!(&*layout.inline_ranges(&text, 450), &[0..TO_LINE_END]);
         let cache = layout.inline.lock().unwrap();
-        assert!(matches!(cache.blocks.get(&0).map(|b| &**b), Some(BlockChanges::Whole)));
+        assert!(matches!(
+            cache.blocks.get(&0).map(|b| &**b),
+            Some(BlockChanges::Whole)
+        ));
         assert_eq!(cache.bytes, 0);
         drop(cache);
 
         // A short block is compared, once for all of its lines.
-        let text: Arc<str> = "@@ -1,2 +1,2 @@\n-let a = 1;\n-let b = 2;\n+let a = 1;\n+let b = 3;\n".into();
+        let text: Arc<str> =
+            "@@ -1,2 +1,2 @@\n-let a = 1;\n-let b = 2;\n+let a = 1;\n+let b = 3;\n".into();
         let layout = DiffLayout::build(&text, key, 22.0);
         let old = ["let a = 1;", "let b = 2;"];
         let new = ["let a = 1;", "let b = 3;"];
         let (removed, added) = inline_block_changes(&old, &new, false);
         for (index, expected) in removed.iter().chain(&added).enumerate() {
-            assert_eq!(&*layout.inline_ranges(&text, index as u32), expected.as_slice(), "line {index}");
+            assert_eq!(
+                &*layout.inline_ranges(&text, index as u32),
+                expected.as_slice(),
+                "line {index}"
+            );
         }
         assert_eq!(layout.inline.lock().unwrap().blocks.len(), 1);
 
@@ -3535,10 +4329,23 @@ index 1234567..89abcdef 100644
         // Blocks just under and just over the limit, with tabs (compared as written, shown
         // expanded) and with whitespace at the ends (not counted when ignored): the same answer
         // as comparing them.
-        let key = |trim| LayoutKey { split: false, wrap: (0, 0), row_h: 22.0f32.to_bits(), tab: 4, ignore_trim_whitespace: trim };
+        let key = |trim| LayoutKey {
+            split: false,
+            wrap: (0, 0),
+            row_h: 22.0f32.to_bits(),
+            tab: 4,
+            ignore_trim_whitespace: trim,
+        };
         // A pair of "x\ty" lines is 9 characters with their line breaks: over the limit from
         // 2 223 pairs.
-        let cases = [("x\ty", 2_200), ("x\ty", 2_300), ("  word  ", 1_000), ("  word  ", 1_600), ("ab", 2_800), ("ab", 2_900)];
+        let cases = [
+            ("x\ty", 2_200),
+            ("x\ty", 2_300),
+            ("  word  ", 1_000),
+            ("  word  ", 1_600),
+            ("ab", 2_800),
+            ("ab", 2_900),
+        ];
         for (line, count) in cases {
             for trim in [false, true] {
                 let mut diff = format!("@@ -1,{count} +1,{count} @@\n");
@@ -3554,16 +4361,31 @@ index 1234567..89abcdef 100644
                 let old = vec![line; count];
                 let new = vec![changed.as_str(); count];
                 let (removed, added) = inline_block_changes(&old, &new, trim);
-                let (removed, added) = (expanded_ranges(line, removed[0].clone()), expanded_ranges(&changed, added[0].clone()));
-                assert_eq!(&*layout.inline_ranges(&text, 0), &*removed, "{line:?} x{count}, trim {trim}");
-                assert_eq!(&*layout.inline_ranges(&text, count as u32), &*added, "{line:?} x{count}, trim {trim}");
+                let (removed, added) = (
+                    expanded_ranges(line, removed[0].clone()),
+                    expanded_ranges(&changed, added[0].clone()),
+                );
+                assert_eq!(
+                    &*layout.inline_ranges(&text, 0),
+                    &*removed,
+                    "{line:?} x{count}, trim {trim}"
+                );
+                assert_eq!(
+                    &*layout.inline_ranges(&text, count as u32),
+                    &*added,
+                    "{line:?} x{count}, trim {trim}"
+                );
             }
         }
     }
 
     #[test]
     fn side_by_side_horizontal_scrolling_is_synchronized_across_columns() {
-        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_testing = \"".to_string() + &"x".repeat(300) + "\";\n").into();
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_testing = \""
+            .to_string()
+            + &"x".repeat(300)
+            + "\";\n")
+            .into();
         let ctx = egui::Context::default();
         let mut mode = DiffMode::SideBySide;
         let mut selection = DiffSelectionState::default();
@@ -3582,7 +4404,16 @@ index 1234567..89abcdef 100644
             shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "split", file_path));
             left_id = ui.make_persistent_id(("diff_scroll_x", "split", 0usize, file_path));
             right_id = ui.make_persistent_id(("diff_scroll_x", "split", 1usize, file_path));
-            render_diff_viewer(ui, &diff, file_path, &mut mode, &mut selection, false, false, DiffViewOptions::default());
+            render_diff_viewer(
+                ui,
+                &diff,
+                file_path,
+                &mut mode,
+                &mut selection,
+                false,
+                false,
+                DiffViewOptions::default(),
+            );
         });
         output.textures_delta.clear();
 
@@ -3596,20 +4427,42 @@ index 1234567..89abcdef 100644
 
         // Frame 2: Render with updated scroll offset
         let mut output = ctx.run_ui(input, |ui| {
-            render_diff_viewer(ui, &diff, file_path, &mut mode, &mut selection, false, false, DiffViewOptions::default());
+            render_diff_viewer(
+                ui,
+                &diff,
+                file_path,
+                &mut mode,
+                &mut selection,
+                false,
+                false,
+                DiffViewOptions::default(),
+            );
         });
         output.textures_delta.clear();
 
         let left_after: f32 = ctx.data(|d| d.get_temp(left_id)).unwrap_or(0.0);
         let right_after: f32 = ctx.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
-        assert_eq!(left_after, target_scroll, "left column must synchronize to target scroll");
-        assert_eq!(right_after, target_scroll, "right column must synchronize to target scroll");
-        assert_eq!(left_after, right_after, "left and right columns must have identical scroll offset");
+        assert_eq!(
+            left_after, target_scroll,
+            "left column must synchronize to target scroll"
+        );
+        assert_eq!(
+            right_after, target_scroll,
+            "right column must synchronize to target scroll"
+        );
+        assert_eq!(
+            left_after, right_after,
+            "left and right columns must have identical scroll offset"
+        );
     }
 
     #[test]
     fn side_by_side_embedded_horizontal_scrolling_is_synchronized() {
-        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_embedded = \"".to_string() + &"y".repeat(300) + "\";\n").into();
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_embedded = \""
+            .to_string()
+            + &"y".repeat(300)
+            + "\";\n")
+            .into();
         let ctx = egui::Context::default();
         let file_path = "src/embedded.rs";
         let input = egui::RawInput {
@@ -3625,7 +4478,15 @@ index 1234567..89abcdef 100644
             shared_id = ui.make_persistent_id(("diff_scroll_x_shared", "embedded", file_path));
             left_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 0usize, file_path));
             right_id = ui.make_persistent_id(("diff_scroll_x", "embedded", 1usize, file_path));
-            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None, None);
+            render_diff_content(
+                ui,
+                &diff,
+                file_path,
+                DiffMode::SideBySide,
+                DiffViewOptions::default(),
+                None,
+                None,
+            );
         });
         output.textures_delta.clear();
 
@@ -3633,15 +4494,32 @@ index 1234567..89abcdef 100644
         ctx.data_mut(|d| d.insert_temp(shared_id, target_scroll));
 
         let mut output = ctx.run_ui(input, |ui| {
-            render_diff_content(ui, &diff, file_path, DiffMode::SideBySide, DiffViewOptions::default(), None, None);
+            render_diff_content(
+                ui,
+                &diff,
+                file_path,
+                DiffMode::SideBySide,
+                DiffViewOptions::default(),
+                None,
+                None,
+            );
         });
         output.textures_delta.clear();
 
         let left_after: f32 = ctx.data(|d| d.get_temp(left_id)).unwrap_or(0.0);
         let right_after: f32 = ctx.data(|d| d.get_temp(right_id)).unwrap_or(0.0);
-        assert_eq!(left_after, target_scroll, "embedded left column must synchronize");
-        assert_eq!(right_after, target_scroll, "embedded right column must synchronize");
-        assert_eq!(left_after, right_after, "embedded columns must match exactly");
+        assert_eq!(
+            left_after, target_scroll,
+            "embedded left column must synchronize"
+        );
+        assert_eq!(
+            right_after, target_scroll,
+            "embedded right column must synchronize"
+        );
+        assert_eq!(
+            left_after, right_after,
+            "embedded columns must match exactly"
+        );
     }
 }
 
@@ -3661,6 +4539,9 @@ mod header_only_tests {
             header_only_message(mode).as_deref(),
             Some("Mode changed from 100644 to 100755; the content is unchanged.")
         );
-        assert_eq!(header_only_message("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"), None);
+        assert_eq!(
+            header_only_message("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"),
+            None
+        );
     }
 }

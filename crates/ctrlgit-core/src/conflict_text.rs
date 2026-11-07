@@ -100,8 +100,16 @@ fn one_side(pieces: &[ConflictPiece], current: bool) -> String {
     for piece in pieces {
         match piece {
             ConflictPiece::Context(context) => text.push_str(context),
-            ConflictPiece::Conflict { current: ours, incoming, .. } => {
-                text.extend(if current { ours } else { incoming }.iter().map(String::as_str));
+            ConflictPiece::Conflict {
+                current: ours,
+                incoming,
+                ..
+            } => {
+                text.extend(
+                    if current { ours } else { incoming }
+                        .iter()
+                        .map(String::as_str),
+                );
             }
         }
     }
@@ -123,8 +131,13 @@ fn side_range(hunks: &[LineHunk], range: &Range<usize>, shift: &mut isize) -> Ra
 /// Merges `current` and `incoming`, both changed from `base`, as `git merge-file --diff3` does:
 /// changes that touch are a conflict, unless they are the same, and it keeps all of each side.
 fn merge_keeping_sides_whole(base: &str, current: &str, incoming: &str) -> Vec<ConflictPiece> {
-    let lines = |text: &'_ str| text.split_inclusive('\n').map(str::to_owned).collect::<Vec<_>>();
-    let (base_lines, current_lines, incoming_lines) = (lines(base), lines(current), lines(incoming));
+    let lines = |text: &'_ str| {
+        text.split_inclusive('\n')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (base_lines, current_lines, incoming_lines) =
+        (lines(base), lines(current), lines(incoming));
     let (ours, theirs) = (line_hunks(base, current), line_hunks(base, incoming));
     let mut pieces = Vec::new();
     let mut context = String::new();
@@ -153,10 +166,15 @@ fn merge_keeping_sides_whole(base: &str, current: &str, incoming: &str) -> Vec<C
                 break;
             }
         }
-        base_lines[done..start].iter().for_each(|line| context.push_str(line));
+        base_lines[done..start]
+            .iter()
+            .for_each(|line| context.push_str(line));
         done = end;
         let stretch = start..end;
-        let (changed_ours, changed_theirs) = (&ours[first_ours..next_ours], &theirs[first_theirs..next_theirs]);
+        let (changed_ours, changed_theirs) = (
+            &ours[first_ours..next_ours],
+            &theirs[first_theirs..next_theirs],
+        );
         let side_ours = &current_lines[side_range(changed_ours, &stretch, &mut shift_ours)];
         let side_theirs = &incoming_lines[side_range(changed_theirs, &stretch, &mut shift_theirs)];
         if changed_theirs.is_empty() || side_ours == side_theirs {
@@ -174,7 +192,9 @@ fn merge_keeping_sides_whole(base: &str, current: &str, incoming: &str) -> Vec<C
             });
         }
     }
-    base_lines[done..].iter().for_each(|line| context.push_str(line));
+    base_lines[done..]
+        .iter()
+        .for_each(|line| context.push_str(line));
     if !context.is_empty() {
         pieces.push(ConflictPiece::Context(context));
     }
@@ -185,7 +205,12 @@ fn merge_keeping_sides_whole(base: &str, current: &str, incoming: &str) -> Vec<C
 /// whole, when that is the same merge: taking either side everywhere gives the same file.
 /// Otherwise (the file was edited since git wrote it, by a filter or by hand) `None`: what is
 /// in the working tree wins.
-pub fn widen_conflicts(working: &str, base: &str, current: &str, incoming: &str) -> Option<Vec<ConflictPiece>> {
+pub fn widen_conflicts(
+    working: &str,
+    base: &str,
+    current: &str,
+    incoming: &str,
+) -> Option<Vec<ConflictPiece>> {
     // The versions are as committed; the working tree may have them with CRLF.
     let as_working = |text| -> Cow<'_, str> {
         if working.contains("\r\n") && !str::contains(text, "\r\n") {
@@ -197,8 +222,12 @@ pub fn widen_conflicts(working: &str, base: &str, current: &str, incoming: &str)
     let (base, current, incoming) = (as_working(base), as_working(current), as_working(incoming));
     let written = parse_conflict_pieces(working);
     let whole = merge_keeping_sides_whole(&base, &current, &incoming);
-    let conflicted = whole.iter().any(|piece| matches!(piece, ConflictPiece::Conflict { .. }));
-    let same = [true, false].iter().all(|current| one_side(&written, *current) == one_side(&whole, *current));
+    let conflicted = whole
+        .iter()
+        .any(|piece| matches!(piece, ConflictPiece::Conflict { .. }));
+    let same = [true, false]
+        .iter()
+        .all(|current| one_side(&written, *current) == one_side(&whole, *current));
     (conflicted && same).then_some(whole)
 }
 
@@ -218,17 +247,29 @@ mod tests {
     #[test]
     fn a_line_of_equals_in_the_incoming_side_is_kept() {
         let text = "<<<<<<< a\nours\n=======\ntitle\n=======\n>>>>>>> b\n";
-        assert_eq!(parse_conflict_pieces(text), vec![conflict(&["ours\n"], &[], &["title\n", "=======\n"])]);
+        assert_eq!(
+            parse_conflict_pieces(text),
+            vec![conflict(&["ours\n"], &[], &["title\n", "=======\n"])]
+        );
     }
 
     #[test]
     fn the_lines_git_moved_out_of_a_conflict_go_back_in() {
         let working = "top\n\n<<<<<<< HEAD\nfn a() {\n=======\nfn b() {\n>>>>>>> feature\n}\n";
         assert_eq!(
-            widen_conflicts(working, "top\n", "top\n\nfn a() {\n}\n", "top\n\nfn b() {\n}\n"),
+            widen_conflicts(
+                working,
+                "top\n",
+                "top\n\nfn a() {\n}\n",
+                "top\n\nfn b() {\n}\n"
+            ),
             Some(vec![
                 ConflictPiece::Context("top\n".to_string()),
-                conflict(&["\n", "fn a() {\n", "}\n"], &[], &["\n", "fn b() {\n", "}\n"]),
+                conflict(
+                    &["\n", "fn a() {\n", "}\n"],
+                    &[],
+                    &["\n", "fn b() {\n", "}\n"]
+                ),
             ])
         );
     }
@@ -236,7 +277,10 @@ mod tests {
     #[test]
     fn a_file_edited_since_git_wrote_it_keeps_its_own_conflicts() {
         let working = "edited\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> feature\n";
-        assert_eq!(widen_conflicts(working, "top\n", "top\na\n", "top\nb\n"), None);
+        assert_eq!(
+            widen_conflicts(working, "top\n", "top\na\n", "top\nb\n"),
+            None
+        );
     }
 
     #[test]
@@ -253,7 +297,10 @@ mod tests {
 
     #[test]
     fn a_merge_without_conflicts_leaves_the_file_as_it_is() {
-        assert_eq!(widen_conflicts("<<<<<<< a\nx\n=======\nx\n>>>>>>> b\n", "", "x\n", "x\n"), None);
+        assert_eq!(
+            widen_conflicts("<<<<<<< a\nx\n=======\nx\n>>>>>>> b\n", "", "x\n", "x\n"),
+            None
+        );
     }
 
     #[test]
@@ -291,7 +338,11 @@ mod tests {
     #[test]
     fn lines_added_and_removed_before_a_conflict_keep_it_in_place() {
         assert_eq!(
-            merge_keeping_sides_whole("gone\nkeep\nx\n", "keep\nours\n", "new\ngone\nkeep\ntheirs\n"),
+            merge_keeping_sides_whole(
+                "gone\nkeep\nx\n",
+                "keep\nours\n",
+                "new\ngone\nkeep\ntheirs\n"
+            ),
             vec![
                 conflict(&[], &["gone\n"], &["new\n", "gone\n"]),
                 ConflictPiece::Context("keep\n".to_string()),

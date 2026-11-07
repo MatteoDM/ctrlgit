@@ -58,7 +58,10 @@ impl Token {
     ];
 
     fn from_index(index: u8) -> Token {
-        Token::ALL.get(index as usize).copied().unwrap_or(Token::Plain)
+        Token::ALL
+            .get(index as usize)
+            .copied()
+            .unwrap_or(Token::Plain)
     }
 
     /// Its colour, VS Code's Dark+ or Light+ by the theme's background; `None` for plain text,
@@ -135,7 +138,11 @@ fn kinds_theme() -> &'static Theme {
 
 /// The grammar for a file: by its name (`Makefile`, `Dockerfile`), its extension, or a
 /// `#!` line at its start.
-pub fn syntax_for<'a>(set: &'a SyntaxSet, path: &str, first_line: &str) -> Option<&'a SyntaxReference> {
+pub fn syntax_for<'a>(
+    set: &'a SyntaxSet,
+    path: &str,
+    first_line: &str,
+) -> Option<&'a SyntaxReference> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     set.find_syntax_by_extension(name)
         .or_else(|| {
@@ -173,12 +180,21 @@ pub struct SyntaxLine {
 
 /// The tokens of each line of `text` that `lines` keeps, in their order, highlighted with
 /// `syntax`.
-pub fn highlight_lines(text: &str, lines: &[SyntaxLine], syntax: &SyntaxReference) -> Vec<LineTokens> {
+pub fn highlight_lines(
+    text: &str,
+    lines: &[SyntaxLine],
+    syntax: &SyntaxReference,
+) -> Vec<LineTokens> {
     highlight_lines_on(text, lines, syntax, 1)
 }
 
 /// [`highlight_lines`] on up to `threads` threads: the same tokens.
-pub fn highlight_lines_on(text: &str, lines: &[SyntaxLine], syntax: &SyntaxReference, threads: usize) -> Vec<LineTokens> {
+pub fn highlight_lines_on(
+    text: &str,
+    lines: &[SyntaxLine],
+    syntax: &SyntaxReference,
+    threads: usize,
+) -> Vec<LineTokens> {
     highlight_lines_showing(text, lines, syntax, threads, &mut |_| {})
 }
 
@@ -196,7 +212,10 @@ pub fn highlight_lines_showing(
 
 /// How many threads highlight one document: the cores but one, left to the window, up to 8.
 pub fn highlight_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).clamp(1, 8)
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .saturating_sub(1)
+        .clamp(1, 8)
 }
 
 /// The grammar's state of one stream.
@@ -215,7 +234,10 @@ struct Cutting {
     helpers_after: std::time::Duration,
 }
 
-const CUTTING: Cutting = Cutting { min_lines: 100, helpers_after: std::time::Duration::from_millis(25) };
+const CUTTING: Cutting = Cutting {
+    min_lines: 100,
+    helpers_after: std::time::Duration::from_millis(25),
+};
 
 /// Documents shorter than this many parts (1 000 lines) are highlighted on one thread: it
 /// takes a few tens of milliseconds, and the other cores stay free for the window and for
@@ -262,7 +284,15 @@ fn highlight_lines_while(
     wanted: impl Fn() -> bool + Sync,
     publish: &mut dyn FnMut(&[LineTokens]),
 ) -> Option<Vec<LineTokens>> {
-    highlight_in_parts(text, lines, syntax, highlight_threads(), CUTTING, &wanted, publish)
+    highlight_in_parts(
+        text,
+        lines,
+        syntax,
+        highlight_threads(),
+        CUTTING,
+        &wanted,
+        publish,
+    )
 }
 
 fn highlight_in_parts(
@@ -276,24 +306,41 @@ fn highlight_in_parts(
 ) -> Option<Vec<LineTokens>> {
     let min_lines = cutting.min_lines.max(1);
     let highlighter = Highlighter::new(kinds_theme());
-    let fresh: State = (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()));
+    let fresh: State = (
+        ParseState::new(syntax),
+        HighlightState::new(&highlighter, ScopeStack::new()),
+    );
     let parts = (lines.len() / min_lines).clamp(1, (threads * PARTS_PER_THREAD).max(MIN_PARTS));
     let long = lines.len() >= min_lines * MIN_PARTS_FOR_HELPERS;
-    let guess = if threads > 1 && parts > 1 && long { top_level_state(syntax, &highlighter) } else { None };
-    let helpers = if guess.is_some() { threads.min(parts) - 1 } else { 0 };
+    let guess = if threads > 1 && parts > 1 && long {
+        top_level_state(syntax, &highlighter)
+    } else {
+        None
+    };
+    let helpers = if guess.is_some() {
+        threads.min(parts) - 1
+    } else {
+        0
+    };
     let guess = guess.unwrap_or_else(|| fresh.clone());
     let cuts = split_points(text, lines, parts);
     let ranges: Vec<Range<usize>> = cuts.windows(2).map(|w| w[0]..w[1]).collect();
     // What a part's first line starts with: its indentation and first word.
     let opening = |part: usize| {
         let line = &lines[ranges[part].start];
-        let raw = text.get(line.range.start as usize..line.range.end as usize).unwrap_or("");
+        let raw = text
+            .get(line.range.start as usize..line.range.end as usize)
+            .unwrap_or("");
         let code = raw.trim_start_matches([' ', '\t']);
-        let word = code.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(code.len());
+        let word = code
+            .find(|c: char| c.is_whitespace() || c == '(')
+            .unwrap_or(code.len());
         &raw[..raw.len() - code.len() + word]
     };
     let shared = Mutex::new(Parts {
-        slots: (0..ranges.len()).map(|part| if part == 0 { Slot::Real } else { Slot::Waiting }).collect(),
+        slots: (0..ranges.len())
+            .map(|part| if part == 0 { Slot::Real } else { Slot::Waiting })
+            .collect(),
         rounds: vec![0; ranges.len()],
         learned: Vec::new(),
         no_more_guesses: false,
@@ -306,7 +353,8 @@ fn highlight_in_parts(
     let guessing = || {
         {
             let parts = lock();
-            let wait = changed.wait_timeout_while(parts, cutting.helpers_after, |parts| !parts.no_more_guesses);
+            let wait = changed
+                .wait_timeout_while(parts, cutting.helpers_after, |parts| !parts.no_more_guesses);
             drop(wait.unwrap_or_else(|e| e.into_inner()));
         }
         loop {
@@ -317,15 +365,30 @@ fn highlight_in_parts(
                 let mut parts = lock();
                 // Not the part this thread reads next: it would wait for it rather than read it.
                 let ahead = parts.chain + 2;
-                let next = parts.slots.iter().skip(ahead).position(|slot| matches!(slot, Slot::Waiting)).map(|i| ahead + i);
-                let Some(part) = next.filter(|_| !parts.no_more_guesses) else { break };
+                let next = parts
+                    .slots
+                    .iter()
+                    .skip(ahead)
+                    .position(|slot| matches!(slot, Slot::Waiting))
+                    .map(|i| ahead + i);
+                let Some(part) = next.filter(|_| !parts.no_more_guesses) else {
+                    break;
+                };
                 parts.slots[part] = Slot::Reading;
                 (part, parts.rounds[part], parts.learned_start(opening(part)))
             };
             // Given up when the part is to be read again from a better guess.
             let current = || wanted() && lock().rounds[part] == round;
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                highlight_run(text, &lines[ranges[part].clone()], syntax, start, &guess, Some(Vec::new()), &current)
+                highlight_run(
+                    text,
+                    &lines[ranges[part].clone()],
+                    syntax,
+                    start,
+                    &guess,
+                    Some(Vec::new()),
+                    &current,
+                )
             }))
             .ok()
             .flatten();
@@ -347,7 +410,15 @@ fn highlight_in_parts(
             // checked and, as far as the guess was wrong, read again; a part nobody took yet is
             // read here. However wrong the guesses, the document is read about as fast as on one
             // thread.
-            let first = highlight_run(text, &lines[ranges[0].clone()], syntax, Streams::new(), &fresh, None, wanted)?;
+            let first = highlight_run(
+                text,
+                &lines[ranges[0].clone()],
+                syntax,
+                Streams::new(),
+                &fresh,
+                None,
+                wanted,
+            )?;
             let mut out = first.tokens;
             out.reserve(lines.len().saturating_sub(out.len()));
             let mut streams = first.streams;
@@ -373,7 +444,8 @@ fn highlight_in_parts(
                     }
                 };
                 let Some(guessed) = guessed else {
-                    let run = highlight_run(text, part_lines, syntax, streams, &fresh, None, wanted)?;
+                    let run =
+                        highlight_run(text, part_lines, syntax, streams, &fresh, None, wanted)?;
                     out.extend(run.tokens);
                     streams = run.streams;
                     if part + 1 < ranges.len() && started.elapsed() >= next_publish {
@@ -384,7 +456,9 @@ fn highlight_in_parts(
                 };
                 let guessed = guessed?;
                 let first = guessed.checkpoints.first();
-                if !first.is_some_and(|start| same_state(part_lines, 0, &streams, &fresh, &start.streams, &guess)) {
+                if !first.is_some_and(|start| {
+                    same_state(part_lines, 0, &streams, &fresh, &start.streams, &guess)
+                }) {
                     // Parts whose first line starts like this one's likely start in the same
                     // state: those read from another guess are read again from this one.
                     let mut parts = lock();
@@ -392,13 +466,17 @@ fn highlight_in_parts(
                     parts.learned.push((opening(part), streams.clone()));
                     for later in part + 1..ranges.len() {
                         let start = parts.learned_start(opening(later));
-                        if matches!(parts.slots[later], Slot::Reading | Slot::Read(_)) && start == streams {
+                        if matches!(parts.slots[later], Slot::Reading | Slot::Read(_))
+                            && start == streams
+                        {
                             parts.rounds[later] += 1;
                             parts.slots[later] = Slot::Waiting;
                         }
                     }
                 }
-                let (run, same_from) = reread(text, part_lines, syntax, streams, &fresh, guessed, &guess, wanted)?;
+                let (run, same_from) = reread(
+                    text, part_lines, syntax, streams, &fresh, guessed, &guess, wanted,
+                )?;
                 if same_from.is_some_and(|line| line * 2 <= part_lines.len()) {
                     lost = 0;
                 } else {
@@ -453,8 +531,15 @@ impl Parts<'_> {
     fn learned_start(&self, opening: &str) -> Streams {
         let indent = |opening: &str| opening.len() - opening.trim_start_matches([' ', '\t']).len();
         let same = self.learned.iter().rev().find(|(at, _)| *at == opening);
-        let as_indented = || self.learned.iter().rev().find(|(at, _)| at[..indent(at)] == opening[..indent(opening)]);
-        same.or_else(as_indented).map(|(_, start)| start.clone()).unwrap_or_default()
+        let as_indented = || {
+            self.learned
+                .iter()
+                .rev()
+                .find(|(at, _)| at[..indent(at)] == opening[..indent(opening)])
+        };
+        same.or_else(as_indented)
+            .map(|(_, start)| start.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -487,7 +572,9 @@ fn split_points(text: &str, lines: &[SyntaxLine], parts: usize) -> Vec<usize> {
     let total: usize = lines.iter().map(bytes).sum();
     let rank = |index: usize| {
         let line = &lines[index];
-        let raw = text.get(line.range.start as usize..line.range.end as usize).unwrap_or("");
+        let raw = text
+            .get(line.range.start as usize..line.range.end as usize)
+            .unwrap_or("");
         let code = raw.trim_start_matches([' ', '\t']);
         let word = code.starts_with(|c: char| c.is_alphabetic() || c == '#' || c == '@');
         (!line.restart, !word, raw.len() - code.len())
@@ -502,7 +589,9 @@ fn split_points(text: &str, lines: &[SyntaxLine], parts: usize) -> Vec<usize> {
             index += 1;
         }
         let near = index.saturating_sub(reach).max(1)..(index + reach + 1).min(lines.len());
-        let cut = near.min_by_key(|&i| (rank(i), i.abs_diff(index))).unwrap_or(lines.len());
+        let cut = near
+            .min_by_key(|&i| (rank(i), i.abs_diff(index)))
+            .unwrap_or(lines.len());
         if cut > cuts[cuts.len() - 1] && cut < lines.len() {
             cuts.push(cut);
         }
@@ -531,10 +620,24 @@ struct Run {
 /// Whether reading `lines` from `from` on with the states `real` (a stream not there starting
 /// from `real_initial`) is the same as with `guessed` (from `guessed_initial`): every stream
 /// read again without starting over first is in the same state.
-fn same_state(lines: &[SyntaxLine], from: usize, real: &Streams, real_initial: &State, guessed: &Streams, guessed_initial: &State) -> bool {
-    let matters = |stream: u8| lines[from..].iter().find(|line| line.stream == stream).is_some_and(|line| !line.restart);
+fn same_state(
+    lines: &[SyntaxLine],
+    from: usize,
+    real: &Streams,
+    real_initial: &State,
+    guessed: &Streams,
+    guessed_initial: &State,
+) -> bool {
+    let matters = |stream: u8| {
+        lines[from..]
+            .iter()
+            .find(|line| line.stream == stream)
+            .is_some_and(|line| !line.restart)
+    };
     real.keys().chain(guessed.keys()).all(|&stream| {
-        !matters(stream) || real.get(&stream).unwrap_or(real_initial) == guessed.get(&stream).unwrap_or(guessed_initial)
+        !matters(stream)
+            || real.get(&stream).unwrap_or(real_initial)
+                == guessed.get(&stream).unwrap_or(guessed_initial)
     })
 }
 
@@ -554,24 +657,47 @@ fn reread(
 ) -> Option<(Run, Option<usize>)> {
     let mut checkpoints = guessed.checkpoints.iter().peekable();
     let mut converged = None;
-    let run = highlight_run_until(text, lines, syntax, streams, fresh, None, wanted, &mut |line, real| {
-        while checkpoints.next_if(|c| c.line < line).is_some() {}
-        let checkpoint = checkpoints.peek().filter(|c| c.line == line)?;
-        same_state(lines, line, real, fresh, &checkpoint.streams, guess).then(|| converged = Some((checkpoint.line, checkpoint.kept)))
-    })?;
+    let run = highlight_run_until(
+        text,
+        lines,
+        syntax,
+        streams,
+        fresh,
+        None,
+        wanted,
+        &mut |line, real| {
+            while checkpoints.next_if(|c| c.line < line).is_some() {}
+            let checkpoint = checkpoints.peek().filter(|c| c.line == line)?;
+            same_state(lines, line, real, fresh, &checkpoint.streams, guess)
+                .then(|| converged = Some((checkpoint.line, checkpoint.kept)))
+        },
+    )?;
     let Some((line, kept)) = converged else {
         return Some((run, None));
     };
     let mut tokens = run.tokens;
     let mut streams = run.streams;
-    let Run { tokens: rest, streams: ended, last_read, .. } = guessed;
+    let Run {
+        tokens: rest,
+        streams: ended,
+        last_read,
+        ..
+    } = guessed;
     tokens.extend(rest.into_iter().skip(kept));
     for (stream, state) in ended {
         if last_read.get(&stream).is_some_and(|&last| last >= line) {
             streams.insert(stream, state);
         }
     }
-    Some((Run { tokens, streams, last_read: HashMap::new(), checkpoints: Vec::new() }, Some(line)))
+    Some((
+        Run {
+            tokens,
+            streams,
+            last_read: HashMap::new(),
+            checkpoints: Vec::new(),
+        },
+        Some(line),
+    ))
 }
 
 /// Highlights `lines` from the states in `streams`; a stream not there, read without starting
@@ -585,7 +711,16 @@ fn highlight_run(
     checkpoints: Option<Vec<Checkpoint>>,
     wanted: &(impl Fn() -> bool + Sync),
 ) -> Option<Run> {
-    highlight_run_until(text, lines, syntax, streams, initial, checkpoints, wanted, &mut |_, _| None)
+    highlight_run_until(
+        text,
+        lines,
+        syntax,
+        streams,
+        initial,
+        checkpoints,
+        wanted,
+        &mut |_, _| None,
+    )
 }
 
 /// [`highlight_run`], stopping before the first line `stop` answers `Some` for, given the
@@ -603,7 +738,12 @@ fn highlight_run_until(
 ) -> Option<Run> {
     let set = syntaxes();
     let highlighter = Highlighter::new(kinds_theme());
-    let fresh = || (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()));
+    let fresh = || {
+        (
+            ParseState::new(syntax),
+            HighlightState::new(&highlighter, ScopeStack::new()),
+        )
+    };
     let mut last_read = HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     let mut buffer = String::new();
@@ -617,15 +757,23 @@ fn highlight_run_until(
         if index % CHECKPOINT_LINES == 0
             && let Some(checkpoints) = &mut checkpoints
         {
-            checkpoints.push(Checkpoint { line: index, kept: out.len(), streams: streams.clone() });
+            checkpoints.push(Checkpoint {
+                line: index,
+                kept: out.len(),
+                streams: streams.clone(),
+            });
         }
         last_read.insert(line.stream, index);
-        let raw = text.get(line.range.start as usize..line.range.end as usize).unwrap_or("");
+        let raw = text
+            .get(line.range.start as usize..line.range.end as usize)
+            .unwrap_or("");
         let raw = raw.trim_end_matches(['\n', '\r']);
         if line.restart {
             streams.insert(line.stream, fresh());
         }
-        let (parse, state) = streams.entry(line.stream).or_insert_with(|| initial.clone());
+        let (parse, state) = streams
+            .entry(line.stream)
+            .or_insert_with(|| initial.clone());
         if raw.len() > MAX_LINE_BYTES {
             if line.keep {
                 out.push(Box::default());
@@ -654,14 +802,23 @@ fn highlight_run_until(
             let end = range.end.min(raw.len());
             if token != Token::Plain && range.start < end {
                 match tokens.last_mut() {
-                    Some((_, last_end, last)) if *last == token && *last_end == range.start as u32 => *last_end = end as u32,
+                    Some((_, last_end, last))
+                        if *last == token && *last_end == range.start as u32 =>
+                    {
+                        *last_end = end as u32
+                    }
                     _ => tokens.push((range.start as u32, end as u32, token)),
                 }
             }
         }
         out.push(tokens.into_boxed_slice());
     }
-    Some(Run { tokens: out, streams, last_read, checkpoints: checkpoints.unwrap_or_default() })
+    Some(Run {
+        tokens: out,
+        streams,
+        last_read,
+        checkpoints: checkpoints.unwrap_or_default(),
+    })
 }
 
 /// The highlighted lines of a document, or the reason there are none yet.
@@ -676,7 +833,11 @@ pub struct Highlights {
 impl Highlights {
     pub fn for_test(text: &str, lines: Vec<Vec<(u32, u32, Token)>>) -> Self {
         let source: Arc<str> = Arc::from(text);
-        Highlights { source: Arc::downgrade(&source), lines: lines.into_iter().map(Vec::into_boxed_slice).collect(), complete: true }
+        Highlights {
+            source: Arc::downgrade(&source),
+            lines: lines.into_iter().map(Vec::into_boxed_slice).collect(),
+            complete: true,
+        }
     }
 }
 
@@ -713,10 +874,16 @@ pub fn highlights(
     path: &str,
     lines: impl FnOnce() -> Vec<SyntaxLine>,
 ) -> Option<Arc<Highlights>> {
-    let store: Store = ctx.data_mut(|d| d.get_temp_mut_or_default::<Store>(Id::unique("syntax_highlights")).clone());
+    let store: Store = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Store>(Id::unique("syntax_highlights"))
+            .clone()
+    });
     {
         let mut entries = store.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = entries.iter().position(|(key, entry)| *key == id && entry.is_for(text)) {
+        if let Some(at) = entries
+            .iter()
+            .position(|(key, entry)| *key == id && entry.is_for(text))
+        {
             let entry = entries.remove(at);
             let found = match &entry.1 {
                 Entry::Ready(found) => Some(found.clone()),
@@ -735,7 +902,14 @@ pub fn highlights(
             entries.remove(0);
         }
     }
-    queue_job(Job { id, text: text.clone(), path: path.to_string(), lines: lines(), store, ctx: ctx.clone() });
+    queue_job(Job {
+        id,
+        text: text.clone(),
+        path: path.to_string(),
+        lines: lines(),
+        store,
+        ctx: ctx.clone(),
+    });
     None
 }
 
@@ -767,20 +941,22 @@ fn queue_job(job: Job) {
     drop(queue);
     WAKE.notify_one();
     WORKER.get_or_init(|| {
-        let started = std::thread::Builder::new().name("ctrlgit-syntax".into()).spawn(|| {
-            loop {
-                let job = {
-                    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-                    loop {
-                        if let Some(job) = queue.pop() {
-                            break job;
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-syntax".into())
+            .spawn(|| {
+                loop {
+                    let job = {
+                        let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(job) = queue.pop() {
+                                break job;
+                            }
+                            queue = WAKE.wait(queue).unwrap_or_else(|e| e.into_inner());
                         }
-                        queue = WAKE.wait(queue).unwrap_or_else(|e| e.into_inner());
-                    }
-                };
-                run_job(job);
-            }
-        });
+                    };
+                    run_job(job);
+                }
+            });
         if started.is_err() {
             log::warn!("could not start the syntax highlighting thread");
         }
@@ -789,7 +965,14 @@ fn queue_job(job: Job) {
 }
 
 fn run_job(job: Job) {
-    let Job { id, text, path, lines, store, ctx } = job;
+    let Job {
+        id,
+        text,
+        path,
+        lines,
+        store,
+        ctx,
+    } = job;
     // Dropped meanwhile: another text in the view, pushed out of the store, the text no longer
     // held by anyone but this job, or the window gone (only this job holds the store).
     let wanted = || {
@@ -811,17 +994,26 @@ fn run_job(job: Job) {
         .unwrap_or("");
     let show = |entry: Entry| {
         let mut entries = store.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = entries.iter_mut().find(|(key, e)| *key == id && e.is_for(&text)) {
+        if let Some(slot) = entries
+            .iter_mut()
+            .find(|(key, e)| *key == id && e.is_for(&text))
+        {
             slot.1 = entry;
             drop(entries);
             ctx.request_repaint();
         }
     };
     let ready = |lines: Vec<LineTokens>, complete: bool| {
-        Entry::Ready(Arc::new(Highlights { source: Arc::downgrade(&text), lines, complete }))
+        Entry::Ready(Arc::new(Highlights {
+            source: Arc::downgrade(&text),
+            lines,
+            complete,
+        }))
     };
     let entry = match syntax_for(set, &path, first) {
-        Some(syntax) => match highlight_lines_while(&text, &lines, syntax, wanted, &mut |first| show(ready(first.to_vec(), false))) {
+        Some(syntax) => match highlight_lines_while(&text, &lines, syntax, wanted, &mut |first| {
+            show(ready(first.to_vec(), false))
+        }) {
             Some(lines) => ready(lines, true),
             None => return,
         },
@@ -836,7 +1028,12 @@ pub fn document_lines(text: &str) -> Vec<SyntaxLine> {
     let mut start = 0;
     for (index, line) in text.split_inclusive('\n').enumerate() {
         let end = start + line.len();
-        lines.push(SyntaxLine { range: start as u32..end as u32, stream: 0, restart: index == 0, keep: true });
+        lines.push(SyntaxLine {
+            range: start as u32..end as u32,
+            stream: 0,
+            restart: index == 0,
+            keep: true,
+        });
         start = end;
     }
     lines
@@ -894,17 +1091,31 @@ mod tests {
             .zip(tokens)
             .flat_map(|(line, tokens)| {
                 let text = &code[line.range.start as usize..line.range.end as usize];
-                tokens.iter().map(|&(s, e, t)| (text[s as usize..e as usize].to_string(), t)).collect::<Vec<_>>()
+                tokens
+                    .iter()
+                    .map(|&(s, e, t)| (text[s as usize..e as usize].to_string(), t))
+                    .collect::<Vec<_>>()
             })
             .collect()
     }
 
     #[test]
     fn common_languages_are_recognised_and_coloured() {
-        let rust = kinds("src/main.rs", "fn main() {\n    // greet\n    let s = \"hi\";\n    if s.len() > 1 { return; }\n}\n");
+        let rust = kinds(
+            "src/main.rs",
+            "fn main() {\n    // greet\n    let s = \"hi\";\n    if s.len() > 1 { return; }\n}\n",
+        );
         assert!(rust.contains(&("fn".into(), Token::Keyword)), "{rust:?}");
-        assert!(rust.iter().any(|(t, k)| t.contains("greet") && *k == Token::Comment), "{rust:?}");
-        assert!(rust.iter().any(|(t, k)| t.contains("hi") && *k == Token::String), "{rust:?}");
+        assert!(
+            rust.iter()
+                .any(|(t, k)| t.contains("greet") && *k == Token::Comment),
+            "{rust:?}"
+        );
+        assert!(
+            rust.iter()
+                .any(|(t, k)| t.contains("hi") && *k == Token::String),
+            "{rust:?}"
+        );
         assert!(rust.contains(&("main".into(), Token::Function)), "{rust:?}");
         assert!(rust.contains(&("1".into(), Token::Number)), "{rust:?}");
         assert!(rust.contains(&("if".into(), Token::Control)), "{rust:?}");
@@ -913,12 +1124,50 @@ mod tests {
         let ts = kinds("app.ts", "const x: number = 1;\n");
         assert!(ts.contains(&("const".into(), Token::Keyword)), "{ts:?}");
         let toml = kinds("Cargo.toml", "[package]\nname = \"ctrlgit\"\n");
-        assert!(toml.iter().any(|(t, k)| t.contains("ctrlgit") && *k == Token::String), "{toml:?}");
-        for path in ["a.py", "a.go", "a.java", "a.c", "a.cpp", "a.cs", "a.js", "a.tsx", "a.kt", "a.swift", "a.rb", "a.php",
-            "a.sh", "a.html", "a.css", "a.scss", "a.json", "a.yaml", "a.md", "a.sql", "a.lua", "a.zig", "a.dart", "Dockerfile", "Makefile", "CMakeLists.txt", "a.vue", "a.svelte"] {
-            assert!(syntax_for(syntaxes(), path, "").is_some(), "no grammar for {path}");
+        assert!(
+            toml.iter()
+                .any(|(t, k)| t.contains("ctrlgit") && *k == Token::String),
+            "{toml:?}"
+        );
+        for path in [
+            "a.py",
+            "a.go",
+            "a.java",
+            "a.c",
+            "a.cpp",
+            "a.cs",
+            "a.js",
+            "a.tsx",
+            "a.kt",
+            "a.swift",
+            "a.rb",
+            "a.php",
+            "a.sh",
+            "a.html",
+            "a.css",
+            "a.scss",
+            "a.json",
+            "a.yaml",
+            "a.md",
+            "a.sql",
+            "a.lua",
+            "a.zig",
+            "a.dart",
+            "Dockerfile",
+            "Makefile",
+            "CMakeLists.txt",
+            "a.vue",
+            "a.svelte",
+        ] {
+            assert!(
+                syntax_for(syntaxes(), path, "").is_some(),
+                "no grammar for {path}"
+            );
         }
-        assert!(syntax_for(syntaxes(), "script", "#!/usr/bin/env python3").is_some(), "found by its #! line");
+        assert!(
+            syntax_for(syntaxes(), "script", "#!/usr/bin/env python3").is_some(),
+            "found by its #! line"
+        );
         assert!(syntax_for(syntaxes(), "notes.unknownext", "hello").is_none());
     }
 
@@ -942,9 +1191,22 @@ mod tests {
     fn a_new_hunk_starts_the_grammar_over_and_streams_are_separate() {
         let text = "/* open comment\nstill comment\nlet x = 1;\n";
         let syntax = syntax_for(syntaxes(), "a.js", "").unwrap();
-        let line = |range: Range<u32>, stream, restart| SyntaxLine { range, stream, restart, keep: true };
+        let line = |range: Range<u32>, stream, restart| SyntaxLine {
+            range,
+            stream,
+            restart,
+            keep: true,
+        };
         // Line 2 continues the comment of line 1 on stream 0; on stream 1 it starts over.
-        let tokens = highlight_lines(text, &[line(0..16, 0, true), line(16..30, 0, false), line(16..30, 1, true)], syntax);
+        let tokens = highlight_lines(
+            text,
+            &[
+                line(0..16, 0, true),
+                line(16..30, 0, false),
+                line(16..30, 1, true),
+            ],
+            syntax,
+        );
         assert_eq!(tokens[1].first().map(|t| t.2), Some(Token::Comment));
         assert_ne!(tokens[2].first().map(|t| t.2), Some(Token::Comment));
     }
@@ -952,8 +1214,13 @@ mod tests {
     /// The tokens of one thread reading every line in order, without parts.
     fn one_reading(text: &str, lines: &[SyntaxLine], syntax: &SyntaxReference) -> Vec<LineTokens> {
         let highlighter = Highlighter::new(kinds_theme());
-        let fresh = (ParseState::new(syntax), HighlightState::new(&highlighter, ScopeStack::new()));
-        highlight_run(text, lines, syntax, Streams::new(), &fresh, None, &|| true).unwrap().tokens
+        let fresh = (
+            ParseState::new(syntax),
+            HighlightState::new(&highlighter, ScopeStack::new()),
+        );
+        highlight_run(text, lines, syntax, Streams::new(), &fresh, None, &|| true)
+            .unwrap()
+            .tokens
     }
 
     #[test]
@@ -963,29 +1230,50 @@ mod tests {
         // block in Markdown.
         let mut rust = String::from("/* a comment\nfn not_code() {}\n*/\n");
         for i in 0..40 {
-            rust += &format!("fn top{i}(x: u32) -> u32 {{\n    let s = \"str {i}\";\n    x + {i}\n}}\n");
+            rust += &format!(
+                "fn top{i}(x: u32) -> u32 {{\n    let s = \"str {i}\";\n    x + {i}\n}}\n"
+            );
         }
         rust += "const RAW: &str = r#\"\nfn inside_a_string() {}\n#[not_an_attribute]\n\"#;\nmod tests {\n";
         for i in 0..40 {
-            rust += &format!("    #[test]\n    fn t{i}() {{\n        assert_eq!(1, {i});\n    }}\n");
+            rust +=
+                &format!("    #[test]\n    fn t{i}() {{\n        assert_eq!(1, {i});\n    }}\n");
         }
         rust += "}\n";
         let mut java = String::from("package a;\n\npublic class Big {\n");
         for i in 0..60 {
-            java += &format!("    /** Doc {i}. */\n    @Override\n    public int m{i}(String s) {{\n        return s.length() + {i}; // c\n    }}\n\n");
+            java += &format!(
+                "    /** Doc {i}. */\n    @Override\n    public int m{i}(String s) {{\n        return s.length() + {i}; // c\n    }}\n\n"
+            );
         }
         java += "}\n";
         let mut markdown = String::from("# Title\n\n");
         for i in 0..40 {
-            markdown += &format!("Some *text* {i}.\n\n```rust\nfn f{i}() {{}}\n# not a heading\n```\n\n## Part {i}\n");
+            markdown += &format!(
+                "Some *text* {i}.\n\n```rust\nfn f{i}() {{}}\n# not a heading\n```\n\n## Part {i}\n"
+            );
         }
         for (path, text) in [("a.rs", &rust), ("A.java", &java), ("a.md", &markdown)] {
             let syntax = syntax_for(syntaxes(), path, "").unwrap();
             let lines = document_lines(text);
             let expected = one_reading(text, &lines, syntax);
             for (threads, min_lines) in [(1, 4), (2, 3), (4, 5), (8, 2), (3, 50)] {
-                let found = highlight_in_parts(text, &lines, syntax, threads, Cutting { min_lines, helpers_after: Duration::ZERO }, &|| true, &mut |_| {});
-                assert!(found.as_ref() == Some(&expected), "{path} on {threads} threads, parts of {min_lines}+ lines");
+                let found = highlight_in_parts(
+                    text,
+                    &lines,
+                    syntax,
+                    threads,
+                    Cutting {
+                        min_lines,
+                        helpers_after: Duration::ZERO,
+                    },
+                    &|| true,
+                    &mut |_| {},
+                );
+                assert!(
+                    found.as_ref() == Some(&expected),
+                    "{path} on {threads} threads, parts of {min_lines}+ lines"
+                );
             }
         }
 
@@ -995,20 +1283,43 @@ mod tests {
         let mut text = String::new();
         let mut lines = Vec::new();
         for hunk in 0..30 {
-            for (index, (line, stream, keep)) in
-                [("/* open\n", 0, true), ("still open */ let a = 1;\n", 1, true), ("const s = `x\n", 0, false), ("y`;\n", 1, true)]
-                    .into_iter()
-                    .enumerate()
+            for (index, (line, stream, keep)) in [
+                ("/* open\n", 0, true),
+                ("still open */ let a = 1;\n", 1, true),
+                ("const s = `x\n", 0, false),
+                ("y`;\n", 1, true),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let start = text.len() as u32;
                 text += line;
-                lines.push(SyntaxLine { range: start..text.len() as u32, stream, restart: index < 2 && hunk % 3 == 0, keep });
+                lines.push(SyntaxLine {
+                    range: start..text.len() as u32,
+                    stream,
+                    restart: index < 2 && hunk % 3 == 0,
+                    keep,
+                });
             }
         }
         let expected = one_reading(&text, &lines, syntax);
         for (threads, min_lines) in [(2, 3), (4, 7), (8, 2)] {
-            let found = highlight_in_parts(&text, &lines, syntax, threads, Cutting { min_lines, helpers_after: Duration::ZERO }, &|| true, &mut |_| {});
-            assert!(found.as_ref() == Some(&expected), "the diff on {threads} threads, parts of {min_lines}+ lines");
+            let found = highlight_in_parts(
+                &text,
+                &lines,
+                syntax,
+                threads,
+                Cutting {
+                    min_lines,
+                    helpers_after: Duration::ZERO,
+                },
+                &|| true,
+                &mut |_| {},
+            );
+            assert!(
+                found.as_ref() == Some(&expected),
+                "the diff on {threads} threads, parts of {min_lines}+ lines"
+            );
         }
     }
 
@@ -1021,10 +1332,17 @@ mod tests {
         let syntax = syntax_for(syntaxes(), "a.rs", "").unwrap();
         let lines = document_lines(&text);
         let mut shown = Vec::new();
-        let all = highlight_in_parts(&text, &lines, syntax, 4, CUTTING, &|| true, &mut |first| shown.push(first.to_vec())).unwrap();
+        let all = highlight_in_parts(&text, &lines, syntax, 4, CUTTING, &|| true, &mut |first| {
+            shown.push(first.to_vec())
+        })
+        .unwrap();
         assert_eq!(all, one_reading(&text, &lines, syntax));
         for first in &shown {
-            assert!(first.len() < all.len() && all.starts_with(first), "{} lines shown early", first.len());
+            assert!(
+                first.len() < all.len() && all.starts_with(first),
+                "{} lines shown early",
+                first.len()
+            );
         }
     }
 
@@ -1038,7 +1356,9 @@ mod tests {
         let lines = document_lines(&text);
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let wanted = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3;
-        assert!(highlight_in_parts(&text, &lines, syntax, 4, CUTTING, &wanted, &mut |_| {}).is_none());
+        assert!(
+            highlight_in_parts(&text, &lines, syntax, 4, CUTTING, &wanted, &mut |_| {}).is_none()
+        );
         // Every thread asks before each part and every 256 lines of one: none read on for
         // long once the answer is no.
         let asked = asked.into_inner();
@@ -1053,4 +1373,3 @@ mod tests {
         assert_eq!(ranges[0].0, tab + 1..tab + 4, "the tab became {tab} spaces");
     }
 }
-

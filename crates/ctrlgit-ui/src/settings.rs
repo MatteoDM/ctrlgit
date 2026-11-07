@@ -1,7 +1,6 @@
 use crate::buttons::*;
 use crate::icons::*;
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::{
     APP_VERSION, CONFIG_SCHEMA_VERSION, CtrlGitConfig, export_config_to_path, get_config_path,
     import_config_from_path, save_config,
@@ -11,6 +10,7 @@ use ctrlgit_core::mergetool::{
     MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
 };
 use ctrlgit_core::types::RepoState;
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,10 @@ pub enum LfsAction {
     Track(String),
     Untrack(String),
     /// Unlock a file; `force` takes away someone else's lock.
-    Unlock { path: String, force: bool },
+    Unlock {
+        path: String,
+        force: bool,
+    },
 }
 
 impl LfsAction {
@@ -157,14 +160,24 @@ impl LfsAction {
     pub fn run(&self, root: &str) -> Result<String, String> {
         use ctrlgit_core::ops;
         let said = |out: String, empty: &str, prefix: &str| {
-            if out.trim().is_empty() { empty.to_string() } else { format!("{prefix}: {}", out.trim()) }
+            if out.trim().is_empty() {
+                empty.to_string()
+            } else {
+                format!("{prefix}: {}", out.trim())
+            }
         };
         match self {
             Self::Install => ops::lfs_install(root)
                 .map(|_| "Initialized Git LFS in repository".to_string())
                 .map_err(|e| format!("LFS init failed: {e}")),
             Self::Prune(days) => ops::lfs_prune(root, *days)
-                .map(|out| said(out, "LFS cache pruned (no unreferenced objects)", "LFS prune complete"))
+                .map(|out| {
+                    said(
+                        out,
+                        "LFS cache pruned (no unreferenced objects)",
+                        "LFS prune complete",
+                    )
+                })
                 .map_err(|e| format!("LFS prune failed: {e}")),
             Self::Pull => ops::lfs_pull(root)
                 .map(|out| said(out, "LFS pull completed", "LFS pull"))
@@ -179,7 +192,13 @@ impl LfsAction {
                 .map(|_| format!("Untracked '{pattern}' from Git LFS"))
                 .map_err(|e| format!("Untrack failed: {e}")),
             Self::Unlock { path, force } => ops::lfs_unlock(root, path, *force)
-                .map(|_| if *force { format!("Unlocked '{path}' (forced)") } else { format!("Unlocked '{path}'") })
+                .map(|_| {
+                    if *force {
+                        format!("Unlocked '{path}' (forced)")
+                    } else {
+                        format!("Unlocked '{path}'")
+                    }
+                })
                 .map_err(|e| format!("Unlock failed: {e}")),
         }
     }
@@ -370,9 +389,7 @@ impl SettingsState {
                 } else {
                     format!(
                         "Imported settings from {} (schema v{})",
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("file"),
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
                         report.source_schema_version
                     )
                 };
@@ -420,7 +437,12 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             let width = ui.available_width() - 6.0;
-            crate::toolbar::filter_field(ui, &mut state.search_query, "🔍 Filter settings...", width);
+            crate::toolbar::filter_field(
+                ui,
+                &mut state.search_query,
+                "🔍 Filter settings...",
+                width,
+            );
         });
         ui.add_space(8.0);
         ui.separator();
@@ -547,9 +569,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                     ui.add_space(6.0);
                     if ui
                         .button("📥 Import Settings…")
-                        .on_hover_text(
-                            "Import settings and custom themes from a JSON file",
-                        )
+                        .on_hover_text("Import settings and custom themes from a JSON file")
                         .clicked()
                     {
                         state.request_import_settings_picker = true;
@@ -631,27 +651,25 @@ pub fn render_settings_content(
 
                 // Saved status indicator
                 if let Some(time) = state.last_saved_time
-                    && time.elapsed() < std::time::Duration::from_secs(3) {
-                        ui.label(
-                            egui::RichText::new("✓ Saved")
-                                .font(font_small())
-                                .color(success())
-                                .strong(),
-                        );
-                    }
+                    && time.elapsed() < std::time::Duration::from_secs(3)
+                {
+                    ui.label(
+                        egui::RichText::new("✓ Saved")
+                            .font(font_small())
+                            .color(success())
+                            .strong(),
+                    );
+                }
 
                 // Feedback message toast
                 if let Some((ref msg, time)) = state.feedback_message
-                    && time.elapsed() < std::time::Duration::from_secs(4) {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(msg)
-                                    .font(font_small())
-                                    .color(info()),
-                            )
+                    && time.elapsed() < std::time::Duration::from_secs(4)
+                {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(msg).font(font_small()).color(info()))
                             .truncate(),
-                        );
-                    }
+                    );
+                }
             },
             |ui| {
                 ui.add_space(8.0);
@@ -729,11 +747,19 @@ pub fn render_settings_content(
                     changed |= render_integrations_section(ui, config, state, Some(&filter_str));
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
-                    changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |=
+                        render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_diff_blame_section(ui, config, Some(&filter_str));
-                    changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |=
+                        render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                     changed |= render_confirmations_section(ui, config, Some(&filter_str));
-                    changed |= render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |= render_ai_assistant_section(
+                        ui,
+                        config,
+                        state,
+                        repo_root,
+                        Some(&filter_str),
+                    );
                     render_shortcuts_section(ui, Some(&filter_str));
                 } else {
                     // Category-specific view
@@ -770,7 +796,8 @@ pub fn render_settings_content(
                             changed |= render_confirmations_section(ui, config, None);
                         }
                         SettingsCategory::AiAssistant => {
-                            changed |= render_ai_assistant_section(ui, config, state, repo_root, None);
+                            changed |=
+                                render_ai_assistant_section(ui, config, state, repo_root, None);
                         }
                         SettingsCategory::Shortcuts => {
                             render_shortcuts_section(ui, None);
@@ -1029,10 +1056,18 @@ fn setting_text_row(
 // ---------------------------------------------------------------------------
 
 /// A list setting edited one entry per line; returns whether the list changed.
-fn setting_list_row(ui: &mut Ui, title: &str, desc: &str, value: &mut Vec<String>, hint: &str) -> bool {
+fn setting_list_row(
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    value: &mut Vec<String>,
+    hint: &str,
+) -> bool {
     setting_label(ui, title, desc);
     let id = ui.make_persistent_id(("setting_list", title));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.join("\n"));
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| value.join("\n"));
     let resp = ui.add(
         egui::TextEdit::multiline(&mut text)
             .id(id.with("edit"))
@@ -1042,7 +1077,12 @@ fn setting_list_row(ui: &mut Ui, title: &str, desc: &str, value: &mut Vec<String
     );
     let mut changed = false;
     if resp.changed() {
-        let parsed: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+        let parsed: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
         if parsed != *value {
             *value = parsed;
             changed = true;
@@ -1077,7 +1117,13 @@ fn render_confirmations_section(
     if matches_filter(
         filter,
         &[
-            "confirm", "confirmation", "discard", "reset", "stash", "destructive", "ask",
+            "confirm",
+            "confirmation",
+            "discard",
+            "reset",
+            "stash",
+            "destructive",
+            "ask",
         ],
     ) {
         card_frame(
@@ -1146,8 +1192,19 @@ fn render_general_section(
     if matches_filter(
         filter,
         &[
-            "performance", "speed", "fast", "gix", "gitoxide", "in-process", "windows", "antivirus",
-            "backend", "git executable", "git path", "binary", "browse",
+            "performance",
+            "speed",
+            "fast",
+            "gix",
+            "gitoxide",
+            "in-process",
+            "windows",
+            "antivirus",
+            "backend",
+            "git executable",
+            "git path",
+            "binary",
+            "browse",
         ],
     ) {
         card_frame(
@@ -1165,7 +1222,15 @@ fn render_general_section(
     // Pull defaults card
     if matches_filter(
         filter,
-        &["pull", "rebase", "merge", "autostash", "git pull", "fast-forward", "pull.rebase"],
+        &[
+            "pull",
+            "rebase",
+            "merge",
+            "autostash",
+            "git pull",
+            "fast-forward",
+            "pull.rebase",
+        ],
     ) {
         card_frame(
             ui,
@@ -1184,7 +1249,9 @@ fn render_general_section(
                         ("rebase", "Rebase"),
                         ("ffOnly", "Fast-forward only"),
                     ] {
-                        changed |= ui.radio_value(&mut config.pull_mode, value.to_string(), label).changed();
+                        changed |= ui
+                            .radio_value(&mut config.pull_mode, value.to_string(), label)
+                            .changed();
                     }
                 });
                 ui.add_space(6.0);
@@ -1200,7 +1267,16 @@ fn render_general_section(
 
     if matches_filter(
         filter,
-        &["checkout", "switch", "branch", "create branch", "autostash", "stash", "uncommitted", "changes"],
+        &[
+            "checkout",
+            "switch",
+            "branch",
+            "create branch",
+            "autostash",
+            "stash",
+            "uncommitted",
+            "changes",
+        ],
     ) {
         card_frame(
             ui,
@@ -1240,7 +1316,18 @@ fn render_general_section(
 
     if matches_filter(
         filter,
-        &["fetch", "remote", "background", "auto", "interval", "origin", "prune", "auto-prune", "stale", "deleted"],
+        &[
+            "fetch",
+            "remote",
+            "background",
+            "auto",
+            "interval",
+            "origin",
+            "prune",
+            "auto-prune",
+            "stale",
+            "deleted",
+        ],
     ) {
         card_frame(
             ui,
@@ -1290,9 +1377,11 @@ fn render_general_section(
                                         .color(text_primary()),
                                 );
                                 ui.label(
-                                    egui::RichText::new("Base parent folder used when cloning new repositories")
-                                        .font(font_small())
-                                        .color(text_muted()),
+                                    egui::RichText::new(
+                                        "Base parent folder used when cloning new repositories",
+                                    )
+                                    .font(font_small())
+                                    .color(text_muted()),
                                 );
                             });
                         },
@@ -1300,7 +1389,9 @@ fn render_general_section(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button("Browse…")
-                            .on_hover_text("Choose the default clone folder with the system file dialog")
+                            .on_hover_text(
+                                "Choose the default clone folder with the system file dialog",
+                            )
                             .clicked()
                         {
                             state.request_clone_folder_picker = true;
@@ -1441,7 +1532,17 @@ fn render_general_section(
     if matches_filter(
         filter,
         &[
-            "merge", "tool", "merge tool", "mergetool", "conflict", "3-way", "meld", "kdiff3", "beyond", "p4merge", "vscode",
+            "merge",
+            "tool",
+            "merge tool",
+            "mergetool",
+            "conflict",
+            "3-way",
+            "meld",
+            "kdiff3",
+            "beyond",
+            "p4merge",
+            "vscode",
             "external",
         ],
     ) {
@@ -1496,12 +1597,7 @@ fn render_general_section(
                         ui.horizontal(|ui| {
                             let (icon_rect, _) =
                                 ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            paint_codicon(
-                                ui.painter(),
-                                icon_rect,
-                                Codicon::Folder,
-                                text_muted(),
-                            );
+                            paint_codicon(ui.painter(), icon_rect, Codicon::Folder, text_muted());
                             ui.label(
                                 egui::RichText::new(repo_path)
                                     .font(font_small())
@@ -1571,12 +1667,9 @@ fn render_general_section(
                         .color(info()),
                     );
                     ui.label(
-                        egui::RichText::new(format!(
-                            "({})",
-                            get_config_path().display()
-                        ))
-                        .font(font_small())
-                        .color(text_muted()),
+                        egui::RichText::new(format!("({})", get_config_path().display()))
+                            .font(font_small())
+                            .color(text_muted()),
                     );
                 });
                 ui.add_space(6.0);
@@ -1625,8 +1718,16 @@ fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     );
     ui.horizontal(|ui| {
         for (value, label, hover) in [
-            (true, "Built-in fast reader (gitoxide) + git", "Reads in process, everything else through git"),
-            (false, "Git only", "Start git for every read and write, like the command line"),
+            (
+                true,
+                "Built-in fast reader (gitoxide) + git",
+                "Reads in process, everything else through git",
+            ),
+            (
+                false,
+                "Git only",
+                "Start git for every read and write, like the command line",
+            ),
         ] {
             if ui
                 .radio_value(&mut config.git_in_process_reads, value, label)
@@ -1642,7 +1743,11 @@ fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
 }
 
 /// Which `git` CtrlGit starts: the one on PATH, or one picked by the user.
-fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+fn render_git_executable_row(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) -> bool {
     let mut changed = false;
     setting_label(
         ui,
@@ -1667,7 +1772,11 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
     if config.git_use_custom_executable {
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut state.git_executable_input)
-                .hint_text(if cfg!(windows) { r"C:\Program Files\Git\cmd\git.exe" } else { "/usr/local/bin/git" })
+                .hint_text(if cfg!(windows) {
+                    r"C:\Program Files\Git\cmd\git.exe"
+                } else {
+                    "/usr/local/bin/git"
+                })
                 .desired_width((ui.available_width() - 90.0).clamp(160.0, 480.0));
             let response = ui.add(edit);
             // Used once confirmed (Enter, or the field left), not at every key: git commands
@@ -1690,14 +1799,24 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
             setting_status(ui, false, "No path yet: the git on PATH is used");
         } else {
             // One file system probe per edit, not per frame.
-            if state.git_executable_check.as_ref().is_none_or(|(checked, _)| checked != path) {
-                state.git_executable_check = Some((path.to_string(), std::path::Path::new(path).is_file()));
+            if state
+                .git_executable_check
+                .as_ref()
+                .is_none_or(|(checked, _)| checked != path)
+            {
+                state.git_executable_check =
+                    Some((path.to_string(), std::path::Path::new(path).is_file()));
             }
-            let is_file = state.git_executable_check.as_ref().is_some_and(|(_, is_file)| *is_file);
+            let is_file = state
+                .git_executable_check
+                .as_ref()
+                .is_some_and(|(_, is_file)| *is_file);
             match (is_file, pending) {
                 (true, false) => setting_status(ui, true, &format!("Will run {path}")),
                 (true, true) => setting_status(ui, true, &format!("Press Enter to run {path}")),
-                (false, _) => setting_status(ui, false, "No file at this path: git commands will fail"),
+                (false, _) => {
+                    setting_status(ui, false, "No file at this path: git commands will fail")
+                }
             }
         }
     } else {
@@ -1717,7 +1836,11 @@ fn render_git_executable_row(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mu
 fn render_date_format_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
-    setting_label(ui, "Date format", "How the Date column writes a commit's day");
+    setting_label(
+        ui,
+        "Date format",
+        "How the Date column writes a commit's day",
+    );
     ui.horizontal_wrapped(|ui| {
         for (value, label) in [
             ("yyyy-mm-dd", "yyyy-mm-dd"),
@@ -1746,8 +1869,10 @@ fn render_date_format_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                 .changed();
         }
     });
-    let pattern =
-        crate::graph::canvas::commit_date_pattern(&config.graph_date_format, &config.graph_time_format);
+    let pattern = crate::graph::canvas::commit_date_pattern(
+        &config.graph_date_format,
+        &config.graph_time_format,
+    );
     ui.label(
         egui::RichText::new(format!(
             "Example: {}",
@@ -1767,13 +1892,21 @@ fn setting_label(ui: &mut Ui, title: &str, desc: &str) {
             .strong()
             .color(text_primary()),
     );
-    ui.label(egui::RichText::new(desc).font(font_small()).color(text_muted()));
+    ui.label(
+        egui::RichText::new(desc)
+            .font(font_small())
+            .color(text_muted()),
+    );
     ui.add_space(2.0);
 }
 
 /// A small ✓ or ⚠ line under a setting, saying what it resolves to.
 fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
-    let (icon, color) = if ok { (Codicon::Check, success()) } else { (Codicon::Warning, warning()) };
+    let (icon, color) = if ok {
+        (Codicon::Check, success())
+    } else {
+        (Codicon::Warning, warning())
+    };
     ui.horizontal(|ui| {
         ui.add_space(4.0);
         let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -1793,18 +1926,28 @@ fn secrets_storage_status(ui: &mut Ui) {
             "Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json",
         ),
         ctrlgit_core::secrets::SecretsStatus::Loading => {
-            ui.label(egui::RichText::new("Reading the system keychain…").font(font_small()).color(text_dim()));
+            ui.label(
+                egui::RichText::new("Reading the system keychain…")
+                    .font(font_small())
+                    .color(text_dim()),
+            );
         }
         ctrlgit_core::secrets::SecretsStatus::SessionOnly(why) => setting_status(
             ui,
             false,
-            &format!("The system keychain can't be used ({why}): kept in memory for this session only"),
+            &format!(
+                "The system keychain can't be used ({why}): kept in memory for this session only"
+            ),
         ),
     }
 }
 
 /// Presets with their install status, the editable command, and what it resolves to.
-fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+fn render_merge_tool_card(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) -> bool {
     let mut changed = false;
     card_frame(
         ui,
@@ -1812,11 +1955,23 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
         "External 3-way merge tool used by \"Open in merge tool\" in the conflict editor",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Presets:").font(font_small()).color(text_muted()));
+                ui.label(
+                    egui::RichText::new("Presets:")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
                 for (index, preset) in MERGE_TOOL_PRESETS.iter().enumerate() {
-                    let installed = state.merge_tools_installed.get(index).copied().unwrap_or(false);
+                    let installed = state
+                        .merge_tools_installed
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false);
                     let active = state.merge_tool_input.trim() == preset.command;
-                    let label = if installed { format!("{} ✓", preset.name) } else { preset.name.to_string() };
+                    let label = if installed {
+                        format!("{} ✓", preset.name)
+                    } else {
+                        preset.name.to_string()
+                    };
                     let color = if active {
                         info()
                     } else if installed {
@@ -1824,12 +1979,21 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
                     } else {
                         text_muted()
                     };
-                    let button = egui::Button::new(egui::RichText::new(label).font(font_small()).color(color))
-                        .fill(if active { bg_selected() } else { Color32::TRANSPARENT });
+                    let button = egui::Button::new(
+                        egui::RichText::new(label).font(font_small()).color(color),
+                    )
+                    .fill(if active {
+                        bg_selected()
+                    } else {
+                        Color32::TRANSPARENT
+                    });
                     let hover = if installed {
                         format!("Use {} (installed)\n{}", preset.name, preset.command)
                     } else {
-                        format!("Use {} (not found on this system)\n{}", preset.name, preset.command)
+                        format!(
+                            "Use {} (not found on this system)\n{}",
+                            preset.name, preset.command
+                        )
                     };
                     if ui.add(button).on_hover_text(hover).clicked() {
                         state.merge_tool_input = preset.command.to_string();
@@ -1854,21 +2018,39 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
 
             // What will actually run, resolved once per change of the command.
             let input = state.merge_tool_input.trim().to_string();
-            if state.merge_tool_detected.as_ref().map(|(command, _)| command) != Some(&input) {
+            if state
+                .merge_tool_detected
+                .as_ref()
+                .map(|(command, _)| command)
+                != Some(&input)
+            {
                 let resolved = effective_merge_tool(&input)
                     .and_then(|command| merge_tool_program(&command).map(|path| (command, path)))
-                    .map(|(command, path)| format!("{} → {}", merge_tool_name(&command), path.display()));
+                    .map(|(command, path)| {
+                        format!("{} → {}", merge_tool_name(&command), path.display())
+                    });
                 state.merge_tool_detected = Some((input.clone(), resolved));
             }
-            let resolved = state.merge_tool_detected.as_ref().and_then(|(_, resolved)| resolved.clone());
+            let resolved = state
+                .merge_tool_detected
+                .as_ref()
+                .and_then(|(_, resolved)| resolved.clone());
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 match &resolved {
                     Some(resolved) => {
                         paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());
-                        let prefix = if input.is_empty() { "Using the first installed preset: " } else { "Will run " };
-                        ui.label(egui::RichText::new(format!("{prefix}{resolved}")).font(font_small()).color(success()));
+                        let prefix = if input.is_empty() {
+                            "Using the first installed preset: "
+                        } else {
+                            "Will run "
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{prefix}{resolved}"))
+                                .font(font_small())
+                                .color(success()),
+                        );
                     }
                     None => {
                         paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
@@ -1886,9 +2068,11 @@ fn render_merge_tool_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut S
             });
             if !input.is_empty() && !["$MERGED"].iter().all(|p| input.contains(p)) {
                 ui.label(
-                    egui::RichText::new("The command has no $MERGED: the tool will not know which file to write.")
-                        .font(font_small())
-                        .color(warning()),
+                    egui::RichText::new(
+                        "The command has no $MERGED: the tool will not know which file to write.",
+                    )
+                    .font(font_small())
+                    .color(warning()),
                 );
             }
         },
@@ -1905,7 +2089,9 @@ fn render_appearance_section(
 
     if matches_filter(
         filter,
-        &["theme", "dark", "light", "palette", "colors", "custom", "preset", "lane"],
+        &[
+            "theme", "dark", "light", "palette", "colors", "custom", "preset", "lane",
+        ],
     ) {
         card_frame(
             ui,
@@ -1922,7 +2108,8 @@ fn render_appearance_section(
                     );
                     for i in 0..16 {
                         let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        ui.painter().rect_filled(rect, CornerRadius::same(3), lane_color(i));
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(3), lane_color(i));
                     }
                 });
             },
@@ -1949,9 +2136,13 @@ fn render_appearance_section(
             "Panel Sizing & Dimensions",
             "Adjust default workbench layout widths, visibility, splitter positions, and UI scale",
             |ui| {
-                let zoom_range = ctrlgit_core::config::UI_ZOOM_MIN..=ctrlgit_core::config::UI_ZOOM_MAX;
-                let mut zoom_percent =
-                    (config.ui_zoom_factor.clamp(*zoom_range.start(), *zoom_range.end()) * 100.0).round();
+                let zoom_range =
+                    ctrlgit_core::config::UI_ZOOM_MIN..=ctrlgit_core::config::UI_ZOOM_MAX;
+                let mut zoom_percent = (config
+                    .ui_zoom_factor
+                    .clamp(*zoom_range.start(), *zoom_range.end())
+                    * 100.0)
+                    .round();
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         vec2((ui.available_width() - 220.0).max(120.0), 24.0),
@@ -2127,21 +2318,17 @@ fn render_git_identity_section(
                                 "Execute git config user.name and user.email for this repository",
                             )
                             .clicked()
-                        {
-                            let _ = git_exec(
-                                repo_root,
-                                &["config", "user.name", &state.git_name_input],
-                            );
-                            let _ = git_exec(
-                                repo_root,
-                                &["config", "user.email", &state.git_email_input],
-                            );
-                            state.feedback_message = Some((
-                                "Updated repository git identity".to_string(),
-                                Instant::now(),
-                            ));
-                            changed = true;
-                        }
+                    {
+                        let _ =
+                            git_exec(repo_root, &["config", "user.name", &state.git_name_input]);
+                        let _ =
+                            git_exec(repo_root, &["config", "user.email", &state.git_email_input]);
+                        state.feedback_message = Some((
+                            "Updated repository git identity".to_string(),
+                            Instant::now(),
+                        ));
+                        changed = true;
+                    }
                     if ui
                         .button("Apply Globally (--global)")
                         .on_hover_text("Execute git config --global user.name and user.email")
@@ -2167,7 +2354,17 @@ fn render_git_identity_section(
 
     if matches_filter(
         filter,
-        &["credentials", "credential", "password", "token", "keychain", "keyring", "https", "login", "azure"],
+        &[
+            "credentials",
+            "credential",
+            "password",
+            "token",
+            "keychain",
+            "keyring",
+            "https",
+            "login",
+            "azure",
+        ],
     ) {
         card_frame(
             ui,
@@ -2196,7 +2393,16 @@ fn render_git_identity_section(
 
     if matches_filter(
         filter,
-        &["hooks", "hook", "no-verify", "rebase", "cherry-pick", "revert", "jira", "commit-msg"],
+        &[
+            "hooks",
+            "hook",
+            "no-verify",
+            "rebase",
+            "cherry-pick",
+            "revert",
+            "jira",
+            "commit-msg",
+        ],
     ) {
         card_frame(
             ui,
@@ -2227,7 +2433,15 @@ fn render_editor_section(
 
     if matches_filter(
         filter,
-        &["editor", "font", "size", "tab", "indent", "code", "monospace"],
+        &[
+            "editor",
+            "font",
+            "size",
+            "tab",
+            "indent",
+            "code",
+            "monospace",
+        ],
     ) {
         card_frame(
             ui,
@@ -2256,7 +2470,15 @@ fn render_editor_section(
 
     if matches_filter(
         filter,
-        &["line ending", "eol", "crlf", "lf", "newline", "conflict", "save"],
+        &[
+            "line ending",
+            "eol",
+            "crlf",
+            "lf",
+            "newline",
+            "conflict",
+            "save",
+        ],
     ) {
         card_frame(
             ui,
@@ -2265,7 +2487,11 @@ fn render_editor_section(
             |ui| {
                 ui.horizontal(|ui| {
                     for (value, label, hover) in [
-                        ("auto", "Keep the file's", "Use the line endings the file already has"),
+                        (
+                            "auto",
+                            "Keep the file's",
+                            "Use the line endings the file already has",
+                        ),
                         ("lf", "LF", "Unix, macOS and most repositories"),
                         ("crlf", "CRLF", "Windows"),
                     ] {
@@ -2284,9 +2510,21 @@ fn render_editor_section(
 
     if matches_filter(
         filter,
-        &["autocrlf", "core.autocrlf", "crlf", "line ending", "eol", "git config", "windows"],
+        &[
+            "autocrlf",
+            "core.autocrlf",
+            "crlf",
+            "line ending",
+            "eol",
+            "git config",
+            "windows",
+        ],
     ) {
-        if state.autocrlf.as_ref().is_none_or(|(root, ..)| root != repo_root) {
+        if state
+            .autocrlf
+            .as_ref()
+            .is_none_or(|(root, ..)| root != repo_root)
+        {
             let local = (!repo_root.is_empty())
                 .then(|| ctrlgit_core::ops::get_autocrlf(repo_root, false))
                 .flatten();
@@ -2321,17 +2559,32 @@ fn render_editor_section(
                             .strong()
                             .color(text_primary()),
                         );
-                        for (value, label) in [(None, "Not set"), (Some("true"), "true"), (Some("input"), "input"), (Some("false"), "false")] {
+                        for (value, label) in [
+                            (None, "Not set"),
+                            (Some("true"), "true"),
+                            (Some("input"), "input"),
+                            (Some("false"), "false"),
+                        ] {
                             ui.radio_value(&mut selected, value.map(str::to_string), label);
                         }
                     });
                     if selected != *current {
                         let root = if repo_root.is_empty() { "." } else { repo_root };
-                        let message = match ctrlgit_core::ops::set_autocrlf(root, global_scope, selected.as_deref()) {
+                        let message = match ctrlgit_core::ops::set_autocrlf(
+                            root,
+                            global_scope,
+                            selected.as_deref(),
+                        ) {
                             Ok(()) => format!(
                                 "core.autocrlf {} {}",
-                                if global_scope { "globally" } else { "in this repository" },
-                                selected.as_deref().map_or("removed".to_string(), |v| format!("set to {v}"))
+                                if global_scope {
+                                    "globally"
+                                } else {
+                                    "in this repository"
+                                },
+                                selected
+                                    .as_deref()
+                                    .map_or("removed".to_string(), |v| format!("set to {v}"))
                             ),
                             Err(e) => format!("Could not change core.autocrlf: {e}"),
                         };
@@ -2611,7 +2864,16 @@ fn render_submodules_worktrees_section(
 
     if matches_filter(
         filter,
-        &["worktree", "worktrees", "copy", "link", "env", "node_modules", "files", "folders"],
+        &[
+            "worktree",
+            "worktrees",
+            "copy",
+            "link",
+            "env",
+            "node_modules",
+            "files",
+            "folders",
+        ],
     ) {
         card_frame(
             ui,
@@ -2647,7 +2909,13 @@ fn refresh_lfs_state(state: &mut SettingsState, repo_root: &str, ctx: &egui::Con
     if let Some((root, last)) = state.cached_lfs_state.take()
         && root == repo_root
     {
-        local = ctrlgit_core::ops::LfsState { locks: last.locks, filters_configured: last.filters_configured, files: last.files, files_not_downloaded: last.files_not_downloaded, ..local };
+        local = ctrlgit_core::ops::LfsState {
+            locks: last.locks,
+            filters_configured: last.filters_configured,
+            files: last.files,
+            files_not_downloaded: last.files_not_downloaded,
+            ..local
+        };
     }
     state.cached_lfs_state = Some((repo_root.to_string(), local));
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -2690,7 +2958,11 @@ fn render_git_lfs_section(
     {
         refresh_lfs_state(state, repo_root, ui.ctx());
     }
-    let local_lfs = state.cached_lfs_state.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+    let local_lfs = state
+        .cached_lfs_state
+        .as_ref()
+        .map(|(_, s)| s.clone())
+        .unwrap_or_default();
     let reading = state.lfs_state_rx.is_some();
     // One LFS command at a time from this page: they run on the app's job queue.
     // Every action runs `git lfs`: without it they would only fail.
@@ -2704,7 +2976,19 @@ fn render_git_lfs_section(
         ui.add_space(4.0);
     }
 
-    if matches_filter(filter, &["lfs", "large file", "git-lfs", "storage", "binary", "install", "download", "pointer"]) {
+    if matches_filter(
+        filter,
+        &[
+            "lfs",
+            "large file",
+            "git-lfs",
+            "storage",
+            "binary",
+            "install",
+            "download",
+            "pointer",
+        ],
+    ) {
         card_frame(
             ui,
             "Git LFS System Status & Repository Setup",
@@ -2783,7 +3067,20 @@ fn render_git_lfs_section(
         );
     }
 
-    if matches_filter(filter, &["lfs", "prune", "cache", "auto-prune", "pull", "fetch", "clean", "retention", "days"]) {
+    if matches_filter(
+        filter,
+        &[
+            "lfs",
+            "prune",
+            "cache",
+            "auto-prune",
+            "pull",
+            "fetch",
+            "clean",
+            "retention",
+            "days",
+        ],
+    ) {
         card_frame(
             ui,
             "LFS Cache Management & Auto-Prune (GitKraken Parity)",
@@ -2805,7 +3102,11 @@ fn render_git_lfs_section(
                 );
 
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("Manual Cache Maintenance:").font(font_small()).color(text_muted()));
+                ui.label(
+                    egui::RichText::new("Manual Cache Maintenance:")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     let keep = config.lfs_prune_older_than_days;
@@ -2850,13 +3151,30 @@ fn render_git_lfs_section(
             "Manage file extensions and glob patterns automatically stored in Git LFS",
             |ui| {
                 if repo_root.is_empty() {
-                    ui.label(egui::RichText::new("Open a repository to view and manage tracked file patterns.").color(text_muted()));
+                    ui.label(
+                        egui::RichText::new(
+                            "Open a repository to view and manage tracked file patterns.",
+                        )
+                        .color(text_muted()),
+                    );
                 } else {
                     // local_lfs is read from cached_lfs_state
                     if local_lfs.tracked_patterns.is_empty() {
-                        ui.label(egui::RichText::new("No file patterns currently tracked by Git LFS in this repo.").color(text_muted()));
+                        ui.label(
+                            egui::RichText::new(
+                                "No file patterns currently tracked by Git LFS in this repo.",
+                            )
+                            .color(text_muted()),
+                        );
                     } else {
-                        ui.label(egui::RichText::new(format!("Currently tracking {} pattern(s):", local_lfs.tracked_patterns.len())).font(font_small()).color(text_dim()));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Currently tracking {} pattern(s):",
+                                local_lfs.tracked_patterns.len()
+                            ))
+                            .font(font_small())
+                            .color(text_dim()),
+                        );
                         ui.add_space(4.0);
                         let mut to_untrack = None;
                         for pattern in &local_lfs.tracked_patterns {
@@ -2880,12 +3198,25 @@ fn render_git_lfs_section(
                     ui.separator();
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Track pattern:").font(font_body()).color(text_primary()));
-                        let resp = ui.add(egui::TextEdit::singleline(&mut state.lfs_pattern_input).hint_text("e.g. *.psd, *.zip, models/*.onnx").desired_width(200.0));
-                        let add_clicked = ui.add_enabled(idle, egui::Button::new("+ Track Pattern")).clicked()
-                            || (idle && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        ui.label(
+                            egui::RichText::new("Track pattern:")
+                                .font(font_body())
+                                .color(text_primary()),
+                        );
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.lfs_pattern_input)
+                                .hint_text("e.g. *.psd, *.zip, models/*.onnx")
+                                .desired_width(200.0),
+                        );
+                        let add_clicked = ui
+                            .add_enabled(idle, egui::Button::new("+ Track Pattern"))
+                            .clicked()
+                            || (idle
+                                && resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                         if add_clicked && !state.lfs_pattern_input.trim().is_empty() {
-                            clicked = Some(LfsAction::Track(state.lfs_pattern_input.trim().to_string()));
+                            clicked =
+                                Some(LfsAction::Track(state.lfs_pattern_input.trim().to_string()));
                         }
                     });
                 }
@@ -2893,28 +3224,50 @@ fn render_git_lfs_section(
         );
     }
 
-    if matches_filter(filter, &["lfs", "lock", "locks", "unlock", "concurrency", "force"]) {
+    if matches_filter(
+        filter,
+        &["lfs", "lock", "locks", "unlock", "concurrency", "force"],
+    ) {
         card_frame(
             ui,
             "Git LFS File Locks",
             "Lock binary files to prevent merge conflicts in multi-user teams",
             |ui| {
                 if repo_root.is_empty() {
-                    ui.label(egui::RichText::new("Open a repository to view active LFS locks.").color(text_muted()));
+                    ui.label(
+                        egui::RichText::new("Open a repository to view active LFS locks.")
+                            .color(text_muted()),
+                    );
                     return;
                 }
                 ui.horizontal(|ui| {
                     if reading {
                         ui.spinner();
-                        ui.label(egui::RichText::new("Reading the locks from the server…").color(text_muted()));
+                        ui.label(
+                            egui::RichText::new("Reading the locks from the server…")
+                                .color(text_muted()),
+                        );
                     } else if local_lfs.locks.is_empty() {
-                        ui.label(egui::RichText::new("No active file locks in this repository.").color(text_muted()));
+                        ui.label(
+                            egui::RichText::new("No active file locks in this repository.")
+                                .color(text_muted()),
+                        );
                     } else {
-                        ui.label(egui::RichText::new(format!("{} file(s) locked on the server:", local_lfs.locks.len())).font(font_small()).color(text_dim()));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} file(s) locked on the server:",
+                                local_lfs.locks.len()
+                            ))
+                            .font(font_small())
+                            .color(text_dim()),
+                        );
                     }
                     if !reading
                         && ui
-                            .add_enabled(local_lfs.has_lfs_attributes, egui::Button::new("↻ Refresh").small())
+                            .add_enabled(
+                                local_lfs.has_lfs_attributes,
+                                egui::Button::new("↻ Refresh").small(),
+                            )
                             .on_hover_text("Ask the LFS server again (git lfs locks)")
                             .clicked()
                     {
@@ -2986,7 +3339,11 @@ pub(crate) fn lfs_lock_owner_text(lock: &ctrlgit_core::ops::LfsLock) -> String {
         (owner, Some(true)) => format!("{owner} (you)"),
         (owner, _) => owner.to_string(),
     };
-    let since = lock.locked_at.get(..10).map(|day| format!(", since {day}")).unwrap_or_default();
+    let since = lock
+        .locked_at
+        .get(..10)
+        .map(|day| format!(", since {day}"))
+        .unwrap_or_default();
     format!("locked by {owner}{since}")
 }
 
@@ -2999,7 +3356,23 @@ fn render_diff_blame_section(
 
     if matches_filter(
         filter,
-        &["diff", "unified", "side-by-side", "compare", "context", "wrap", "word wrap", "lines", "whitespace", "trim", "tree", "path", "flat", "file list", "changed files"],
+        &[
+            "diff",
+            "unified",
+            "side-by-side",
+            "compare",
+            "context",
+            "wrap",
+            "word wrap",
+            "lines",
+            "whitespace",
+            "trim",
+            "tree",
+            "path",
+            "flat",
+            "file list",
+            "changed files",
+        ],
     ) {
         let mut show_trim_whitespace = !config.diff_ignore_trim_whitespace;
         card_frame(
@@ -3036,8 +3409,12 @@ fn render_diff_blame_section(
                             .strong()
                             .color(text_primary()),
                     );
-                    changed |= ui.radio_value(&mut config.files_tree_view, true, "Tree").changed();
-                    changed |= ui.radio_value(&mut config.files_tree_view, false, "Path").changed();
+                    changed |= ui
+                        .radio_value(&mut config.files_tree_view, true, "Tree")
+                        .changed();
+                    changed |= ui
+                        .radio_value(&mut config.files_tree_view, false, "Path")
+                        .changed();
                 });
                 ui.add_space(6.0);
                 changed |= setting_toggle_row(
@@ -3434,11 +3811,8 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
                     .size()
                     .x;
                 let (rect, _) = ui.allocate_exact_size(vec2(text_w + 10.0, 18.0), Sense::hover());
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::same(3),
-                    bg_tertiary(),
-                );
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(3), bg_tertiary());
                 ui.painter().rect_stroke(
                     rect,
                     CornerRadius::same(3),
@@ -3457,7 +3831,6 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
     });
 }
 
-
 fn render_ai_assistant_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -3469,8 +3842,31 @@ fn render_ai_assistant_section(
     if !matches_filter(
         filter,
         &[
-            "ai", "assistant", "commit", "copilot", "codex", "claude", "gemini", "ollama", "antigravity", "byok", "llm", "model", "token", "key",
-            "conflict", "merge", "instructions", "rules", "limit", "size", "kb", "timeout", "temperature", "diff", "endpoint"
+            "ai",
+            "assistant",
+            "commit",
+            "copilot",
+            "codex",
+            "claude",
+            "gemini",
+            "ollama",
+            "antigravity",
+            "byok",
+            "llm",
+            "model",
+            "token",
+            "key",
+            "conflict",
+            "merge",
+            "instructions",
+            "rules",
+            "limit",
+            "size",
+            "kb",
+            "timeout",
+            "temperature",
+            "diff",
+            "endpoint",
         ],
     ) {
         return false;
@@ -3483,7 +3879,11 @@ fn render_ai_assistant_section(
         |ui| {
             // Provider selector
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Provider").strong().color(text_primary()));
+                ui.label(
+                    egui::RichText::new("Provider")
+                        .strong()
+                        .color(text_primary()),
+                );
                 ui.add_space(12.0);
                 for p in ctrlgit_core::AiProvider::all() {
                     let selected = config.ai.provider == *p;
@@ -3519,10 +3919,21 @@ fn render_ai_assistant_section(
                 let presets = config.ai.provider.preset_models();
                 if presets.len() > 1 {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new("Quick Presets:").font(font_small()).color(text_dim()));
+                        ui.label(
+                            egui::RichText::new("Quick Presets:")
+                                .font(font_small())
+                                .color(text_dim()),
+                        );
                         for &preset in presets {
                             let is_curr = config.ai.model.trim() == preset;
-                            if ui.selectable_label(is_curr, egui::RichText::new(preset).font(font_small()).monospace()).clicked() && !is_curr {
+                            if ui
+                                .selectable_label(
+                                    is_curr,
+                                    egui::RichText::new(preset).font(font_small()).monospace(),
+                                )
+                                .clicked()
+                                && !is_curr
+                            {
                                 config.ai.model = preset.to_string();
                                 state.ai_test_status = None;
                                 changed = true;
@@ -3532,7 +3943,11 @@ fn render_ai_assistant_section(
                     ui.add_space(4.0);
                 }
             } else {
-                ui.label(egui::RichText::new("This CLI uses its own default model").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("This CLI uses its own default model")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
                 ui.add_space(4.0);
             }
 
@@ -3551,9 +3966,24 @@ fn render_ai_assistant_section(
             if config.ai.provider.requires_api_key() {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("API Key / Secret Token").font(font_body()).color(text_primary()));
-                        let env_note = config.ai.provider.env_var_key().map(|k| format!(" (or via {k} env var)")).unwrap_or_default();
-                        ui.label(egui::RichText::new(format!("Authentication key for API access{env_note}")).font(font_small()).color(text_dim()));
+                        ui.label(
+                            egui::RichText::new("API Key / Secret Token")
+                                .font(font_body())
+                                .color(text_primary()),
+                        );
+                        let env_note = config
+                            .ai
+                            .provider
+                            .env_var_key()
+                            .map(|k| format!(" (or via {k} env var)"))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Authentication key for API access{env_note}"
+                            ))
+                            .font(font_small())
+                            .color(text_dim()),
+                        );
                     });
                     let mut key_input = config.ai.api_key.clone();
                     let response = ui.add(
@@ -3572,7 +4002,11 @@ fn render_ai_assistant_section(
                     && config.ai.api_key.is_empty()
                     && let Some(var) = config.ai.provider.env_var_key()
                 {
-                    ui.label(egui::RichText::new(format!("✓ Using detected {var} from environment")).font(font_small()).color(success()));
+                    ui.label(
+                        egui::RichText::new(format!("✓ Using detected {var} from environment"))
+                            .font(font_small())
+                            .color(success()),
+                    );
                 }
                 secrets_storage_status(ui);
                 ui.add_space(6.0);
@@ -3628,60 +4062,69 @@ fn render_ai_assistant_section(
         },
     );
 
-    card_frame(ui, "Commit Messages", "What AI Generate sends, and how it asks", |ui| {
-        // The choices under the label and wrapped, so a narrow window keeps the page (and the
-        // sliders right-aligned below) inside the panel.
-        setting_label(ui, "Commit Message Convention", "Structure and formatting rules applied to generated commit message");
-        ui.horizontal_wrapped(|ui| {
-            for s in ctrlgit_core::AiPromptStyle::all() {
-                let selected = config.ai.prompt_style == *s;
-                if ui.selectable_label(selected, s.display_name()).clicked() && !selected {
-                    config.ai.prompt_style = *s;
-                    changed = true;
+    card_frame(
+        ui,
+        "Commit Messages",
+        "What AI Generate sends, and how it asks",
+        |ui| {
+            // The choices under the label and wrapped, so a narrow window keeps the page (and the
+            // sliders right-aligned below) inside the panel.
+            setting_label(
+                ui,
+                "Commit Message Convention",
+                "Structure and formatting rules applied to generated commit message",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for s in ctrlgit_core::AiPromptStyle::all() {
+                    let selected = config.ai.prompt_style == *s;
+                    if ui.selectable_label(selected, s.display_name()).clicked() && !selected {
+                        config.ai.prompt_style = *s;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            changed |= setting_u32_slider_row_scaled(
+                ui,
+                "Diff Sent, at Most",
+                "A longer diff is cut there and the AI is told it was, with the list of files whole. It goes with no confirmation",
+                &mut config.ai.commit_max_diff_kb,
+                ctrlgit_core::ai::AI_COMMIT_DIFF_KB_RANGE,
+                " KB",
+                true,
+            );
+            changed |= setting_u32_slider_row_scaled(
+                ui,
+                "Wait for an Answer",
+                "Also what Test Connection waits. This request cannot be cancelled",
+                &mut config.ai.commit_timeout_seconds,
+                ctrlgit_core::ai::AI_COMMIT_TIMEOUT_SECONDS_RANGE,
+                " s",
+                true,
+            );
+            // A CLI takes neither, and Anthropic's API is not told a temperature.
+            if config.ai.uses_endpoint() {
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Max Response Tokens",
+                    "For the commit message. Conflicts ask for what their length needs",
+                    &mut config.ai.max_tokens,
+                    50..=4000,
+                    " tokens",
+                );
+                if config.ai.provider != ctrlgit_core::AiProvider::Claude {
+                    changed |= setting_slider_row(
+                        ui,
+                        "Temperature",
+                        "Lower values are more repeatable. Conflicts never go above 0.2",
+                        &mut config.ai.temperature,
+                        0.0..=1.0,
+                        "",
+                    );
                 }
             }
-        });
-        ui.add_space(8.0);
-        changed |= setting_u32_slider_row_scaled(
-            ui,
-            "Diff Sent, at Most",
-            "A longer diff is cut there and the AI is told it was, with the list of files whole. It goes with no confirmation",
-            &mut config.ai.commit_max_diff_kb,
-            ctrlgit_core::ai::AI_COMMIT_DIFF_KB_RANGE,
-            " KB",
-            true,
-        );
-        changed |= setting_u32_slider_row_scaled(
-            ui,
-            "Wait for an Answer",
-            "Also what Test Connection waits. This request cannot be cancelled",
-            &mut config.ai.commit_timeout_seconds,
-            ctrlgit_core::ai::AI_COMMIT_TIMEOUT_SECONDS_RANGE,
-            " s",
-            true,
-        );
-        // A CLI takes neither, and Anthropic's API is not told a temperature.
-        if config.ai.uses_endpoint() {
-            changed |= setting_u32_slider_row(
-                ui,
-                "Max Response Tokens",
-                "For the commit message. Conflicts ask for what their length needs",
-                &mut config.ai.max_tokens,
-                50..=4000,
-                " tokens",
-            );
-            if config.ai.provider != ctrlgit_core::AiProvider::Claude {
-                changed |= setting_slider_row(
-                    ui,
-                    "Temperature",
-                    "Lower values are more repeatable. Conflicts never go above 0.2",
-                    &mut config.ai.temperature,
-                    0.0..=1.0,
-                    "",
-                );
-            }
-        }
-    });
+        },
+    );
 
     card_frame(
         ui,
@@ -3719,19 +4162,46 @@ fn render_ai_assistant_section(
             );
             ui.add_space(8.0);
             let hint = "Prefer the newer API. Keep imports sorted.";
-            setting_label(ui, "Instructions for All Repositories", "What the AI has to keep in mind on every conflict. Up to 2000 characters");
+            setting_label(
+                ui,
+                "Instructions for All Repositories",
+                "What the AI has to keep in mind on every conflict. Up to 2000 characters",
+            );
             changed |= ui
-                .add(egui::TextEdit::multiline(&mut config.ai.conflict_instructions).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY))
+                .add(
+                    egui::TextEdit::multiline(&mut config.ai.conflict_instructions)
+                        .hint_text(hint)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                )
                 .changed();
             if !repo_root.is_empty() {
                 ui.add_space(8.0);
-                setting_label(ui, "Instructions for This Repository", "Added to the ones above. Kept in your settings: no branch can change them");
-                let mut own = config.ai_repository_instructions.get(repo_root).cloned().unwrap_or_default();
-                if ui.add(egui::TextEdit::multiline(&mut own).hint_text(hint).desired_rows(3).desired_width(f32::INFINITY)).changed() {
+                setting_label(
+                    ui,
+                    "Instructions for This Repository",
+                    "Added to the ones above. Kept in your settings: no branch can change them",
+                );
+                let mut own = config
+                    .ai_repository_instructions
+                    .get(repo_root)
+                    .cloned()
+                    .unwrap_or_default();
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut own)
+                            .hint_text(hint)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
                     if own.trim().is_empty() {
                         config.ai_repository_instructions.remove(repo_root);
                     } else {
-                        config.ai_repository_instructions.insert(repo_root.to_string(), own);
+                        config
+                            .ai_repository_instructions
+                            .insert(repo_root.to_string(), own);
                     }
                     changed = true;
                 }
@@ -3752,9 +4222,24 @@ fn render_integrations_section(
     if !matches_filter(
         filter,
         &[
-            "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
-            "cloud", "token", "pat", "account", "enterprise", "remote",
-            "pull", "request", "pr", "mr", "review",
+            "integration",
+            "integrations",
+            "forge",
+            "github",
+            "gitlab",
+            "azure",
+            "devops",
+            "cloud",
+            "token",
+            "pat",
+            "account",
+            "enterprise",
+            "remote",
+            "pull",
+            "request",
+            "pr",
+            "mr",
+            "review",
         ],
     ) {
         return false;
@@ -3762,11 +4247,12 @@ fn render_integrations_section(
 
     // Check for asynchronous test connection response
     if let Some(ref rx) = state.forge_test_rx
-        && let Ok(res) = rx.try_recv() {
-            state.forge_test_status = Some(res);
-            state.forge_test_loading = false;
-            state.forge_test_rx = None;
-        }
+        && let Ok(res) = rx.try_recv()
+    {
+        state.forge_test_status = Some(res);
+        state.forge_test_loading = false;
+        state.forge_test_rx = None;
+    }
 
     card_frame(
         ui,
@@ -3818,7 +4304,8 @@ fn render_integrations_section(
                     } else {
                         config.integrations.gitlab.host.trim()
                     };
-                    let token_url = format!("https://{host}/-/user_settings/personal_access_tokens");
+                    let token_url =
+                        format!("https://{host}/-/user_settings/personal_access_tokens");
                     let (cfg, test_prov, scope_info) = (
                         &mut config.integrations.gitlab,
                         ctrlgit_core::ForgeProvider::GitLab,
@@ -3877,14 +4364,31 @@ fn render_forge_account_form(
 
     // Header info & status badge
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(section_title).font(font_heading()).color(text_primary()));
+        ui.label(
+            egui::RichText::new(section_title)
+                .font(font_heading())
+                .color(text_primary()),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if account.enabled && !account.token.trim().is_empty() {
-                ui.label(egui::RichText::new("✓ Configured").font(font_small()).color(success()).strong());
+                ui.label(
+                    egui::RichText::new("✓ Configured")
+                        .font(font_small())
+                        .color(success())
+                        .strong(),
+                );
             } else if !account.enabled {
-                ui.label(egui::RichText::new("Disabled").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("Disabled")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
             } else {
-                ui.label(egui::RichText::new("No token set").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("No token set")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
             }
         });
     });
@@ -3940,12 +4444,28 @@ fn render_forge_account_form(
     // Personal Access Token
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new("Personal Access Token (PAT)").font(font_body()).color(text_primary()));
-            ui.label(egui::RichText::new(scope_info).font(font_small()).color(text_dim()));
+            ui.label(
+                egui::RichText::new("Personal Access Token (PAT)")
+                    .font(font_body())
+                    .color(text_primary()),
+            );
+            ui.label(
+                egui::RichText::new(scope_info)
+                    .font(font_small())
+                    .color(text_dim()),
+            );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let toggle_btn = if state.forge_show_token { "Hide" } else { "Show" };
-            if ui.small_button(toggle_btn).on_hover_text("Toggle token visibility").clicked() {
+            let toggle_btn = if state.forge_show_token {
+                "Hide"
+            } else {
+                "Show"
+            };
+            if ui
+                .small_button(toggle_btn)
+                .on_hover_text("Toggle token visibility")
+                .clicked()
+            {
                 state.forge_show_token = !state.forge_show_token;
             }
             let response = ui.add(
@@ -3966,7 +4486,11 @@ fn render_forge_account_form(
     // Link to generate token
     ui.horizontal(|ui| {
         ui.add_space(4.0);
-        if ui.button("🌐 Generate New Token in Browser...").on_hover_text(format!("Open {token_url}")).clicked() {
+        if ui
+            .button("🌐 Generate New Token in Browser...")
+            .on_hover_text(format!("Open {token_url}"))
+            .clicked()
+        {
             let _ = open::that_detached(token_url);
         }
     });
@@ -3975,13 +4499,25 @@ fn render_forge_account_form(
     // Preferred protocol
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new("Preferred Remote Protocol").font(font_body()).color(text_primary()));
-            ui.label(egui::RichText::new("Protocol used when cloning or setting up new remotes").font(font_small()).color(text_dim()));
+            ui.label(
+                egui::RichText::new("Preferred Remote Protocol")
+                    .font(font_body())
+                    .color(text_primary()),
+            );
+            ui.label(
+                egui::RichText::new("Protocol used when cloning or setting up new remotes")
+                    .font(font_small())
+                    .color(text_dim()),
+            );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let is_ssh = account.preferred_protocol == "ssh";
             let is_https = !is_ssh;
-            if ui.selectable_label(is_https, "HTTPS (with token)").clicked() && !is_https {
+            if ui
+                .selectable_label(is_https, "HTTPS (with token)")
+                .clicked()
+                && !is_https
+            {
                 account.preferred_protocol = "https".to_string();
                 changed = true;
             }
@@ -4000,34 +4536,53 @@ fn render_forge_account_form(
         if state.forge_test_loading {
             ui.add_enabled(false, egui::Button::new("Testing Connection..."));
             ui.spinner();
-            ui.label(egui::RichText::new("Connecting to forge API...").font(font_small()).color(text_dim()));
+            ui.label(
+                egui::RichText::new("Connecting to forge API...")
+                    .font(font_small())
+                    .color(text_dim()),
+            );
         } else {
             let has_token = !account.token.trim().is_empty();
-            let test_btn = ui.add_enabled(
-                has_token,
-                egui::Button::new("⚡ Test Connection"),
-            ).on_hover_text("Send an authenticated ping request to verify token and permissions");
+            let test_btn = ui
+                .add_enabled(has_token, egui::Button::new("⚡ Test Connection"))
+                .on_hover_text(
+                    "Send an authenticated ping request to verify token and permissions",
+                );
 
             if test_btn.clicked() {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 state.forge_test_loading = true;
                 state.forge_test_status = None;
                 state.forge_test_rx = Some(rx);
-                let host = if account.host.trim().is_empty() { default_host.to_string() } else { account.host.clone() };
+                let host = if account.host.trim().is_empty() {
+                    default_host.to_string()
+                } else {
+                    account.host.clone()
+                };
                 let username = account.username.clone();
                 let token = account.token.clone();
                 let ctx = ui.ctx().clone();
                 std::thread::Builder::new()
                     .name("ctrlgit-forge-test".into())
                     .spawn(move || {
-                        let res = ctrlgit_core::forge::test_forge_connection(provider, &host, Some(&username), &token);
+                        let res = ctrlgit_core::forge::test_forge_connection(
+                            provider,
+                            &host,
+                            Some(&username),
+                            &token,
+                        );
                         let _ = tx.send(res);
                         ctx.request_repaint();
                     })
                     .ok();
             }
 
-            if has_token && ui.button("🗑 Clear Token").on_hover_text("Remove saved token").clicked() {
+            if has_token
+                && ui
+                    .button("🗑 Clear Token")
+                    .on_hover_text("Remove saved token")
+                    .clicked()
+            {
                 account.token.clear();
                 state.forge_test_status = None;
                 changed = true;
@@ -4056,7 +4611,11 @@ fn render_custom_hosts_form(
 ) -> bool {
     let mut changed = false;
 
-    ui.label(egui::RichText::new("Custom / On-Premises Git Hosts").font(font_heading()).color(text_primary()));
+    ui.label(
+        egui::RichText::new("Custom / On-Premises Git Hosts")
+            .font(font_heading())
+            .color(text_primary()),
+    );
     ui.label(egui::RichText::new("Add custom self-hosted Git enterprise domains (e.g. git.company.com, tfs.internal.corp)").font(font_small()).color(text_dim()));
     secrets_storage_status(ui);
     ui.add_space(8.0);
@@ -4071,7 +4630,11 @@ fn render_custom_hosts_form(
                     if ui.small_button("✕ Remove").clicked() {
                         remove_idx = Some(idx);
                     }
-                    let enabled_lbl = if host_cfg.enabled { "Enabled" } else { "Disabled" };
+                    let enabled_lbl = if host_cfg.enabled {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    };
                     if ui.selectable_label(host_cfg.enabled, enabled_lbl).clicked() {
                         host_cfg.enabled = !host_cfg.enabled;
                         changed = true;
@@ -4079,9 +4642,20 @@ fn render_custom_hosts_form(
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("PAT:").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("PAT:")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
                 let mut tok = host_cfg.token.clone();
-                if ui.add(egui::TextEdit::singleline(&mut tok).password(true).desired_width(240.0)).changed() {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut tok)
+                            .password(true)
+                            .desired_width(240.0),
+                    )
+                    .changed()
+                {
                     host_cfg.token = tok;
                     changed = true;
                 }
@@ -4096,16 +4670,28 @@ fn render_custom_hosts_form(
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.custom_host_input).hint_text("git.company.com").desired_width(180.0));
-        ui.add(egui::TextEdit::singleline(&mut state.custom_token_input).password(true).hint_text("Personal Access Token").desired_width(200.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.custom_host_input)
+                .hint_text("git.company.com")
+                .desired_width(180.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut state.custom_token_input)
+                .password(true)
+                .hint_text("Personal Access Token")
+                .desired_width(200.0),
+        );
         if ui.button("+ Add Host").clicked() && !state.custom_host_input.trim().is_empty() {
-            config.integrations.custom_hosts.push(ctrlgit_core::config::ForgeAccountConfig {
-                enabled: true,
-                host: state.custom_host_input.trim().to_string(),
-                token: state.custom_token_input.trim().to_string(),
-                username: String::new(),
-                preferred_protocol: "https".to_string(),
-            });
+            config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    enabled: true,
+                    host: state.custom_host_input.trim().to_string(),
+                    token: state.custom_token_input.trim().to_string(),
+                    username: String::new(),
+                    preferred_protocol: "https".to_string(),
+                });
             state.custom_host_input.clear();
             state.custom_token_input.clear();
             changed = true;
@@ -4121,11 +4707,17 @@ fn render_custom_hosts_form(
             // Default Status Filter
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Default Status Filter").font(font_body()).color(text_primary()));
                     ui.label(
-                        egui::RichText::new("Default state shown in the sidebar PULL REQUESTS section on startup")
-                            .font(font_small())
-                            .color(text_dim()),
+                        egui::RichText::new("Default Status Filter")
+                            .font(font_body())
+                            .color(text_primary()),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Default state shown in the sidebar PULL REQUESTS section on startup",
+                        )
+                        .font(font_small())
+                        .color(text_dim()),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4151,11 +4743,17 @@ fn render_custom_hosts_form(
             // Sidebar Display Limit
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Sidebar Display Limit").font(font_body()).color(text_primary()));
                     ui.label(
-                        egui::RichText::new("Maximum number of pull requests displayed before showing 'Show more'")
-                            .font(font_small())
-                            .color(text_dim()),
+                        egui::RichText::new("Sidebar Display Limit")
+                            .font(font_body())
+                            .color(text_primary()),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Maximum number of pull requests displayed before showing 'Show more'",
+                        )
+                        .font(font_small())
+                        .color(text_dim()),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4182,11 +4780,17 @@ fn render_custom_hosts_form(
             // Include Drafts
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Include Draft Pull Requests").font(font_body()).color(text_primary()));
                     ui.label(
-                        egui::RichText::new("Include work-in-progress draft pull requests in the list")
-                            .font(font_small())
-                            .color(text_dim()),
+                        egui::RichText::new("Include Draft Pull Requests")
+                            .font(font_body())
+                            .color(text_primary()),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "Include work-in-progress draft pull requests in the list",
+                        )
+                        .font(font_small())
+                        .color(text_dim()),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4226,13 +4830,19 @@ mod tests {
             texts
         };
         frame(&mut state);
-        let found = state.system_git.clone().expect("looked up on the first frame");
+        let found = state
+            .system_git
+            .clone()
+            .expect("looked up on the first frame");
         assert_eq!(found, ctrlgit_core::git::exec::find_system_git().ok());
         // What the page shows comes from that answer from then on: say git went missing.
         state.system_git = Some(None);
         for _ in 0..3 {
             let texts = frame(&mut state);
-            assert!(texts.iter().any(|t| t == "git was not found on PATH"), "{texts:?}");
+            assert!(
+                texts.iter().any(|t| t == "git was not found on PATH"),
+                "{texts:?}"
+            );
         }
     }
 
@@ -4270,17 +4880,47 @@ mod tests {
         assert!(matches_filter(
             Some("pull"),
             &[
-                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
-                "cloud", "token", "pat", "account", "enterprise", "remote",
-                "pull", "request", "pr", "mr", "review",
+                "integration",
+                "integrations",
+                "forge",
+                "github",
+                "gitlab",
+                "azure",
+                "devops",
+                "cloud",
+                "token",
+                "pat",
+                "account",
+                "enterprise",
+                "remote",
+                "pull",
+                "request",
+                "pr",
+                "mr",
+                "review",
             ]
         ));
         assert!(matches_filter(
             Some("review"),
             &[
-                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
-                "cloud", "token", "pat", "account", "enterprise", "remote",
-                "pull", "request", "pr", "mr", "review",
+                "integration",
+                "integrations",
+                "forge",
+                "github",
+                "gitlab",
+                "azure",
+                "devops",
+                "cloud",
+                "token",
+                "pat",
+                "account",
+                "enterprise",
+                "remote",
+                "pull",
+                "request",
+                "pr",
+                "mr",
+                "review",
             ]
         ));
         let config = CtrlGitConfig::default();

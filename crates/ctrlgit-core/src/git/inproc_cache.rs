@@ -376,11 +376,24 @@ pub fn file_blame_at(
 }
 
 /// Remembers the blame of `path` as committed in `commit`.
-pub fn put_file_blame_at(root: &str, mode: ReadMode, commit: &str, blame: &FileBlameResult, ignore_whitespace_and_moves: bool) {
+pub fn put_file_blame_at(
+    root: &str,
+    mode: ReadMode,
+    commit: &str,
+    blame: &FileBlameResult,
+    ignore_whitespace_and_moves: bool,
+) {
     let Some(key) = blame_at_key(commit, &blame.path, ignore_whitespace_and_moves) else {
         return;
     };
-    put_file_blame(BlameKey { root: root.to_string(), mode, key }, blame);
+    put_file_blame(
+        BlameKey {
+            root: root.to_string(),
+            mode,
+            key,
+        },
+        blame,
+    );
 }
 
 fn files_key(from: &str, to: &str) -> Option<Key> {

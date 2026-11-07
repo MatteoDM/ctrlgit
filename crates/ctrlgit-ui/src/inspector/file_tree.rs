@@ -1,8 +1,8 @@
 use crate::icons::*;
 use crate::inspector::InspectorAction;
 use crate::theme::*;
-use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use ctrlgit_core::types::FileChange;
+use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use std::collections::{BTreeMap, HashSet};
 
 /// A name in a file tree, ordered as people read names (`m2` before `m10`): see
@@ -50,12 +50,7 @@ impl TreeNode {
         root
     }
 
-    fn insert_path(
-        nodes: &mut FileTree,
-        parent_path: &str,
-        parts: &[&str],
-        file: FileChange,
-    ) {
+    fn insert_path(nodes: &mut FileTree, parent_path: &str, parts: &[&str], file: FileChange) {
         if parts.is_empty() {
             return;
         }
@@ -110,7 +105,8 @@ impl TreeNode {
 
     /// Whether the tree has a folder, so that Collapse / Expand All would do something.
     pub fn has_folders(tree: &FileTree) -> bool {
-        tree.values().any(|node| matches!(node, TreeNode::Folder { .. }))
+        tree.values()
+            .any(|node| matches!(node, TreeNode::Folder { .. }))
     }
 
     pub fn collect_all_folder_paths(tree: &FileTree) -> Vec<String> {
@@ -159,7 +155,8 @@ impl FolderFold {
 
 /// Whether `file` is inside the folder at `folder`.
 fn in_folder(file: &str, folder: &str) -> bool {
-    file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+    file.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The Collapse All / Expand All button of a changed-files header, for trees drawn with
@@ -190,7 +187,14 @@ pub fn render_repo_tree_node(
     expanded_folders: &mut HashSet<String>,
     depth: usize,
 ) -> Option<String> {
-    match render_repo_tree_node_actions(ui, node, selected_file_path, expanded_folders, depth, false) {
+    match render_repo_tree_node_actions(
+        ui,
+        node,
+        selected_file_path,
+        expanded_folders,
+        depth,
+        false,
+    ) {
         Some(RepoTreeAction::OpenFile(p) | RepoTreeAction::EditFile(p)) => Some(p),
         _ => None,
     }
@@ -252,7 +256,10 @@ pub fn render_repo_tree_node_actions(
                     selected = Some(RepoTreeAction::RevealInFolder(p_clone.clone()));
                     ui.close();
                 }
-                if ui.button(format!("Filter Graph by Folder '{}'", p_clone)).clicked() {
+                if ui
+                    .button(format!("Filter Graph by Folder '{}'", p_clone))
+                    .clicked()
+                {
                     selected = Some(RepoTreeAction::FilterGraph(p_clone.clone()));
                     ui.close();
                 }
@@ -397,11 +404,21 @@ pub fn render_repo_tree_node_actions(
                 }
                 if lfs {
                     ui.separator();
-                    if ui.button("🔒 Lock (Git LFS)").on_hover_text("Lock the file on the LFS server so others can't push changes to it").clicked() {
+                    if ui
+                        .button("🔒 Lock (Git LFS)")
+                        .on_hover_text(
+                            "Lock the file on the LFS server so others can't push changes to it",
+                        )
+                        .clicked()
+                    {
                         selected = Some(RepoTreeAction::LfsLock(f_path.clone(), true));
                         ui.close();
                     }
-                    if ui.button("🔓 Unlock (Git LFS)").on_hover_text("Release your lock on the file").clicked() {
+                    if ui
+                        .button("🔓 Unlock (Git LFS)")
+                        .on_hover_text("Release your lock on the file")
+                        .clicked()
+                    {
                         selected = Some(RepoTreeAction::LfsLock(f_path.clone(), false));
                         ui.close();
                     }
@@ -461,7 +478,12 @@ pub enum FileRowAction {
 }
 
 /// The right-click menu of a file in a commit's list; `stash` adds what applies to a stash.
-pub(crate) fn commit_file_menu(ui: &mut Ui, file: &FileChange, stash: bool, action: &mut Option<FileRowAction>) {
+pub(crate) fn commit_file_menu(
+    ui: &mut Ui,
+    file: &FileChange,
+    stash: bool,
+    action: &mut Option<FileRowAction>,
+) {
     if ui.button("Open in CtrlGit").clicked() {
         *action = Some(FileRowAction::Open(file.clone()));
         ui.close();
@@ -584,7 +606,9 @@ pub fn render_commit_tree_node(
                         }
                         if ui
                             .button(format!("Filter Graph by Folder '{}'", p))
-                            .on_hover_text("Show only commits modifying this directory in the commit graph")
+                            .on_hover_text(
+                                "Show only commits modifying this directory in the commit graph",
+                            )
                             .clicked()
                         {
                             selected = Some(FileRowAction::FilterGraph(p.clone()));
@@ -605,7 +629,14 @@ pub fn render_commit_tree_node(
 
                 collapsing_resp.body(|ui| {
                     for child in children.values() {
-                        if let Some(f) = render_commit_tree_node(ui, child, selected_file_path, stash, fold, scroll_to_selected) {
+                        if let Some(f) = render_commit_tree_node(
+                            ui,
+                            child,
+                            selected_file_path,
+                            stash,
+                            fold,
+                            scroll_to_selected,
+                        ) {
                             selected = Some(f);
                         }
                     }
@@ -615,7 +646,9 @@ pub fn render_commit_tree_node(
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
             let row_h = ui_px(20.0);
-            if !(is_selected && *scroll_to_selected) && super::panel_kit::skip_offscreen_row(ui, row_h) {
+            if !(is_selected && *scroll_to_selected)
+                && super::panel_kit::skip_offscreen_row(ui, row_h)
+            {
                 return None;
             }
             let (row_rect, resp) =
@@ -761,7 +794,9 @@ pub fn render_working_tree_node(
                         }
                         if ui
                             .button(format!("Filter Graph by Folder '{}'", p))
-                            .on_hover_text("Show only commits modifying this directory in the commit graph")
+                            .on_hover_text(
+                                "Show only commits modifying this directory in the commit graph",
+                            )
                             .clicked()
                         {
                             action = Some(InspectorAction::FilterGraphByPath(p.clone()));
@@ -818,7 +853,9 @@ pub fn render_working_tree_node(
         TreeNode::File { name, file } => {
             let is_selected =
                 selected_files.contains(&file.path) || selected_path == Some(&file.path);
-            if !(is_selected && *scroll_to_selected) && super::panel_kit::skip_offscreen_row(ui, ui_px(20.0)) {
+            if !(is_selected && *scroll_to_selected)
+                && super::panel_kit::skip_offscreen_row(ui, ui_px(20.0))
+            {
                 return (None, None);
             }
             let (row_rect, resp) =
@@ -1004,12 +1041,7 @@ pub fn render_working_tree_node(
                     skip_worktree,
                     &mut action,
                 );
-                crate::inspector::render_lfs_menu(
-                    ui,
-                    &active_root,
-                    &f_path,
-                    &mut action,
-                );
+                crate::inspector::render_lfs_menu(ui, &active_root, &f_path, &mut action);
                 ui.separator();
                 if ui.button("Copy Relative Path").clicked() {
                     ui.ctx().copy_text(f_path.clone());

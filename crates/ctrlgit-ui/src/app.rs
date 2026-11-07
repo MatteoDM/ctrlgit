@@ -2,15 +2,21 @@ use crossbeam_channel::{Receiver, unbounded};
 use ctrlgit_core::config::{CtrlGitConfig, HiddenRefs, load_config};
 use ctrlgit_core::git::discover::canonical_path;
 use ctrlgit_core::git_exec;
-use ctrlgit_core::interactive_rebase::{RebaseOutcome, branch_rebase_plan, cherry_pick_plan, run_interactive_rebase};
-use ctrlgit_core::mergetool::{MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool};
+use ctrlgit_core::interactive_rebase::{
+    RebaseOutcome, branch_rebase_plan, cherry_pick_plan, run_interactive_rebase,
+};
+use ctrlgit_core::mergetool::{
+    MergeToolOutcome, effective_merge_tool, merge_tool_name, run_merge_tool,
+};
 use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
 use ctrlgit_core::repo::{
     HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
     load_more_history, refresh_repo_state,
 };
-use ctrlgit_core::types::{CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoState, Row, Scope};
+use ctrlgit_core::types::{
+    CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoState, Row, Scope,
+};
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -20,26 +26,33 @@ use crate::branch_menu::{
     BranchAction, BranchDropMenu, DropAction, DropMenuOutcome, drop_menu_for, paint_drag_ghost,
     render_drop_menu,
 };
+use crate::buttons::*;
 use crate::console::{ConsoleDrawerState, render_console_drawer};
-use crate::terminal::{TerminalDrawerState, render_terminal_drawer};
 use crate::dialog::{
     spawn_safe_file_dialog, spawn_safe_folder_dialog, spawn_safe_folder_dialog_with_title,
     spawn_safe_save_file_dialog,
 };
 use crate::graph::{GraphAction, GraphCanvasState, history_range, render_graph_canvas};
 use crate::icons::*;
-use crate::inspector::blame_view::{BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame};
+use crate::inspector::blame_view::{
+    BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame,
+};
+use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor};
+use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
 };
-use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor};
-use crate::inspector::history_view::{FileHistoryState, HistoryAction, VIEWED_COMMIT_WAIT, render_file_history};
-use crate::inspector::code_view::{CodeViewState, encoding_picker};
-use crate::inspector::diff_view::{DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer};
-use crate::inspector::image_diff::{ImageDiffState, is_image_path, is_raster_image_path, is_svg_path};
-use crate::inspector::hex_diff::HexDiffUiState;
-use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
+use crate::inspector::diff_view::{
+    DiffAction, DiffMode, DiffViewOptions, render_diff_content, render_diff_viewer,
+};
 use crate::inspector::file_tree::TreeNode;
+use crate::inspector::hex_diff::HexDiffUiState;
+use crate::inspector::history_view::{
+    FileHistoryState, HistoryAction, VIEWED_COMMIT_WAIT, render_file_history,
+};
+use crate::inspector::image_diff::{
+    ImageDiffState, is_image_path, is_raster_image_path, is_svg_path,
+};
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
     AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
@@ -51,11 +64,12 @@ use crate::rebase_editor::{
 };
 use crate::settings::{SettingsState, render_settings_content, render_settings_sidebar};
 use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
-use crate::buttons::*;
+use crate::terminal::{TerminalDrawerState, render_terminal_drawer};
 use crate::theme::*;
 use crate::toolbar;
-use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use ctrlgit_core::types::FileBlameResult;
+use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -87,20 +101,41 @@ fn normalize_zoom_factor(zoom: f32) -> f32 {
 pub enum DestructiveAction {
     DiscardFiles(Vec<String>),
     DiscardAll,
-    DiscardSelectedPatch { file: FileChange, patch: String },
-    DiscardHunkPatch { file: FileChange, patch: String },
-    HardReset { hash: String },
-    DropStash { stash_ref: String },
+    DiscardSelectedPatch {
+        file: FileChange,
+        patch: String,
+    },
+    DiscardHunkPatch {
+        file: FileChange,
+        patch: String,
+    },
+    HardReset {
+        hash: String,
+    },
+    DropStash {
+        stash_ref: String,
+    },
     /// Several stashes picked together in the sidebar.
-    DropStashes { stash_refs: Vec<String> },
+    DropStashes {
+        stash_refs: Vec<String>,
+    },
     ClearStashes,
     /// Local branches picked together; `git branch -d` keeps the ones not merged.
-    DeleteBranches { names: Vec<String> },
-    DeleteTags { names: Vec<String> },
+    DeleteBranches {
+        names: Vec<String>,
+    },
+    DeleteTags {
+        names: Vec<String>,
+    },
     /// Branches deleted on their remote (`origin/topic`), for everyone who fetches it.
-    DeleteRemoteBranches { names: Vec<String> },
+    DeleteRemoteBranches {
+        names: Vec<String>,
+    },
     /// Someone else's Git LFS lock taken away (`git lfs unlock --force`).
-    ForceUnlockLfs { path: String, owner: String },
+    ForceUnlockLfs {
+        path: String,
+        owner: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -344,7 +379,10 @@ pub enum JobFollowUp {
     /// Update submodules if configured, as after any checkout.
     Checkout { target: String },
     /// Reload the diff of the file being edited; close it when nothing is left.
-    ReloadDiff { file: FileChange, source: DiffSource },
+    ReloadDiff {
+        file: FileChange,
+        source: DiffSource,
+    },
     /// A `git branch -d` that fails because the branch isn't merged asks again, offering `-D`.
     DeleteBranch { name: String },
     /// A branch renamed: hidden in the graph, it stays hidden under its new name.
@@ -355,7 +393,10 @@ pub enum JobFollowUp {
     Undone,
     /// A commit: the message box was emptied on click, so a commit git refuses (a hook, no
     /// identity, nothing staged) puts the message back instead of losing it.
-    Commit { summary: String, description: String },
+    Commit {
+        summary: String,
+        description: String,
+    },
     /// Open this repository: a submodule cloned so that it could be opened.
     OpenRepository { path: String },
     /// An LFS command from the Settings page: the page says how it went and reads the LFS
@@ -369,9 +410,15 @@ enum DialogRun {
     Destructive(DestructiveAction),
     Job(QueuedJob),
     /// Create branch `name` at `at` and check it out, with the configured autostash.
-    CreateBranch { name: String, at: String },
+    CreateBranch {
+        name: String,
+        at: String,
+    },
     /// Leave the repository or quit, confirmed; `wait` quits once the running Git command ends.
-    Leave { target: LeaveTarget, wait: bool },
+    Leave {
+        target: LeaveTarget,
+        wait: bool,
+    },
     /// Stage these conflicted files although conflict markers remain in them.
     MarkResolvedWithMarkers(Vec<String>),
     /// Send what the user saw to the AI, about the file still open.
@@ -382,14 +429,32 @@ enum DialogRun {
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
 /// answers and the answer.
-pub type AiConflictsAnswer = (String, String, u64, Result<Vec<ctrlgit_core::ai::AiResolution>, String>);
+pub type AiConflictsAnswer = (
+    String,
+    String,
+    u64,
+    Result<Vec<ctrlgit_core::ai::AiResolution>, String>,
+);
 
 /// A file's history, or a diff from it, read in the background (`request` drops late ones).
 enum HistoryMessage {
-    Start { request: u64, start: ctrlgit_core::types::FileHistoryStart },
-    Entries { request: u64, entries: Vec<ctrlgit_core::types::FileHistoryEntry> },
-    Finished { request: u64, result: Result<(), String> },
-    Diff { request: u64, hash: String, result: Result<String, String> },
+    Start {
+        request: u64,
+        start: ctrlgit_core::types::FileHistoryStart,
+    },
+    Entries {
+        request: u64,
+        entries: Vec<ctrlgit_core::types::FileHistoryEntry>,
+    },
+    Finished {
+        request: u64,
+        result: Result<(), String>,
+    },
+    Diff {
+        request: u64,
+        hash: String,
+        result: Result<String, String>,
+    },
 }
 
 /// Where the user is going when work would be lost on the way.
@@ -417,9 +482,22 @@ pub struct QueuedJob {
 /// hide the same branches, tags and stashes.
 fn same_hidden_refs(read: Option<&Scope>, wanted: Option<&Scope>) -> bool {
     let hidden = |scope: Option<&Scope>| match scope {
-        Some(Scope::Muted { muted_branches, muted_tags, muted_stashes, hide_tags, hide_stashes, .. }) => {
+        Some(Scope::Muted {
+            muted_branches,
+            muted_tags,
+            muted_stashes,
+            hide_tags,
+            hide_stashes,
+            ..
+        }) => {
             let set = |names: &Vec<String>| names.iter().cloned().collect::<HashSet<String>>();
-            Some((set(muted_branches), set(muted_tags), set(muted_stashes), *hide_tags, *hide_stashes))
+            Some((
+                set(muted_branches),
+                set(muted_tags),
+                set(muted_stashes),
+                *hide_tags,
+                *hide_stashes,
+            ))
         }
         _ => None,
     };
@@ -447,7 +525,9 @@ fn queue(
 /// stash ([`checkout_with_autostash`]).
 fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob> {
     let (name, at) = (name.trim().to_string(), at.to_string());
-    let follow_up = Some(JobFollowUp::Checkout { target: name.clone() });
+    let follow_up = Some(JobFollowUp::Checkout {
+        target: name.clone(),
+    });
     queue(format!("Creating '{name}'"), follow_up, move |root| {
         let create = || create_branch(root, &name, &at, true);
         let note = if autostash {
@@ -500,7 +580,11 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
 }
 
 /// (repository root, job result, follow-up) from the local Git worker.
-type TagDetailAnswer = (String, String, Result<ctrlgit_core::types::TagDetail, String>);
+type TagDetailAnswer = (
+    String,
+    String,
+    Result<ctrlgit_core::types::TagDetail, String>,
+);
 type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
 
 /// (request id, repository root, commit hash, detail or error) from a background load.
@@ -509,7 +593,13 @@ type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, St
 /// (request id, repository root, file path, diff or error) from a background diff load.
 /// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
 /// was read in when the user picked one (`None`: as git prints it, UTF-8).
-type DiffMessage = (u64, String, String, Result<String, String>, Option<&'static str>);
+type DiffMessage = (
+    u64,
+    String,
+    String,
+    Result<String, String>,
+    Option<&'static str>,
+);
 
 /// (request id, repository root, base, target, changed files or error) from a background read
 /// of a multi-commit selection.
@@ -568,12 +658,22 @@ enum BlameTarget {
 }
 
 /// (request id, repository root, file path, view, blame or error) from a background blame.
-type BlameMessage = (u64, String, String, BlameTarget, Result<FileBlameResult, String>);
+type BlameMessage = (
+    u64,
+    String,
+    String,
+    BlameTarget,
+    Result<FileBlameResult, String>,
+);
 
 /// What a blame is about: a revision, `None` for the working tree, and the file's path there.
 type BlameSource = (Option<String>, String);
 /// (request id, repository, the bisect view or an error).
-type BisectMessage = (u64, String, Result<Option<ctrlgit_core::bisect::BisectView>, String>);
+type BisectMessage = (
+    u64,
+    String,
+    Result<Option<ctrlgit_core::bisect::BisectView>, String>,
+);
 
 /// How many recently left repositories keep their last state for instant switching.
 const REPO_CACHE_SIZE: usize = 16;
@@ -783,7 +883,11 @@ pub struct CtrlGitApp {
     /// Whether the diff view and the file view were open last frame: when one closes, it
     /// frees its layouts.
     views_open: (bool, bool),
-    pub diff_whitespace_hidden: Option<(std::sync::Arc<str>, std::sync::Arc<str>, ctrlgit_core::text_diff::HiddenWhitespaceMap)>,
+    pub diff_whitespace_hidden: Option<(
+        std::sync::Arc<str>,
+        std::sync::Arc<str>,
+        ctrlgit_core::text_diff::HiddenWhitespaceMap,
+    )>,
     /// The caret, the selection and the search of the open file.
     pub editor_view: CodeViewState,
     /// The encoding the open file was read in, and whether it has bytes it can't read.
@@ -891,8 +995,10 @@ pub struct CtrlGitApp {
 
     /// Results of the external merge tool: the repository, the file and what happened once the
     /// tool closed.
-    pub merge_tool_tx: crossbeam_channel::Sender<(String, String, Result<MergeToolOutcome, String>)>,
-    pub merge_tool_rx: crossbeam_channel::Receiver<(String, String, Result<MergeToolOutcome, String>)>,
+    pub merge_tool_tx:
+        crossbeam_channel::Sender<(String, String, Result<MergeToolOutcome, String>)>,
+    pub merge_tool_rx:
+        crossbeam_channel::Receiver<(String, String, Result<MergeToolOutcome, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub auto_fetch_running: bool,
@@ -950,8 +1056,16 @@ pub struct CtrlGitApp {
     /// The outcome of **Forget Saved Credentials**, from the thread that talks to the keychain.
     credentials_forgotten_tx: crossbeam_channel::Sender<Result<(), String>>,
     credentials_forgotten_rx: crossbeam_channel::Receiver<Result<(), String>>,
-    pub pull_requests_tx: crossbeam_channel::Sender<(String, ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
-    pub pull_requests_rx: crossbeam_channel::Receiver<(String, ctrlgit_core::ForgeProvider, Result<Vec<ctrlgit_core::PullRequestItem>, String>)>,
+    pub pull_requests_tx: crossbeam_channel::Sender<(
+        String,
+        ctrlgit_core::ForgeProvider,
+        Result<Vec<ctrlgit_core::PullRequestItem>, String>,
+    )>,
+    pub pull_requests_rx: crossbeam_channel::Receiver<(
+        String,
+        ctrlgit_core::ForgeProvider,
+        Result<Vec<ctrlgit_core::PullRequestItem>, String>,
+    )>,
     pub ai_generating: bool,
     pub ai_commit_tx: crossbeam_channel::Sender<(String, Result<(String, String), String>)>,
     pub ai_commit_rx: crossbeam_channel::Receiver<(String, Result<(String, String), String>)>,
@@ -968,15 +1082,21 @@ pub struct CtrlGitApp {
     signature_rx: crossbeam_channel::Receiver<SignatureAnswer>,
     signature_in_flight: bool,
     /// The server's Git LFS locks (`git lfs locks`), read on a thread for the locks dialog.
-    lfs_locks_tx: crossbeam_channel::Sender<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
-    lfs_locks_rx: crossbeam_channel::Receiver<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
+    lfs_locks_tx:
+        crossbeam_channel::Sender<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
+    lfs_locks_rx:
+        crossbeam_channel::Receiver<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
     /// A tag's details for the Tag Details dialog, read on a thread (`git verify-tag` runs gpg,
     /// which may ask a keyserver): the repository, the tag and what was read.
     tag_detail_tx: crossbeam_channel::Sender<TagDetailAnswer>,
     tag_detail_rx: crossbeam_channel::Receiver<TagDetailAnswer>,
 }
 
-type SignatureAnswer = (String, Vec<String>, Result<Vec<(String, ctrlgit_core::types::SignatureStatus)>, String>);
+type SignatureAnswer = (
+    String,
+    Vec<String>,
+    Result<Vec<(String, ctrlgit_core::types::SignatureStatus)>, String>,
+);
 
 pub use ctrlgit_core::CommitSearchQuery;
 
@@ -1001,7 +1121,9 @@ impl CtrlGitApp {
         // Before the first refresh below, so it already runs the chosen git and reader.
         ctrlgit_core::git::exec::set_git_executable(config.custom_git_executable());
         ctrlgit_core::git::inproc::set_enabled(config.git_in_process_reads);
-        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(config.git_skip_hooks_when_replaying);
+        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(
+            config.git_skip_hooks_when_replaying,
+        );
         ctrlgit_core::askpass::set_save_credentials(config.git_save_credentials);
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         crate::theme::apply_zoom(ctx, initial_zoom);
@@ -1024,7 +1146,10 @@ impl CtrlGitApp {
             Vec::new()
         };
         let mut config = config;
-        let blame_options = (config.blame_enabled, config.blame_ignore_whitespace_and_moves);
+        let blame_options = (
+            config.blame_enabled,
+            config.blame_ignore_whitespace_and_moves,
+        );
         let diff_collapse_unchanged = config.flow_diff_collapse_unchanged;
         set_collapse_unchanged(diff_collapse_unchanged);
         if std::path::Path::new(&root_str).join(".git").exists() {
@@ -1049,8 +1174,7 @@ impl CtrlGitApp {
         let (multi_files_tx, multi_files_rx) = unbounded();
         let (compare_tx, compare_rx) = unbounded();
         let (commit_detail_tx, commit_detail_rx) = unbounded();
-        let (local_job_tx, local_job_rx) =
-            unbounded::<(String, LocalJob, Option<JobFollowUp>)>();
+        let (local_job_tx, local_job_rx) = unbounded::<(String, LocalJob, Option<JobFollowUp>)>();
         let (local_result_tx, local_result_rx) = unbounded::<LocalJobResult>();
         let worker_ctx = ctx.clone();
         let _ = std::thread::Builder::new()
@@ -1161,7 +1285,10 @@ impl CtrlGitApp {
             compare_preview_bytes: 0,
             compare_preview_pending: HashSet::new(),
             compare_preview_wanted: Vec::new(),
-            compare_preview_queue: compare_view::DiffQueue::for_previews(compare_tx.clone(), ctx.clone()),
+            compare_preview_queue: compare_view::DiffQueue::for_previews(
+                compare_tx.clone(),
+                ctx.clone(),
+            ),
             compare_image: None,
             compare_tx,
             compare_rx,
@@ -1362,14 +1489,23 @@ impl CtrlGitApp {
         };
 
         self.ai_generating = true;
-        let tools = if recipient.caution().is_some() { ", which keeps web search and subagents," } else { "" };
-        self.set_status(format!("✨ Sending the changes to {}{tools} for a commit message...", recipient.describe(&self.config.ai)));
+        let tools = if recipient.caution().is_some() {
+            ", which keeps web search and subagents,"
+        } else {
+            ""
+        };
+        self.set_status(format!(
+            "✨ Sending the changes to {}{tools} for a commit message...",
+            recipient.describe(&self.config.ai)
+        ));
 
         let tx = self.ai_commit_tx.clone();
         let ai_config = self.config.ai.clone();
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(&root, &ai_config, recipient);
+            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(
+                &root, &ai_config, recipient,
+            );
             let _ = tx.send((root, res));
             repaint.request_repaint();
         });
@@ -1378,7 +1514,9 @@ impl CtrlGitApp {
     /// Asks before anything leaves the machine, every time and for this file alone. What the
     /// answer to that sends is built here, so that what is shown is exactly what goes.
     fn confirm_conflicts_for_ai(&mut self, again: Option<usize>) {
-        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else { return };
+        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
+            return;
+        };
         if let Some(refusal) = editor.ai_refusal() {
             let refusal = refusal.to_string();
             self.set_status(refusal);
@@ -1389,7 +1527,12 @@ impl CtrlGitApp {
             None => editor.ai_request(),
         };
         let Some(mut request) = request else { return };
-        request.instructions = self.config.ai_repository_instructions.get(&self.repo_root).cloned().unwrap_or_default();
+        request.instructions = self
+            .config
+            .ai_repository_instructions
+            .get(&self.repo_root)
+            .cloned()
+            .unwrap_or_default();
         match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
             Ok(send) => {
                 let requests = send.batches.len();
@@ -1400,7 +1543,11 @@ impl CtrlGitApp {
                     }
                     text.extend(request.lines().map(str::to_string));
                 }
-                self.prompt_modal = Some(PromptModal::ResolveWithAi { send: Box::new(send), text, show_text: false });
+                self.prompt_modal = Some(PromptModal::ResolveWithAi {
+                    send: Box::new(send),
+                    text,
+                    show_text: false,
+                });
             }
             Err(error) => self.set_status(format!("AI resolution not started: {error}")),
         }
@@ -1408,21 +1555,33 @@ impl CtrlGitApp {
 
     /// Sends what the user agreed to on a thread of its own, if that file is still open.
     fn send_conflicts_to_ai(&mut self, send: Box<ctrlgit_core::ai::AiConflictSend>) {
-        let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| editor.path == send.path) else { return };
+        let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| editor.path == send.path)
+        else {
+            return;
+        };
         self.ai_conflicts_request += 1;
         let id = self.ai_conflicts_request;
         let (cancel, answered) = editor.ai_asked(id, send.asked.len());
         editor.ai_hint_taken();
         self.set_status(format!("Asking {} about '{}'...", send.who, send.path));
-        let (tx, ai_config, repaint, root) =
-            (self.ai_conflicts_tx.clone(), self.config.ai.clone(), self.repaint.clone(), self.repo_root.clone());
+        let (tx, ai_config, repaint, root) = (
+            self.ai_conflicts_tx.clone(),
+            self.config.ai.clone(),
+            self.repaint.clone(),
+            self.repo_root.clone(),
+        );
         std::thread::spawn(move || {
             let wake = repaint.clone();
             let progress = move |count: usize| {
                 answered.store(count, std::sync::atomic::Ordering::Relaxed);
                 wake.request_repaint();
             };
-            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel, &progress);
+            let answer =
+                ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel, &progress);
             let _ = tx.send((root, send.path.clone(), id, answer));
             repaint.request_repaint();
         });
@@ -1430,13 +1589,20 @@ impl CtrlGitApp {
 
     /// An answer of the AI goes in the output of its file, if that file is still open.
     fn take_ai_conflicts_answer(&mut self, (root, path, id, answer): AiConflictsAnswer) {
-        let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| root == self.repo_root && editor.path == path) else {
+        let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| root == self.repo_root && editor.path == path)
+        else {
             return;
         };
         if !editor.ai_waits_for(id) {
             return;
         }
-        let asked = editor.ai_request().map_or(0, |request| request.conflicts.len());
+        let asked = editor
+            .ai_request()
+            .map_or(0, |request| request.conflicts.len());
         let result = answer.and_then(|answers| editor.apply_ai(answers));
         if result.is_err() {
             editor.ai_failed();
@@ -1487,9 +1653,10 @@ impl CtrlGitApp {
         }
         if !self.repo_root.is_empty()
             && let Some(parent) = std::path::Path::new(&self.repo_root).parent()
-                && parent.is_dir() {
-                    return Some(parent.to_path_buf());
-                }
+            && parent.is_dir()
+        {
+            return Some(parent.to_path_buf());
+        }
         std::env::current_dir().ok()
     }
 
@@ -1513,7 +1680,10 @@ impl CtrlGitApp {
         if !self.editors.contains_key(file_path) {
             match CodeEditor::open(&self.repo_root, file_path) {
                 Ok(mut editor) => {
-                    let target_line = self.editor_view.selection.map(|s| s.caret.line as usize + 1);
+                    let target_line = self
+                        .editor_view
+                        .selection
+                        .map(|s| s.caret.line as usize + 1);
                     if let Some(line) = target_line {
                         editor.pending_scroll_line = Some(line);
                     }
@@ -1522,20 +1692,28 @@ impl CtrlGitApp {
                 Err(error) => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new(&error).font(font_body()).color(text_muted()));
+                        ui.label(
+                            egui::RichText::new(&error)
+                                .font(font_body())
+                                .color(text_muted()),
+                        );
                     });
                     return;
                 }
             }
         }
-        let Some(editor) = self.editors.get_mut(file_path) else { return };
+        let Some(editor) = self.editors.get_mut(file_path) else {
+            return;
+        };
         if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
             self.save_editor_file(file_path);
         }
     }
 
     pub fn save_editor_file(&mut self, file_path: &str) {
-        let Some(editor) = self.editors.get_mut(file_path) else { return };
+        let Some(editor) = self.editors.get_mut(file_path) else {
+            return;
+        };
         match editor.save(&self.repo_root) {
             Ok(()) => {
                 self.set_status(format!("Saved '{}'", file_path));
@@ -1552,15 +1730,29 @@ impl CtrlGitApp {
     fn committed_version(&self, file: &FileChange) -> Option<(String, String)> {
         let deleted = file.status.contains('D');
         let rev = if let Some(md) = self.multi_commit_detail.as_ref() {
-            if deleted { md.base.clone() } else { md.target.clone() }
+            if deleted {
+                md.base.clone()
+            } else {
+                md.target.clone()
+            }
         } else {
             let detail = self.commit_detail.as_ref()?;
             match detail.diff_source_for(file) {
-                DiffSource::Commit { hash, parent } => if deleted { parent.unwrap_or(hash) } else { hash },
+                DiffSource::Commit { hash, parent } => {
+                    if deleted {
+                        parent.unwrap_or(hash)
+                    } else {
+                        hash
+                    }
+                }
                 _ => detail.hash.clone(),
             }
         };
-        let path = if deleted { file.old_path.clone().unwrap_or_else(|| file.path.clone()) } else { file.path.clone() };
+        let path = if deleted {
+            file.old_path.clone().unwrap_or_else(|| file.path.clone())
+        } else {
+            file.path.clone()
+        };
         Some((rev, path))
     }
 
@@ -1568,26 +1760,43 @@ impl CtrlGitApp {
         let message = |ui: &mut egui::Ui, text: &str| {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.label(egui::RichText::new(text).font(font_body()).color(text_muted()));
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(font_body())
+                        .color(text_muted()),
+                );
             });
         };
         if self.inspector_state.is_working_tree {
             if !self.editors.contains_key(&file.path) {
                 match CodeEditor::open(&self.repo_root, &file.path) {
                     Ok(mut editor) => {
-                        let target_line = self.inspector_state.diff_selection.target_file_line()
-                            .or_else(|| self.diff_file_view.selection.map(|s| s.caret.line as usize + 1));
+                        let target_line = self
+                            .inspector_state
+                            .diff_selection
+                            .target_file_line()
+                            .or_else(|| {
+                                self.diff_file_view
+                                    .selection
+                                    .map(|s| s.caret.line as usize + 1)
+                            });
                         if let Some(line) = target_line {
                             editor.pending_scroll_line = Some(line);
                         }
                         self.editors.insert(file.path.clone(), editor);
                     }
-                    Err(_) if file.status.contains('D') => return message(ui, "The file is deleted in the working tree."),
+                    Err(_) if file.status.contains('D') => {
+                        return message(ui, "The file is deleted in the working tree.");
+                    }
                     Err(error) => return message(ui, &error),
                 }
             }
-            let Some(editor) = self.editors.get_mut(&file.path) else { return };
-            if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
+            let Some(editor) = self.editors.get_mut(&file.path) else {
+                return;
+            };
+            if render_code_editor(ui, editor, self.config.diff_word_wrap)
+                == Some(EditorAction::Save)
+            {
                 match editor.save(&self.repo_root) {
                     Ok(()) => {
                         self.set_status(format!("Saved '{}'", file.path));
@@ -1602,10 +1811,16 @@ impl CtrlGitApp {
         let Some((rev, path)) = self.committed_version(file) else {
             return message(ui, "No commit is selected.");
         };
-        if !self.diff_file_snapshot.as_ref().is_some_and(|(r, p, _)| *r == rev && *p == path) {
+        if !self
+            .diff_file_snapshot
+            .as_ref()
+            .is_some_and(|(r, p, _)| *r == rev && *p == path)
+        {
             let contents = ctrlgit_core::ops::file_at_revision(&self.repo_root, &rev, &path)
                 .map_err(|e| e.to_string())
-                .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string()))
+                .and_then(|bytes| {
+                    String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())
+                })
                 .map(std::sync::Arc::from);
             self.diff_file_view = CodeViewState::default();
             self.diff_file_snapshot = Some((rev.clone(), path.clone(), contents));
@@ -1614,7 +1829,13 @@ impl CtrlGitApp {
             match contents {
                 Ok(contents) => {
                     let contents = contents.clone();
-                    crate::inspector::blame_view::render_clean_code(ui, path, &contents, self.config.diff_word_wrap, &mut self.diff_file_view);
+                    crate::inspector::blame_view::render_clean_code(
+                        ui,
+                        path,
+                        &contents,
+                        self.config.diff_word_wrap,
+                        &mut self.diff_file_view,
+                    );
                 }
                 Err(error) => message(ui, error),
             }
@@ -1642,9 +1863,10 @@ impl CtrlGitApp {
 
         if !self.image_diff_state.is_for(&key) {
             let (root, file_change) = (self.repo_root.clone(), file.clone());
-            self.image_diff_state.load(ui.ctx(), key, is_svg_path(&file.path), move || {
-                read_diff_images_raw_bytes(&root, &diff_source, &file_change)
-            });
+            self.image_diff_state
+                .load(ui.ctx(), key, is_svg_path(&file.path), move || {
+                    read_diff_images_raw_bytes(&root, &diff_source, &file_change)
+                });
         }
 
         self.image_diff_state.render(ui, &file.path);
@@ -1655,9 +1877,10 @@ impl CtrlGitApp {
         let key = format!("file:{}:{}", self.repo_root, path);
         if !self.image_diff_state.is_for(&key) {
             let (root, file) = (self.repo_root.clone(), path.to_string());
-            self.image_diff_state.load(ui.ctx(), key, is_svg_path(path), move || {
-                (None, read_file_image_raw_bytes(&root, &file))
-            });
+            self.image_diff_state
+                .load(ui.ctx(), key, is_svg_path(path), move || {
+                    (None, read_file_image_raw_bytes(&root, &file))
+                });
         }
         self.image_diff_state.render_single(ui);
     }
@@ -1670,7 +1893,9 @@ impl CtrlGitApp {
         if let Some(forced) = self.hex_diff_override {
             return forced;
         }
-        ctrlgit_core::is_binary_path(path) || ctrlgit_core::is_binary_diff_text(diff) || ctrlgit_core::is_lfs_pointer_diff(diff)
+        ctrlgit_core::is_binary_path(path)
+            || ctrlgit_core::is_binary_diff_text(diff)
+            || ctrlgit_core::is_lfs_pointer_diff(diff)
     }
 
     /// Hex dump diffing for binary files (and text files when Hex view is forced).
@@ -1703,7 +1928,6 @@ impl CtrlGitApp {
         self.hex_diff_state.render(ui, &file.path, is_split);
     }
 
-
     /// Determines the active or inferred DiffSource for a given file change.
     pub fn current_diff_source_for(&self, file: &FileChange) -> DiffSource {
         if let Some(ref src) = self.active_diff_source {
@@ -1726,7 +1950,13 @@ impl CtrlGitApp {
     pub fn open_export_commit_patch_prompt(&mut self, rev: &str, subject: &str) {
         let clean_slug: String = subject
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let slug = clean_slug.trim_matches('_');
         let short = &rev[..rev.len().min(7)];
@@ -1747,14 +1977,26 @@ impl CtrlGitApp {
     }
 
     pub fn open_export_working_patch_prompt(&mut self, staged: bool) {
-        let default_file = if staged { "staged.patch" } else { "working.patch" };
+        let default_file = if staged {
+            "staged.patch"
+        } else {
+            "working.patch"
+        };
         let output_path = PathBuf::from(&self.repo_root)
             .join(default_file)
             .to_string_lossy()
             .to_string();
         self.prompt_modal = Some(PromptModal::ExportPatch {
-            rev: if staged { "STAGED".to_string() } else { "WORKING".to_string() },
-            description: if staged { "Staged Changes".to_string() } else { "Working Tree Changes".to_string() },
+            rev: if staged {
+                "STAGED".to_string()
+            } else {
+                "WORKING".to_string()
+            },
+            description: if staged {
+                "Staged Changes".to_string()
+            } else {
+                "Working Tree Changes".to_string()
+            },
             output_path,
         });
     }
@@ -1790,7 +2032,9 @@ impl CtrlGitApp {
     }
 
     pub fn open_pull_requests_modal(&mut self) {
-        if self.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::None && !self.repo_root.is_empty() {
+        if self.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::None
+            && !self.repo_root.is_empty()
+        {
             self.sidebar_state.forge_provider = ctrlgit_core::detect_repo_forge(&self.repo_root);
         }
         let provider = self.sidebar_state.forge_provider;
@@ -1807,7 +2051,8 @@ impl CtrlGitApp {
             prs,
             provider,
         });
-        if (self.sidebar_state.pull_requests.is_empty() || self.sidebar_state.pull_requests_error.is_some())
+        if (self.sidebar_state.pull_requests.is_empty()
+            || self.sidebar_state.pull_requests_error.is_some())
             && !self.sidebar_state.pull_requests_loading
         {
             self.load_pull_requests_async();
@@ -1817,7 +2062,11 @@ impl CtrlGitApp {
     /// Locks (`lock`) or unlocks a file on the Git LFS server, on the job queue (a network
     /// request); the status bar says how it went.
     fn lfs_lock(&mut self, path: String, lock: bool) {
-        let label = if lock { format!("Locking LFS file '{path}'") } else { format!("Unlocking LFS file '{path}'") };
+        let label = if lock {
+            format!("Locking LFS file '{path}'")
+        } else {
+            format!("Unlocking LFS file '{path}'")
+        };
         self.queue_local_job(&label, None, move |root| {
             if lock {
                 ctrlgit_core::ops::lfs_lock(root, &path)
@@ -1841,7 +2090,10 @@ impl CtrlGitApp {
         {
             return;
         }
-        let (root, keep_days) = (self.repo_root.clone(), self.config.lfs_prune_older_than_days);
+        let (root, keep_days) = (
+            self.repo_root.clone(),
+            self.config.lfs_prune_older_than_days,
+        );
         std::thread::Builder::new()
             .name("ctrlgit-lfs-auto-prune".into())
             .spawn(move || {
@@ -1883,7 +2135,8 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-tag-detail".into())
             .spawn(move || {
-                let res = ctrlgit_core::ops::read_tag_detail(&root, &name).map_err(|e| e.to_string());
+                let res =
+                    ctrlgit_core::ops::read_tag_detail(&root, &name).map_err(|e| e.to_string());
                 let _ = tx.send((root, name, res));
                 repaint.request_repaint();
             })
@@ -1928,7 +2181,11 @@ impl CtrlGitApp {
     }
 
     pub fn open_add_remote(&mut self) {
-        let default_name = if self.repo_state.as_ref().is_some_and(|r| r.remotes.is_empty()) {
+        let default_name = if self
+            .repo_state
+            .as_ref()
+            .is_some_and(|r| r.remotes.is_empty())
+        {
             "origin".to_string()
         } else {
             String::new()
@@ -1944,7 +2201,12 @@ impl CtrlGitApp {
             .repo_state
             .as_ref()
             .and_then(|r| r.remote_details.iter().find(|d| d.name == remote_name))
-            .map(|d| (d.fetch_url.clone().unwrap_or_default(), d.push_url.clone().unwrap_or_default()))
+            .map(|d| {
+                (
+                    d.fetch_url.clone().unwrap_or_default(),
+                    d.push_url.clone().unwrap_or_default(),
+                )
+            })
             .unwrap_or_default();
         let separate_push = !push.is_empty() && push != fetch;
         self.prompt_modal = Some(PromptModal::EditRemoteUrl {
@@ -1976,8 +2238,11 @@ impl CtrlGitApp {
                     if out.trim().is_empty() {
                         format!("Pruned remote '{name}': up to date")
                     } else {
-                        format!("Pruned remote '{name}':
-{}", out.trim())
+                        format!(
+                            "Pruned remote '{name}':
+{}",
+                            out.trim()
+                        )
                     }
                 })
                 .map_err(|e| format!("Error pruning remote '{name}': {e}"))
@@ -2014,7 +2279,11 @@ impl CtrlGitApp {
     /// Keeps the history on screen the one of what is open: stepping to another file or opening
     /// another diff leaves the history showing.
     fn keep_file_history_on(&mut self, path: &str, at: Option<String>) {
-        if !self.file_history.as_ref().is_some_and(|h| h.path == path && h.at == at) {
+        if !self
+            .file_history
+            .as_ref()
+            .is_some_and(|h| h.path == path && h.at == at)
+        {
             self.open_file_history(path, at);
         }
     }
@@ -2026,26 +2295,55 @@ impl CtrlGitApp {
     }
 
     /// Reads a history in the background, from `start` or else from where the commit `at` says.
-    fn read_file_history(&mut self, path: &str, at: Option<String>, start: Option<FileHistoryStart>) {
+    fn read_file_history(
+        &mut self,
+        path: &str,
+        at: Option<String>,
+        start: Option<FileHistoryStart>,
+    ) {
         self.history_requests += 1;
         let request = self.history_requests;
         let mut state = FileHistoryState::new(path, at.clone(), request);
         state.start = start.clone();
         let cancel = state.cancel.clone();
-        let (tx, root, path, ctx) = (self.history_tx.clone(), self.repo_root.clone(), path.to_string(), self.repaint.clone());
+        let (tx, root, path, ctx) = (
+            self.history_tx.clone(),
+            self.repo_root.clone(),
+            path.to_string(),
+            self.repaint.clone(),
+        );
         self.file_history = Some(state);
-        let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
-            let result = start.map_or_else(|| ctrlgit_core::ops::file_history_start(&root, at.as_deref()), Ok).and_then(|start| {
-                let _ = tx.send(HistoryMessage::Start { request, start: start.clone() });
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-file-history".into())
+            .spawn(move || {
+                let result = start
+                    .map_or_else(
+                        || ctrlgit_core::ops::file_history_start(&root, at.as_deref()),
+                        Ok,
+                    )
+                    .and_then(|start| {
+                        let _ = tx.send(HistoryMessage::Start {
+                            request,
+                            start: start.clone(),
+                        });
+                        ctx.request_repaint();
+                        ctrlgit_core::ops::read_file_history(
+                            &root,
+                            &start.rev,
+                            &path,
+                            &cancel,
+                            &mut |entries| {
+                                let _ = tx.send(HistoryMessage::Entries { request, entries });
+                                ctx.request_repaint();
+                            },
+                        )
+                    });
+                let _ = tx.send(HistoryMessage::Finished {
+                    request,
+                    result: result.map_err(|e| e.to_string()),
+                });
                 ctx.request_repaint();
-                ctrlgit_core::ops::read_file_history(&root, &start.rev, &path, &cancel, &mut |entries| {
-                    let _ = tx.send(HistoryMessage::Entries { request, entries });
-                    ctx.request_repaint();
-                })
             });
-            let _ = tx.send(HistoryMessage::Finished { request, result: result.map_err(|e| e.to_string()) });
-            ctx.request_repaint();
-        });
         if started.is_err() {
             self.set_status("Could not start reading the file's history");
         }
@@ -2055,8 +2353,12 @@ impl CtrlGitApp {
     fn request_history_diff(&mut self) {
         self.history_requests += 1;
         let request = self.history_requests;
-        let Some(history) = self.file_history.as_mut() else { return };
-        let Some(entry) = history.selected_entry().cloned() else { return };
+        let Some(history) = self.file_history.as_mut() else {
+            return;
+        };
+        let Some(entry) = history.selected_entry().cloned() else {
+            return;
+        };
         history.diff_request = request;
         history.diff = None;
         history.diff_selection.clear();
@@ -2064,30 +2366,54 @@ impl CtrlGitApp {
         if is_image_path(&entry.path) {
             return;
         }
-        let (tx, root, ctx) = (self.history_tx.clone(), self.repo_root.clone(), self.repaint.clone());
-        let started = std::thread::Builder::new().name("ctrlgit-file-history".into()).spawn(move || {
-            let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
-            let file = entry.file_change();
-            let result = ctrlgit_core::ops::get_change_diff(&root, &source, &file).map_err(|e| e.to_string());
-            let _ = tx.send(HistoryMessage::Diff { request, hash: entry.hash, result });
-            ctx.request_repaint();
-        });
+        let (tx, root, ctx) = (
+            self.history_tx.clone(),
+            self.repo_root.clone(),
+            self.repaint.clone(),
+        );
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-file-history".into())
+            .spawn(move || {
+                let source = DiffSource::Commit {
+                    hash: entry.hash.clone(),
+                    parent: entry.parents.first().cloned(),
+                };
+                let file = entry.file_change();
+                let result = ctrlgit_core::ops::get_change_diff(&root, &source, &file)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(HistoryMessage::Diff {
+                    request,
+                    hash: entry.hash,
+                    result,
+                });
+                ctx.request_repaint();
+            });
         if started.is_err() {
             self.set_status("Could not start reading the diff");
         }
     }
 
     fn receive_history(&mut self, message: HistoryMessage) {
-        let Some(history) = self.file_history.as_mut() else { return };
+        let Some(history) = self.file_history.as_mut() else {
+            return;
+        };
         match message {
-            HistoryMessage::Start { request, start } if request == history.request => history.start = Some(start),
-            HistoryMessage::Entries { request, entries } if request == history.request => history.append(entries),
+            HistoryMessage::Start { request, start } if request == history.request => {
+                history.start = Some(start)
+            }
+            HistoryMessage::Entries { request, entries } if request == history.request => {
+                history.append(entries)
+            }
             HistoryMessage::Finished { request, result } if request == history.request => {
                 if let Some(error) = history.finish(result) {
                     self.set_status(format!("The file's history stopped short: {error}"));
                 }
             }
-            HistoryMessage::Diff { request, hash, result } if request == history.diff_request => {
+            HistoryMessage::Diff {
+                request,
+                hash,
+                result,
+            } if request == history.diff_request => {
                 history.diff = Some((hash, result.map(|diff| std::sync::Arc::from(diff.as_str()))));
             }
             _ => {}
@@ -2096,11 +2422,15 @@ impl CtrlGitApp {
 
     /// The history of the file on screen in place of its diff or contents.
     fn render_history_body(&mut self, ui: &mut egui::Ui) {
-        let Some(history) = self.file_history.as_mut() else { return };
+        let Some(history) = self.file_history.as_mut() else {
+            return;
+        };
         if history.settle() {
             self.request_history_diff();
         }
-        let Some(history) = self.file_history.as_mut() else { return };
+        let Some(history) = self.file_history.as_mut() else {
+            return;
+        };
         if history.waits_for_viewed() {
             ui.ctx().request_repaint_after(VIEWED_COMMIT_WAIT);
         }
@@ -2114,7 +2444,10 @@ impl CtrlGitApp {
             let key = format!("history:{root}:{}:{}", entry.hash, entry.path);
             if !images.is_for(&key) {
                 let root = root.clone();
-                let source = DiffSource::Commit { hash: entry.hash.clone(), parent: entry.parents.first().cloned() };
+                let source = DiffSource::Commit {
+                    hash: entry.hash.clone(),
+                    parent: entry.parents.first().cloned(),
+                };
                 let file = entry.file_change();
                 images.load(ui.ctx(), key, is_svg_path(&entry.path), move || {
                     read_diff_images_raw_bytes(&root, &source, &file)
@@ -2122,7 +2455,13 @@ impl CtrlGitApp {
             }
             images.render(ui, &entry.path);
         };
-        match render_file_history(ui, history, &mut self.inspector_state.diff_mode, options, &mut image_diff) {
+        match render_file_history(
+            ui,
+            history,
+            &mut self.inspector_state.diff_mode,
+            options,
+            &mut image_diff,
+        ) {
             Some(HistoryAction::LoadDiff) => self.request_history_diff(),
             Some(HistoryAction::ShowCommit(hash)) => {
                 self.diff_history_active = false;
@@ -2136,7 +2475,10 @@ impl CtrlGitApp {
             }
             Some(HistoryAction::ReadFrom(rev)) => {
                 let (path, at) = (history.path.clone(), history.at.clone());
-                let branches = history.start.as_ref().map_or_else(Vec::new, |s| s.branches.clone());
+                let branches = history
+                    .start
+                    .as_ref()
+                    .map_or_else(Vec::new, |s| s.branches.clone());
                 self.read_file_history(&path, at, Some(FileHistoryStart { rev, branches }));
             }
             None => {}
@@ -2146,7 +2488,9 @@ impl CtrlGitApp {
     /// Opens Push To for the current branch. `refused` is set when git refused a plain push
     /// because the upstream has another name: the upstream is offered first.
     fn open_push_to(&mut self, refused: bool) {
-        let Some(repo) = self.repo_state.as_ref() else { return };
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
         let Some(branch) = repo.branches.iter().find(|b| b.current) else {
             self.set_status("Check out a branch to push it");
             return;
@@ -2173,13 +2517,19 @@ impl CtrlGitApp {
             remote,
             target,
             set_upstream: branch.upstream.is_none(),
-            upstream: if refused { upstream.map(|(_, name)| name) } else { None },
+            upstream: if refused {
+                upstream.map(|(_, name)| name)
+            } else {
+                None
+            },
         });
     }
 
     /// Opens Pull From, starting from the upstream of the current branch.
     fn open_pull_from(&mut self) {
-        let Some(repo) = self.repo_state.as_ref() else { return };
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
         if repo.remotes.is_empty() {
             self.set_status("No remote is configured");
             return;
@@ -2191,7 +2541,12 @@ impl CtrlGitApp {
             .and_then(|b| b.upstream.as_ref())
             .and_then(|u| split_remote_branch(&repo.remotes, &u.name));
         let (remote, branch) = upstream.unwrap_or_else(|| {
-            let remote = repo.remotes.iter().find(|r| *r == "origin").unwrap_or(&repo.remotes[0]).clone();
+            let remote = repo
+                .remotes
+                .iter()
+                .find(|r| *r == "origin")
+                .unwrap_or(&repo.remotes[0])
+                .clone();
             (remote, String::new())
         });
         self.prompt_modal = Some(PromptModal::PullFrom {
@@ -2221,7 +2576,11 @@ impl CtrlGitApp {
         if self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
             widths.push(tab_item_width(ui, "Bisect", false));
         }
-        if self.repo_state.as_ref().is_some_and(|repo| repo.changes > 0) {
+        if self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.changes > 0)
+        {
             widths.push(tab_item_width(ui, "Changes", true));
         }
         let gap = ui.spacing().item_spacing.x * (widths.len().saturating_sub(1)) as f32;
@@ -2242,7 +2601,8 @@ impl CtrlGitApp {
         // Settings shows the same tabs, none active, so entering it moves nothing.
         let in_settings = self.active_tab == AppTab::Settings;
         let bisecting = self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some());
-        let bisect_shown = !in_settings && bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
+        let bisect_shown =
+            !in_settings && bisecting && self.bisect_open && self.active_tab == AppTab::Graph;
         let is_graph = !in_settings
             && self.active_tab == AppTab::Graph
             && self.editor_file_path.is_none()
@@ -2257,7 +2617,13 @@ impl CtrlGitApp {
         if render_compare_tab(ui, self.active_tab == AppTab::Compare) {
             self.active_tab = AppTab::Compare;
         }
-        if render_primary_tab(ui, self.active_tab == AppTab::Reflog, Codicon::History, "Reflog", None) {
+        if render_primary_tab(
+            ui,
+            self.active_tab == AppTab::Reflog,
+            Codicon::History,
+            "Reflog",
+            None,
+        ) {
             self.active_tab = AppTab::Reflog;
             self.bisect_open = false;
             self.editor_file_path = None;
@@ -2268,7 +2634,11 @@ impl CtrlGitApp {
             self.bisect_open = true;
         }
 
-        let changes_count = self.repo_state.as_ref().map(|repo| repo.changes).unwrap_or(0);
+        let changes_count = self
+            .repo_state
+            .as_ref()
+            .map(|repo| repo.changes)
+            .unwrap_or(0);
         if changes_count > 0 {
             let is_wip_active = !in_settings
                 && self.selected_hashes.contains("WORKTREE")
@@ -2350,14 +2720,21 @@ impl CtrlGitApp {
         if hidden.is_empty() {
             self.config.graph_hidden_refs.remove(&self.repo_root);
         } else {
-            self.config.graph_hidden_refs.insert(self.repo_root.clone(), hidden);
+            self.config
+                .graph_hidden_refs
+                .insert(self.repo_root.clone(), hidden);
         }
         let _ = ctrlgit_core::config::save_config(&self.config);
     }
 
     /// Hides in the graph what the open repository hid when it was last shown.
     fn restore_hidden_refs(&mut self) {
-        let hidden = self.config.graph_hidden_refs.get(&self.repo_root).cloned().unwrap_or_default();
+        let hidden = self
+            .config
+            .graph_hidden_refs
+            .get(&self.repo_root)
+            .cloned()
+            .unwrap_or_default();
         self.muted_branches = hidden.branches.into_iter().collect();
         self.muted_tags = hidden.tags.into_iter().collect();
         self.muted_stashes = hidden.stashes.into_iter().collect();
@@ -2374,13 +2751,26 @@ impl CtrlGitApp {
     /// dropped): the banner would go on counting them, and a branch created later under the
     /// same name would start out hidden.
     fn forget_vanished_mutes(&mut self, repo: &RepoState) {
-        let before = (self.muted_branches.len(), self.muted_tags.len(), self.muted_stashes.len());
+        let before = (
+            self.muted_branches.len(),
+            self.muted_tags.len(),
+            self.muted_stashes.len(),
+        );
         self.muted_branches.retain(|name| {
-            repo.branches.iter().any(|b| &b.name == name) || repo.remote_branches.iter().any(|b| &b.name == name)
+            repo.branches.iter().any(|b| &b.name == name)
+                || repo.remote_branches.iter().any(|b| &b.name == name)
         });
-        self.muted_tags.retain(|name| repo.tags.iter().any(|t| &t.name == name));
-        self.muted_stashes.retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
-        if before != (self.muted_branches.len(), self.muted_tags.len(), self.muted_stashes.len()) {
+        self.muted_tags
+            .retain(|name| repo.tags.iter().any(|t| &t.name == name));
+        self.muted_stashes
+            .retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
+        if before
+            != (
+                self.muted_branches.len(),
+                self.muted_tags.len(),
+                self.muted_stashes.len(),
+            )
+        {
             self.sidebar_state.muted_branches = self.muted_branches.clone();
             self.sidebar_state.muted_tags = self.muted_tags.clone();
             self.sidebar_state.muted_stashes = self.muted_stashes.clone();
@@ -2395,7 +2785,8 @@ impl CtrlGitApp {
         let Some(old_state) = self.repo_state.as_ref() else {
             return;
         };
-        let worktree_only = self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
+        let worktree_only =
+            self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
         if worktree_only {
             let all_saved = old_state.changes > 0
                 && new_state.changes == 0
@@ -2534,9 +2925,14 @@ impl CtrlGitApp {
         let confirm = match &action {
             DestructiveAction::DiscardAll => self.config.confirm_discard_all,
             DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
-            DestructiveAction::DiscardSelectedPatch { .. } | DestructiveAction::DiscardHunkPatch { .. } => self.config.confirm_discard_selected_lines,
+            DestructiveAction::DiscardSelectedPatch { .. }
+            | DestructiveAction::DiscardHunkPatch { .. } => {
+                self.config.confirm_discard_selected_lines
+            }
             DestructiveAction::HardReset { .. } => self.config.confirm_hard_reset,
-            DestructiveAction::DropStash { .. } | DestructiveAction::DropStashes { .. } => self.config.confirm_drop_stash,
+            DestructiveAction::DropStash { .. } | DestructiveAction::DropStashes { .. } => {
+                self.config.confirm_drop_stash
+            }
             DestructiveAction::ClearStashes => self.config.confirm_clear_stashes,
             // Several refs at once, or a branch others share: always asked.
             DestructiveAction::DeleteBranches { .. }
@@ -2556,7 +2952,8 @@ impl CtrlGitApp {
     fn queue_destructive(&mut self, action: DestructiveAction) {
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
-            DestructiveAction::DiscardSelectedPatch { file, .. } | DestructiveAction::DiscardHunkPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
+            DestructiveAction::DiscardSelectedPatch { file, .. }
+            | DestructiveAction::DiscardHunkPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
                 file: file.clone(),
                 source: DiffSource::Unstaged,
             }),
@@ -2571,7 +2968,9 @@ impl CtrlGitApp {
             }
         };
         let label = destructive_question(&action).1;
-        self.queue_local_job(label, follow_up, move |root| Ok(run_destructive(&action, root)));
+        self.queue_local_job(label, follow_up, move |root| {
+            Ok(run_destructive(&action, root))
+        });
     }
 
     /// Starts a bisect from the graph's menu and shows the bisect view.
@@ -2579,7 +2978,13 @@ impl CtrlGitApp {
         self.bisect_open = true;
         self.queue_local_job("Starting bisect", None, move |root| {
             ctrlgit_core::bisect::bisect_start(root, &bad, good.as_deref())
-                .map(|summary| if summary.is_empty() { "Bisect started".to_string() } else { summary })
+                .map(|summary| {
+                    if summary.is_empty() {
+                        "Bisect started".to_string()
+                    } else {
+                        summary
+                    }
+                })
                 .map_err(|e| format!("Could not start the bisect: {e}"))
         });
     }
@@ -2594,7 +2999,13 @@ impl CtrlGitApp {
         };
         self.queue_local_job(label, None, move |root| {
             ctrlgit_core::bisect::bisect_mark(root, verdict, hash.as_deref())
-                .map(|summary| if summary.is_empty() { "Bisect updated".to_string() } else { summary })
+                .map(|summary| {
+                    if summary.is_empty() {
+                        "Bisect updated".to_string()
+                    } else {
+                        summary
+                    }
+                })
                 .map_err(|e| format!("Bisect failed: {e}"))
         });
     }
@@ -2636,7 +3047,9 @@ impl CtrlGitApp {
                     let focus = |view: Option<&ctrlgit_core::bisect::BisectView>| {
                         use ctrlgit_core::bisect::BisectPhase;
                         view.and_then(|v| match &v.phase {
-                            BisectPhase::Testing { .. } => v.current.as_ref().map(|c| c.hash.clone()),
+                            BisectPhase::Testing { .. } => {
+                                v.current.as_ref().map(|c| c.hash.clone())
+                            }
                             BisectPhase::Found { hash } => Some(hash.clone()),
                             _ => None,
                         })
@@ -2654,7 +3067,10 @@ impl CtrlGitApp {
         }
         let key = self.repo_state.as_ref().and_then(|repo| {
             let bisect = repo.bisect.as_ref()?;
-            Some(format!("{}|{:?}|{:?}|{:?}|{:?}", repo.root, bisect.bad, bisect.good, bisect.skipped, repo.head))
+            Some(format!(
+                "{}|{:?}|{:?}|{:?}|{:?}",
+                repo.root, bisect.bad, bisect.good, bisect.skipped, repo.head
+            ))
         });
         if key.is_none() {
             // Only a bisect that ended closes the view: one just started from the menu is not
@@ -2693,8 +3109,12 @@ impl CtrlGitApp {
         }
         use ctrlgit_core::bisect::BisectPhase;
         let detail = match self.bisect_view.as_ref().map(|v| &v.phase) {
-            Some(BisectPhase::Testing { remaining, .. }) => format!("{remaining} commits left to check"),
-            Some(BisectPhase::Found { hash }) => format!("first bad commit: {}", &hash[..hash.len().min(7)]),
+            Some(BisectPhase::Testing { remaining, .. }) => {
+                format!("{remaining} commits left to check")
+            }
+            Some(BisectPhase::Found { hash }) => {
+                format!("first bad commit: {}", &hash[..hash.len().min(7)])
+            }
             Some(BisectPhase::NeedGood) => "mark a good commit to begin".to_string(),
             Some(BisectPhase::NeedBad) => "mark a bad commit to begin".to_string(),
             Some(BisectPhase::OnlySkipped) => "only skipped commits left".to_string(),
@@ -2717,16 +3137,29 @@ impl CtrlGitApp {
                         if ui.add(solid_button("Open Bisect", Tone::Accent)).clicked() {
                             self.bisect_open = true;
                         }
-                        if ui.add(tinted_button("Stop", danger())).on_hover_text("End the bisect and check out the branch it started from").clicked() {
+                        if ui
+                            .add(tinted_button("Stop", danger()))
+                            .on_hover_text(
+                                "End the bisect and check out the branch it started from",
+                            )
+                            .clicked()
+                        {
                             self.finish_bisect(None);
                         }
                     },
                     |ui| {
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                         paint_codicon(ui.painter(), icon_rect, Codicon::Search, tone);
-                        ui.label(egui::RichText::new("Bisect in progress").font(font_body()).strong().color(text_bright()));
+                        ui.label(
+                            egui::RichText::new("Bisect in progress")
+                                .font(font_body())
+                                .strong()
+                                .color(text_bright()),
+                        );
                         let room = ui.available_width();
-                        let galley = crate::fit::elided(ui, &detail, font_small(), text_muted(), room);
+                        let galley =
+                            crate::fit::elided(ui, &detail, font_small(), text_muted(), room);
                         ui.label(galley);
                     },
                 );
@@ -2752,9 +3185,15 @@ impl CtrlGitApp {
                 ui.horizontal(|ui| {
                     let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                     paint_codicon(ui.painter(), ic_rect, Codicon::Filter, info());
-                    ui.label(egui::RichText::new("Path Filter:").font(font_small()).color(text_dim()));
+                    ui.label(
+                        egui::RichText::new("Path Filter:")
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
                     ui.label(egui::RichText::new(&path).font(font_small()).color(info()));
-                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Clear path filter (Esc)").clicked() {
+                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Clear path filter (Esc)")
+                        .clicked()
+                    {
                         clear = true;
                     }
                 });
@@ -2817,7 +3256,11 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let tone = if conflict_count > 0 { warning() } else { success() };
+        let tone = if conflict_count > 0 {
+            warning()
+        } else {
+            success()
+        };
 
         ui.add_space(6.0);
         egui::Frame::new()
@@ -3216,21 +3659,33 @@ impl CtrlGitApp {
         } else {
             ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
         };
-        let (with_markers_left, other): (Vec<_>, Vec<_>) =
-            failed.into_iter().partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
-        let failures: Vec<String> = other.iter().map(|(path, error)| format!("{path}: {error}")).collect();
+        let (with_markers_left, other): (Vec<_>, Vec<_>) = failed
+            .into_iter()
+            .partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
+        let failures: Vec<String> = other
+            .iter()
+            .map(|(path, error)| format!("{path}: {error}"))
+            .collect();
         let resolved = paths.len() - failures.len() - with_markers_left.len();
         let all_resolved = failures.is_empty() && with_markers_left.is_empty();
         if all_resolved {
             self.set_status(format!("Marked {resolved} file(s) as resolved"));
         } else if failures.is_empty() {
-            self.set_status(format!("Marked {resolved} file(s) as resolved; conflict markers remain in the others"));
+            self.set_status(format!(
+                "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
+            ));
         } else {
-            self.set_status(format!("Could not mark as resolved: {}", failures.join("; ")));
+            self.set_status(format!(
+                "Could not mark as resolved: {}",
+                failures.join("; ")
+            ));
         }
         if !with_markers_left.is_empty() {
             self.prompt_modal = Some(PromptModal::MarkResolvedWithMarkers {
-                paths: with_markers_left.into_iter().map(|(path, _)| path).collect(),
+                paths: with_markers_left
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect(),
             });
         }
         let open_resolved = self
@@ -3414,22 +3869,45 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleCommitSignoff => {
                 self.inspector_state.signoff = !self.inspector_state.signoff;
-                self.set_status(format!("Commit sign-off {}", if self.inspector_state.signoff { "enabled" } else { "disabled" }));
+                self.set_status(format!(
+                    "Commit sign-off {}",
+                    if self.inspector_state.signoff {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ));
             }
             PaletteCommand::ToggleCommitGpgSign => {
                 self.inspector_state.gpg_sign = !self.inspector_state.gpg_sign;
                 self.inspector_state.gpg_sign_toggled = true;
-                self.set_status(format!("Commit GPG signing {}", if self.inspector_state.gpg_sign { "enabled" } else { "disabled" }));
+                self.set_status(format!(
+                    "Commit GPG signing {}",
+                    if self.inspector_state.gpg_sign {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ));
             }
             PaletteCommand::ToggleHexDiff => {
-                let current = self.inspector_state.diff_content.as_ref().zip(self.inspector_state.selected_file.as_ref()).is_some_and(|(d, f)| self.is_hex_diff_active(d, &f.path));
+                let current = self
+                    .inspector_state
+                    .diff_content
+                    .as_ref()
+                    .zip(self.inspector_state.selected_file.as_ref())
+                    .is_some_and(|(d, f)| self.is_hex_diff_active(d, &f.path));
                 self.hex_diff_override = Some(!current);
                 self.hex_diff_state.reset_cache();
-                self.set_status(format!("Hex diff viewer {}", if !current { "enabled" } else { "disabled" }));
+                self.set_status(format!(
+                    "Hex diff viewer {}",
+                    if !current { "enabled" } else { "disabled" }
+                ));
             }
             PaletteCommand::ManageLocallyIgnored => {
                 let repo_path = self.repo_root.clone();
-                let files = ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
+                let files =
+                    ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
                 self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
                     filter: String::new(),
                     files,
@@ -3487,7 +3965,11 @@ impl CtrlGitApp {
                 self.open_export_working_patch_prompt(false);
             }
             PaletteCommand::ExportArchive => {
-                let tree_ish = self.repo_state.as_ref().and_then(|r| r.branch.clone()).unwrap_or_else(|| "HEAD".to_string());
+                let tree_ish = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| r.branch.clone())
+                    .unwrap_or_else(|| "HEAD".to_string());
                 self.open_export_archive_prompt(&tree_ish);
             }
             PaletteCommand::CheckoutPullRequest => {
@@ -3513,11 +3995,16 @@ impl CtrlGitApp {
             PaletteCommand::ViewLfsLocks => {
                 self.open_lfs_locks();
             }
-            PaletteCommand::LfsPrune => {
-                self.queue_lfs_action(crate::settings::LfsAction::Prune(self.config.lfs_prune_older_than_days), None)
+            PaletteCommand::LfsPrune => self.queue_lfs_action(
+                crate::settings::LfsAction::Prune(self.config.lfs_prune_older_than_days),
+                None,
+            ),
+            PaletteCommand::LfsPull => {
+                self.queue_lfs_action(crate::settings::LfsAction::Pull, None)
             }
-            PaletteCommand::LfsPull => self.queue_lfs_action(crate::settings::LfsAction::Pull, None),
-            PaletteCommand::LfsFetchAll => self.queue_lfs_action(crate::settings::LfsAction::FetchAll, None),
+            PaletteCommand::LfsFetchAll => {
+                self.queue_lfs_action(crate::settings::LfsAction::FetchAll, None)
+            }
             PaletteCommand::LfsOpenSettings => {
                 self.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
                 self.settings_state.search_query.clear();
@@ -3536,7 +4023,10 @@ impl CtrlGitApp {
                 if let Err(e) = ctrlgit_core::ops::rerere_set_enabled(&self.repo_root, next) {
                     self.set_status(format!("Failed to toggle rerere: {e}"));
                 } else {
-                    self.set_status(format!("Git rerere {}", if next { "enabled" } else { "disabled" }));
+                    self.set_status(format!(
+                        "Git rerere {}",
+                        if next { "enabled" } else { "disabled" }
+                    ));
                 }
             }
             PaletteCommand::AiGenerateCommitMessage => {
@@ -3546,7 +4036,11 @@ impl CtrlGitApp {
                 self.open_repository_dialog();
             }
             PaletteCommand::CloseRepoTab => {
-                if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+                if let Some(pos) = self
+                    .open_repo_tabs
+                    .iter()
+                    .position(|r| r == &self.repo_root)
+                {
                     self.close_repo_tab(pos);
                 }
             }
@@ -3600,7 +4094,8 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-merge-tool".into())
             .spawn(move || {
-                let result = run_merge_tool(&root, &path, &command).map_err(|error| error.to_string());
+                let result =
+                    run_merge_tool(&root, &path, &command).map_err(|error| error.to_string());
                 let _ = tx.send((root, path, result));
                 ctx.request_repaint();
             });
@@ -3615,15 +4110,27 @@ impl CtrlGitApp {
     /// After the merge tool closed: a file without conflict markers is staged as resolved and the
     /// next conflict opens; otherwise the editor reloads what the tool saved. A tool opened in a
     /// repository no longer shown resolves the file there, never in the one on screen.
-    fn finish_merge_tool(&mut self, root: String, path: String, result: Result<MergeToolOutcome, String>) {
+    fn finish_merge_tool(
+        &mut self,
+        root: String,
+        path: String,
+        result: Result<MergeToolOutcome, String>,
+    ) {
         if root != self.repo_root {
             let name = repo_display_name(&root);
             let message = match result {
-                Ok(outcome) if !outcome.markers_remain => match mark_conflict_resolved(&root, &path) {
-                    Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
-                    Err(error) => format!("Could not mark '{path}' as resolved in {name}: {error}"),
-                },
-                Ok(outcome) => format!("{} closed; '{path}' in {name} still has conflict markers", outcome.tool),
+                Ok(outcome) if !outcome.markers_remain => {
+                    match mark_conflict_resolved(&root, &path) {
+                        Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
+                        Err(error) => {
+                            format!("Could not mark '{path}' as resolved in {name}: {error}")
+                        }
+                    }
+                }
+                Ok(outcome) => format!(
+                    "{} closed; '{path}' in {name} still has conflict markers",
+                    outcome.tool
+                ),
                 Err(error) => format!("{error} (in {name})"),
             };
             self.repo_cache.retain(|cached| cached.root != root);
@@ -3649,7 +4156,8 @@ impl CtrlGitApp {
             match mark_conflict_resolved(&self.repo_root, &path) {
                 Ok(()) => {
                     // Shown once the refresh lands, instead of "Repository refreshed".
-                    self.status_after_refresh = Some(format!("Resolved '{path}' in {}", outcome.tool));
+                    self.status_after_refresh =
+                        Some(format!("Resolved '{path}' in {}", outcome.tool));
                     self.refresh_state();
                     if editing_this {
                         match get_unresolved_conflict_paths(&self.repo_root) {
@@ -3666,7 +4174,9 @@ impl CtrlGitApp {
                         }
                     }
                 }
-                Err(error) => self.set_status(format!("Could not mark '{path}' as resolved: {error}")),
+                Err(error) => {
+                    self.set_status(format!("Could not mark '{path}' as resolved: {error}"))
+                }
             }
             return;
         }
@@ -3675,10 +4185,12 @@ impl CtrlGitApp {
             outcome.tool
         ));
         if editing_this
-            && let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve) {
-                editor.external_tool = Some(outcome.tool);
-                self.inspector_state.conflict_editor = Some(editor);
-            }
+            && let Ok(mut editor) =
+                new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve)
+        {
+            editor.external_tool = Some(outcome.tool);
+            self.inspector_state.conflict_editor = Some(editor);
+        }
     }
 
     /// Opens the reword dialog with the commit's full message and, for an older commit, what
@@ -3691,9 +4203,18 @@ impl CtrlGitApp {
                 return;
             }
         };
-        let is_head = self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
-        let impact = if is_head { None } else { reword_impact(&self.repo_root, &hash).ok() };
-        self.prompt_modal = Some(PromptModal::RewordCommit { hash, message, impact });
+        let is_head =
+            self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
+        let impact = if is_head {
+            None
+        } else {
+            reword_impact(&self.repo_root, &hash).ok()
+        };
+        self.prompt_modal = Some(PromptModal::RewordCommit {
+            hash,
+            message,
+            impact,
+        });
     }
 
     /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
@@ -3702,7 +4223,9 @@ impl CtrlGitApp {
     /// none.
     fn confirm_delete_remote_tag(&mut self, tag: String) {
         match tag_remote(&self.repo_root) {
-            Ok(remote) => self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag, remote }),
+            Ok(remote) => {
+                self.prompt_modal = Some(PromptModal::DeleteRemoteTagConfirm { tag, remote })
+            }
             Err(error) => self.set_status(format!("Cannot delete remote tag '{tag}': {error}")),
         }
     }
@@ -3740,7 +4263,11 @@ impl CtrlGitApp {
                     .and_then(|message| message.lines().next().map(str::to_string))
                     .unwrap_or_default();
                 let at = branches(parent);
-                let at = if at.is_empty() { String::new() } else { format!(" ({})", at.join(", ")) };
+                let at = if at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", at.join(", "))
+                };
                 format!("{} {subject}{at}", &parent[..7.min(parent.len())])
             })
             .collect();
@@ -3767,7 +4294,10 @@ impl CtrlGitApp {
         let repo = self.repo_state.as_ref();
         let onto = repo
             .and_then(|repo| repo.branch.clone())
-            .or_else(|| repo.and_then(|repo| repo.head.as_deref()).map(|head| head[..7.min(head.len())].to_string()))
+            .or_else(|| {
+                repo.and_then(|repo| repo.head.as_deref())
+                    .map(|head| head[..7.min(head.len())].to_string())
+            })
             .unwrap_or_else(|| "HEAD".to_string());
         self.active_tab = AppTab::Graph;
         self.rebase_editor = Some(RebaseEditorState::new(
@@ -3791,7 +4321,11 @@ impl CtrlGitApp {
                 return;
             }
         };
-        let Some(branch) = self.repo_state.as_ref().and_then(|repo| repo.branch.clone()) else {
+        let Some(branch) = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone())
+        else {
             self.set_status("Check out a branch to rebase it.");
             return;
         };
@@ -3811,7 +4345,11 @@ impl CtrlGitApp {
         let reworded: HashSet<String> = if reword {
             commits
                 .iter()
-                .filter(|commit| hashes.iter().any(|hash| commit.hash.starts_with(hash.as_str())))
+                .filter(|commit| {
+                    hashes
+                        .iter()
+                        .any(|hash| commit.hash.starts_with(hash.as_str()))
+                })
                 .map(|commit| commit.hash.clone())
                 .collect()
         } else {
@@ -3819,7 +4357,12 @@ impl CtrlGitApp {
         };
         self.active_tab = AppTab::Graph;
         let mut editor = RebaseEditorState::new(
-            RebaseEditorKind::Branch { branch, base, base_label, published },
+            RebaseEditorKind::Branch {
+                branch,
+                base,
+                base_label,
+                published,
+            },
             commits,
             &reworded,
         );
@@ -3865,15 +4408,15 @@ impl CtrlGitApp {
         self.selected_hashes.insert("WORKTREE".to_string());
         self.commit_detail = None;
         self.multi_commit_detail = None;
-        let already_open_valid = self
-            .inspector_state
-            .conflict_editor
-            .as_ref()
-            .is_some_and(|editor| {
-                self.repo_state
-                    .as_ref()
-                    .is_some_and(|repo| repo.working.conflicts.iter().any(|f| f.path == editor.path))
-            });
+        let already_open_valid =
+            self.inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| {
+                    self.repo_state.as_ref().is_some_and(|repo| {
+                        repo.working.conflicts.iter().any(|f| f.path == editor.path)
+                    })
+                });
         if !already_open_valid
             && let Some(file) = self
                 .repo_state
@@ -3891,7 +4434,10 @@ impl CtrlGitApp {
         if self.inspector_state.conflict_editor.is_some() {
             return;
         }
-        let Some(path) = get_unresolved_conflict_paths(&self.repo_root).ok().and_then(|paths| paths.into_iter().next()) else {
+        let Some(path) = get_unresolved_conflict_paths(&self.repo_root)
+            .ok()
+            .and_then(|paths| paths.into_iter().next())
+        else {
             return;
         };
         if !self.config.show_inspector {
@@ -3960,7 +4506,8 @@ impl CtrlGitApp {
             AppTab::Reflog => false,
             AppTab::Graph => {
                 self.rebase_editor.is_none()
-                    && (self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some())
+                    && (self.inspector_state.selected_file.is_some()
+                        || self.editor_file_path.is_some())
             }
             _ => false,
         }
@@ -4004,7 +4551,10 @@ impl CtrlGitApp {
     /// hash, when the query or the commits changed; the first one found is selected.
     fn update_graph_search(&mut self) {
         let query = self.search_query.trim().to_lowercase();
-        let rows = self.repo_state.as_ref().map_or(&[][..], |repo| repo.rows.as_slice());
+        let rows = self
+            .repo_state
+            .as_ref()
+            .map_or(&[][..], |repo| repo.rows.as_slice());
         let key = (query.clone(), self.graph_rows_epoch);
         let active = self.graph_search_open && !query.is_empty() && !self.graph_search_filter;
         if !active {
@@ -4017,7 +4567,10 @@ impl CtrlGitApp {
         if self.graph_search_key.as_ref() == Some(&key) {
             return;
         }
-        let query_changed = self.graph_search_key.as_ref().is_none_or(|old| old.0 != key.0);
+        let query_changed = self
+            .graph_search_key
+            .as_ref()
+            .is_none_or(|old| old.0 != key.0);
         let parsed_query = CommitSearchQuery::parse(&query);
         self.graph_search_hits = rows
             .iter()
@@ -4034,8 +4587,11 @@ impl CtrlGitApp {
             self.step_graph_search(true);
         } else {
             // More commits loaded: stay on the same one.
-            let current = self.graph_search_current.and_then(|_| self.selected_hashes.iter().next().cloned());
-            self.graph_search_current = current.and_then(|hash| self.graph_search_hits.iter().position(|h| *h == hash));
+            let current = self
+                .graph_search_current
+                .and_then(|_| self.selected_hashes.iter().next().cloned());
+            self.graph_search_current =
+                current.and_then(|hash| self.graph_search_hits.iter().position(|h| *h == hash));
         }
     }
 
@@ -4081,32 +4637,43 @@ impl CtrlGitApp {
                     self.graph_search_focus = false;
                 }
                 let (enter, shift, up, down) = ui.input(|i| {
-                    (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown))
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.modifiers.shift,
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                    )
                 });
                 let trimmed = self.search_query.trim();
                 let path_filter_target = if let Some(p) = trimmed.strip_prefix("path:") {
                     Some(p.trim())
-                } else { trimmed.strip_prefix("-- ").map(|p| p.trim()) };
+                } else {
+                    trimmed.strip_prefix("-- ").map(|p| p.trim())
+                };
 
                 if self.graph_search_filter {
                     if let Some(p) = path_filter_target
-                        && enter && !p.is_empty() {
-                            self.set_graph_path_filter(Some(p.to_string()));
-                            self.search_query.clear();
-                            self.graph_search_open = false;
-                            return;
-                        }
+                        && enter
+                        && !p.is_empty()
+                    {
+                        self.set_graph_path_filter(Some(p.to_string()));
+                        self.search_query.clear();
+                        self.graph_search_open = false;
+                        return;
+                    }
                     if resp.changed() || (resp.lost_focus() && enter) {
                         self.refresh_state();
                     }
                 } else if (resp.lost_focus() && enter) || (resp.has_focus() && (up || down)) {
                     if let Some(p) = path_filter_target
-                        && enter && !p.is_empty() {
-                            self.set_graph_path_filter(Some(p.to_string()));
-                            self.search_query.clear();
-                            self.graph_search_open = false;
-                            return;
-                        }
+                        && enter
+                        && !p.is_empty()
+                    {
+                        self.set_graph_path_filter(Some(p.to_string()));
+                        self.search_query.clear();
+                        self.graph_search_open = false;
+                        return;
+                    }
                     step = Some(!(up || (enter && shift)));
                 }
                 if resp.lost_focus() && enter {
@@ -4116,22 +4683,51 @@ impl CtrlGitApp {
                 if !self.search_query.trim().is_empty() {
                     let label = if self.graph_search_filter {
                         let count = self.repo_state.as_ref().map(|r| r.rows.len()).unwrap_or(0);
-                        let more = self.repo_state.as_ref().map(|r| r.has_more).unwrap_or(false);
-                        if more { format!("{}+", count) } else { format!("{}", count) }
+                        let more = self
+                            .repo_state
+                            .as_ref()
+                            .map(|r| r.has_more)
+                            .unwrap_or(false);
+                        if more {
+                            format!("{}+", count)
+                        } else {
+                            format!("{}", count)
+                        }
                     } else if self.graph_search_hits.is_empty() {
                         "No results".to_string()
                     } else {
-                        let current = self.graph_search_current.map_or("?".to_string(), |c| (c + 1).to_string());
+                        let current = self
+                            .graph_search_current
+                            .map_or("?".to_string(), |c| (c + 1).to_string());
                         format!("{} of {}", current, self.graph_search_hits.len())
                     };
                     let missing = !self.graph_search_filter && self.graph_search_hits.is_empty();
-                    ui.label(egui::RichText::new(label).font(font_small()).color(if missing { danger() } else { text_dim() }));
+                    ui.label(
+                        egui::RichText::new(label)
+                            .font(font_small())
+                            .color(if missing { danger() } else { text_dim() }),
+                    );
                 }
                 if !self.graph_search_filter {
                     let has_hits = !self.graph_search_hits.is_empty();
-                    step = crate::toolbar::arrow_steps(ui, 11.0, has_hits, "Previous Result (Shift+Enter, Up)", "Next Result (Enter, Down)").or(step);
+                    step = crate::toolbar::arrow_steps(
+                        ui,
+                        11.0,
+                        has_hits,
+                        "Previous Result (Shift+Enter, Up)",
+                        "Next Result (Enter, Down)",
+                    )
+                    .or(step);
                 }
-                if codicon_icon_toggle_button(ui, Codicon::Filter, 11.0, self.graph_search_filter, "Show only matching commits (searches the whole history)").clicked() {
+                if codicon_icon_toggle_button(
+                    ui,
+                    Codicon::Filter,
+                    11.0,
+                    self.graph_search_filter,
+                    "Show only matching commits (searches the whole history)",
+                )
+                .clicked()
+                {
                     self.graph_search_filter = !self.graph_search_filter;
                     if !self.search_query.trim().is_empty() {
                         self.refresh_state();
@@ -4180,10 +4776,14 @@ impl CtrlGitApp {
     }
 
     fn open_conflict_file(&mut self, mut file: FileChange) {
-        match new_conflict_editor(&self.repo_root, &file.path, self.config.conflicts_auto_resolve) {
+        match new_conflict_editor(
+            &self.repo_root,
+            &file.path,
+            self.config.conflicts_auto_resolve,
+        ) {
             Ok(mut editor) => {
-                editor.external_tool =
-                    effective_merge_tool(&self.config.merge_tool_command).map(|command| merge_tool_name(&command));
+                editor.external_tool = effective_merge_tool(&self.config.merge_tool_command)
+                    .map(|command| merge_tool_name(&command));
                 file.status = "C".to_string();
                 self.inspector_state.selected_file = Some(file.clone());
                 self.inspector_state.is_working_tree = true;
@@ -4211,7 +4811,11 @@ impl CtrlGitApp {
         if self.askpass_dialog.is_some() {
             return;
         }
-        let Some(request) = self.askpass.as_ref().and_then(|server| server.next_request()) else {
+        let Some(request) = self
+            .askpass
+            .as_ref()
+            .and_then(|server| server.next_request())
+        else {
             return;
         };
         if request.kind == ctrlgit_core::askpass::PromptKind::Notice {
@@ -4269,7 +4873,9 @@ impl CtrlGitApp {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.diff_loading = false;
             let root = self.repo_root.clone();
-            let _ = self.diff_tx.send((id, root, file.path.clone(), Ok(diff), None));
+            let _ = self
+                .diff_tx
+                .send((id, root, file.path.clone(), Ok(diff), None));
             self.repaint.request_repaint();
             return;
         }
@@ -4286,12 +4892,17 @@ impl CtrlGitApp {
             .spawn(move || {
                 let (result, read_in) = match encoding {
                     Some(encoding) => {
-                        match ctrlgit_core::ops::get_change_diff_in_encoding(&root, &source, &file, &encoding) {
+                        match ctrlgit_core::ops::get_change_diff_in_encoding(
+                            &root, &source, &file, &encoding,
+                        ) {
                             Ok((diff, name)) => (Ok(diff), Some(name)),
                             Err(e) => (Err(e.to_string()), None),
                         }
                     }
-                    None => (get_change_diff(&root, &source, &file).map_err(|e| e.to_string()), None),
+                    None => (
+                        get_change_diff(&root, &source, &file).map_err(|e| e.to_string()),
+                        None,
+                    ),
                 };
                 let _ = tx.send((id, root, file.path, result, read_in));
                 repaint.request_repaint();
@@ -4324,28 +4935,40 @@ impl CtrlGitApp {
     }
 
     /// Queues a Git LFS command, from the palette or (with its follow-up) the Settings page.
-    fn queue_lfs_action(&mut self, action: crate::settings::LfsAction, follow_up: Option<JobFollowUp>) {
+    fn queue_lfs_action(
+        &mut self,
+        action: crate::settings::LfsAction,
+        follow_up: Option<JobFollowUp>,
+    ) {
         let label = action.label();
         let settings = matches!(follow_up, Some(JobFollowUp::LfsSettings(_)));
         let done = action.clone();
         if !self.queue_local_job(&label, follow_up, move |root| action.run(root)) && settings {
-            self.settings_state.lfs_action_done(&done, &Err(format!("Could not start {label}")));
+            self.settings_state
+                .lfs_action_done(&done, &Err(format!("Could not start {label}")));
         }
     }
 
     /// Brings one file of the stash shown back into the working tree and keeps the stash, which
     /// stays selected so more of its files can follow.
     fn apply_stash_file(&mut self, file: FileChange) {
-        let Some(detail) = self.commit_detail.as_ref() else { return };
+        let Some(detail) = self.commit_detail.as_ref() else {
+            return;
+        };
         let stash = detail.hash.clone();
         let untracked = detail.is_untracked_file(&file);
-        self.queue_local_job(&format!("Applying '{}' from stash", file.path), None, move |root| {
-            match stash_apply_file(root, &stash, &file, untracked) {
+        self.queue_local_job(
+            &format!("Applying '{}' from stash", file.path),
+            None,
+            move |root| match stash_apply_file(root, &stash, &file, untracked) {
                 Ok(false) => Ok(format!("Applied '{}' from stash", file.path)),
-                Ok(true) => Ok(format!("Applied '{}' from stash with conflicts to resolve", file.path)),
+                Ok(true) => Ok(format!(
+                    "Applied '{}' from stash with conflicts to resolve",
+                    file.path
+                )),
                 Err(e) => Err(format!("Apply file from stash failed: {e}")),
-            }
-        });
+            },
+        );
     }
 
     /// Ticking Amend fills an empty message box with the last commit's message, which Amend
@@ -4367,16 +4990,20 @@ impl CtrlGitApp {
         let Some(head) = self.repo_state.as_ref().and_then(|repo| repo.head.clone()) else {
             return;
         };
-        state.amend_published = reword_impact(&self.repo_root, &head).is_ok_and(|impact| impact.published);
+        state.amend_published =
+            reword_impact(&self.repo_root, &head).is_ok_and(|impact| impact.published);
         if state.commit_message.trim().is_empty() && state.commit_description.trim().is_empty() {
             match commit_message(&self.repo_root, &head) {
                 Ok(message) => {
-                    let (summary, description) = crate::inspector::panel_kit::split_message(&message);
+                    let (summary, description) =
+                        crate::inspector::panel_kit::split_message(&message);
                     state.commit_message = summary.clone();
                     state.commit_description = description.clone();
                     state.amend_prefill = Some((summary, description));
                 }
-                Err(error) => self.set_status(format!("Could not read the last commit message: {error}")),
+                Err(error) => {
+                    self.set_status(format!("Could not read the last commit message: {error}"))
+                }
             }
         }
     }
@@ -4410,11 +5037,16 @@ impl CtrlGitApp {
             }
             JobFollowUp::RenameRemote { old, new } => {
                 let prefix = format!("{old}/");
-                let renamed: Vec<String> =
-                    self.muted_branches.iter().filter(|name| name.starts_with(&prefix)).cloned().collect();
+                let renamed: Vec<String> = self
+                    .muted_branches
+                    .iter()
+                    .filter(|name| name.starts_with(&prefix))
+                    .cloned()
+                    .collect();
                 for name in renamed {
                     self.muted_branches.remove(&name);
-                    self.muted_branches.insert(format!("{new}/{}", &name[prefix.len()..]));
+                    self.muted_branches
+                        .insert(format!("{new}/{}", &name[prefix.len()..]));
                 }
                 self.sidebar_state.muted_branches = self.muted_branches.clone();
             }
@@ -4450,7 +5082,9 @@ impl CtrlGitApp {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.commit_detail_loading = None;
             let root = self.repo_root.clone();
-            let _ = self.commit_detail_tx.send((id, root, hash.to_string(), Ok(Some(detail))));
+            let _ = self
+                .commit_detail_tx
+                .send((id, root, hash.to_string(), Ok(Some(detail))));
             self.repaint.request_repaint();
             return;
         }
@@ -4508,12 +5142,20 @@ impl CtrlGitApp {
         if let Some(repo) = self.repo_state.as_ref()
             && let Some(index) = repo.rows.iter().position(|row| row.hash == detail.hash)
         {
-            let neighbours = [index + 1, index.wrapping_sub(1), index + 2, index.wrapping_sub(2)];
-            tasks.extend(neighbours.iter().filter_map(|&i| repo.rows.get(i)).map(|row| {
-                PrefetchTask::CommitDetail {
-                    hash: row.hash.clone(),
-                }
-            }));
+            let neighbours = [
+                index + 1,
+                index.wrapping_sub(1),
+                index + 2,
+                index.wrapping_sub(2),
+            ];
+            tasks.extend(
+                neighbours
+                    .iter()
+                    .filter_map(|&i| repo.rows.get(i))
+                    .map(|row| PrefetchTask::CommitDetail {
+                        hash: row.hash.clone(),
+                    }),
+            );
         }
         tasks.extend(ordered.take(MAX_FILES - FIRST_FILES));
         prefetch(&self.repo_root, tasks);
@@ -4525,7 +5167,10 @@ impl CtrlGitApp {
             return;
         };
         // A stash of only untracked files has no changed files: open the first of those.
-        let first = detail.files.first().or_else(|| detail.untracked.as_ref().and_then(|u| u.files.first()));
+        let first = detail
+            .files
+            .first()
+            .or_else(|| detail.untracked.as_ref().and_then(|u| u.files.first()));
         let Some(first) = first.cloned() else {
             return;
         };
@@ -4554,7 +5199,10 @@ impl CtrlGitApp {
         }
         match ctrlgit_core::ops::get_file_bytes(&self.repo_root, path) {
             Ok(bytes) => {
-                let choice = self.file_encodings.get(path).map_or(encoding::UTF8, String::as_str);
+                let choice = self
+                    .file_encodings
+                    .get(path)
+                    .map_or(encoding::UTF8, String::as_str);
                 let (content, name) = encoding::decode(&bytes, choice);
                 self.editor_has_invalid_text = content.contains('\u{FFFD}');
                 self.editor_encoding = name;
@@ -4581,7 +5229,11 @@ impl CtrlGitApp {
         }
         let count = get_unresolved_conflict_paths(&self.repo_root).ok()?.len();
         (count > 0).then(|| {
-            let files = if count == 1 { "1 conflicted file".to_string() } else { format!("{count} conflicted files") };
+            let files = if count == 1 {
+                "1 conflicted file".to_string()
+            } else {
+                format!("{count} conflicted files")
+            };
             format!("Stopped on {files}: resolve them (Resolve Conflicts), then continue, or abort")
         })
     }
@@ -4591,9 +5243,19 @@ impl CtrlGitApp {
     fn diff_context(&self) -> Option<(Codicon, String, egui::Color32, String)> {
         if self.inspector_state.is_working_tree {
             return Some(if self.inspector_state.is_staged {
-                (Codicon::Check, "Staged".to_string(), success(), "Staged changes, in the index".to_string())
+                (
+                    Codicon::Check,
+                    "Staged".to_string(),
+                    success(),
+                    "Staged changes, in the index".to_string(),
+                )
             } else {
-                (Codicon::Edit, "Working Tree".to_string(), warning(), "Changes in the working tree, not staged".to_string())
+                (
+                    Codicon::Edit,
+                    "Working Tree".to_string(),
+                    warning(),
+                    "Changes in the working tree, not staged".to_string(),
+                )
             });
         }
         if let Some(md) = &self.multi_commit_detail {
@@ -4606,9 +5268,19 @@ impl CtrlGitApp {
             ));
         }
         let d = self.commit_detail.as_ref()?;
-        let stash = self.repo_state.as_ref()?.stashes.iter().find(|st| st.hash == d.hash);
+        let stash = self
+            .repo_state
+            .as_ref()?
+            .stashes
+            .iter()
+            .find(|st| st.hash == d.hash);
         Some(match stash {
-            Some(st) => (Codicon::Stash, st.r#ref.clone(), purple(), format!("{}: {}", st.r#ref, st.message)),
+            Some(st) => (
+                Codicon::Stash,
+                st.r#ref.clone(),
+                purple(),
+                format!("{}: {}", st.r#ref, st.message),
+            ),
             None => (
                 Codicon::GitCommit,
                 d.hash[..7.min(d.hash.len())].to_string(),
@@ -4644,8 +5316,15 @@ impl CtrlGitApp {
         self.editor_edit_mode = true;
         self.editor_blame_active = false;
         self.editor_history_active = false;
-        let target_line = self.inspector_state.diff_selection.target_file_line()
-            .or_else(|| self.editor_view.selection.map(|s| s.caret.line as usize + 1));
+        let target_line = self
+            .inspector_state
+            .diff_selection
+            .target_file_line()
+            .or_else(|| {
+                self.editor_view
+                    .selection
+                    .map(|s| s.caret.line as usize + 1)
+            });
         if let Some(editor) = self.editors.get_mut(&path) {
             editor.reload_if_clean(&self.repo_root);
             if let Some(line) = target_line {
@@ -4676,7 +5355,10 @@ impl CtrlGitApp {
         };
         match open::that_detached(&target_dir) {
             Ok(()) => self.set_status(format!("Opened '{}' in file manager", rel_path)),
-            Err(e) => self.set_status(format!("Could not reveal '{}' in file manager: {}", rel_path, e)),
+            Err(e) => self.set_status(format!(
+                "Could not reveal '{}' in file manager: {}",
+                rel_path, e
+            )),
         }
     }
 
@@ -4695,7 +5377,12 @@ impl CtrlGitApp {
             .spawn(move || {
                 let (rev, blamed) = source;
                 let result = match rev {
-                    Some(rev) => ctrlgit_core::ops::get_file_blame_at(&root, &rev, &blamed, ignore_whitespace_and_moves),
+                    Some(rev) => ctrlgit_core::ops::get_file_blame_at(
+                        &root,
+                        &rev,
+                        &blamed,
+                        ignore_whitespace_and_moves,
+                    ),
                     None => get_file_blame_with(&root, &blamed, ignore_whitespace_and_moves),
                 }
                 .map_err(|e| e.to_string());
@@ -4811,7 +5498,12 @@ impl CtrlGitApp {
         if self.editor_file_path.as_deref() == Some(path) {
             self.load_editor_file(path);
         }
-        if self.inspector_state.selected_file.as_ref().is_some_and(|file| file.path == path) {
+        if self
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .is_some_and(|file| file.path == path)
+        {
             self.reload_open_diff();
         }
     }
@@ -4819,7 +5511,12 @@ impl CtrlGitApp {
     /// The patch that stages, unstages or discards the lines selected in the open diff `diff`.
     /// When it is shown without its whitespace-only changes, the patch is made from the diff
     /// git gave, with the selected lines mapped back to it.
-    fn build_diff_selection_patch(&self, diff: &std::sync::Arc<str>, path: &str, mode: SelectedPatchMode) -> Option<String> {
+    fn build_diff_selection_patch(
+        &self,
+        diff: &std::sync::Arc<str>,
+        path: &str,
+        mode: SelectedPatchMode,
+    ) -> Option<String> {
         let selected = &self.inspector_state.diff_selection.selected_lines;
         match &self.diff_whitespace_hidden {
             // The text shown is the one read without them (the same allocation, not a copy).
@@ -4837,7 +5534,13 @@ impl CtrlGitApp {
 
     /// Builds a patch for an entire hunk (`hunk_idx`), mapping lines back to raw if whitespace
     /// changes are hidden.
-    fn build_hunk_patch(&self, diff: &std::sync::Arc<str>, path: &str, hunk_idx: usize, mode: SelectedPatchMode) -> Option<String> {
+    fn build_hunk_patch(
+        &self,
+        diff: &std::sync::Arc<str>,
+        path: &str,
+        hunk_idx: usize,
+        mode: SelectedPatchMode,
+    ) -> Option<String> {
         match &self.diff_whitespace_hidden {
             Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
                 let mut lines = std::collections::HashSet::new();
@@ -5189,7 +5892,12 @@ impl CtrlGitApp {
         // The open file is no longer conflicted (operation aborted or skipped, here or from a
         // terminal): there is nothing left to merge, so the editor closes back to the graph.
         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
-            if !repo.working.conflicts.iter().any(|file| file.path == editor.path) {
+            if !repo
+                .working
+                .conflicts
+                .iter()
+                .any(|file| file.path == editor.path)
+            {
                 self.inspector_state.conflict_editor = None;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -5309,7 +6017,11 @@ impl CtrlGitApp {
         if self.open_repo_tabs.len() <= 1 {
             return;
         }
-        if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+        if let Some(pos) = self
+            .open_repo_tabs
+            .iter()
+            .position(|r| r == &self.repo_root)
+        {
             let next_idx = (pos + 1) % self.open_repo_tabs.len();
             let target = self.open_repo_tabs[next_idx].clone();
             self.open_repository(target);
@@ -5320,7 +6032,11 @@ impl CtrlGitApp {
         if self.open_repo_tabs.len() <= 1 {
             return;
         }
-        if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+        if let Some(pos) = self
+            .open_repo_tabs
+            .iter()
+            .position(|r| r == &self.repo_root)
+        {
             let prev_idx = if pos == 0 {
                 self.open_repo_tabs.len() - 1
             } else {
@@ -5333,12 +6049,18 @@ impl CtrlGitApp {
 
     pub fn switch_to_repo_tab(&mut self, index: usize) {
         if let Some(target) = self.open_repo_tabs.get(index).cloned()
-            && target != self.repo_root {
-                self.open_repository(target);
-            }
+            && target != self.repo_root
+        {
+            self.open_repository(target);
+        }
     }
 
-    fn render_repo_tabs_bar(&mut self, ui: &mut egui::Ui, next_open_repo: &mut Option<String>, next_close_tab: &mut Option<usize>) {
+    fn render_repo_tabs_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        next_open_repo: &mut Option<String>,
+        next_close_tab: &mut Option<usize>,
+    ) {
         let mut close_tab_idx: Option<usize> = None;
         let mut switch_to_tab: Option<String> = None;
         let mut trigger_new_tab = false;
@@ -5364,29 +6086,35 @@ impl CtrlGitApp {
                     (name, branch, changes > 0)
                 } else if let Some(cached) = self.repo_cache.iter().find(|c| &c.root == repo_path) {
                     let name = cached.state.name.clone();
-                    let branch = cached.state.branch.clone().unwrap_or_else(|| "HEAD".to_string());
+                    let branch = cached
+                        .state
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| "HEAD".to_string());
                     let changes = cached.state.changes;
                     (name, branch, changes > 0)
                 } else {
                     (repo_display_name(repo_path), String::new(), false)
                 };
 
-                let bg_color = if is_active {
-                    chrome()
-                } else {
-                    bg_secondary()
-                };
-                let stroke_color = if is_active {
-                    accent()
-                } else {
-                    border_subtle()
-                };
+                let bg_color = if is_active { chrome() } else { bg_secondary() };
+                let stroke_color = if is_active { accent() } else { border_subtle() };
 
                 let frame = egui::Frame::new()
                     .fill(bg_color)
                     .stroke(Stroke::new(1.0, stroke_color))
-                    .corner_radius(CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 })
-                    .inner_margin(egui::Margin { left: 8, right: 6, top: 3, bottom: 3 });
+                    .corner_radius(CornerRadius {
+                        nw: 4,
+                        ne: 4,
+                        sw: 2,
+                        se: 2,
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: 6,
+                        top: 3,
+                        bottom: 3,
+                    });
 
                 frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -5411,7 +6139,11 @@ impl CtrlGitApp {
                         let tab_btn = ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&tab_label)
-                                    .color(if is_active { text_bright() } else { text_primary() })
+                                    .color(if is_active {
+                                        text_bright()
+                                    } else {
+                                        text_primary()
+                                    })
                                     .font(font_small()),
                             )
                             .sense(Sense::click()),
@@ -5427,7 +6159,11 @@ impl CtrlGitApp {
                         let close_btn = ui.add(
                             egui::Label::new(
                                 egui::RichText::new("×")
-                                    .color(if is_active { text_primary() } else { text_dim() })
+                                    .color(if is_active {
+                                        text_primary()
+                                    } else {
+                                        text_dim()
+                                    })
                                     .font(font_body()),
                             )
                             .sense(Sense::click()),
@@ -5447,7 +6183,10 @@ impl CtrlGitApp {
                 egui::Button::new(egui::RichText::new("+").font(font_body()))
                     .min_size(vec2(22.0, 22.0)),
             );
-            if plus_btn.on_hover_text("Open repository in a new tab (Ctrl+T)").clicked() {
+            if plus_btn
+                .on_hover_text("Open repository in a new tab (Ctrl+T)")
+                .clicked()
+            {
                 trigger_new_tab = true;
             }
         });
@@ -5500,17 +6239,31 @@ impl CtrlGitApp {
                 ));
             }
         }
-        if self.rebase_editor.as_ref().is_some_and(|editor| editor.is_modified()) {
-            reasons.push("The interactive rebase plan you are editing has not been started.".to_string());
+        if self
+            .rebase_editor
+            .as_ref()
+            .is_some_and(|editor| editor.is_modified())
+        {
+            reasons.push(
+                "The interactive rebase plan you are editing has not been started.".to_string(),
+            );
         }
-        let mut edited: Vec<&str> = self.editors.values().filter(|e| e.is_dirty()).map(|e| e.path.as_str()).collect();
+        let mut edited: Vec<&str> = self
+            .editors
+            .values()
+            .filter(|e| e.is_dirty())
+            .map(|e| e.path.as_str())
+            .collect();
         edited.sort_unstable();
         for path in edited {
             reasons.push(format!("'{path}' has edits that are not saved."));
         }
         // Kept per repository when switching; only quitting loses it.
         if quitting && self.operation_message_edited() {
-            reasons.push("The commit message you edited for the operation in progress is not used yet.".to_string());
+            reasons.push(
+                "The commit message you edited for the operation in progress is not used yet."
+                    .to_string(),
+            );
         }
         if quitting && self.clone_repo_modal.is_cloning {
             reasons.push(format!(
@@ -5564,7 +6317,12 @@ impl CtrlGitApp {
     fn unfinished_submodule_staged(&self) -> Option<String> {
         let repo = self.repo_state.as_ref()?;
         let submodule = repo.submodules.iter().find(|submodule| {
-            submodule.operation.is_some() && repo.working.staged.iter().any(|file| file.path == submodule.path)
+            submodule.operation.is_some()
+                && repo
+                    .working
+                    .staged
+                    .iter()
+                    .any(|file| file.path == submodule.path)
         })?;
         Some(format!(
             "Submodule '{}' is in the middle of a {}: finish or abort it there, or unstage it, before committing",
@@ -5595,12 +6353,21 @@ impl CtrlGitApp {
             return false;
         };
         let state = &self.inspector_state;
-        if state.operation_message_key.as_deref() != Some(crate::inspector::operation_panel::operation_message_key(repo, kind).as_str()) {
+        if state.operation_message_key.as_deref()
+            != Some(crate::inspector::operation_panel::operation_message_key(repo, kind).as_str())
+        {
             return false;
         }
-        let prepared = repo.operation_detail.as_ref().and_then(|d| d.message.clone()).unwrap_or_default();
+        let prepared = repo
+            .operation_detail
+            .as_ref()
+            .and_then(|d| d.message.clone())
+            .unwrap_or_default();
         crate::inspector::panel_kit::split_message(&prepared)
-            != (state.operation_summary.clone(), state.operation_description.clone())
+            != (
+                state.operation_summary.clone(),
+                state.operation_description.clone(),
+            )
     }
 
     fn open_repository_now(&mut self, path: String) {
@@ -5616,7 +6383,12 @@ impl CtrlGitApp {
                     .config
                     .recent_repos
                     .iter()
-                    .chain(self.config.repo_groups.iter().flat_map(|group| group.repos.iter()))
+                    .chain(
+                        self.config
+                            .repo_groups
+                            .iter()
+                            .flat_map(|group| group.repos.iter()),
+                    )
                     .find(|repo| std::path::Path::new(repo).join(".git").exists())
                     .cloned();
                 if let Some(fallback) = fallback {
@@ -5660,7 +6432,8 @@ impl CtrlGitApp {
         if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
             let unfiltered = self.history_filter().is_none() && self.solo_ref.is_none();
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
-                self.repo_cache.retain(|cached| cached.root != self.repo_root);
+                self.repo_cache
+                    .retain(|cached| cached.root != self.repo_root);
                 self.repo_cache.push(CachedRepo {
                     root: self.repo_root.clone(),
                     state,
@@ -5703,7 +6476,8 @@ impl CtrlGitApp {
         self.hex_diff_state.reset_cache();
         self.hex_diff_override = None;
         self.ai_generating = false;
-        self.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
+        self.inspector_state.gpg_sign =
+            ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
         self.inspector_state.gpg_sign_toggled = false;
         self.redo_available = false;
         self.selected_hashes.clear();
@@ -5773,12 +6547,14 @@ impl CtrlGitApp {
 
         // A state read hiding other references than this repository hides now is read again.
         let scope = self.solo_scope();
-        let cached = cached.filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()));
+        let cached =
+            cached.filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()));
         if let Some(cached) = cached {
             // Show the last known state at once, then revalidate it: the cursor's fingerprints
             // rebuild history if refs moved while the repository was not shown, and re-read the
             // working tree and submodules otherwise.
-            let detected_forge = ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
+            let detected_forge =
+                ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
             self.repo_state = Some(natural_order(cached.state));
             self.refresh_cursor = Some(cached.cursor);
             self.is_refreshing = false;
@@ -5798,7 +6574,14 @@ impl CtrlGitApp {
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = refresh_repo_state(&root, limit, filter.as_ref(), scope.as_ref(), &config, None);
+                    let res = refresh_repo_state(
+                        &root,
+                        limit,
+                        filter.as_ref(),
+                        scope.as_ref(),
+                        &config,
+                        None,
+                    );
                     let _ = refresh_tx.send((epoch, root, res.ok(), true));
                 })
                 .ok();
@@ -5848,456 +6631,514 @@ impl CtrlGitApp {
         action: SidebarAction,
         next_open_repo: &mut Option<String>,
     ) {
-                        match action {
-                            SidebarAction::SelectCommit(hash) => {
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                                self.select_commit(hash);
-                                self.active_tab = AppTab::Graph;
-                            }
-                            SidebarAction::CheckoutBranch(branch) => {
-                                self.checkout_branch(&branch);
-                            }
-                            SidebarAction::CreateBranchPrompt(at) => {
-                                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
-                            }
-                            SidebarAction::CreateTagPrompt(at) => {
-                                self.prompt_modal = Some(PromptModal::CreateTag {
-                                    at,
-                                    name: String::new(),
-                                    message: String::new(),
-                                    sign: false,
-                                });
-                            }
-                            SidebarAction::ViewTagDetails(name) => self.open_tag_detail(name),
-                            SidebarAction::SoloRemoteBranch(branch) => {
-                                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
-                            }
-                            SidebarAction::ExitSolo => self.set_solo(None),
-                            SidebarAction::ToggleMuteBranch(branch) => {
-                                if self.muted_branches.contains(&branch) {
-                                    self.muted_branches.remove(&branch);
-                                    self.set_status(format!("Showing branch '{branch}' in graph"));
-                                } else {
-                                    self.muted_branches.insert(branch.clone());
-                                    self.set_status(format!("Hiding branch '{branch}' in graph"));
-                                }
-                                self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                self.refresh_state();
-                            }
-                            SidebarAction::ToggleMuteAllLocalBranches => {
-                                if let Some(repo) = &self.repo_state {
-                                    let all_muted = !repo.branches.is_empty()
-                                        && repo.branches.iter().all(|b| self.muted_branches.contains(&b.name));
-                                    if all_muted {
-                                        for b in &repo.branches {
-                                            self.muted_branches.remove(&b.name);
-                                        }
-                                        self.set_status("Showing all local branches in graph");
-                                    } else {
-                                        for b in &repo.branches {
-                                            self.muted_branches.insert(b.name.clone());
-                                        }
-                                        self.set_status("Hiding all local branches from graph");
-                                    }
-                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                    self.refresh_state();
-                                }
-                            }
-                            SidebarAction::ToggleMuteAllRemoteBranches => {
-                                if let Some(repo) = &self.repo_state {
-                                    let all_muted = !repo.remote_branches.is_empty()
-                                        && repo.remote_branches.iter().all(|rb| self.muted_branches.contains(&rb.name));
-                                    if all_muted {
-                                        for rb in &repo.remote_branches {
-                                            self.muted_branches.remove(&rb.name);
-                                        }
-                                        self.set_status("Showing all remote branches in graph");
-                                    } else {
-                                        for rb in &repo.remote_branches {
-                                            self.muted_branches.insert(rb.name.clone());
-                                        }
-                                        self.set_status("Hiding all remote branches from graph");
-                                    }
-                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                    self.refresh_state();
-                                }
-                            }
-                            SidebarAction::ToggleMuteBranchFolder { folder, branches } => {
-                                let all_muted = branches.iter().all(|name| self.muted_branches.contains(name));
-                                if all_muted {
-                                    for name in &branches {
-                                        self.muted_branches.remove(name);
-                                    }
-                                    self.set_status(format!("Showing the branches in '{folder}' in graph"));
-                                } else {
-                                    self.muted_branches.extend(branches);
-                                    self.set_status(format!("Hiding the branches in '{folder}' from graph"));
-                                }
-                                self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                self.refresh_state();
-                            }
-                            SidebarAction::ToggleMuteRemoteGroup(remote_name) => {
-                                if let Some(repo) = &self.repo_state {
-                                    let prefix = format!("{remote_name}/");
-                                    let group_branches: Vec<String> = repo
-                                        .remote_branches
-                                        .iter()
-                                        .filter(|rb| rb.name.starts_with(&prefix))
-                                        .map(|rb| rb.name.clone())
-                                        .collect();
-                                    let all_muted = !group_branches.is_empty()
-                                        && group_branches.iter().all(|name| self.muted_branches.contains(name));
-                                    if all_muted {
-                                        for name in &group_branches {
-                                            self.muted_branches.remove(name);
-                                        }
-                                        self.set_status(format!("Showing branches of '{remote_name}' in graph"));
-                                    } else {
-                                        for name in &group_branches {
-                                            self.muted_branches.insert(name.clone());
-                                        }
-                                        self.set_status(format!("Hiding branches of '{remote_name}' from graph"));
-                                    }
-                                    self.sidebar_state.muted_branches = self.muted_branches.clone();
-                                    self.refresh_state();
-                                }
-                            }
-                            SidebarAction::ToggleMuteTag(tag) => {
-                                self.toggle_mute_tag(tag);
-                            }
-                            SidebarAction::ToggleMuteStash(stash) => {
-                                // Kept by commit id: `stash@{n}` names another stash after the
-                                // next push or pop.
-                                let name = self
-                                    .repo_state
-                                    .as_ref()
-                                    .and_then(|r| r.stashes.iter().find(|s| s.hash == stash || s.r#ref == stash))
-                                    .map(|s| s.r#ref.clone())
-                                    .unwrap_or_else(|| stash.clone());
-                                let hash = self
-                                    .repo_state
-                                    .as_ref()
-                                    .and_then(|r| r.stashes.iter().find(|s| s.r#ref == stash).map(|s| s.hash.clone()))
-                                    .unwrap_or(stash);
-                                self.toggle_mute_stash(hash, &name);
-                            }
-                            SidebarAction::ToggleHideTags => {
-                                let any_muted = self.hide_tags || !self.muted_tags.is_empty();
-                                if any_muted {
-                                    self.hide_tags = false;
-                                    self.muted_tags.clear();
-                                    self.set_status("Showing all tags in graph");
-                                } else {
-                                    self.hide_tags = true;
-                                    self.muted_tags.clear();
-                                    self.set_status("Hiding all tags from graph");
-                                }
-                                self.sidebar_state.hide_tags = self.hide_tags;
-                                self.sidebar_state.muted_tags = self.muted_tags.clone();
-                                self.refresh_state();
-                            }
-                            SidebarAction::ToggleHideStashes => {
-                                let any_muted = self.hide_stashes || !self.muted_stashes.is_empty();
-                                if any_muted {
-                                    self.hide_stashes = false;
-                                    self.muted_stashes.clear();
-                                    self.set_status("Showing all stashes in graph");
-                                } else {
-                                    self.hide_stashes = true;
-                                    self.muted_stashes.clear();
-                                    self.set_status("Hiding all stashes from graph");
-                                }
-                                self.sidebar_state.hide_stashes = self.hide_stashes;
-                                self.sidebar_state.muted_stashes = self.muted_stashes.clone();
-                                self.refresh_state();
-                            }
-                            SidebarAction::DeleteRemoteBranch(name) => {
-                                self.request_destructive(DestructiveAction::DeleteRemoteBranches { names: vec![name] });
-                            }
-                            SidebarAction::DeleteRemoteBranches(names) => {
-                                self.request_destructive(DestructiveAction::DeleteRemoteBranches { names });
-                            }
-                            SidebarAction::DropStashes(stash_refs) => {
-                                self.request_destructive(DestructiveAction::DropStashes { stash_refs });
-                            }
-                            SidebarAction::DeleteBranches(names) => {
-                                self.request_destructive(DestructiveAction::DeleteBranches { names });
-                            }
-                            SidebarAction::DeleteTags(names) => {
-                                self.request_destructive(DestructiveAction::DeleteTags { names });
-                            }
-                            SidebarAction::PushTags(names) => {
-                                self.queue_local_job(&format!("Pushing {} tags", names.len()), None, move |root| {
-                                    Ok(run_each(&names, "Pushed tags:", |name| {
-                                        push_tag(root, name).map(|_| ()).map_err(|e| e.to_string())
-                                    }))
-                                });
-                            }
-                            SidebarAction::CheckoutTag(tag_name) => {
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                                self.checkout_branch(&tag_name);
-                            }
-                            SidebarAction::Branch(action) => {
-                                self.handle_branch_action(ctx, action);
-                            }
-                            SidebarAction::FetchRemoteTag { remote, tag } => {
-                                self.restore_remote_tag(remote, tag);
-                            }
-                            SidebarAction::DeleteRemoteTagPrompt(tag) => {
-                                self.confirm_delete_remote_tag(tag);
-                            }
-                            SidebarAction::DeleteTag(name) => {
-                                self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
-                            }
-                            SidebarAction::PushTag(name) => {
-                                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
-                                    push_tag(root, &name)
-                                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
-                                        .map_err(|e| format!("Push tag failed: {e}"))
-                                });
-                            }
-                            SidebarAction::UpdateSubmodule { path, recursive } => {
-                                self.queue_local_job("Updating submodule", None, move |root| {
-                                    update_submodules(root, Some(&[path]), recursive)
-                                        .map(|_| "Updated submodule".to_string())
-                                        .map_err(|e| format!("Submodule update failed: {e}"))
-                                });
-                            }
-                            SidebarAction::AddSubmodulePrompt => {
-                                self.prompt_modal = Some(PromptModal::AddSubmodule {
-                                    url: String::new(),
-                                    path: String::new(),
-                                    branch: String::new(),
-                                });
-                            }
-                            SidebarAction::SyncSubmodule(path) => {
-                                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
-                                    ctrlgit_core::ops::sync_submodules(root, Some(std::slice::from_ref(&path)), false)
-                                        .map(|_| format!("Synchronized submodule '{path}'"))
-                                        .map_err(|e| format!("Failed to sync submodule: {e}"))
-                                });
-                            }
-                            SidebarAction::SyncAllSubmodules => {
-                                self.queue_local_job("Syncing submodules", None, move |root| {
-                                    ctrlgit_core::ops::sync_submodules(root, None, true)
-                                        .map(|_| "Synchronized all submodules".to_string())
-                                        .map_err(|e| format!("Failed to sync submodules: {e}"))
-                                });
-                            }
-                            SidebarAction::UpdateAllSubmodules => {
-                                self.queue_local_job("Updating all submodules", None, move |root| {
-                                    ctrlgit_core::ops::update_submodules(root, None, true)
-                                        .map(|_| "Updated all submodules (recursive)".to_string())
-                                        .map_err(|e| format!("Submodule update failed: {e}"))
-                                });
-                            }
-                            SidebarAction::DeinitSubmodulePrompt(path) => {
-                                self.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
-                                    path,
-                                    force: false,
-                                });
-                            }
-                            SidebarAction::OpenSubmodule(full_path) => {
-                                if std::path::Path::new(&full_path).join(".git").exists() {
-                                    *next_open_repo = Some(full_path);
-                                } else {
-                                    // Not cloned yet: clone it in the background (it may take a
-                                    // while, and may ask for credentials), then open it.
-                                    let rel_str = std::path::Path::new(&full_path)
-                                        .strip_prefix(&self.repo_root)
-                                        .map(|r| r.to_string_lossy().replace('\\', "/"))
-                                        .unwrap_or_else(|_| full_path.clone());
-                                    let follow_up = Some(JobFollowUp::OpenRepository { path: full_path.clone() });
-                                    self.queue_local_job(&format!("Initializing submodule '{rel_str}'"), follow_up, move |root| {
-                                        update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
-                                            .map(|_| format!("Initialized submodule '{rel_str}'"))
-                                            .map_err(|e| format!("Could not initialize submodule '{rel_str}': {e}"))
-                                    });
-                                }
-                            }
-                            SidebarAction::RevealPath(path) => {
-                                self.reveal_path_in_folder(&path);
-                            }
-                            SidebarAction::TerminalPath(path) => {
-                                if let Err(e) = open_terminal(&path) {
-                                    self.set_status(format!("Error opening terminal: {}", e));
-                                }
-                            }
-                            SidebarAction::EditorPath(path) => {
-                                if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
-                                    self.set_status(format!("Error opening editor: {}", e));
-                                } else {
-                                    let ed_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
-                                    self.set_status(format!("Opened in {}", ed_name));
-                                }
-                            }
-                            SidebarAction::MergeBranch(branch) => {
-                                self.run_git_action_async("Merge branch", move |root| {
-                                    merge(&root, &branch).map_err(|e| e.to_string())
-                                });
-                            }
-                            SidebarAction::RebaseOnto(branch) => {
-                                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
-                                    rebase(root, &branch, None)
-                                        .map(|_| format!("Rebased onto '{branch}'. Remote branch may require force-push."))
-                                        .map_err(|e| format!("Rebase failed: {e}"))
-                                });
-                            }
-                            SidebarAction::FastForward(target) => {
-                                self.queue_local_job(&format!("Fast-forwarding to '{target}'"), None, move |root| {
-                                    fast_forward(root, &target)
-                                        .map(|_| format!("Fast-forwarded to '{target}'"))
-                                        .map_err(|e| format!("Fast-forward failed: {e}"))
-                                });
-                            }
-                            SidebarAction::CopyBranchName(name) => {
-                                ctx.copy_text(name.clone());
-                                self.set_status(format!("Copied branch name: {}", name));
-                            }
-                            SidebarAction::CopyTagName(name) => {
-                                ctx.copy_text(name.clone());
-                                self.set_status(format!("Copied tag name: {}", name));
-                            }
-                            SidebarAction::ApplyStash(r) => {
-                                self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
-                            }
-                            SidebarAction::PopStash(r) => {
-                                self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
-                            }
-                            SidebarAction::DropStash(r) => {
-                                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
-                            }
-                            SidebarAction::ClearStashes => {
-                                self.request_destructive(DestructiveAction::ClearStashes);
-                            }
-                            SidebarAction::BranchFromStashPrompt(r) => {
-                                self.prompt_modal = Some(PromptModal::BranchFromStash {
-                                    stash_ref: r,
-                                    branch_name: String::new(),
-                                });
-                            }
-                            SidebarAction::StashPrompt => {
-                                self.prompt_modal = Some(PromptModal::StashSave {
-                                    message: String::new(),
-                                    staged_only: false,
-                                    include_untracked: true,
-                                    paths: None,
-                                });
-                            }
-                            SidebarAction::OpenRepo(path) => {
-                                *next_open_repo = Some(path);
-                            }
-                            SidebarAction::AddRemotePrompt => self.open_add_remote(),
-                            SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
-                            SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
-                            SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
-                            SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
-                            SidebarAction::FetchRemote(name) => self.fetch_remote_named(&name, self.config.fetch_auto_prune),
-                            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
-                            SidebarAction::ExportArchive(tree_ish) => {
-                                self.open_export_archive_prompt(&tree_ish);
-                            }
-                            SidebarAction::ApplyPatchPrompt => {
-                                self.open_apply_patch_prompt();
-                            }
-                            SidebarAction::ExportWorkingPatchPrompt => {
-                                self.open_export_working_patch_prompt(false);
-                            }
-                            SidebarAction::AddRepoPrompt => {
-                                spawn_safe_folder_dialog(self.folder_pick_tx.clone(), Some(PathBuf::from(&self.repo_root)));
-                            }
-                            SidebarAction::CloneRepoPrompt => {
-                                self.open_clone_dialog();
-                            }
-                            SidebarAction::OpenWorktree(path) => {
-                                *next_open_repo = Some(path);
-                            }
-                            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
-                            SidebarAction::RemoveWorktree { path, force } => {
-                                self.queue_local_job("Removing worktree", None, move |root| {
-                                    worktree_remove(root, &path, force)
-                                        .map(|_| format!("Removed worktree '{path}'"))
-                                        .map_err(|e| format!("Error removing worktree: {e}"))
-                                });
-                            }
-                            SidebarAction::LockWorktreePrompt(path) => {
-                                self.prompt_modal = Some(PromptModal::LockWorktree {
-                                    path,
-                                    reason: String::new(),
-                                });
-                            }
-                            SidebarAction::UnlockWorktree(path) => {
-                                self.queue_local_job("Unlocking worktree", None, move |root| {
-                                    worktree_unlock(root, &path)
-                                        .map(|_| format!("Unlocked worktree '{path}'"))
-                                        .map_err(|e| format!("Error unlocking worktree: {e}"))
-                                });
-                            }
-                            SidebarAction::PruneWorktrees => {
-                                self.queue_local_job("Pruning worktrees", None, |root| {
-                                    worktree_prune(root)
-                                        .map(|_| "Pruned stale worktrees".to_string())
-                                        .map_err(|e| format!("Error pruning worktrees: {e}"))
-                                });
-                            }
-                            SidebarAction::OpenFile(path) => {
-                                self.open_editor_file(path);
-                            }
-                            SidebarAction::EditFile(path) => {
-                                self.open_file_in_editor(path);
-                            }
-                            SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
-                            SidebarAction::FilterGraphByPath(path) => {
-                                self.set_graph_path_filter(Some(path));
-                                self.active_tab = AppTab::Graph;
-                            }
-                            SidebarAction::CheckoutPullRequest(number, head) => {
-                                let provider = self.sidebar_state.forge_provider;
-                                let request = if provider == ctrlgit_core::ForgeProvider::GitLab {
-                                    format!("MR !{number}")
-                                } else {
-                                    format!("PR #{number}")
-                                };
-                                self.queue_local_job(
-                                    &format!("Checking out {request}"),
-                                    None,
-                                    move |root| {
-                                        ctrlgit_core::checkout_pull_request(root, provider, number, Some(&head))
-                                            .map(|msg| format!("Checked out {request}: {msg}"))
-                                            .map_err(|e| format!("Failed to checkout {request}: {e}"))
-                                    },
-                                );
-                            }
-                            SidebarAction::RefreshPullRequests => {
-                                self.load_pull_requests_async();
-                            }
-                            SidebarAction::OpenPullRequestsModal => {
-                                self.open_pull_requests_modal();
-                            }
-                            SidebarAction::ShowPullRequest(number) => {
-                                self.open_pull_requests_modal();
-                                if let Some(PromptModal::PullRequests { filter, state_filter, .. }) = &mut self.prompt_modal {
-                                    *filter = format!("#{number}");
-                                    *state_filter = "ALL".to_string();
-                                }
-                            }
-                            SidebarAction::ViewPullRequestWeb(url) => {
-                                if let Err(e) = open::that_detached(&url) {
-                                    self.set_status(format!("Could not open the browser for {url}: {e}"));
-                                }
-                            }
-                            SidebarAction::CopyPullRequestUrl(url) => {
-                                ctx.copy_text(url);
-                                self.set_status("PR URL copied to clipboard");
-                            }
-                            SidebarAction::OpenIntegrationsSettings => {
-                                self.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
-                                self.settings_state.search_query = "pull".to_string();
-                                self.active_tab = AppTab::Settings;
-                            }
+        match action {
+            SidebarAction::SelectCommit(hash) => {
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.select_commit(hash);
+                self.active_tab = AppTab::Graph;
+            }
+            SidebarAction::CheckoutBranch(branch) => {
+                self.checkout_branch(&branch);
+            }
+            SidebarAction::CreateBranchPrompt(at) => {
+                self.prompt_modal = Some(PromptModal::CreateBranch {
+                    at,
+                    name: String::new(),
+                });
+            }
+            SidebarAction::CreateTagPrompt(at) => {
+                self.prompt_modal = Some(PromptModal::CreateTag {
+                    at,
+                    name: String::new(),
+                    message: String::new(),
+                    sign: false,
+                });
+            }
+            SidebarAction::ViewTagDetails(name) => self.open_tag_detail(name),
+            SidebarAction::SoloRemoteBranch(branch) => {
+                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
+            }
+            SidebarAction::ExitSolo => self.set_solo(None),
+            SidebarAction::ToggleMuteBranch(branch) => {
+                if self.muted_branches.contains(&branch) {
+                    self.muted_branches.remove(&branch);
+                    self.set_status(format!("Showing branch '{branch}' in graph"));
+                } else {
+                    self.muted_branches.insert(branch.clone());
+                    self.set_status(format!("Hiding branch '{branch}' in graph"));
+                }
+                self.sidebar_state.muted_branches = self.muted_branches.clone();
+                self.refresh_state();
+            }
+            SidebarAction::ToggleMuteAllLocalBranches => {
+                if let Some(repo) = &self.repo_state {
+                    let all_muted = !repo.branches.is_empty()
+                        && repo
+                            .branches
+                            .iter()
+                            .all(|b| self.muted_branches.contains(&b.name));
+                    if all_muted {
+                        for b in &repo.branches {
+                            self.muted_branches.remove(&b.name);
                         }
+                        self.set_status("Showing all local branches in graph");
+                    } else {
+                        for b in &repo.branches {
+                            self.muted_branches.insert(b.name.clone());
+                        }
+                        self.set_status("Hiding all local branches from graph");
+                    }
+                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                    self.refresh_state();
+                }
+            }
+            SidebarAction::ToggleMuteAllRemoteBranches => {
+                if let Some(repo) = &self.repo_state {
+                    let all_muted = !repo.remote_branches.is_empty()
+                        && repo
+                            .remote_branches
+                            .iter()
+                            .all(|rb| self.muted_branches.contains(&rb.name));
+                    if all_muted {
+                        for rb in &repo.remote_branches {
+                            self.muted_branches.remove(&rb.name);
+                        }
+                        self.set_status("Showing all remote branches in graph");
+                    } else {
+                        for rb in &repo.remote_branches {
+                            self.muted_branches.insert(rb.name.clone());
+                        }
+                        self.set_status("Hiding all remote branches from graph");
+                    }
+                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                    self.refresh_state();
+                }
+            }
+            SidebarAction::ToggleMuteBranchFolder { folder, branches } => {
+                let all_muted = branches
+                    .iter()
+                    .all(|name| self.muted_branches.contains(name));
+                if all_muted {
+                    for name in &branches {
+                        self.muted_branches.remove(name);
+                    }
+                    self.set_status(format!("Showing the branches in '{folder}' in graph"));
+                } else {
+                    self.muted_branches.extend(branches);
+                    self.set_status(format!("Hiding the branches in '{folder}' from graph"));
+                }
+                self.sidebar_state.muted_branches = self.muted_branches.clone();
+                self.refresh_state();
+            }
+            SidebarAction::ToggleMuteRemoteGroup(remote_name) => {
+                if let Some(repo) = &self.repo_state {
+                    let prefix = format!("{remote_name}/");
+                    let group_branches: Vec<String> = repo
+                        .remote_branches
+                        .iter()
+                        .filter(|rb| rb.name.starts_with(&prefix))
+                        .map(|rb| rb.name.clone())
+                        .collect();
+                    let all_muted = !group_branches.is_empty()
+                        && group_branches
+                            .iter()
+                            .all(|name| self.muted_branches.contains(name));
+                    if all_muted {
+                        for name in &group_branches {
+                            self.muted_branches.remove(name);
+                        }
+                        self.set_status(format!("Showing branches of '{remote_name}' in graph"));
+                    } else {
+                        for name in &group_branches {
+                            self.muted_branches.insert(name.clone());
+                        }
+                        self.set_status(format!("Hiding branches of '{remote_name}' from graph"));
+                    }
+                    self.sidebar_state.muted_branches = self.muted_branches.clone();
+                    self.refresh_state();
+                }
+            }
+            SidebarAction::ToggleMuteTag(tag) => {
+                self.toggle_mute_tag(tag);
+            }
+            SidebarAction::ToggleMuteStash(stash) => {
+                // Kept by commit id: `stash@{n}` names another stash after the
+                // next push or pop.
+                let name = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| {
+                        r.stashes
+                            .iter()
+                            .find(|s| s.hash == stash || s.r#ref == stash)
+                    })
+                    .map(|s| s.r#ref.clone())
+                    .unwrap_or_else(|| stash.clone());
+                let hash = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| {
+                        r.stashes
+                            .iter()
+                            .find(|s| s.r#ref == stash)
+                            .map(|s| s.hash.clone())
+                    })
+                    .unwrap_or(stash);
+                self.toggle_mute_stash(hash, &name);
+            }
+            SidebarAction::ToggleHideTags => {
+                let any_muted = self.hide_tags || !self.muted_tags.is_empty();
+                if any_muted {
+                    self.hide_tags = false;
+                    self.muted_tags.clear();
+                    self.set_status("Showing all tags in graph");
+                } else {
+                    self.hide_tags = true;
+                    self.muted_tags.clear();
+                    self.set_status("Hiding all tags from graph");
+                }
+                self.sidebar_state.hide_tags = self.hide_tags;
+                self.sidebar_state.muted_tags = self.muted_tags.clone();
+                self.refresh_state();
+            }
+            SidebarAction::ToggleHideStashes => {
+                let any_muted = self.hide_stashes || !self.muted_stashes.is_empty();
+                if any_muted {
+                    self.hide_stashes = false;
+                    self.muted_stashes.clear();
+                    self.set_status("Showing all stashes in graph");
+                } else {
+                    self.hide_stashes = true;
+                    self.muted_stashes.clear();
+                    self.set_status("Hiding all stashes from graph");
+                }
+                self.sidebar_state.hide_stashes = self.hide_stashes;
+                self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+                self.refresh_state();
+            }
+            SidebarAction::DeleteRemoteBranch(name) => {
+                self.request_destructive(DestructiveAction::DeleteRemoteBranches {
+                    names: vec![name],
+                });
+            }
+            SidebarAction::DeleteRemoteBranches(names) => {
+                self.request_destructive(DestructiveAction::DeleteRemoteBranches { names });
+            }
+            SidebarAction::DropStashes(stash_refs) => {
+                self.request_destructive(DestructiveAction::DropStashes { stash_refs });
+            }
+            SidebarAction::DeleteBranches(names) => {
+                self.request_destructive(DestructiveAction::DeleteBranches { names });
+            }
+            SidebarAction::DeleteTags(names) => {
+                self.request_destructive(DestructiveAction::DeleteTags { names });
+            }
+            SidebarAction::PushTags(names) => {
+                self.queue_local_job(
+                    &format!("Pushing {} tags", names.len()),
+                    None,
+                    move |root| {
+                        Ok(run_each(&names, "Pushed tags:", |name| {
+                            push_tag(root, name).map(|_| ()).map_err(|e| e.to_string())
+                        }))
+                    },
+                );
+            }
+            SidebarAction::CheckoutTag(tag_name) => {
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.checkout_branch(&tag_name);
+            }
+            SidebarAction::Branch(action) => {
+                self.handle_branch_action(ctx, action);
+            }
+            SidebarAction::FetchRemoteTag { remote, tag } => {
+                self.restore_remote_tag(remote, tag);
+            }
+            SidebarAction::DeleteRemoteTagPrompt(tag) => {
+                self.confirm_delete_remote_tag(tag);
+            }
+            SidebarAction::DeleteTag(name) => {
+                self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
+            }
+            SidebarAction::PushTag(name) => {
+                self.queue_local_job(&format!("Pushing tag '{name}'"), None, move |root| {
+                    push_tag(root, &name)
+                        .map(|remote| format!("Pushed tag '{name}' to {remote}"))
+                        .map_err(|e| format!("Push tag failed: {e}"))
+                });
+            }
+            SidebarAction::UpdateSubmodule { path, recursive } => {
+                self.queue_local_job("Updating submodule", None, move |root| {
+                    update_submodules(root, Some(&[path]), recursive)
+                        .map(|_| "Updated submodule".to_string())
+                        .map_err(|e| format!("Submodule update failed: {e}"))
+                });
+            }
+            SidebarAction::AddSubmodulePrompt => {
+                self.prompt_modal = Some(PromptModal::AddSubmodule {
+                    url: String::new(),
+                    path: String::new(),
+                    branch: String::new(),
+                });
+            }
+            SidebarAction::SyncSubmodule(path) => {
+                self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
+                    ctrlgit_core::ops::sync_submodules(
+                        root,
+                        Some(std::slice::from_ref(&path)),
+                        false,
+                    )
+                    .map(|_| format!("Synchronized submodule '{path}'"))
+                    .map_err(|e| format!("Failed to sync submodule: {e}"))
+                });
+            }
+            SidebarAction::SyncAllSubmodules => {
+                self.queue_local_job("Syncing submodules", None, move |root| {
+                    ctrlgit_core::ops::sync_submodules(root, None, true)
+                        .map(|_| "Synchronized all submodules".to_string())
+                        .map_err(|e| format!("Failed to sync submodules: {e}"))
+                });
+            }
+            SidebarAction::UpdateAllSubmodules => {
+                self.queue_local_job("Updating all submodules", None, move |root| {
+                    ctrlgit_core::ops::update_submodules(root, None, true)
+                        .map(|_| "Updated all submodules (recursive)".to_string())
+                        .map_err(|e| format!("Submodule update failed: {e}"))
+                });
+            }
+            SidebarAction::DeinitSubmodulePrompt(path) => {
+                self.prompt_modal =
+                    Some(PromptModal::DeinitSubmoduleConfirm { path, force: false });
+            }
+            SidebarAction::OpenSubmodule(full_path) => {
+                if std::path::Path::new(&full_path).join(".git").exists() {
+                    *next_open_repo = Some(full_path);
+                } else {
+                    // Not cloned yet: clone it in the background (it may take a
+                    // while, and may ask for credentials), then open it.
+                    let rel_str = std::path::Path::new(&full_path)
+                        .strip_prefix(&self.repo_root)
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|_| full_path.clone());
+                    let follow_up = Some(JobFollowUp::OpenRepository {
+                        path: full_path.clone(),
+                    });
+                    self.queue_local_job(
+                        &format!("Initializing submodule '{rel_str}'"),
+                        follow_up,
+                        move |root| {
+                            update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
+                                .map(|_| format!("Initialized submodule '{rel_str}'"))
+                                .map_err(|e| {
+                                    format!("Could not initialize submodule '{rel_str}': {e}")
+                                })
+                        },
+                    );
+                }
+            }
+            SidebarAction::RevealPath(path) => {
+                self.reveal_path_in_folder(&path);
+            }
+            SidebarAction::TerminalPath(path) => {
+                if let Err(e) = open_terminal(&path) {
+                    self.set_status(format!("Error opening terminal: {}", e));
+                }
+            }
+            SidebarAction::EditorPath(path) => {
+                if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
+                    self.set_status(format!("Error opening editor: {}", e));
+                } else {
+                    let ed_name =
+                        ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
+                    self.set_status(format!("Opened in {}", ed_name));
+                }
+            }
+            SidebarAction::MergeBranch(branch) => {
+                self.run_git_action_async("Merge branch", move |root| {
+                    merge(&root, &branch).map_err(|e| e.to_string())
+                });
+            }
+            SidebarAction::RebaseOnto(branch) => {
+                self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
+                    rebase(root, &branch, None)
+                        .map(|_| {
+                            format!(
+                                "Rebased onto '{branch}'. Remote branch may require force-push."
+                            )
+                        })
+                        .map_err(|e| format!("Rebase failed: {e}"))
+                });
+            }
+            SidebarAction::FastForward(target) => {
+                self.queue_local_job(
+                    &format!("Fast-forwarding to '{target}'"),
+                    None,
+                    move |root| {
+                        fast_forward(root, &target)
+                            .map(|_| format!("Fast-forwarded to '{target}'"))
+                            .map_err(|e| format!("Fast-forward failed: {e}"))
+                    },
+                );
+            }
+            SidebarAction::CopyBranchName(name) => {
+                ctx.copy_text(name.clone());
+                self.set_status(format!("Copied branch name: {}", name));
+            }
+            SidebarAction::CopyTagName(name) => {
+                ctx.copy_text(name.clone());
+                self.set_status(format!("Copied tag name: {}", name));
+            }
+            SidebarAction::ApplyStash(r) => {
+                self.run_git_action_async("Apply stash", move |root| {
+                    stash_apply(&root, &r).map_err(|e| e.to_string())
+                });
+            }
+            SidebarAction::PopStash(r) => {
+                self.run_git_action_async("Pop stash", move |root| {
+                    stash_pop(&root, &r).map_err(|e| e.to_string())
+                });
+            }
+            SidebarAction::DropStash(r) => {
+                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
+            }
+            SidebarAction::ClearStashes => {
+                self.request_destructive(DestructiveAction::ClearStashes);
+            }
+            SidebarAction::BranchFromStashPrompt(r) => {
+                self.prompt_modal = Some(PromptModal::BranchFromStash {
+                    stash_ref: r,
+                    branch_name: String::new(),
+                });
+            }
+            SidebarAction::StashPrompt => {
+                self.prompt_modal = Some(PromptModal::StashSave {
+                    message: String::new(),
+                    staged_only: false,
+                    include_untracked: true,
+                    paths: None,
+                });
+            }
+            SidebarAction::OpenRepo(path) => {
+                *next_open_repo = Some(path);
+            }
+            SidebarAction::AddRemotePrompt => self.open_add_remote(),
+            SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
+            SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
+            SidebarAction::RemoveRemotePrompt(name) => self.open_remove_remote(&name),
+            SidebarAction::PruneRemote(name) => self.prune_remote_named(&name),
+            SidebarAction::FetchRemote(name) => {
+                self.fetch_remote_named(&name, self.config.fetch_auto_prune)
+            }
+            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
+            SidebarAction::ExportArchive(tree_ish) => {
+                self.open_export_archive_prompt(&tree_ish);
+            }
+            SidebarAction::ApplyPatchPrompt => {
+                self.open_apply_patch_prompt();
+            }
+            SidebarAction::ExportWorkingPatchPrompt => {
+                self.open_export_working_patch_prompt(false);
+            }
+            SidebarAction::AddRepoPrompt => {
+                spawn_safe_folder_dialog(
+                    self.folder_pick_tx.clone(),
+                    Some(PathBuf::from(&self.repo_root)),
+                );
+            }
+            SidebarAction::CloneRepoPrompt => {
+                self.open_clone_dialog();
+            }
+            SidebarAction::OpenWorktree(path) => {
+                *next_open_repo = Some(path);
+            }
+            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
+            SidebarAction::RemoveWorktree { path, force } => {
+                self.queue_local_job("Removing worktree", None, move |root| {
+                    worktree_remove(root, &path, force)
+                        .map(|_| format!("Removed worktree '{path}'"))
+                        .map_err(|e| format!("Error removing worktree: {e}"))
+                });
+            }
+            SidebarAction::LockWorktreePrompt(path) => {
+                self.prompt_modal = Some(PromptModal::LockWorktree {
+                    path,
+                    reason: String::new(),
+                });
+            }
+            SidebarAction::UnlockWorktree(path) => {
+                self.queue_local_job("Unlocking worktree", None, move |root| {
+                    worktree_unlock(root, &path)
+                        .map(|_| format!("Unlocked worktree '{path}'"))
+                        .map_err(|e| format!("Error unlocking worktree: {e}"))
+                });
+            }
+            SidebarAction::PruneWorktrees => {
+                self.queue_local_job("Pruning worktrees", None, |root| {
+                    worktree_prune(root)
+                        .map(|_| "Pruned stale worktrees".to_string())
+                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                });
+            }
+            SidebarAction::OpenFile(path) => {
+                self.open_editor_file(path);
+            }
+            SidebarAction::EditFile(path) => {
+                self.open_file_in_editor(path);
+            }
+            SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
+            SidebarAction::FilterGraphByPath(path) => {
+                self.set_graph_path_filter(Some(path));
+                self.active_tab = AppTab::Graph;
+            }
+            SidebarAction::CheckoutPullRequest(number, head) => {
+                let provider = self.sidebar_state.forge_provider;
+                let request = if provider == ctrlgit_core::ForgeProvider::GitLab {
+                    format!("MR !{number}")
+                } else {
+                    format!("PR #{number}")
+                };
+                self.queue_local_job(&format!("Checking out {request}"), None, move |root| {
+                    ctrlgit_core::checkout_pull_request(root, provider, number, Some(&head))
+                        .map(|msg| format!("Checked out {request}: {msg}"))
+                        .map_err(|e| format!("Failed to checkout {request}: {e}"))
+                });
+            }
+            SidebarAction::RefreshPullRequests => {
+                self.load_pull_requests_async();
+            }
+            SidebarAction::OpenPullRequestsModal => {
+                self.open_pull_requests_modal();
+            }
+            SidebarAction::ShowPullRequest(number) => {
+                self.open_pull_requests_modal();
+                if let Some(PromptModal::PullRequests {
+                    filter,
+                    state_filter,
+                    ..
+                }) = &mut self.prompt_modal
+                {
+                    *filter = format!("#{number}");
+                    *state_filter = "ALL".to_string();
+                }
+            }
+            SidebarAction::ViewPullRequestWeb(url) => {
+                if let Err(e) = open::that_detached(&url) {
+                    self.set_status(format!("Could not open the browser for {url}: {e}"));
+                }
+            }
+            SidebarAction::CopyPullRequestUrl(url) => {
+                ctx.copy_text(url);
+                self.set_status("PR URL copied to clipboard");
+            }
+            SidebarAction::OpenIntegrationsSettings => {
+                self.settings_state.active_category =
+                    crate::settings::SettingsCategory::Integrations;
+                self.settings_state.search_query = "pull".to_string();
+                self.active_tab = AppTab::Settings;
+            }
+        }
     }
 
     fn handle_branch_action(&mut self, ctx: &egui::Context, action: BranchAction) {
@@ -6310,7 +7151,9 @@ impl CtrlGitApp {
                 });
             }
             BranchAction::Push => {
-                self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
+                self.run_git_action_async("Push", |root| {
+                    push(&root, None).map_err(|e| e.to_string())
+                });
             }
             BranchAction::ForcePushPrompt(branch) => {
                 self.prompt_modal = Some(PromptModal::ForcePushConfirm {
@@ -6335,12 +7178,19 @@ impl CtrlGitApp {
             BranchAction::RebaseCurrentOnto(name) => {
                 self.queue_local_job(&format!("Rebasing onto '{name}'"), None, move |root| {
                     rebase(root, &name, None)
-                        .map(|_| format!("Rebased onto '{name}'. The remote branch may need a force push."))
+                        .map(|_| {
+                            format!(
+                                "Rebased onto '{name}'. The remote branch may need a force push."
+                            )
+                        })
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
             }
             BranchAction::CreateBranchPrompt(at) => {
-                self.prompt_modal = Some(PromptModal::CreateBranch { at, name: String::new() });
+                self.prompt_modal = Some(PromptModal::CreateBranch {
+                    at,
+                    name: String::new(),
+                });
             }
             BranchAction::CreateTagPrompt(at) => {
                 self.prompt_modal = Some(PromptModal::CreateTag {
@@ -6367,7 +7217,10 @@ impl CtrlGitApp {
                 self.refresh_state();
             }
             BranchAction::RenamePrompt(old) => {
-                self.prompt_modal = Some(PromptModal::RenameBranch { old, new: String::new() });
+                self.prompt_modal = Some(PromptModal::RenameBranch {
+                    old,
+                    new: String::new(),
+                });
             }
             BranchAction::CopyName(name) => {
                 ctx.copy_text(name.clone());
@@ -6384,7 +7237,10 @@ impl CtrlGitApp {
                 self.active_tab = AppTab::Compare;
             }
             BranchAction::ForceDeletePrompt(name) => {
-                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
+                self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                    name,
+                    unmerged: true,
+                });
             }
             BranchAction::Dropped { source, target } => {
                 if let Some(repo) = self.repo_state.as_ref() {
@@ -6397,7 +7253,10 @@ impl CtrlGitApp {
 
     /// Runs the action picked in the drop menu, checking out the branch it changes when needed.
     fn run_drop_action(&mut self, action: DropAction) {
-        let current = self.repo_state.as_ref().and_then(|repo| repo.branch.clone());
+        let current = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone());
         let label = action.label();
         match action {
             DropAction::FastForward { branch, to } => {
@@ -6429,7 +7288,13 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
             }
-            DropAction::Push { local, remote, remote_branch, set_upstream, force } => {
+            DropAction::Push {
+                local,
+                remote,
+                remote_branch,
+                set_upstream,
+                force,
+            } => {
                 let force_opt = if force { Some("forceWithLease") } else { None };
                 self.queue_local_job(&label, None, move |root| {
                     ctrlgit_core::ops::push_branch_to(
@@ -6466,28 +7331,48 @@ impl CtrlGitApp {
             return;
         };
         let split = |name: &str| ctrlgit_core::ops::split_remote_branch(&repo.remotes, name);
-        let (base_remote, clean_base) = split(base).map_or((None, base.to_string()), |(r, b)| (Some(r), b));
-        let (head_remote, clean_head) = split(head).map_or((None, head.to_string()), |(r, b)| (Some(r), b));
+        let (base_remote, clean_base) =
+            split(base).map_or((None, base.to_string()), |(r, b)| (Some(r), b));
+        let (head_remote, clean_head) =
+            split(head).map_or((None, head.to_string()), |(r, b)| (Some(r), b));
         let forge_of = |remote: &ctrlgit_core::types::RemoteDetail| {
             [&remote.fetch_url, &remote.push_url]
                 .into_iter()
                 .flatten()
                 .find_map(|url| ctrlgit_core::forge::parse_forge_url(url))
         };
-        let forge_info = [base_remote.as_deref(), head_remote.as_deref(), Some("origin")]
-            .into_iter()
-            .flatten()
-            .find_map(|name| repo.remote_details.iter().find(|d| d.name == name).and_then(forge_of))
-            .or_else(|| repo.remote_details.iter().find_map(forge_of));
+        let forge_info = [
+            base_remote.as_deref(),
+            head_remote.as_deref(),
+            Some("origin"),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|name| {
+            repo.remote_details
+                .iter()
+                .find(|d| d.name == name)
+                .and_then(forge_of)
+        })
+        .or_else(|| repo.remote_details.iter().find_map(forge_of));
         let Some((provider, host, project)) = forge_info else {
             self.set_status(format!("No GitHub, GitLab or Azure DevOps remote to open a pull request {clean_head} → {clean_base}"));
             return;
         };
         let q = |s: &str| ctrlgit_core::forge::url_encode_component(s);
-        let path = |s: &str| s.split('/').map(ctrlgit_core::forge::url_encode_component).collect::<Vec<_>>().join("/");
+        let path = |s: &str| {
+            s.split('/')
+                .map(ctrlgit_core::forge::url_encode_component)
+                .collect::<Vec<_>>()
+                .join("/")
+        };
         let pr_url = match provider {
             ctrlgit_core::forge::ForgeProvider::GitHub => {
-                format!("https://{host}/{project}/compare/{}...{}?expand=1", path(&clean_base), path(&clean_head))
+                format!(
+                    "https://{host}/{project}/compare/{}...{}?expand=1",
+                    path(&clean_base),
+                    path(&clean_head)
+                )
             }
             ctrlgit_core::forge::ForgeProvider::GitLab => format!(
                 "https://{host}/{project}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}&merge_request%5Btarget_branch%5D={}",
@@ -6495,25 +7380,38 @@ impl CtrlGitApp {
                 q(&clean_base)
             ),
             ctrlgit_core::forge::ForgeProvider::AzureDevOps => {
-                let (org, proj, repo_name) = ctrlgit_core::forge::parse_azure_devops_coords(&project)
-                    .unwrap_or(("".to_string(), "".to_string(), project.clone()));
+                let (org, proj, repo_name) = ctrlgit_core::forge::parse_azure_devops_coords(
+                    &project,
+                )
+                .unwrap_or(("".to_string(), "".to_string(), project.clone()));
                 if !org.is_empty() && !proj.is_empty() {
-                    format!("https://{host}/{org}/{proj}/_git/{repo_name}/pullrequestcreate?sourceRef={}&targetRef={}", q(&clean_head), q(&clean_base))
+                    format!(
+                        "https://{host}/{org}/{proj}/_git/{repo_name}/pullrequestcreate?sourceRef={}&targetRef={}",
+                        q(&clean_head),
+                        q(&clean_base)
+                    )
                 } else {
-                    format!("https://{host}/{project}/pullrequestcreate?sourceRef={}&targetRef={}", q(&clean_head), q(&clean_base))
+                    format!(
+                        "https://{host}/{project}/pullrequestcreate?sourceRef={}&targetRef={}",
+                        q(&clean_head),
+                        q(&clean_base)
+                    )
                 }
             }
             ctrlgit_core::forge::ForgeProvider::None => format!("https://{host}/{project}"),
         };
         match open::that_detached(&pr_url) {
-            Ok(()) => self.set_status(format!("Opened the browser to create a pull request: {clean_head} → {clean_base}")),
+            Ok(()) => self.set_status(format!(
+                "Opened the browser to create a pull request: {clean_head} → {clean_base}"
+            )),
             Err(e) => self.set_status(format!("Could not open the browser for {pr_url}: {e}")),
         }
     }
 
     /// Deletes a local branch, asking before discarding unmerged commits.
     fn delete_local_branch(&mut self, name: String) {
-        let is_current = self.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name.as_str());
+        let is_current =
+            self.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name.as_str());
         if is_current {
             self.set_status(format!(
                 "Cannot delete current checked-out branch '{}'. Switch to another branch first.",
@@ -6521,7 +7419,12 @@ impl CtrlGitApp {
             ));
             return;
         }
-        if let Some(QueuedJob { label, follow_up, job }) = delete_branch_job(&name) {
+        if let Some(QueuedJob {
+            label,
+            follow_up,
+            job,
+        }) = delete_branch_job(&name)
+        {
             self.queue_local_job(&label, follow_up, job);
         }
     }
@@ -6536,10 +7439,12 @@ impl CtrlGitApp {
             move |root| {
                 let run = || checkout(root, &job_target);
                 let done = if autostash {
-                    checkout_with_autostash(root, &job_target, run).map(|(message, note)| match note {
-                        Some(note) => format!("{message}; {note}"),
-                        None => message,
-                    })
+                    checkout_with_autostash(root, &job_target, run).map(
+                        |(message, note)| match note {
+                            Some(note) => format!("{message}; {note}"),
+                            None => message,
+                        },
+                    )
                 } else {
                     run()
                 };
@@ -6550,13 +7455,28 @@ impl CtrlGitApp {
 
     /// Opens **Add Worktree**, checking out `reference` (the current branch when `None`).
     fn open_add_worktree(&mut self, reference: Option<String>) {
-        let Some(repo) = self.repo_state.as_ref() else { return };
-        let main_root = repo.worktrees.iter().find(|w| w.main).map_or_else(|| self.repo_root.clone(), |w| w.path.clone());
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let main_root = repo
+            .worktrees
+            .iter()
+            .find(|w| w.main)
+            .map_or_else(|| self.repo_root.clone(), |w| w.path.clone());
         let mut form = AddWorktreeForm {
             local_branches: repo.branches.iter().map(|b| b.name.clone()).collect(),
-            remote_branches: repo.remote_branches.iter().map(|r| r.name.clone()).filter(|n| !n.ends_with("/HEAD")).collect(),
+            remote_branches: repo
+                .remote_branches
+                .iter()
+                .map(|r| r.name.clone())
+                .filter(|n| !n.ends_with("/HEAD"))
+                .collect(),
             tags: repo.tags.iter().map(|t| t.name.clone()).collect(),
-            checked_out: repo.worktrees.iter().filter_map(|w| Some((w.branch.clone()?, w.path.clone()))).collect(),
+            checked_out: repo
+                .worktrees
+                .iter()
+                .filter_map(|w| Some((w.branch.clone()?, w.path.clone())))
+                .collect(),
             init_submodules: (!repo.submodules.is_empty()).then_some(true),
             main_root,
             folder_template: self.config.worktrees_folder.clone(),
@@ -6655,11 +7575,11 @@ impl CtrlGitApp {
             if files.is_empty() {
                 return;
             }
-            let current_idx = self
-                .inspector_state
-                .selected_file
-                .as_ref()
-                .and_then(|sel| files.iter().position(|f| f.path == sel.path && f.status == sel.status));
+            let current_idx = self.inspector_state.selected_file.as_ref().and_then(|sel| {
+                files
+                    .iter()
+                    .position(|f| f.path == sel.path && f.status == sel.status)
+            });
             let next_idx = match current_idx {
                 Some(idx) => {
                     if forward {
@@ -6695,33 +7615,35 @@ impl CtrlGitApp {
 
         // Operation / Conflicts
         if let Some(ref repo) = self.repo_state
-            && repo.operation.is_some() && !repo.working.conflicts.is_empty() {
-                let conflicts = &repo.working.conflicts;
-                let current_idx = self
-                    .inspector_state
-                    .conflict_editor
-                    .as_ref()
-                    .and_then(|c| conflicts.iter().position(|f| f.path == c.path));
-                let next_idx = match current_idx {
-                    Some(idx) => {
-                        if forward {
-                            (idx + 1) % conflicts.len()
-                        } else {
-                            (idx + conflicts.len() - 1) % conflicts.len()
-                        }
+            && repo.operation.is_some()
+            && !repo.working.conflicts.is_empty()
+        {
+            let conflicts = &repo.working.conflicts;
+            let current_idx = self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .and_then(|c| conflicts.iter().position(|f| f.path == c.path));
+            let next_idx = match current_idx {
+                Some(idx) => {
+                    if forward {
+                        (idx + 1) % conflicts.len()
+                    } else {
+                        (idx + conflicts.len() - 1) % conflicts.len()
                     }
-                    None => {
-                        if forward {
-                            0
-                        } else {
-                            conflicts.len() - 1
-                        }
+                }
+                None => {
+                    if forward {
+                        0
+                    } else {
+                        conflicts.len() - 1
                     }
-                };
-                let conflict_file = conflicts[next_idx].clone();
-                self.open_conflict_file(conflict_file);
-                return;
-            }
+                }
+            };
+            let conflict_file = conflicts[next_idx].clone();
+            self.open_conflict_file(conflict_file);
+            return;
+        }
 
         // Working tree changes (WIP mode: unstaged first, staged second)
         if let Some(ref repo) = self.repo_state.clone() {
@@ -6735,15 +7657,11 @@ impl CtrlGitApp {
             if items.is_empty() {
                 return;
             }
-            let current_idx = self
-                .inspector_state
-                .selected_file
-                .as_ref()
-                .and_then(|sel| {
-                    items
-                        .iter()
-                        .position(|(f, staged)| f.path == sel.path && *staged == self.inspector_state.is_staged)
-                });
+            let current_idx = self.inspector_state.selected_file.as_ref().and_then(|sel| {
+                items.iter().position(|(f, staged)| {
+                    f.path == sel.path && *staged == self.inspector_state.is_staged
+                })
+            });
             let next_idx = match current_idx {
                 Some(idx) => {
                     if forward {
@@ -6764,11 +7682,15 @@ impl CtrlGitApp {
             if staged {
                 self.inspector_state.selected_files.clear();
                 self.inspector_state.selected_staged_files.clear();
-                self.inspector_state.selected_staged_files.insert(file.path.clone());
+                self.inspector_state
+                    .selected_staged_files
+                    .insert(file.path.clone());
             } else {
                 self.inspector_state.selected_staged_files.clear();
                 self.inspector_state.selected_files.clear();
-                self.inspector_state.selected_files.insert(file.path.clone());
+                self.inspector_state
+                    .selected_files
+                    .insert(file.path.clone());
             }
             self.inspector_state.last_clicked_file = Some(file.path.clone());
             self.inspector_state.conflict_editor = None;
@@ -6796,7 +7718,10 @@ impl CtrlGitApp {
     /// Steps through settings categories forward or backward.
     pub fn step_settings_category(&mut self, forward: bool) {
         let all = crate::settings::SettingsCategory::all();
-        if let Some(pos) = all.iter().position(|c| *c == self.settings_state.active_category) {
+        if let Some(pos) = all
+            .iter()
+            .position(|c| *c == self.settings_state.active_category)
+        {
             let next_pos = if forward {
                 (pos + 1) % all.len()
             } else {
@@ -6837,12 +7762,14 @@ impl CtrlGitApp {
             if !is_present {
                 if let Some(stash) = repo.stashes.iter().find(|s| s.hash == hash)
                     && let Some(ref p) = stash.parent_hash
-                        && repo.rows.iter().any(|r| {
-                            r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash)
-                        }) {
-                            self.graph_state.scroll_to_hash = Some(p.clone());
-                            return;
-                        }
+                    && repo
+                        .rows
+                        .iter()
+                        .any(|r| r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash))
+                {
+                    self.graph_state.scroll_to_hash = Some(p.clone());
+                    return;
+                }
 
                 if repo.has_more {
                     let needed_count = match git_exec(
@@ -6928,13 +7855,17 @@ impl eframe::App for CtrlGitApp {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         self.handle_close_request(ctx, close_requested);
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
-        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(self.config.git_skip_hooks_when_replaying);
+        ctrlgit_core::git::exec::set_skip_hooks_when_replaying(
+            self.config.git_skip_hooks_when_replaying,
+        );
         ctrlgit_core::askpass::set_save_credentials(self.config.git_save_credentials);
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         crate::avatars::sync(
             ctx,
             self.config.avatars_download,
-            self.repo_state.as_ref().map_or("", |repo| repo.root.as_str()),
+            self.repo_state
+                .as_ref()
+                .map_or("", |repo| repo.root.as_str()),
         );
         // The Settings page and the diff toolbar both change the diff style, and it and the file
         // lists' toolbars the view of the files.
@@ -7070,7 +8001,10 @@ impl eframe::App for CtrlGitApp {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
-                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm { name, unmerged: true });
+                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                        name,
+                        unmerged: true,
+                    });
                 }
                 (Ok(message), follow_up) => {
                     self.set_status(message);
@@ -7078,7 +8012,13 @@ impl eframe::App for CtrlGitApp {
                         self.after_local_job(follow_up);
                     }
                 }
-                (Err(message), Some(JobFollowUp::Commit { summary, description })) => {
+                (
+                    Err(message),
+                    Some(JobFollowUp::Commit {
+                        summary,
+                        description,
+                    }),
+                ) => {
                     self.restore_commit_message(summary, description);
                     self.set_status(message)
                 }
@@ -7108,7 +8048,8 @@ impl eframe::App for CtrlGitApp {
                 continue;
             }
             self.commit_detail_loading = None;
-            let still_selected = self.selected_hashes.len() == 1 && self.selected_hashes.contains(&hash);
+            let still_selected =
+                self.selected_hashes.len() == 1 && self.selected_hashes.contains(&hash);
             if root != self.repo_root || !still_selected {
                 self.open_first_file_on_detail = false;
                 continue;
@@ -7130,7 +8071,11 @@ impl eframe::App for CtrlGitApp {
                 }
                 Err(error) => {
                     self.open_first_file_on_detail = false;
-                    self.set_status(format!("Could not load commit {}: {}", &hash[..7.min(hash.len())], error));
+                    self.set_status(format!(
+                        "Could not load commit {}: {}",
+                        &hash[..7.min(hash.len())],
+                        error
+                    ));
                 }
             }
             ctx.request_repaint();
@@ -7161,7 +8106,10 @@ impl eframe::App for CtrlGitApp {
         } else {
             self.release_compare_memory(ctx);
         }
-        let views_open = (self.inspector_state.diff_content.is_some(), self.editor_file_content.is_some());
+        let views_open = (
+            self.inspector_state.diff_content.is_some(),
+            self.editor_file_content.is_some(),
+        );
         if self.views_open.0 && !views_open.0 {
             crate::inspector::diff_view::release_diff_layouts(ctx);
         }
@@ -7212,8 +8160,11 @@ impl eframe::App for CtrlGitApp {
                     self.diff_error = None;
                     self.diff_encoding = read_in;
                     self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
-                    let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace && self.inspector_state.conflict_editor.is_none() {
-                        let (shown, map) = ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(&diff);
+                    let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace
+                        && self.inspector_state.conflict_editor.is_none()
+                    {
+                        let (shown, map) =
+                            ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(&diff);
                         let shown: std::sync::Arc<str> = shown.into();
                         self.diff_whitespace_hidden = Some((shown.clone(), diff.into(), map));
                         shown
@@ -7264,14 +8215,18 @@ impl eframe::App for CtrlGitApp {
                 continue;
             }
             // A failed check is remembered as unsigned, so it is not asked again every frame.
-            let found: HashMap<String, ctrlgit_core::types::SignatureStatus> = res.unwrap_or_default().into_iter().collect();
+            let found: HashMap<String, ctrlgit_core::types::SignatureStatus> =
+                res.unwrap_or_default().into_iter().collect();
             for hash in asked {
                 let status = found.get(&hash).copied().unwrap_or_default();
                 self.graph_state.signatures.insert(hash, status);
             }
             ctx.request_repaint();
         }
-        if !self.signature_in_flight && !self.graph_state.signatures_wanted.is_empty() && !self.repo_root.is_empty() {
+        if !self.signature_in_flight
+            && !self.graph_state.signatures_wanted.is_empty()
+            && !self.repo_root.is_empty()
+        {
             let mut asked = std::mem::take(&mut self.graph_state.signatures_wanted);
             // Drawn before the last answer arrived: some may be known by now.
             asked.retain(|hash| !self.graph_state.signatures.contains_key(hash));
@@ -7283,13 +8238,14 @@ impl eframe::App for CtrlGitApp {
             let repaint = self.repaint.clone();
             self.signature_in_flight = !asked.is_empty()
                 && std::thread::Builder::new()
-                .name("ctrlgit-signatures".into())
-                .spawn(move || {
-                    let res = ctrlgit_core::ops::signature_statuses(&root, &asked).map_err(|e| e.to_string());
-                    let _ = tx.send((root, asked, res));
-                    repaint.request_repaint();
-                })
-                .is_ok();
+                    .name("ctrlgit-signatures".into())
+                    .spawn(move || {
+                        let res = ctrlgit_core::ops::signature_statuses(&root, &asked)
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send((root, asked, res));
+                        repaint.request_repaint();
+                    })
+                    .is_ok();
         }
 
         while let Ok((root, provider, res)) = self.pull_requests_rx.try_recv() {
@@ -7303,7 +8259,12 @@ impl eframe::App for CtrlGitApp {
                 Ok(prs) => {
                     self.sidebar_state.pull_requests = prs.clone();
                     self.sidebar_state.pull_requests_error = None;
-                    if let Some(PromptModal::PullRequests { prs: modal_prs, provider: modal_prov, .. }) = &mut self.prompt_modal {
+                    if let Some(PromptModal::PullRequests {
+                        prs: modal_prs,
+                        provider: modal_prov,
+                        ..
+                    }) = &mut self.prompt_modal
+                    {
                         *modal_prs = prs;
                         *modal_prov = provider;
                     }
@@ -7322,7 +8283,8 @@ impl eframe::App for CtrlGitApp {
             self.is_refreshing = false;
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))
-                    if crate::branch_menu::solo_scope_refs(&state).and_then(|refs| refs.first())
+                    if crate::branch_menu::solo_scope_refs(&state)
+                        .and_then(|refs| refs.first())
                         != self.solo_ref.as_ref() =>
                 {
                     // Started before solo mode was entered or left: load what is asked now.
@@ -7393,7 +8355,8 @@ impl eframe::App for CtrlGitApp {
                 self.follow_vanished_selection(&new_state);
                 self.forget_vanished_mutes(&new_state);
                 let selected_diff_error = self.refresh_selected_working_diff(&new_state);
-                let detected_forge = ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
+                let detected_forge =
+                    ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
                 let prev_forge = self.sidebar_state.forge_provider;
                 self.sidebar_state.forge_provider = detected_forge;
                 self.repo_state = Some(natural_order(new_state));
@@ -7577,7 +8540,11 @@ impl eframe::App for CtrlGitApp {
                 Some(PromptModal::ExportPatch { output_path, .. }) => {
                     *output_path = path_str;
                 }
-                Some(PromptModal::ApplyPatch { patch_path, check_result, .. }) => {
+                Some(PromptModal::ApplyPatch {
+                    patch_path,
+                    check_result,
+                    ..
+                }) => {
                     *patch_path = path_str;
                     *check_result = None;
                 }
@@ -7590,7 +8557,10 @@ impl eframe::App for CtrlGitApp {
         }
 
         while let Ok(path) = self.export_settings_pick_rx.try_recv() {
-            if let Err(err) = self.settings_state.export_settings_to_path(&self.config, &path) {
+            if let Err(err) = self
+                .settings_state
+                .export_settings_to_path(&self.config, &path)
+            {
                 self.set_status(err);
             } else {
                 self.set_status(format!("Exported settings to {}", path.display()));
@@ -7674,8 +8644,8 @@ impl eframe::App for CtrlGitApp {
         if !self.code_view_open() {
             self.code_sidebar_override = None;
         }
-        self.code_view_settled = self.code_view_open()
-            && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
+        self.code_view_settled =
+            self.code_view_open() && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
 
         // Keyboard Shortcuts
         let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
@@ -7688,21 +8658,44 @@ impl eframe::App for CtrlGitApp {
         // F7 types nothing, so the merge tool takes it from its output and its find bar too.
         if nothing_on_top && self.active_tab == AppTab::Graph {
             let step = ui.input(|i| {
-                (!i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7)).then_some(!i.modifiers.shift)
+                (!i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7))
+                    .then_some(!i.modifiers.shift)
             });
-            if let (Some(forward), Some(editor)) = (step, self.inspector_state.conflict_editor.as_mut())
+            if let (Some(forward), Some(editor)) =
+                (step, self.inspector_state.conflict_editor.as_mut())
                 && (!ctx.text_edit_focused() || editor.has_text_focus(&ctx))
             {
                 editor.step_conflict(forward);
             }
         }
         if !typing {
-            let alt_up = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowUp));
-            let alt_down = ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowDown));
+            let alt_up = ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::ArrowUp)
+            });
+            let alt_down = ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::ArrowDown)
+            });
             let plain_up = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowUp));
-            let plain_down = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowDown));
-            let f7_next = ui.input(|i| !i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
-            let f7_prev = ui.input(|i| i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7));
+            let plain_down =
+                ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowDown));
+            let f7_next = ui.input(|i| {
+                !i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::F7)
+            });
+            let f7_prev = ui.input(|i| {
+                i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::F7)
+            });
 
             // The Compare tab steps through its files itself (`render_compare_view`).
             if lists_have_keys && self.active_tab == AppTab::Settings {
@@ -7712,7 +8705,8 @@ impl eframe::App for CtrlGitApp {
                     self.step_settings_category(false);
                 }
             } else if lists_have_keys && self.active_tab == AppTab::Graph {
-                let diff_open = self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
+                let diff_open =
+                    self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
                 let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
                     || self.editor_view.selection.is_some();
 
@@ -7742,24 +8736,50 @@ impl eframe::App for CtrlGitApp {
                 }
             }
 
-            if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
+            if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::Tab)
+            }) {
                 self.next_repo_tab();
-            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.modifiers.shift && i.key_pressed(egui::Key::Tab)) {
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && i.modifiers.shift
+                    && i.key_pressed(egui::Key::Tab)
+            }) {
                 self.prev_repo_tab();
-            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::W)) {
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::W)
+            }) {
                 if self.editor_file_path.is_some() {
                     self.editor_file_path = None;
                     self.editor_file_content = None;
                     self.editor_blame_result = None;
                     self.editor_blame_active = false;
-                } else if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
+                } else if let Some(pos) = self
+                    .open_repo_tabs
+                    .iter()
+                    .position(|r| r == &self.repo_root)
+                {
                     next_close_tab = Some(pos);
                 }
-            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::T)) {
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::T)
+            }) {
                 self.open_repository_dialog();
             }
         }
-        if !typing && ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && !i.modifiers.shift && i.key_pressed(egui::Key::H)) {
+        if !typing
+            && ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::H)
+            })
+        {
             if self.active_tab == AppTab::Reflog {
                 self.active_tab = AppTab::Graph;
             } else {
@@ -7777,7 +8797,8 @@ impl eframe::App for CtrlGitApp {
             if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Commands {
                 self.command_palette.close();
             } else {
-                self.command_palette.open(PaletteMode::Commands, &self.repo_root);
+                self.command_palette
+                    .open(PaletteMode::Commands, &self.repo_root);
             }
         } else if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
@@ -7787,7 +8808,8 @@ impl eframe::App for CtrlGitApp {
             if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Files {
                 self.command_palette.close();
             } else {
-                self.command_palette.open(PaletteMode::Files, &self.repo_root);
+                self.command_palette
+                    .open(PaletteMode::Files, &self.repo_root);
             }
         } else if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
@@ -7803,7 +8825,8 @@ impl eframe::App for CtrlGitApp {
         if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
             // Ctrl+F searches what is on screen: the merge tool, the open diff, the open file,
             // else the graph.
-            let merge_tool = self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
+            let merge_tool =
+                self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
             let diff_open = self.active_tab == AppTab::Graph
                 && self.inspector_state.selected_file.is_some()
                 && self.inspector_state.diff_content.is_some()
@@ -7815,7 +8838,10 @@ impl eframe::App for CtrlGitApp {
                 }
             } else if diff_open {
                 self.inspector_state.diff_selection.view.find.request_open();
-            } else if self.active_tab == AppTab::Graph && self.editor_file_path.is_some() && !self.editor_blame_active {
+            } else if self.active_tab == AppTab::Graph
+                && self.editor_file_path.is_some()
+                && !self.editor_blame_active
+            {
                 self.editor_view.find.request_open();
             } else {
                 self.graph_search_open = true;
@@ -7828,12 +8854,15 @@ impl eframe::App for CtrlGitApp {
         // redo the typing: they must never also rewrite the repository's history.
         let redo_keys = ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
-                && ((i.modifiers.shift && i.key_pressed(egui::Key::Z)) || i.key_pressed(egui::Key::Y))
+                && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                    || i.key_pressed(egui::Key::Y))
         });
         if !typing {
             if redo_keys {
                 self.run_redo();
-            } else if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z)) {
+            } else if ui
+                .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z))
+            {
                 self.run_undo();
             }
         }
@@ -7873,7 +8902,12 @@ impl eframe::App for CtrlGitApp {
             || (self.active_tab == AppTab::Compare && !self.compare_files.is_empty());
         if code_on_screen
             && !ui.ctx().egui_wants_keyboard_input()
-            && ui.input(|i| i.modifiers.alt && !i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::Z))
+            && ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::Z)
+            })
         {
             self.toggle_word_wrap();
         }
@@ -7922,17 +8956,16 @@ impl eframe::App for CtrlGitApp {
                 next_open_repo = Some(parent.root.clone());
             }
         }
-        let return_to_parent_key = ui.input(|i| {
-            i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
-        });
+        let return_to_parent_key =
+            ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
         if return_to_parent_key
             && let Some(parent) = self
                 .repo_state
                 .as_ref()
                 .and_then(|r| r.parent_repo.as_ref())
-            {
-                next_open_repo = Some(parent.root.clone());
-            }
+        {
+            next_open_repo = Some(parent.root.clone());
+        }
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
@@ -7962,14 +8995,26 @@ impl eframe::App for CtrlGitApp {
                 self.close_graph_search();
             } else if self.graph_path_filter.is_some() {
                 self.set_graph_path_filter(None);
-            } else if self.inspector_state.conflict_editor.as_ref().is_some_and(|editor| editor.find_open()) {
+            } else if self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.find_open())
+            {
                 // Esc closes the search before it closes the merge tool.
                 if let Some(editor) = &mut self.inspector_state.conflict_editor {
                     editor.close_find();
                 }
-            } else if self.inspector_state.conflict_editor.as_mut().is_some_and(|editor| editor.close_completion(&ctx)) {
+            } else if self
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .is_some_and(|editor| editor.close_completion(&ctx))
+            {
                 // And the list of words in its output.
-            } else if (self.diff_file_mode || self.editor_edit_mode) && ui.ctx().egui_wants_keyboard_input() {
+            } else if (self.diff_file_mode || self.editor_edit_mode)
+                && ui.ctx().egui_wants_keyboard_input()
+            {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
             } else if self.inspector_state.selected_file.is_some()
                 && self.inspector_state.conflict_editor.is_none()
@@ -7980,7 +9025,11 @@ impl eframe::App for CtrlGitApp {
                 self.inspector_state.diff_selection.view.find.in_selection = None;
             } else if self.inspector_state.selected_file.is_some()
                 && self.inspector_state.conflict_editor.is_none()
-                && (!self.inspector_state.diff_selection.selected_lines.is_empty()
+                && (!self
+                    .inspector_state
+                    .diff_selection
+                    .selected_lines
+                    .is_empty()
                     || self.inspector_state.diff_selection.view.selection.is_some())
             {
                 self.inspector_state.diff_selection.clear_selection();
@@ -8012,298 +9061,451 @@ impl eframe::App for CtrlGitApp {
         // Top Toolbar & Menu Bar
         // The title bar is the deepest layer; it has no bottom margin, so the active tab reaches
         // its edge and opens into the chrome below.
-        let top_bar_frame = bar_frame(ui.style()).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 0 });
-        egui::Panel::top("top_menu").frame(top_bar_frame).show_separator_line(false).show(ui, |ui| {
-            let avail_w = ui.available_width();
+        let top_bar_frame = bar_frame(ui.style()).inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 4,
+            bottom: 0,
+        });
+        egui::Panel::top("top_menu")
+            .frame(top_bar_frame)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let avail_w = ui.available_width();
 
-            // Panel toggles and zoom controls live on the right; tools are in the action bar above the graph.
-            let zoom_controls_w: f32 = if avail_w >= 560.0 { 96.0 } else { 0.0 };
-            let needed_right_w: f32 = 26.0 * 2.0 + 4.0 + zoom_controls_w;
-            let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
+                // Panel toggles and zoom controls live on the right; tools are in the action bar above the graph.
+                let zoom_controls_w: f32 = if avail_w >= 560.0 { 96.0 } else { 0.0 };
+                let needed_right_w: f32 = 26.0 * 2.0 + 4.0 + zoom_controls_w;
+                let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
-            // Primary tabs are centred on the window. Not on the graph area: the sidebar and the
-            // inspector come and go with what is selected (a diff puts the sidebar aside, Reflog
-            // and Settings have no inspector), and the tabs moved with them.
-            let stable_tabs_w = self.stable_primary_tabs_width(ui);
-            let transient_tabs_w = self.transient_primary_tabs_width(ui);
-            let gap = ui.spacing().item_spacing.x;
-            let max_left_w = (avail_w - stable_tabs_w - gap * 2.0 - right_need_w).max(0.0);
-            // Keep File / Repository and the current branch visible: on a narrow window the tabs
-            // move right of the centre rather than push the branch out of view. This depends on
-            // the window's width only, never on the selection.
-            let min_left_w = 300.0_f32.min(max_left_w);
-            let left_w = (avail_w * 0.5 - gap - stable_tabs_w * 0.5)
-                .max(min_left_w)
-                .min(max_left_w);
-            // The file tab takes what is left before the right zone, and is clipped past it.
-            let tabs_w = (stable_tabs_w + transient_tabs_w)
-                .min((avail_w - left_w - gap * 2.0 - right_need_w).max(stable_tabs_w));
+                // Primary tabs are centred on the window. Not on the graph area: the sidebar and the
+                // inspector come and go with what is selected (a diff puts the sidebar aside, Reflog
+                // and Settings have no inspector), and the tabs moved with them.
+                let stable_tabs_w = self.stable_primary_tabs_width(ui);
+                let transient_tabs_w = self.transient_primary_tabs_width(ui);
+                let gap = ui.spacing().item_spacing.x;
+                let max_left_w = (avail_w - stable_tabs_w - gap * 2.0 - right_need_w).max(0.0);
+                // Keep File / Repository and the current branch visible: on a narrow window the tabs
+                // move right of the centre rather than push the branch out of view. This depends on
+                // the window's width only, never on the selection.
+                let min_left_w = 300.0_f32.min(max_left_w);
+                let left_w = (avail_w * 0.5 - gap - stable_tabs_w * 0.5)
+                    .max(min_left_w)
+                    .min(max_left_w);
+                // The file tab takes what is left before the right zone, and is clipped past it.
+                let tabs_w = (stable_tabs_w + transient_tabs_w)
+                    .min((avail_w - left_w - gap * 2.0 - right_need_w).max(stable_tabs_w));
 
-            let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
-            let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
-            ui.horizontal(|ui| {
-                let (bar_rect, _) = ui.allocate_exact_size(vec2(avail_w, TOP_BAR_HEIGHT), Sense::hover());
-                let left_rect = Rect::from_min_size(bar_rect.min, vec2(left_w, TOP_BAR_HEIGHT));
-                let tabs_rect = Rect::from_min_size(
-                    pos2(left_rect.right() + gap, bar_rect.top()),
-                    vec2(tabs_w, TOP_BAR_HEIGHT),
-                );
-                let right_rect = Rect::from_min_max(
-                    pos2(tabs_rect.right() + gap, bar_rect.top()),
-                    bar_rect.right_bottom(),
-                );
-                top_bar_zone(ui, left_rect, zone_ltr, |ui| {
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
+                let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
+                ui.horizontal(|ui| {
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(vec2(avail_w, TOP_BAR_HEIGHT), Sense::hover());
+                    let left_rect = Rect::from_min_size(bar_rect.min, vec2(left_w, TOP_BAR_HEIGHT));
+                    let tabs_rect = Rect::from_min_size(
+                        pos2(left_rect.right() + gap, bar_rect.top()),
+                        vec2(tabs_w, TOP_BAR_HEIGHT),
+                    );
+                    let right_rect = Rect::from_min_max(
+                        pos2(tabs_rect.right() + gap, bar_rect.top()),
+                        bar_rect.right_bottom(),
+                    );
+                    top_bar_zone(ui, left_rect, zone_ltr, |ui| {
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
-                    egui::MenuBar::new().ui(ui, |ui| {
-                        // File: where repositories come from and the application itself.
-                        // Repository: what to do with the one that is open. Nothing in both.
-                        ui.menu_button("File", |ui| {
-                            if ui.add(egui::Button::new("New Repository Tab…").shortcut_text("Ctrl+T")).clicked() {
-                                self.open_repository_dialog();
-                                ui.close();
-                            }
-                            if ui.add(egui::Button::new("Open Repository…").shortcut_text("Ctrl+O")).clicked() {
-                                self.open_repository_dialog();
-                                ui.close();
-                            }
-                            if self.open_repo_tabs.len() > 1
-                                && ui.add(egui::Button::new("Close Repository Tab").shortcut_text("Ctrl+W")).clicked()
-                            {
-                                if let Some(pos) = self.open_repo_tabs.iter().position(|r| r == &self.repo_root) {
-                                    next_close_tab = Some(pos);
+                        egui::MenuBar::new().ui(ui, |ui| {
+                            // File: where repositories come from and the application itself.
+                            // Repository: what to do with the one that is open. Nothing in both.
+                            ui.menu_button("File", |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new("New Repository Tab…")
+                                            .shortcut_text("Ctrl+T"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_repository_dialog();
+                                    ui.close();
                                 }
-                                ui.close();
-                            }
-                            if ui.add(egui::Button::new("Clone Repository…").shortcut_text("Ctrl+Shift+O")).clicked() {
-                                self.open_clone_dialog();
-                                ui.close();
-                            }
-                            let recent: Vec<String> = self
-                                .config
-                                .recent_repos
-                                .iter()
-                                .filter(|path| **path != self.repo_root)
-                                .take(10)
-                                .cloned()
-                                .collect();
-                            ui.add_enabled_ui(!recent.is_empty(), |ui| {
-                                ui.menu_button("Open Recent", |ui| {
-                                    for path in &recent {
-                                        let name = repo_display_name(path);
-                                        if ui.button(&name).on_hover_text(path).clicked() {
-                                            next_open_repo = Some(path.clone());
-                                            ui.close();
+                                if ui
+                                    .add(
+                                        egui::Button::new("Open Repository…")
+                                            .shortcut_text("Ctrl+O"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_repository_dialog();
+                                    ui.close();
+                                }
+                                if self.open_repo_tabs.len() > 1
+                                    && ui
+                                        .add(
+                                            egui::Button::new("Close Repository Tab")
+                                                .shortcut_text("Ctrl+W"),
+                                        )
+                                        .clicked()
+                                {
+                                    if let Some(pos) = self
+                                        .open_repo_tabs
+                                        .iter()
+                                        .position(|r| r == &self.repo_root)
+                                    {
+                                        next_close_tab = Some(pos);
+                                    }
+                                    ui.close();
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new("Clone Repository…")
+                                            .shortcut_text("Ctrl+Shift+O"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_clone_dialog();
+                                    ui.close();
+                                }
+                                let recent: Vec<String> = self
+                                    .config
+                                    .recent_repos
+                                    .iter()
+                                    .filter(|path| **path != self.repo_root)
+                                    .take(10)
+                                    .cloned()
+                                    .collect();
+                                ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                                    ui.menu_button("Open Recent", |ui| {
+                                        for path in &recent {
+                                            let name = repo_display_name(path);
+                                            if ui.button(&name).on_hover_text(path).clicked() {
+                                                next_open_repo = Some(path.clone());
+                                                ui.close();
+                                            }
                                         }
+                                    });
+                                });
+                                ui.separator();
+                                if self.active_tab == AppTab::Settings {
+                                    if ui
+                                        .add(
+                                            egui::Button::new("Exit Settings").shortcut_text("Esc"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.active_tab = AppTab::Graph;
+                                        ui.close();
+                                    }
+                                } else if ui
+                                    .add(egui::Button::new("Settings").shortcut_text("Ctrl+,"))
+                                    .clicked()
+                                {
+                                    self.active_tab = AppTab::Settings;
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Quit").clicked() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            });
+
+                            ui.menu_button("Repository", |ui| {
+                                if let Some(parent) = self
+                                    .repo_state
+                                    .as_ref()
+                                    .and_then(|r| r.parent_repo.as_ref())
+                                {
+                                    let parent_root = parent.root.clone();
+                                    if ui
+                                        .add(
+                                            egui::Button::new(format!(
+                                                "↖ Return to {}",
+                                                parent.name
+                                            ))
+                                            .shortcut_text("Alt+Up"),
+                                        )
+                                        .clicked()
+                                    {
+                                        next_open_repo = Some(parent_root);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                }
+                                let has_repo = self.repo_state.is_some();
+                                ui.add_enabled_ui(has_repo, |ui| {
+                                    if ui.button("Fetch All Remotes").clicked() {
+                                        let prune = self.config.fetch_auto_prune;
+                                        self.run_git_action_async(
+                                            "Fetch all remotes",
+                                            move |root| {
+                                                fetch(&root, prune).map_err(|e| e.to_string())
+                                            },
+                                        );
+                                        ui.close();
+                                    }
+                                    let (pull_mode, options) = self.configured_pull();
+                                    if ui.button(pull_mode.label()).clicked() {
+                                        self.run_git_action_async(pull_mode.label(), move |root| {
+                                            pull(&root, pull_mode, options)
+                                                .map_err(|e| e.to_string())
+                                        });
+                                        ui.close();
+                                    }
+                                    if ui.button("Push").clicked() {
+                                        self.run_git_action_async("Push", |root| {
+                                            push(&root, None).map_err(|e| e.to_string())
+                                        });
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button("Pull From…")
+                                        .on_hover_text(
+                                            "Pull a branch of a remote other than the upstream",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_pull_from();
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button("Push To…")
+                                        .on_hover_text(
+                                            "Push the current branch to a remote branch you choose",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_push_to(false);
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Reveal in File Manager").clicked() {
+                                        let root = self.repo_root.clone();
+                                        match open::that_detached(&root) {
+                                            Ok(()) => self.set_status(format!(
+                                                "Opened '{root}' in file manager"
+                                            )),
+                                            Err(e) => self.set_status(format!(
+                                                "Could not reveal '{root}' in file manager: {e}"
+                                            )),
+                                        }
+                                        ui.close();
+                                    }
+                                    if ui.button("Open in Terminal").clicked() {
+                                        if let Err(e) = open_terminal(&self.repo_root) {
+                                            self.set_status(format!(
+                                                "Could not open a terminal: {e}"
+                                            ));
+                                        }
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .add(egui::Button::new("Refresh").shortcut_text("F5"))
+                                        .clicked()
+                                    {
+                                        self.refresh_state();
+                                        ui.close();
                                     }
                                 });
                             });
-                            ui.separator();
-                            if self.active_tab == AppTab::Settings {
-                                if ui.add(egui::Button::new("Exit Settings").shortcut_text("Esc")).clicked() {
-                                    self.active_tab = AppTab::Graph;
-                                    ui.close();
-                                }
-                            } else if ui.add(egui::Button::new("Settings").shortcut_text("Ctrl+,")).clicked() {
-                                self.active_tab = AppTab::Settings;
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Quit").clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                        });
 
-                        ui.menu_button("Repository", |ui| {
-                            if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
-                                let parent_root = parent.root.clone();
-                                if ui
-                                    .add(egui::Button::new(format!("↖ Return to {}", parent.name)).shortcut_text("Alt+Up"))
+                            ui.separator();
+
+                            // Repository › branch, inside the menu bar: egui's MenuBar takes the zone's
+                            // whole width, so anything after it was out of view. Both names shorten
+                            // with "…" to the room left before the tabs (the full names on hover).
+                            let repo_name = self
+                                .repo_state
+                                .as_ref()
+                                .map(|r| r.name.clone())
+                                .unwrap_or_else(|| "CtrlGit".to_string());
+                            // A rebase leaves HEAD detached: name the branch being rebased. Otherwise a
+                            // detached HEAD (as submodules usually are) shows its commit.
+                            let current_branch = self
+                                .repo_state
+                                .as_ref()
+                                .and_then(|r| {
+                                    r.branch.clone().or_else(|| {
+                                        if r.operation.as_deref() == Some("rebase") {
+                                            r.operation_detail.as_ref().map(|d| d.source.clone())
+                                        } else {
+                                            r.head.as_ref().map(|h| {
+                                                format!(
+                                                    "{} (detached)",
+                                                    h.chars().take(7).collect::<String>()
+                                                )
+                                            })
+                                        }
+                                    })
+                                })
+                                .unwrap_or_else(|| "HEAD".to_string());
+                            let in_operation = self
+                                .repo_state
+                                .as_ref()
+                                .is_some_and(|r| r.operation.is_some());
+
+                            // In a submodule the first crumb leads back to the main repository. It is
+                            // the one visible way back (with Repository > Return, Alt+Up and the
+                            // mouse's back button), so it never hides: on a narrow bar it is "↖" alone.
+                            if let Some(parent) = self
+                                .repo_state
+                                .as_ref()
+                                .and_then(|r| r.parent_repo.as_ref())
+                            {
+                                let room = ui.available_width();
+                                let label = if room >= 240.0 {
+                                    crate::fit::elided(
+                                        ui,
+                                        &format!("↖ {}", parent.name),
+                                        font_small(),
+                                        warning(),
+                                        (room * 0.3).min(180.0),
+                                    )
+                                } else {
+                                    crate::fit::elided(ui, "↖", font_small(), warning(), 40.0)
+                                };
+                                let parent_btn = ui.add(tinted_galley_button(label, warning()));
+                                let parent_btn = accessible(
+                                    parent_btn,
+                                    egui::Role::Button,
+                                    None,
+                                    "Return to the main repository",
+                                );
+                                if parent_btn
+                                    .on_hover_text(format!(
+                                        "Return to the main repository {}\n{} (Alt+Up)",
+                                        parent.name, parent.root
+                                    ))
                                     .clicked()
                                 {
-                                    next_open_repo = Some(parent_root);
-                                    ui.close();
+                                    next_open_repo = Some(parent.root.clone());
                                 }
-                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("›")
+                                        .font(font_small())
+                                        .color(text_dim()),
+                                );
                             }
-                            let has_repo = self.repo_state.is_some();
-                            ui.add_enabled_ui(has_repo, |ui| {
-                                if ui.button("Fetch All Remotes").clicked() {
-                                    let prune = self.config.fetch_auto_prune;
-                                    self.run_git_action_async("Fetch all remotes", move |root| fetch(&root, prune).map_err(|e| e.to_string()));
-                                    ui.close();
+
+                            let room = ui.available_width() - 8.0;
+                            if room >= 180.0 {
+                                let (r_ic, _) =
+                                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
+                                let repo_room = (room * 0.4).min(220.0);
+                                let galley = crate::fit::elided(
+                                    ui,
+                                    &repo_name,
+                                    font_small(),
+                                    text_bright(),
+                                    repo_room,
+                                );
+                                let repo_btn =
+                                    ui.add(egui::Label::new(galley).sense(Sense::click()));
+                                if repo_btn.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                let (pull_mode, options) = self.configured_pull();
-                                if ui.button(pull_mode.label()).clicked() {
-                                    self.run_git_action_async(pull_mode.label(), move |root| pull(&root, pull_mode, options).map_err(|e| e.to_string()));
-                                    ui.close();
+                                if repo_btn
+                                    .on_hover_text(format!(
+                                        "{repo_name}\nOpen the repository manager"
+                                    ))
+                                    .clicked()
+                                {
+                                    self.sidebar_state.show_repo_manager =
+                                        !self.sidebar_state.show_repo_manager;
                                 }
-                                if ui.button("Push").clicked() {
-                                    self.run_git_action_async("Push", |root| push(&root, None).map_err(|e| e.to_string()));
-                                    ui.close();
-                                }
-                                if ui.button("Pull From…").on_hover_text("Pull a branch of a remote other than the upstream").clicked() {
-                                    self.open_pull_from();
-                                    ui.close();
-                                }
-                                if ui.button("Push To…").on_hover_text("Push the current branch to a remote branch you choose").clicked() {
-                                    self.open_push_to(false);
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Reveal in File Manager").clicked() {
-                                    let root = self.repo_root.clone();
-                                    match open::that_detached(&root) {
-                                        Ok(()) => self.set_status(format!("Opened '{root}' in file manager")),
-                                        Err(e) => self.set_status(format!("Could not reveal '{root}' in file manager: {e}")),
-                                    }
-                                    ui.close();
-                                }
-                                if ui.button("Open in Terminal").clicked() {
-                                    if let Err(e) = open_terminal(&self.repo_root) {
-                                        self.set_status(format!("Could not open a terminal: {e}"));
-                                    }
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.add(egui::Button::new("Refresh").shortcut_text("F5")).clicked() {
-                                    self.refresh_state();
-                                    ui.close();
-                                }
-                            });
+                                ui.label(
+                                    egui::RichText::new("›")
+                                        .font(font_small())
+                                        .color(text_dim()),
+                                );
+                            }
+                            let branch_color = if in_operation { warning() } else { success() };
+                            let branch_room = ui.available_width() - 8.0;
+                            if let Some(chip) = crate::fit::chip_within(
+                                ui,
+                                Some(Codicon::GitBranch),
+                                &current_branch,
+                                branch_color,
+                                font_small(),
+                                branch_room.min(320.0),
+                            ) {
+                                chip.on_hover_text(format!("Current branch: {current_branch}"));
+                            }
                         });
+                    });
 
-                        ui.separator();
+                    // Centre Zone: Primary tabs (Graph, Compare, Reflog, Changes), centred on the window
+                    top_bar_zone(ui, tabs_rect, zone_ltr, |ui| self.render_primary_tabs(ui));
 
-                        // Repository › branch, inside the menu bar: egui's MenuBar takes the zone's
-                        // whole width, so anything after it was out of view. Both names shorten
-                        // with "…" to the room left before the tabs (the full names on hover).
-                        let repo_name = self
-                            .repo_state
-                            .as_ref()
-                            .map(|r| r.name.clone())
-                            .unwrap_or_else(|| "CtrlGit".to_string());
-                        // A rebase leaves HEAD detached: name the branch being rebased. Otherwise a
-                        // detached HEAD (as submodules usually are) shows its commit.
-                        let current_branch = self
-                            .repo_state
-                            .as_ref()
-                            .and_then(|r| {
-                                r.branch.clone().or_else(|| {
-                                    if r.operation.as_deref() == Some("rebase") {
-                                        r.operation_detail.as_ref().map(|d| d.source.clone())
-                                    } else {
-                                        r.head.as_ref().map(|h| format!("{} (detached)", h.chars().take(7).collect::<String>()))
-                                    }
-                                })
-                            })
-                            .unwrap_or_else(|| "HEAD".to_string());
-                        let in_operation = self.repo_state.as_ref().is_some_and(|r| r.operation.is_some());
-
-                        // In a submodule the first crumb leads back to the main repository. It is
-                        // the one visible way back (with Repository > Return, Alt+Up and the
-                        // mouse's back button), so it never hides: on a narrow bar it is "↖" alone.
-                        if let Some(parent) = self.repo_state.as_ref().and_then(|r| r.parent_repo.as_ref()) {
-                            let room = ui.available_width();
-                            let label = if room >= 240.0 {
-                                crate::fit::elided(ui, &format!("↖ {}", parent.name), font_small(), warning(), (room * 0.3).min(180.0))
+                    // Right Zone: zoom controls and panel toggles; tools sit in the action bar above the graph.
+                    top_bar_zone(ui, right_rect, zone_rtl, |ui| {
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        if self.active_tab != AppTab::Settings {
+                            let is_insp = self.config.show_inspector;
+                            let insp_tt = if is_insp {
+                                "Hide Inspector Panel (Ctrl+B)"
                             } else {
-                                crate::fit::elided(ui, "↖", font_small(), warning(), 40.0)
+                                "Show Inspector Panel (Ctrl+B)"
                             };
-                            let parent_btn = ui.add(tinted_galley_button(label, warning()));
-                            let parent_btn = accessible(parent_btn, egui::Role::Button, None, "Return to the main repository");
-                            if parent_btn
-                                .on_hover_text(format!(
-                                    "Return to the main repository {}\n{} (Alt+Up)",
-                                    parent.name, parent.root
-                                ))
-                                .clicked()
+                            if codicon_icon_toggle_button(
+                                ui,
+                                Codicon::LayoutSidebarRight,
+                                14.0,
+                                is_insp,
+                                insp_tt,
+                            )
+                            .clicked()
                             {
-                                next_open_repo = Some(parent.root.clone());
+                                self.config.show_inspector = !self.config.show_inspector;
+                                let _ = ctrlgit_core::config::save_config(&self.config);
                             }
-                            ui.label(egui::RichText::new("›").font(font_small()).color(text_dim()));
-                        }
 
-                        let room = ui.available_width() - 8.0;
-                        if room >= 180.0 {
-                            let (r_ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
-                            let repo_room = (room * 0.4).min(220.0);
-                            let galley = crate::fit::elided(ui, &repo_name, font_small(), text_bright(), repo_room);
-                            let repo_btn = ui.add(egui::Label::new(galley).sense(Sense::click()));
-                            if repo_btn.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if repo_btn
-                                .on_hover_text(format!("{repo_name}\nOpen the repository manager"))
-                                .clicked()
+                            let is_sb = self.is_sidebar_visible();
+                            let sb_tt = if is_sb {
+                                "Hide Left Sidebar (Ctrl+Shift+B)"
+                            } else {
+                                "Show Left Sidebar (Ctrl+Shift+B)"
+                            };
+                            if codicon_icon_toggle_button(
+                                ui,
+                                Codicon::LayoutSidebarLeft,
+                                14.0,
+                                is_sb,
+                                sb_tt,
+                            )
+                            .clicked()
                             {
-                                self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
+                                self.toggle_sidebar();
                             }
-                            ui.label(egui::RichText::new("›").font(font_small()).color(text_dim()));
                         }
-                        let branch_color = if in_operation { warning() } else { success() };
-                        let branch_room = ui.available_width() - 8.0;
-                        if let Some(chip) = crate::fit::chip_within(
-                            ui,
-                            Some(Codicon::GitBranch),
-                            &current_branch,
-                            branch_color,
-                            font_small(),
-                            branch_room.min(320.0),
-                        ) {
-                            chip.on_hover_text(format!("Current branch: {current_branch}"));
+                        if ui.available_width() >= 92.0 {
+                            if self.active_tab != AppTab::Settings {
+                                let (sep_rect, _) =
+                                    ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(sep_rect.center().x, sep_rect.top() + 1.0),
+                                        pos2(sep_rect.center().x, sep_rect.bottom() - 1.0),
+                                    ],
+                                    Stroke::new(1.0, border_subtle()),
+                                );
+                            }
+                            self.render_zoom_controls(ui);
                         }
                     });
                 });
-
-                // Centre Zone: Primary tabs (Graph, Compare, Reflog, Changes), centred on the window
-                top_bar_zone(ui, tabs_rect, zone_ltr, |ui| {
-                    self.render_primary_tabs(ui)
-                });
-
-                // Right Zone: zoom controls and panel toggles; tools sit in the action bar above the graph.
-                top_bar_zone(ui, right_rect, zone_rtl, |ui| {
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    if self.active_tab != AppTab::Settings {
-                        let is_insp = self.config.show_inspector;
-                        let insp_tt = if is_insp { "Hide Inspector Panel (Ctrl+B)" } else { "Show Inspector Panel (Ctrl+B)" };
-                        if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarRight, 14.0, is_insp, insp_tt).clicked() {
-                            self.config.show_inspector = !self.config.show_inspector;
-                            let _ = ctrlgit_core::config::save_config(&self.config);
-                        }
-
-                        let is_sb = self.is_sidebar_visible();
-                        let sb_tt = if is_sb { "Hide Left Sidebar (Ctrl+Shift+B)" } else { "Show Left Sidebar (Ctrl+Shift+B)" };
-                        if codicon_icon_toggle_button(ui, Codicon::LayoutSidebarLeft, 14.0, is_sb, sb_tt).clicked() {
-                            self.toggle_sidebar();
-                        }
-                    }
-                    if ui.available_width() >= 92.0 {
-                        if self.active_tab != AppTab::Settings {
-                            let (sep_rect, _) = ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
-                            ui.painter().line_segment(
-                                [
-                                    pos2(sep_rect.center().x, sep_rect.top() + 1.0),
-                                    pos2(sep_rect.center().x, sep_rect.bottom() - 1.0),
-                                ],
-                                Stroke::new(1.0, border_subtle()),
-                            );
-                        }
-                        self.render_zoom_controls(ui);
-                    }
-                });
-
             });
-
-        });
 
         // Repository Tabs Bar (when multiple repositories are open)
         if self.active_tab != AppTab::Settings && self.open_repo_tabs.len() > 1 {
             let tabs_bar_frame = egui::Frame::new()
                 .fill(bg_secondary())
                 .stroke(Stroke::new(1.0, border_subtle()))
-                .inner_margin(egui::Margin { left: 8, right: 8, top: 3, bottom: 3 });
+                .inner_margin(egui::Margin {
+                    left: 8,
+                    right: 8,
+                    top: 3,
+                    bottom: 3,
+                });
             egui::Panel::top("repo_tabs_bar")
                 .frame(tabs_bar_frame)
                 .show_separator_line(false)
@@ -8334,29 +9536,33 @@ impl eframe::App for CtrlGitApp {
                     )
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("🎯 Solo Mode")
-                                    .strong()
-                                    .color(info()),
-                            );
+                            ui.label(egui::RichText::new("🎯 Solo Mode").strong().color(info()));
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(format!("Showing only the history of {}", solo_name))
-                                        .color(text_primary()),
+                                    egui::RichText::new(format!(
+                                        "Showing only the history of {}",
+                                        solo_name
+                                    ))
+                                    .color(text_primary()),
                                 )
                                 .truncate(),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let exit = ui
-                                    .add(
-                                        solid_button("✕ Show All Branches", Tone::Accent)
-                                        .min_size(vec2(0.0, 24.0)),
-                                    )
-                                    .on_hover_text("Exit solo mode and show every branch in the graph");
-                                if exit.clicked() {
-                                    self.set_solo(None);
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let exit = ui
+                                        .add(
+                                            solid_button("✕ Show All Branches", Tone::Accent)
+                                                .min_size(vec2(0.0, 24.0)),
+                                        )
+                                        .on_hover_text(
+                                            "Exit solo mode and show every branch in the graph",
+                                        );
+                                    if exit.clicked() {
+                                        self.set_solo(None);
+                                    }
+                                },
+                            );
                         });
                     });
             }
@@ -8434,125 +9640,196 @@ impl eframe::App for CtrlGitApp {
         }
 
         // Bottom Status Bar (3 distinct non-overlapping zones: Left Repo info, Center Notification badge, Right Tools)
-        egui::Panel::bottom("status_bar").frame(bar_frame(ui.style())).show_separator_line(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // As tall as the notification badge, so the bar and the panels above it don't
-                // jump when a notification comes and goes.
-                ui.set_min_height(ui_px(20.0) + 12.0);
-                let avail_w = ui.available_width();
-                let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
-                let is_open = self.console_state.is_open;
+        egui::Panel::bottom("status_bar")
+            .frame(bar_frame(ui.style()))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // As tall as the notification badge, so the bar and the panels above it don't
+                    // jump when a notification comes and goes.
+                    ui.set_min_height(ui_px(20.0) + 12.0);
+                    let avail_w = ui.available_width();
+                    let (logs_len, err_count) = ctrlgit_core::get_git_command_log_summary();
+                    let is_open = self.console_state.is_open;
 
-                let is_narrow = avail_w < 700.0;
-                let is_very_narrow = avail_w < 500.0;
+                    let is_narrow = avail_w < 700.0;
+                    let is_very_narrow = avail_w < 500.0;
 
-                let mut console_label = if is_narrow {
-                    format!("Console ({})", logs_len)
-                } else {
-                    format!("Git Console ({})", logs_len)
-                };
-                if err_count > 0 {
-                    console_label.push_str(&format!(" ⚠ {}", err_count));
-                }
-
-                let has_editor = ctrlgit_core::is_editor_available(&self.config.editor_command);
-                let active_operation = self
-                    .repo_state
-                    .as_ref()
-                    .and_then(|repo| repo.operation.as_deref())
-                    .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
-                    .map(str::to_string);
-                let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
-                // A failure stays longer than other news, and as long as the pointer is on it.
-                let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
-                    time.elapsed() < Duration::from_secs(if is_failure_status(msg) { 15 } else { 5 })
-                });
-
-                // 1. Calculate space for Right Tools (Console, Terminal, Editor)
-                let mut tools_w = 0.0;
-                tools_w += crate::fit::text_width(ui, &console_label, font_body()) + 26.0 + 16.0;
-                tools_w += if is_very_narrow { 32.0 } else { crate::fit::text_width(ui, "Terminal", font_body()) + 26.0 + 16.0 } + 8.0;
-                if has_editor {
-                    tools_w += if is_very_narrow { 32.0 } else { crate::fit::text_width(ui, &editor_name, font_body()) + 26.0 + 16.0 } + 8.0;
-                }
-                if active_operation.is_some() {
-                    tools_w += 210.0;
-                }
-                let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
-
-                // 2. Budget space for Left repo/branch info vs Center status notification
-                let rem_w = (avail_w - tools_w - 16.0).max(20.0);
-                let (left_w, badge_w) = if has_status_msg {
-                    let bw = if is_narrow {
-                        (rem_w * 0.40).clamp(60.0, 180.0)
+                    let mut console_label = if is_narrow {
+                        format!("Console ({})", logs_len)
                     } else {
-                        (rem_w * 0.45).clamp(80.0, 260.0)
+                        format!("Git Console ({})", logs_len)
                     };
-                    let lw = (rem_w - bw - 8.0).max(10.0);
-                    (lw, bw)
-                } else {
-                    (rem_w, 0.0)
-                };
+                    if err_count > 0 {
+                        console_label.push_str(&format!(" ⚠ {}", err_count));
+                    }
 
-                // Zone A: Left Repository Path & Active Branch (Strictly clipped and truncated)
-                ui.allocate_ui_with_layout(vec2(left_w, ui_px(20.0)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    // The branch's room is set aside first, up to half the zone; a long path is
-                    // then shortened into what is left instead of squeezing the branch to nothing.
-                    let branch = self.repo_state.as_ref().and_then(|state| state.branch.as_deref());
-                    let branch_room = match branch {
-                        Some(branch) if left_w >= 160.0 => {
-                            (crate::fit::text_width(ui, branch, font_small()) + 40.0).min(left_w * 0.5)
-                        }
-                        _ => 0.0,
+                    let has_editor = ctrlgit_core::is_editor_available(&self.config.editor_command);
+                    let active_operation = self
+                        .repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.operation.as_deref())
+                        .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
+                        .map(str::to_string);
+                    let editor_name =
+                        ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
+                    // A failure stays longer than other news, and as long as the pointer is on it.
+                    let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
+                        time.elapsed()
+                            < Duration::from_secs(if is_failure_status(msg) { 15 } else { 5 })
+                    });
+
+                    // 1. Calculate space for Right Tools (Console, Terminal, Editor)
+                    let mut tools_w = 0.0;
+                    tools_w +=
+                        crate::fit::text_width(ui, &console_label, font_body()) + 26.0 + 16.0;
+                    tools_w += if is_very_narrow {
+                        32.0
+                    } else {
+                        crate::fit::text_width(ui, "Terminal", font_body()) + 26.0 + 16.0
+                    } + 8.0;
+                    if has_editor {
+                        tools_w += if is_very_narrow {
+                            32.0
+                        } else {
+                            crate::fit::text_width(ui, &editor_name, font_body()) + 26.0 + 16.0
+                        } + 8.0;
+                    }
+                    if active_operation.is_some() {
+                        tools_w += 210.0;
+                    }
+                    let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
+
+                    // 2. Budget space for Left repo/branch info vs Center status notification
+                    let rem_w = (avail_w - tools_w - 16.0).max(20.0);
+                    let (left_w, badge_w) = if has_status_msg {
+                        let bw = if is_narrow {
+                            (rem_w * 0.40).clamp(60.0, 180.0)
+                        } else {
+                            (rem_w * 0.45).clamp(80.0, 260.0)
+                        };
+                        let lw = (rem_w - bw - 8.0).max(10.0);
+                        (lw, bw)
+                    } else {
+                        (rem_w, 0.0)
                     };
+
+                    // Zone A: Left Repository Path & Active Branch (Strictly clipped and truncated)
                     ui.allocate_ui_with_layout(
-                        vec2((left_w - branch_room).max(10.0), ui_px(20.0)),
+                        vec2(left_w, ui_px(20.0)),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&self.repo_root).font(font_small()).color(text_dim())).truncate());
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            // The branch's room is set aside first, up to half the zone; a long path is
+                            // then shortened into what is left instead of squeezing the branch to nothing.
+                            let branch = self
+                                .repo_state
+                                .as_ref()
+                                .and_then(|state| state.branch.as_deref());
+                            let branch_room = match branch {
+                                Some(branch) if left_w >= 160.0 => {
+                                    (crate::fit::text_width(ui, branch, font_small()) + 40.0)
+                                        .min(left_w * 0.5)
+                                }
+                                _ => 0.0,
+                            };
+                            ui.allocate_ui_with_layout(
+                                vec2((left_w - branch_room).max(10.0), ui_px(20.0)),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&self.repo_root)
+                                                .font(font_small())
+                                                .color(text_dim()),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+
+                            if left_w >= 160.0
+                                && let Some(branch) =
+                                    self.repo_state.as_ref().and_then(|r| r.branch.as_ref())
+                            {
+                                ui.separator();
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                                paint_codicon(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Codicon::GitBranch,
+                                    success(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(branch)
+                                            .font(font_small())
+                                            .color(success())
+                                            .strong(),
+                                    )
+                                    .truncate(),
+                                );
+                            }
                         },
                     );
 
-                    if left_w >= 160.0
-                        && let Some(branch) = self.repo_state.as_ref().and_then(|r| r.branch.as_ref())
-                    {
-                        ui.separator();
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
-                        ui.add(egui::Label::new(egui::RichText::new(branch).font(font_small()).color(success()).strong()).truncate());
-                    }
-                });
-
-                // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
-                if has_status_msg
-                    && let Some((ref msg, _)) = self.status_message {
+                    // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
+                    if has_status_msg && let Some((ref msg, _)) = self.status_message {
                         let failure = is_failure_status(msg);
-                        let (icon, tone) = if failure { (Codicon::Error, danger()) } else { (Codicon::Info, info()) };
-                        let one_line = msg.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" · ");
-                        let badge = ui.allocate_ui_with_layout(vec2(badge_w, ui_px(20.0)), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                            egui::Frame::new()
-                                .fill(mix(bg_primary(), tone, 0.12))
-                                .stroke(Stroke::new(1.0, tone.linear_multiply(0.4)))
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(egui::Margin::symmetric(6, 2))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                                        let (ic_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                        paint_codicon(ui.painter(), ic_rect, icon, tone);
-                                        ui.add(egui::Label::new(
-                                            egui::RichText::new(&one_line)
-                                                .font(font_small())
-                                                .color(tone)
-                                                .strong(),
-                                        ).truncate().selectable(false));
+                        let (icon, tone) = if failure {
+                            (Codicon::Error, danger())
+                        } else {
+                            (Codicon::Info, info())
+                        };
+                        let one_line = msg
+                            .split('\n')
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        let badge = ui.allocate_ui_with_layout(
+                            vec2(badge_w, ui_px(20.0)),
+                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                            |ui| {
+                                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                egui::Frame::new()
+                                    .fill(mix(bg_primary(), tone, 0.12))
+                                    .stroke(Stroke::new(1.0, tone.linear_multiply(0.4)))
+                                    .corner_radius(CornerRadius::same(3))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                                            let (ic_rect, _) = ui.allocate_exact_size(
+                                                vec2(12.0, 12.0),
+                                                Sense::hover(),
+                                            );
+                                            paint_codicon(ui.painter(), ic_rect, icon, tone);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&one_line)
+                                                        .font(font_small())
+                                                        .color(tone)
+                                                        .strong(),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
+                                            );
+                                        });
                                     });
-                                });
-                        });
-                        let badge = ui.interact(badge.response.rect, egui::Id::unique("ctrlgit_status_badge"), Sense::click());
-                        let tip = if failure { format!("{msg}\n\nClick to open the Git Console") } else { msg.clone() };
+                            },
+                        );
+                        let badge = ui.interact(
+                            badge.response.rect,
+                            egui::Id::unique("ctrlgit_status_badge"),
+                            Sense::click(),
+                        );
+                        let tip = if failure {
+                            format!("{msg}\n\nClick to open the Git Console")
+                        } else {
+                            msg.clone()
+                        };
                         let badge = badge.on_hover_ui(|ui| {
                             ui.set_max_width(ui_px(560.0));
                             ui.label(tip);
@@ -8571,89 +9848,146 @@ impl eframe::App for CtrlGitApp {
                         }
                     }
 
-                // Zone C: Right Tools (Console, Terminal, Editor)
-                let right_alloc_w = ui.available_width();
-                ui.allocate_ui_with_layout(vec2(right_alloc_w, ui_px(20.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    // Zone C: Right Tools (Console, Terminal, Editor)
+                    let right_alloc_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        vec2(right_alloc_w, ui_px(20.0)),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
 
-                    // Console Drawer Toggle Button in Status Bar
-                    let console_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(&console_label)
-                                .font(font_small())
-                                .color(if err_count > 0 { danger() } else if is_open { text_bright() } else { text_muted() })
-                                .strong(),
-                        )
-                        .fill(if is_open { bg_selected() } else { egui::Color32::TRANSPARENT }),
-                    );
-                    if console_btn.on_hover_text("Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)").clicked() {
-                        self.console_state.is_open = !self.console_state.is_open;
-                        if self.console_state.is_open {
-                            self.terminal_state.is_open = false;
-                        }
-                    }
-
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    paint_codicon(ui.painter(), icon_rect, Codicon::Terminal, if is_open { accent() } else { text_muted() });
-
-                    ui.separator();
-
-                    // Integrated terminal, sliding up over the graph, in the open repository
-                    let term_open = self.terminal_state.is_open;
-                    let term_tooltip = "Toggle the integrated terminal at the repository root";
-                    let term_btn = if is_very_narrow {
-                        codicon_icon_button(ui, Codicon::Terminal, 12.0, term_tooltip)
-                    } else {
-                        let btn = ui.add(
-                            egui::Button::new(
-                                egui::RichText::new("Terminal")
-                                    .font(font_small())
-                                    .color(if term_open { text_bright() } else { text_muted() })
-                                    .strong(),
-                            )
-                            .fill(if term_open { bg_selected() } else { egui::Color32::TRANSPARENT }),
-                        );
-                        let (t_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        paint_codicon(ui.painter(), t_icon_rect, Codicon::Terminal, if term_open { accent() } else { text_muted() });
-                        btn
-                    };
-                    if term_btn.on_hover_text(term_tooltip).clicked() {
-                        self.terminal_state.toggle();
-                        // In place of the console: one drawer at a time.
-                        if self.terminal_state.is_open {
-                            self.console_state.is_open = false;
-                        }
-                    }
-
-                    if has_editor {
-                        ui.separator();
-                        let ed_btn = if is_very_narrow {
-                            codicon_icon_button(ui, Codicon::Code, 12.0, &format!("Open in {}", editor_name))
-                        } else {
-                            let btn = ui.add(
+                            // Console Drawer Toggle Button in Status Bar
+                            let console_btn = ui.add(
                                 egui::Button::new(
-                                    egui::RichText::new(&editor_name)
+                                    egui::RichText::new(&console_label)
                                         .font(font_small())
-                                        .color(text_muted())
+                                        .color(if err_count > 0 {
+                                            danger()
+                                        } else if is_open {
+                                            text_bright()
+                                        } else {
+                                            text_muted()
+                                        })
                                         .strong(),
                                 )
-                                .fill(egui::Color32::TRANSPARENT),
+                                .fill(if is_open {
+                                    bg_selected()
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                }),
                             );
-                            let (ed_icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                            paint_codicon(ui.painter(), ed_icon_rect, Codicon::Code, text_muted());
-                            btn
-                        };
-                        if ed_btn.on_hover_text(format!("Open in {}", editor_name)).clicked() {
-                            if let Err(e) = ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                                self.set_status(format!("Failed to open editor: {}", e));
-                            } else {
-                                self.set_status(format!("Opened in {}", editor_name));
+                            if console_btn
+                                .on_hover_text(
+                                    "Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)",
+                                )
+                                .clicked()
+                            {
+                                self.console_state.is_open = !self.console_state.is_open;
+                                if self.console_state.is_open {
+                                    self.terminal_state.is_open = false;
+                                }
                             }
-                        }
-                    }
+
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            paint_codicon(
+                                ui.painter(),
+                                icon_rect,
+                                Codicon::Terminal,
+                                if is_open { accent() } else { text_muted() },
+                            );
+
+                            ui.separator();
+
+                            // Integrated terminal, sliding up over the graph, in the open repository
+                            let term_open = self.terminal_state.is_open;
+                            let term_tooltip =
+                                "Toggle the integrated terminal at the repository root";
+                            let term_btn = if is_very_narrow {
+                                codicon_icon_button(ui, Codicon::Terminal, 12.0, term_tooltip)
+                            } else {
+                                let btn = ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Terminal")
+                                            .font(font_small())
+                                            .color(if term_open {
+                                                text_bright()
+                                            } else {
+                                                text_muted()
+                                            })
+                                            .strong(),
+                                    )
+                                    .fill(if term_open {
+                                        bg_selected()
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    }),
+                                );
+                                let (t_icon_rect, _) =
+                                    ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                paint_codicon(
+                                    ui.painter(),
+                                    t_icon_rect,
+                                    Codicon::Terminal,
+                                    if term_open { accent() } else { text_muted() },
+                                );
+                                btn
+                            };
+                            if term_btn.on_hover_text(term_tooltip).clicked() {
+                                self.terminal_state.toggle();
+                                // In place of the console: one drawer at a time.
+                                if self.terminal_state.is_open {
+                                    self.console_state.is_open = false;
+                                }
+                            }
+
+                            if has_editor {
+                                ui.separator();
+                                let ed_btn = if is_very_narrow {
+                                    codicon_icon_button(
+                                        ui,
+                                        Codicon::Code,
+                                        12.0,
+                                        &format!("Open in {}", editor_name),
+                                    )
+                                } else {
+                                    let btn = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(&editor_name)
+                                                .font(font_small())
+                                                .color(text_muted())
+                                                .strong(),
+                                        )
+                                        .fill(egui::Color32::TRANSPARENT),
+                                    );
+                                    let (ed_icon_rect, _) =
+                                        ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                    paint_codicon(
+                                        ui.painter(),
+                                        ed_icon_rect,
+                                        Codicon::Code,
+                                        text_muted(),
+                                    );
+                                    btn
+                                };
+                                if ed_btn
+                                    .on_hover_text(format!("Open in {}", editor_name))
+                                    .clicked()
+                                {
+                                    if let Err(e) = ctrlgit_core::open_in_editor(
+                                        &self.repo_root,
+                                        &self.config.editor_command,
+                                    ) {
+                                        self.set_status(format!("Failed to open editor: {}", e));
+                                    } else {
+                                        self.set_status(format!("Opened in {}", editor_name));
+                                    }
+                                }
+                            }
+                        },
+                    );
                 });
             });
-        });
 
         // Git Output & Diagnostics Console Drawer Panel (sits above Status Bar)
         if self.console_state.is_open {
@@ -8675,37 +10009,41 @@ impl eframe::App for CtrlGitApp {
                 .resizable(false)
                 .show_separator_line(false)
                 .show(ui, |ui| {
-                if self.active_tab == AppTab::Settings {
-                    render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
-                } else if let Some(ref repo) = self.repo_state {
-                    if self.sidebar_state.selected_hashes != self.selected_hashes {
-                        self.sidebar_state.selected_hashes = self.selected_hashes.clone();
-                    }
-                    if let Some(action) = render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config) {
-                        self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
-                    }
-                } else if self.is_refreshing {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(30.0);
-                        ui.spinner();
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("Loading repository...").color(text_dim()));
-                    });
-                } else {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(30.0);
-                        ui.label(egui::RichText::new("No repository opened").color(text_dim()));
-                        ui.horizontal(|ui| {
-                            if ui.button("Open Repository…").clicked() {
-                                self.open_repository_dialog();
-                            }
-                            if ui.button("Clone Repository…").clicked() {
-                                self.open_clone_dialog();
-                            }
+                    if self.active_tab == AppTab::Settings {
+                        render_settings_sidebar(ui, &mut self.settings_state, &mut self.config);
+                    } else if let Some(ref repo) = self.repo_state {
+                        if self.sidebar_state.selected_hashes != self.selected_hashes {
+                            self.sidebar_state.selected_hashes = self.selected_hashes.clone();
+                        }
+                        if let Some(action) =
+                            render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
+                        {
+                            self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
+                        }
+                    } else if self.is_refreshing {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(30.0);
+                            ui.spinner();
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new("Loading repository...").color(text_dim()),
+                            );
                         });
-                    });
-                }
-            });
+                    } else {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(egui::RichText::new("No repository opened").color(text_dim()));
+                            ui.horizontal(|ui| {
+                                if ui.button("Open Repository…").clicked() {
+                                    self.open_repository_dialog();
+                                }
+                                if ui.button("Clone Repository…").clicked() {
+                                    self.open_clone_dialog();
+                                }
+                            });
+                        });
+                    }
+                });
 
             let sb_rect = sidebar_response.response.rect;
             let sb_sep_rect = Rect::from_min_max(
@@ -10260,13 +11598,20 @@ impl eframe::App for CtrlGitApp {
             &mut run,
         );
         match run {
-            Some(DialogRun::Job(QueuedJob { label, follow_up, job })) => {
+            Some(DialogRun::Job(QueuedJob {
+                label,
+                follow_up,
+                job,
+            })) => {
                 self.queue_local_job(&label, follow_up, job);
             }
             Some(DialogRun::Destructive(action)) => self.queue_destructive(action),
             Some(DialogRun::CreateBranch { name, at }) => {
-                if let Some(QueuedJob { label, follow_up, job }) =
-                    create_branch_job(&name, &at, self.config.checkout_autostash)
+                if let Some(QueuedJob {
+                    label,
+                    follow_up,
+                    job,
+                }) = create_branch_job(&name, &at, self.config.checkout_autostash)
                 {
                     self.queue_local_job(&label, follow_up, job);
                 }
@@ -10277,19 +11622,33 @@ impl eframe::App for CtrlGitApp {
             }
             Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(send),
             Some(DialogRun::SaveLowConfidence(path)) => {
-                if let Some(editor) = self.inspector_state.conflict_editor.as_mut().filter(|editor| editor.path == path) {
+                if let Some(editor) = self
+                    .inspector_state
+                    .conflict_editor
+                    .as_mut()
+                    .filter(|editor| editor.path == path)
+                {
                     editor.accept_all_ai();
                     self.merge_save_queued = Some(path);
                     ctx.request_repaint();
                 }
             }
-            Some(DialogRun::Leave { target: LeaveTarget::OpenRepository(path), .. }) => {
+            Some(DialogRun::Leave {
+                target: LeaveTarget::OpenRepository(path),
+                ..
+            }) => {
                 self.open_repository_now(path);
             }
-            Some(DialogRun::Leave { target: LeaveTarget::CloseTab(index), .. }) => {
+            Some(DialogRun::Leave {
+                target: LeaveTarget::CloseTab(index),
+                ..
+            }) => {
                 self.close_repo_tab_confirmed(index);
             }
-            Some(DialogRun::Leave { target: LeaveTarget::Quit, wait }) => {
+            Some(DialogRun::Leave {
+                target: LeaveTarget::Quit,
+                wait,
+            }) => {
                 if wait {
                     self.quit_when_idle = true;
                     self.set_status("Quitting once the running Git command finishes…");
@@ -10305,7 +11664,10 @@ impl eframe::App for CtrlGitApp {
                 }
             }
         }
-        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("ctrlgit_trigger_pr_refresh"))).unwrap_or(false) {
+        if ctx
+            .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("ctrlgit_trigger_pr_refresh")))
+            .unwrap_or(false)
+        {
             self.load_pull_requests_async();
         }
 
@@ -10346,11 +11708,17 @@ impl eframe::App for CtrlGitApp {
             std::thread::Builder::new()
                 .name("ctrlgit-bg-clone".into())
                 .spawn(move || {
-                    let res = ctrlgit_core::clone_repository_with_progress(&url, &target, recurse, &cancel, |line| {
-                        if let Ok(mut last) = progress.lock() {
-                            *last = line.to_string();
-                        }
-                    })
+                    let res = ctrlgit_core::clone_repository_with_progress(
+                        &url,
+                        &target,
+                        recurse,
+                        &cancel,
+                        |line| {
+                            if let Ok(mut last) = progress.lock() {
+                                *last = line.to_string();
+                            }
+                        },
+                    )
                     .map_err(|e| e.to_string());
                     let _ = tx.send((res, target));
                     repaint.request_repaint();
@@ -10401,7 +11769,9 @@ impl eframe::App for CtrlGitApp {
                         ctx.request_repaint();
                     });
                 }
-                None => self.set_status("No credentials to forget: CtrlGit could not start asking for them"),
+                None => self.set_status(
+                    "No credentials to forget: CtrlGit could not start asking for them",
+                ),
             }
         }
         if self.settings_state.request_git_executable_picker {
@@ -10415,7 +11785,11 @@ impl eframe::App for CtrlGitApp {
                         .ok()
                         .and_then(|git| git.parent().map(std::path::Path::to_path_buf))
                 });
-            spawn_safe_file_dialog(self.git_executable_pick_tx.clone(), start, "Select Git Executable");
+            spawn_safe_file_dialog(
+                self.git_executable_pick_tx.clone(),
+                start,
+                "Select Git Executable",
+            );
         }
         if self.settings_state.request_import_settings_picker {
             self.settings_state.request_import_settings_picker = false;
@@ -10441,8 +11815,12 @@ impl eframe::App for CtrlGitApp {
             self.graph_state.show_author = self.config.show_author;
             self.graph_state.show_date = self.config.show_date;
             self.graph_state.show_sha = self.config.show_sha;
-            self.graph_state.date_format.clone_from(&self.config.graph_date_format);
-            self.graph_state.time_format.clone_from(&self.config.graph_time_format);
+            self.graph_state
+                .date_format
+                .clone_from(&self.config.graph_date_format);
+            self.graph_state
+                .time_format
+                .clone_from(&self.config.graph_time_format);
         } else if self.config.graph_width != self.graph_state.custom_graph_width
             || (self.config.refs_width - self.graph_state.refs_width).abs() > 0.5
             || self.config.show_refs != self.graph_state.show_refs
@@ -10483,7 +11861,9 @@ impl eframe::App for CtrlGitApp {
         // A clone left running would go on without CtrlGit: stop it, and give it a moment
         // to remove what it downloaded.
         if self.clone_repo_modal.is_cloning {
-            self.clone_repo_modal.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.clone_repo_modal
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = self.clone_res_rx.recv_timeout(Duration::from_secs(2));
         }
     }
@@ -10512,7 +11892,9 @@ fn new_conflict_editor(
     auto_resolve: bool,
 ) -> Result<ConflictEditorState, String> {
     // The versions and the side labels take about ten reads: one look at the configuration.
-    ctrlgit_core::git::inproc::config_checked_once(|| conflict_editor(repo_root, path, auto_resolve))
+    ctrlgit_core::git::inproc::config_checked_once(|| {
+        conflict_editor(repo_root, path, auto_resolve)
+    })
 }
 
 fn conflict_editor(
@@ -10672,7 +12054,11 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
 /// [`ctrlgit_core::types::sort_files_naturally`]).
 fn natural_order(mut state: RepoState) -> RepoState {
     let working = &mut state.working;
-    for files in [&mut working.staged, &mut working.unstaged, &mut working.conflicts] {
+    for files in [
+        &mut working.staged,
+        &mut working.unstaged,
+        &mut working.conflicts,
+    ] {
         ctrlgit_core::types::sort_files_naturally(files);
     }
     state
@@ -10697,7 +12083,11 @@ fn run_each(names: &[String], done: &str, one: impl Fn(&str) -> Result<(), Strin
     if failed.is_empty() {
         format!("{done} {ok}")
     } else {
-        format!("{done} {ok} of {}; not done: {}", names.len(), failed.join("; "))
+        format!(
+            "{done} {ok} of {}; not done: {}",
+            names.len(),
+            failed.join("; ")
+        )
     }
 }
 
@@ -10749,29 +12139,41 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
         DestructiveAction::DropStashes { stash_refs } => {
             let mut refs = stash_refs.clone();
             refs.sort_by_key(|r| std::cmp::Reverse(stash_index(r)));
-            run_each(&refs, "Dropped stashes:", |r| stash_drop(repo_root, r).map_err(|e| e.to_string()))
+            run_each(&refs, "Dropped stashes:", |r| {
+                stash_drop(repo_root, r).map_err(|e| e.to_string())
+            })
         }
-        DestructiveAction::DeleteBranches { names } => run_each(names, "Deleted branches:", |name| {
-            delete_branch(repo_root, name, false).map_err(|e| e.to_string())
-        }),
-        DestructiveAction::DeleteTags { names } if names.len() == 1 => match delete_tag(repo_root, &names[0]) {
-            Ok(()) => format!("Deleted tag '{}'", names[0]),
-            Err(e) => format!("Failed to delete tag '{}': {e}", names[0]),
-        },
+        DestructiveAction::DeleteBranches { names } => {
+            run_each(names, "Deleted branches:", |name| {
+                delete_branch(repo_root, name, false).map_err(|e| e.to_string())
+            })
+        }
+        DestructiveAction::DeleteTags { names } if names.len() == 1 => {
+            match delete_tag(repo_root, &names[0]) {
+                Ok(()) => format!("Deleted tag '{}'", names[0]),
+                Err(e) => format!("Failed to delete tag '{}': {e}", names[0]),
+            }
+        }
         DestructiveAction::DeleteTags { names } => run_each(names, "Deleted tags:", |name| {
             delete_tag(repo_root, name).map_err(|e| e.to_string())
         }),
-        DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => match delete_remote_branch(repo_root, &names[0]) {
-            Ok(()) => format!("Deleted remote branch '{}'", names[0]),
-            Err(e) => format!("Failed to delete remote branch '{}': {e}", names[0]),
-        },
-        DestructiveAction::DeleteRemoteBranches { names } => run_each(names, "Deleted remote branches:", |name| {
-            delete_remote_branch(repo_root, name).map_err(|e| e.to_string())
-        }),
-        DestructiveAction::ForceUnlockLfs { path, .. } => match ctrlgit_core::ops::lfs_unlock(repo_root, path, true) {
-            Ok(_) => format!("Unlocked '{path}' (forced)"),
-            Err(e) => format!("Force unlock of '{path}' failed: {e}"),
-        },
+        DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
+            match delete_remote_branch(repo_root, &names[0]) {
+                Ok(()) => format!("Deleted remote branch '{}'", names[0]),
+                Err(e) => format!("Failed to delete remote branch '{}': {e}", names[0]),
+            }
+        }
+        DestructiveAction::DeleteRemoteBranches { names } => {
+            run_each(names, "Deleted remote branches:", |name| {
+                delete_remote_branch(repo_root, name).map_err(|e| e.to_string())
+            })
+        }
+        DestructiveAction::ForceUnlockLfs { path, .. } => {
+            match ctrlgit_core::ops::lfs_unlock(repo_root, path, true) {
+                Ok(_) => format!("Unlocked '{path}' (forced)"),
+                Err(e) => format!("Force unlock of '{path}' failed: {e}"),
+            }
+        }
     }
 }
 
@@ -10811,7 +12213,9 @@ fn render_prompt_modal(
                 DestructiveAction::DeleteBranches { .. } => "Delete Branches",
                 DestructiveAction::DeleteTags { names } if names.len() == 1 => "Delete Tag",
                 DestructiveAction::DeleteTags { .. } => "Delete Tags",
-                DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => "Delete Remote Branch",
+                DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
+                    "Delete Remote Branch"
+                }
                 DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
                 DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
             },
@@ -10843,7 +12247,9 @@ fn render_prompt_modal(
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
-            PromptModal::PushTo { upstream: Some(_), .. } => "Where to Push?",
+            PromptModal::PushTo {
+                upstream: Some(_), ..
+            } => "Where to Push?",
             PromptModal::PushTo { .. } => "Push To",
             PromptModal::PullFrom { .. } => "Pull From",
             PromptModal::AbortOperationConfirm { operation } => match operation.as_str() {
@@ -10874,8 +12280,14 @@ fn render_prompt_modal(
             PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
             PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
-            PromptModal::LeaveConfirm { target: LeaveTarget::Quit, .. } => "Quit CtrlGit?",
-            PromptModal::LeaveConfirm { target: LeaveTarget::CloseTab(_), .. } => "Close Repository Tab?",
+            PromptModal::LeaveConfirm {
+                target: LeaveTarget::Quit,
+                ..
+            } => "Quit CtrlGit?",
+            PromptModal::LeaveConfirm {
+                target: LeaveTarget::CloseTab(_),
+                ..
+            } => "Close Repository Tab?",
             PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
         };
         let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
@@ -10886,7 +12298,13 @@ fn render_prompt_modal(
         let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
         let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
-        let prompt_w = if is_pr_modal { 640.0 } else if is_locally_ignored { 560.0 } else { 440.0 };
+        let prompt_w = if is_pr_modal {
+            640.0
+        } else if is_locally_ignored {
+            560.0
+        } else {
+            440.0
+        };
         egui::Window::new(title)
             .collapsible(false)
             .resizable(is_resolver || is_locally_ignored || is_pr_modal)
@@ -13425,7 +14843,11 @@ Commits on your local branches will not be affected."
 fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
     remotes
         .iter()
-        .filter(|remote| name.len() > remote.len() + 1 && name.starts_with(remote.as_str()) && name.as_bytes()[remote.len()] == b'/')
+        .filter(|remote| {
+            name.len() > remote.len() + 1
+                && name.starts_with(remote.as_str())
+                && name.as_bytes()[remote.len()] == b'/'
+        })
         .max_by_key(|remote| remote.len())
         .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
 }
@@ -13434,9 +14856,17 @@ fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String
 /// on it opens the Git Console with the command's whole output.
 fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
-    ["Could not ", "Failed ", "Failed:", "Error ", "Error:", "Cannot ", "Unable "]
-        .iter()
-        .any(|start| first.starts_with(start))
+    [
+        "Could not ",
+        "Failed ",
+        "Failed:",
+        "Error ",
+        "Error:",
+        "Cannot ",
+        "Unable ",
+    ]
+    .iter()
+    .any(|start| first.starts_with(start))
         || first.contains(" failed:")
         || first.contains(" failed in ")
         || first.ends_with(" failed")
@@ -13454,16 +14884,26 @@ fn lfs_locked_push_message(error: &str) -> Option<String> {
         .filter_map(|line| line.trim().strip_prefix("* "))
         .map(|entry| entry.split(" (refs:").next().unwrap_or(entry).trim())
         .collect();
-    let files = if locked.is_empty() { "files someone else locked".to_string() } else { locked.join(", ") };
+    let files = if locked.is_empty() {
+        "files someone else locked".to_string()
+    } else {
+        locked.join(", ")
+    };
     Some(format!(
         "Push stopped by Git LFS locks: {files}. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files"
     ))
 }
 
 fn is_push_rejection(error: &str) -> bool {
-    ["[rejected]", "(fetch first)", "(non-fast-forward)", "non-fast-forward", "Updates were rejected because"]
-        .iter()
-        .any(|needle| error.contains(needle))
+    [
+        "[rejected]",
+        "(fetch first)",
+        "(non-fast-forward)",
+        "non-fast-forward",
+        "Updates were rejected because",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
         && !error.contains("[remote rejected]")
 }
 
@@ -13482,7 +14922,12 @@ mod action_tests {
         ] {
             assert!(super::is_failure_status(failure), "{failure}");
         }
-        for news in ["Push completed", "Reading Git LFS locks…", "Unlocked 'a.psd' (forced)", "Copied branch name: failed-build"] {
+        for news in [
+            "Push completed",
+            "Reading Git LFS locks…",
+            "Unlocked 'a.psd' (forced)",
+            "Copied branch name: failed-build",
+        ] {
             assert!(!super::is_failure_status(news), "{news}");
         }
     }
@@ -13492,9 +14937,14 @@ mod action_tests {
         let error = "Unable to push locked files:\n* art/hero.psd - Alice (refs: main)\n* a b.bin - Bob (refs: main)\nCannot update locked files.\nerror: failed to push some refs to 'origin'";
         assert_eq!(
             super::lfs_locked_push_message(error).as_deref(),
-            Some("Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files")
+            Some(
+                "Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files"
+            )
         );
-        assert_eq!(super::lfs_locked_push_message("error: failed to push some refs"), None);
+        assert_eq!(
+            super::lfs_locked_push_message("error: failed to push some refs"),
+            None
+        );
     }
 
     #[test]
@@ -13503,14 +14953,18 @@ mod action_tests {
             "Updates were rejected because the remote contains work"
         ));
         assert!(is_push_rejection("non-fast-forward"));
-        assert!(is_push_rejection(" ! [rejected]        main -> main (fetch first)"));
+        assert!(is_push_rejection(
+            " ! [rejected]        main -> main (fetch first)"
+        ));
         assert!(!is_push_rejection(
             "Could not resolve host: example.invalid"
         ));
         assert!(!is_push_rejection(
             " ! [remote rejected] main -> main (protected branch hook declined)"
         ));
-        assert!(!is_push_rejection(" ! [remote rejected] main -> main (pre-receive hook declined)"));
+        assert!(!is_push_rejection(
+            " ! [remote rejected] main -> main (pre-receive hook declined)"
+        ));
     }
 }
 
@@ -13521,7 +14975,16 @@ fn editor_tab_label(path: &str) -> String {
 }
 
 fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
-    paint_tab_item(ui, TabStyle::Folder, active, Codicon::GitCompare, "Compare", None, purple(), purple_bg())
+    paint_tab_item(
+        ui,
+        TabStyle::Folder,
+        active,
+        Codicon::GitCompare,
+        "Compare",
+        None,
+        purple(),
+        purple_bg(),
+    )
 }
 
 /// A primary tab of the title bar (Graph, Changes, ...).
@@ -13532,7 +14995,16 @@ fn render_primary_tab(
     label: &str,
     badge: Option<usize>,
 ) -> bool {
-    paint_tab_item(ui, TabStyle::Folder, active, icon, label, badge, accent(), bg_selected())
+    paint_tab_item(
+        ui,
+        TabStyle::Folder,
+        active,
+        icon,
+        label,
+        badge,
+        accent(),
+        bg_selected(),
+    )
 }
 
 /// Lays out one top-bar zone inside a fixed rect. Overflowing content is clipped instead of
@@ -13567,15 +15039,7 @@ pub(crate) fn render_tab_item(
     label: &str,
     badge: Option<usize>,
 ) -> bool {
-    render_tab_item_styled(
-        ui,
-        active,
-        icon,
-        label,
-        badge,
-        accent(),
-        bg_selected(),
-    )
+    render_tab_item_styled(ui, active, icon, label, badge, accent(), bg_selected())
 }
 
 pub(crate) fn render_tab_item_styled(
@@ -13587,7 +15051,16 @@ pub(crate) fn render_tab_item_styled(
     tint: egui::Color32,
     active_bg: egui::Color32,
 ) -> bool {
-    paint_tab_item(ui, TabStyle::Pill, active, icon, label, badge, tint, active_bg)
+    paint_tab_item(
+        ui,
+        TabStyle::Pill,
+        active,
+        icon,
+        label,
+        badge,
+        tint,
+        active_bg,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -13637,13 +15110,19 @@ fn paint_tab_item(
                 }
             }
             TabStyle::Folder => {
-                let top = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+                let top = CornerRadius {
+                    nw: 5,
+                    ne: 5,
+                    sw: 0,
+                    se: 0,
+                };
                 if active {
                     ui.painter().rect_filled(rect, top, chrome());
                     let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 2.0));
                     ui.painter().rect_filled(line, top, tint);
                 } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, top, mix(bg_secondary(), chrome(), 0.6));
+                    ui.painter()
+                        .rect_filled(rect, top, mix(bg_secondary(), chrome(), 0.6));
                 }
             }
         }
@@ -13664,22 +15143,23 @@ fn paint_tab_item(
             .text(text_pos, Align2::LEFT_CENTER, label, font, fg);
 
         if let Some(count) = badge
-            && count > 0 {
-                let count_str = count.to_string();
-                let b_rect = Rect::from_min_size(
-                    pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
-                    vec2(20.0, 16.0),
-                );
-                ui.painter()
-                    .rect_filled(b_rect, CornerRadius::same(8), accent());
-                ui.painter().text(
-                    b_rect.center(),
-                    Align2::CENTER_CENTER,
-                    &count_str,
-                    font_small(),
-                    on_accent(),
-                );
-            }
+            && count > 0
+        {
+            let count_str = count.to_string();
+            let b_rect = Rect::from_min_size(
+                pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
+                vec2(20.0, 16.0),
+            );
+            ui.painter()
+                .rect_filled(b_rect, CornerRadius::same(8), accent());
+            ui.painter().text(
+                b_rect.center(),
+                Align2::CENTER_CENTER,
+                &count_str,
+                font_small(),
+                on_accent(),
+            );
+        }
     }
     resp.clicked()
 }
@@ -13693,7 +15173,9 @@ fn ref_match_rank(name: &str, query: &str) -> Option<(u8, usize)> {
         Some((0, 0))
     } else if lower.starts_with(query) {
         Some((1, lower.len()))
-    } else { lower.find(query).map(|pos| (2, pos)) }
+    } else {
+        lower.find(query).map(|pos| (2, pos))
+    }
 }
 
 fn commit_match_rank(c: &Row, query: &str) -> Option<(u8, usize)> {
@@ -13755,23 +15237,46 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
         });
     }
     let Some(repo) = repo else { return choices };
-    let mut push_refs = |group: &'static str, icon: Codicon, color: egui::Color32, names: Vec<&str>| {
-        let mut ranked: Vec<(&str, (u8, usize))> =
-            names.into_iter().filter_map(|name| ref_match_rank(name, query).map(|rank| (name, rank))).collect();
-        ranked.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.cmp(b)));
-        choices.extend(ranked.into_iter().map(|(name, _)| RefChoice {
-            group,
-            icon,
-            color,
-            label: name.to_string(),
-            value: name.to_string(),
-        }));
-    };
-    push_refs("Tags", Codicon::Tag, warning(), repo.tags.iter().map(|t| t.name.as_str()).collect());
-    push_refs("Local Branches", Codicon::GitBranch, accent(), repo.branches.iter().map(|b| b.name.as_str()).collect());
-    push_refs("Remote Branches", Codicon::Cloud, info(), repo.remote_branches.iter().map(|b| b.name.as_str()).collect());
+    let mut push_refs =
+        |group: &'static str, icon: Codicon, color: egui::Color32, names: Vec<&str>| {
+            let mut ranked: Vec<(&str, (u8, usize))> = names
+                .into_iter()
+                .filter_map(|name| ref_match_rank(name, query).map(|rank| (name, rank)))
+                .collect();
+            ranked.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then_with(|| a.cmp(b)));
+            choices.extend(ranked.into_iter().map(|(name, _)| RefChoice {
+                group,
+                icon,
+                color,
+                label: name.to_string(),
+                value: name.to_string(),
+            }));
+        };
+    push_refs(
+        "Tags",
+        Codicon::Tag,
+        warning(),
+        repo.tags.iter().map(|t| t.name.as_str()).collect(),
+    );
+    push_refs(
+        "Local Branches",
+        Codicon::GitBranch,
+        accent(),
+        repo.branches.iter().map(|b| b.name.as_str()).collect(),
+    );
+    push_refs(
+        "Remote Branches",
+        Codicon::Cloud,
+        info(),
+        repo.remote_branches
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect(),
+    );
     let stashes = repo.stashes.iter().filter(|st| {
-        query.is_empty() || st.r#ref.to_lowercase().contains(query) || st.message.to_lowercase().contains(query)
+        query.is_empty()
+            || st.r#ref.to_lowercase().contains(query)
+            || st.message.to_lowercase().contains(query)
     });
     choices.extend(stashes.map(|st| RefChoice {
         group: "Stashes",
@@ -13781,7 +15286,12 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
         value: st.r#ref.clone(),
     }));
     let mut commits: Vec<(&Row, (u8, usize))> = if query.is_empty() {
-        repo.rows.iter().filter(|r| !is_virtual_row(r)).take(25).map(|r| (r, (3, 0))).collect()
+        repo.rows
+            .iter()
+            .filter(|r| !is_virtual_row(r))
+            .take(25)
+            .map(|r| (r, (3, 0)))
+            .collect()
     } else {
         repo.rows
             .iter()
@@ -13842,7 +15352,11 @@ fn render_ref_picker(
     let highlight_id = edit_id.with("highlight");
     let mut highlight: Option<usize> = ui.data(|d| d.get_temp(highlight_id)).flatten();
     let s_query = selected.trim().to_lowercase();
-    let choices = if *is_open { ref_choices(&s_query, selected.trim(), repo) } else { Vec::new() };
+    let choices = if *is_open {
+        ref_choices(&s_query, selected.trim(), repo)
+    } else {
+        Vec::new()
+    };
     let mut moved = false;
 
     ui.horizontal(|ui| {
@@ -13909,7 +15423,10 @@ fn render_ref_picker(
             },
             text_muted(),
         );
-        if toggle_resp.on_hover_text("Branches, Tags, Stashes and Commits").clicked() {
+        if toggle_resp
+            .on_hover_text("Branches, Tags, Stashes and Commits")
+            .clicked()
+        {
             *is_open = !*is_open;
             if *is_open {
                 ui.memory_mut(|m| m.request_focus(edit_id));
@@ -13962,9 +15479,16 @@ fn render_ref_picker(
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 let mut last_group = None;
                                 for (idx, choice) in choices.iter().enumerate() {
-                                    if !choice.group.is_empty() && last_group != Some(choice.group) {
-                                        let count = choices.iter().filter(|c| c.group == choice.group).count();
-                                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
+                                    if !choice.group.is_empty() && last_group != Some(choice.group)
+                                    {
+                                        let count = choices
+                                            .iter()
+                                            .filter(|c| c.group == choice.group)
+                                            .count();
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), header_h),
+                                            Sense::hover(),
+                                        );
                                         ui.painter().text(
                                             pos2(rect.left() + 2.0, rect.center().y + 1.0),
                                             Align2::LEFT_CENTER,
@@ -13975,26 +15499,58 @@ fn render_ref_picker(
                                     }
                                     last_group = Some(choice.group);
                                     // "Use: <typed>" is always what was typed: not marked as picked.
-                                    let is_curr = !choice.group.is_empty() && selected.as_str() == choice.value.as_str();
+                                    let is_curr = !choice.group.is_empty()
+                                        && selected.as_str() == choice.value.as_str();
                                     let is_highlighted = highlight == Some(idx);
-                                    let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                                    let (row_r, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), row_h),
+                                        Sense::click(),
+                                    );
                                     if is_highlighted {
-                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_selected());
-                                        ui.painter().rect_stroke(row_r, CornerRadius::same(2), Stroke::new(1.0, accent()), egui::StrokeKind::Inside);
+                                        ui.painter().rect_filled(
+                                            row_r,
+                                            CornerRadius::same(2),
+                                            bg_selected(),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            row_r,
+                                            CornerRadius::same(2),
+                                            Stroke::new(1.0, accent()),
+                                            egui::StrokeKind::Inside,
+                                        );
                                         if moved {
                                             resp.scroll_to_me(None);
                                         }
                                     } else if is_curr {
-                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_selected());
+                                        ui.painter().rect_filled(
+                                            row_r,
+                                            CornerRadius::same(2),
+                                            bg_selected(),
+                                        );
                                     } else if resp.hovered() {
-                                        ui.painter().rect_filled(row_r, CornerRadius::same(2), bg_hover());
+                                        ui.painter().rect_filled(
+                                            row_r,
+                                            CornerRadius::same(2),
+                                            bg_hover(),
+                                        );
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    let ic_r = Rect::from_min_size(pos2(row_r.left() + 4.0, row_r.center().y - 6.0), vec2(12.0, 12.0));
+                                    let ic_r = Rect::from_min_size(
+                                        pos2(row_r.left() + 4.0, row_r.center().y - 6.0),
+                                        vec2(12.0, 12.0),
+                                    );
                                     paint_codicon(ui.painter(), ic_r, choice.icon, choice.color);
                                     let text_left = ic_r.right() + 6.0;
-                                    let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(text_left, row_r.top()), row_r.max));
-                                    let font = if choice.group == "Commits" || choice.group == "Stashes" { font_small() } else { font_body() };
+                                    let clip = ui.painter().with_clip_rect(Rect::from_min_max(
+                                        pos2(text_left, row_r.top()),
+                                        row_r.max,
+                                    ));
+                                    let font =
+                                        if choice.group == "Commits" || choice.group == "Stashes" {
+                                            font_small()
+                                        } else {
+                                            font_body()
+                                        };
                                     let color = if choice.group.is_empty() {
                                         accent()
                                     } else if is_curr || is_highlighted {
@@ -14002,7 +15558,13 @@ fn render_ref_picker(
                                     } else {
                                         text_primary()
                                     };
-                                    clip.text(pos2(text_left, row_r.center().y), Align2::LEFT_CENTER, &choice.label, font, color);
+                                    clip.text(
+                                        pos2(text_left, row_r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        &choice.label,
+                                        font,
+                                        color,
+                                    );
                                     if resp.clicked() {
                                         *selected = choice.value.clone();
                                         *is_open = false;
@@ -14025,14 +15587,14 @@ fn render_ref_picker(
             *is_open = false;
         } else if ui.input(|i| i.pointer.any_pressed())
             && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-                && !area_resp.response.rect.contains(pos)
-                    && (pos.x < start_pos.x
-                        || pos.x > start_pos.x + field_w
-                        || pos.y < start_pos.y
-                        || pos.y > start_pos.y + 26.0)
-                {
-                    *is_open = false;
-                }
+            && !area_resp.response.rect.contains(pos)
+            && (pos.x < start_pos.x
+                || pos.x > start_pos.x + field_w
+                || pos.y < start_pos.y
+                || pos.y > start_pos.y + 26.0)
+        {
+            *is_open = false;
+        }
     }
     if changed || !*is_open {
         highlight = None;
@@ -14106,7 +15668,11 @@ mod tests {
         fs::create_dir_all(&repo_path).expect("create repository");
         git_exec(&repo_path, &["init", "-q", "-b", "main"]).expect("init");
         git_exec(&repo_path, &["config", "user.name", "CtrlGit UI Test"]).expect("name");
-        git_exec(&repo_path, &["config", "user.email", "ui-test@example.invalid"]).expect("email");
+        git_exec(
+            &repo_path,
+            &["config", "user.email", "ui-test@example.invalid"],
+        )
+        .expect("email");
         fs::write(repo_path.join("file.txt"), "base\n").expect("write");
         git_exec(&repo_path, &["add", "file.txt"]).expect("add");
         git_exec(&repo_path, &["commit", "-qm", "base"]).expect("commit");
@@ -14116,12 +15682,20 @@ mod tests {
         let mut app = CtrlGitApp::from_context(
             &ctx,
             Some(repo_path.clone()),
-            CtrlGitConfig { show_sidebar: true, show_inspector: true, ..Default::default() },
+            CtrlGitConfig {
+                show_sidebar: true,
+                show_inspector: true,
+                ..Default::default()
+            },
         );
         app.repo_state = Some(
-            assemble_repo_state(&app.repo_root, 20, None, None, &app.config).expect("repository state"),
+            assemble_repo_state(&app.repo_root, 20, None, None, &app.config)
+                .expect("repository state"),
         );
-        assert!(app.repo_state.as_ref().is_some_and(|r| r.changes > 0), "the Changes tab must show");
+        assert!(
+            app.repo_state.as_ref().is_some_and(|r| r.changes > 0),
+            "the Changes tab must show"
+        );
 
         let width = 1440.0;
         let positions = |app: &mut CtrlGitApp, case: &str| -> Vec<f32> {
@@ -14141,7 +15715,9 @@ mod tests {
                         .shapes
                         .iter()
                         .find_map(|clipped| match &clipped.shape {
-                            egui::Shape::Text(text) if text.galley.job.text == *label && text.pos.y < 40.0 => {
+                            egui::Shape::Text(text)
+                                if text.galley.job.text == *label && text.pos.y < 40.0 =>
+                            {
                                 Some(text.pos.x)
                             }
                             _ => None,
@@ -14157,7 +15733,10 @@ mod tests {
             let now = positions(app, case);
             if let Some(expected) = expected {
                 for (a, b) in now.iter().zip(expected) {
-                    assert!((a - b).abs() < 0.5, "tabs moved for {case}: {now:?} vs {expected:?}");
+                    assert!(
+                        (a - b).abs() < 0.5,
+                        "tabs moved for {case}: {now:?} vs {expected:?}"
+                    );
                 }
             }
             now
@@ -14183,7 +15762,10 @@ mod tests {
         check(&mut app, "the inspector hidden", &base);
 
         let graph_x = base.as_ref().expect("base positions")[0];
-        assert!(graph_x > width * 0.3 && graph_x < width * 0.5, "tabs must sit around the window centre: {graph_x}");
+        assert!(
+            graph_x > width * 0.3 && graph_x < width * 0.5,
+            "tabs must sit around the window centre: {graph_x}"
+        );
 
         drop(app);
         let _ = fs::remove_dir_all(&repo_path);
@@ -14203,15 +15785,16 @@ mod tests {
         git_exec(&repo_path, &["init", "-q", "-b", "main"]).expect("initialize test repository");
         git_exec(&repo_path, &["config", "user.name", "CtrlGit UI Test"])
             .expect("configure test repository author");
-        git_exec(&repo_path, &["config", "user.email", "ui-test@example.invalid"])
-            .expect("configure test repository email");
+        git_exec(
+            &repo_path,
+            &["config", "user.email", "ui-test@example.invalid"],
+        )
+        .expect("configure test repository email");
         fs::write(repo_path.join("file.txt"), "base contents\n").expect("write base file");
         git_exec(&repo_path, &["add", "file.txt"]).expect("stage base file");
         git_exec(&repo_path, &["commit", "-qm", "base commit"]).expect("commit base file");
-        fs::write(repo_path.join("file.txt"), "changed contents\n")
-            .expect("write modified file");
-        fs::write(repo_path.join("staged.txt"), "staged contents\n")
-            .expect("write staged file");
+        fs::write(repo_path.join("file.txt"), "changed contents\n").expect("write modified file");
+        fs::write(repo_path.join("staged.txt"), "staged contents\n").expect("write staged file");
         fs::write(repo_path.join("untracked.txt"), "untracked contents\n")
             .expect("write untracked file");
         git_exec(&repo_path, &["add", "staged.txt"]).expect("stage additional file");
@@ -14262,10 +15845,7 @@ mod tests {
             let mut frame = eframe::Frame::_new_kittest();
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        vec2(width, 900.0),
-                    )),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 900.0))),
                     ..Default::default()
                 },
                 |ui| eframe::App::ui(&mut app, ui, &mut frame),
@@ -14289,10 +15869,14 @@ mod tests {
                         )
                     }),
                     "Compare navigation must remain visible in a narrow window; rendered text: {:?}",
-                    output.shapes.iter().filter_map(|clipped| match &clipped.shape {
-                        egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
-                        _ => None,
-                    }).collect::<Vec<_>>()
+                    output
+                        .shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
                 );
             }
             if tab == AppTab::Graph && width == 1440.0 {
@@ -14421,10 +16005,11 @@ mod tests {
             app.clone_repo_modal.error_msg.as_deref(),
             Some("remote unavailable")
         );
-        assert!(app
-            .status_message
-            .as_ref()
-            .is_some_and(|(status, _)| status == "Clone failed: remote unavailable"));
+        assert!(
+            app.status_message
+                .as_ref()
+                .is_some_and(|(status, _)| status == "Clone failed: remote unavailable")
+        );
         assert!(matches!(
             app.prompt_modal,
             Some(PromptModal::PushRejected { ref branch, .. }) if branch == "HEAD"
@@ -14509,13 +16094,18 @@ mod tests {
         assert_eq!(app.config.recent_repos.first(), Some(&app.repo_root));
         assert!(app.editor_file_path.is_none());
         app.checkout_branch("topic");
-        assert_eq!(app.local_jobs_pending, 1, "checkout runs on the local Git worker");
+        assert_eq!(
+            app.local_jobs_pending, 1,
+            "checkout runs on the local Git worker"
+        );
         let (_, result, follow_up) = app
             .local_result_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("checkout result");
         assert_eq!(result.as_deref(), Ok("Checked out 'topic'"));
-        assert!(matches!(follow_up, Some(JobFollowUp::Checkout { ref target }) if target == "topic"));
+        assert!(
+            matches!(follow_up, Some(JobFollowUp::Checkout { ref target }) if target == "topic")
+        );
         assert_eq!(
             git_exec(&repo, &["branch", "--show-current"])
                 .expect("read current branch")
@@ -14566,22 +16156,58 @@ mod tests {
 
     #[test]
     fn test_advanced_commit_search_query() {
-        let q = CommitSearchQuery::parse("author:alice since:2026-01-01 until:2026-12-31 regex:^feat\\(.*\\): my_feature");
+        let q = CommitSearchQuery::parse(
+            "author:alice since:2026-01-01 until:2026-12-31 regex:^feat\\(.*\\): my_feature",
+        );
         assert_eq!(q.authors, vec!["alice"]);
         assert!(q.since_ts.is_some());
         assert!(q.until_ts.is_some());
         assert_eq!(q.regexes.len(), 1);
         assert_eq!(q.plain_terms, vec!["my_feature"]);
 
-        let dt = chrono::NaiveDate::from_ymd_opt(2026, 5, 10).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
-        assert!(q.matches("abc1234", "feat(auth): my_feature implemented", "Alice Walker", "alice@example.com", dt));
+        let dt = chrono::NaiveDate::from_ymd_opt(2026, 5, 10)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        assert!(q.matches(
+            "abc1234",
+            "feat(auth): my_feature implemented",
+            "Alice Walker",
+            "alice@example.com",
+            dt
+        ));
 
-        assert!(!q.matches("abc1234", "feat(auth): my_feature implemented", "Bob Smith", "bob@example.com", dt));
+        assert!(!q.matches(
+            "abc1234",
+            "feat(auth): my_feature implemented",
+            "Bob Smith",
+            "bob@example.com",
+            dt
+        ));
 
-        let old_dt = chrono::NaiveDate::from_ymd_opt(2025, 5, 10).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
-        assert!(!q.matches("abc1234", "feat(auth): my_feature implemented", "Alice Walker", "alice@example.com", old_dt));
+        let old_dt = chrono::NaiveDate::from_ymd_opt(2025, 5, 10)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        assert!(!q.matches(
+            "abc1234",
+            "feat(auth): my_feature implemented",
+            "Alice Walker",
+            "alice@example.com",
+            old_dt
+        ));
 
-        assert!(!q.matches("abc1234", "fix: my_feature implemented", "Alice Walker", "alice@example.com", dt));
+        assert!(!q.matches(
+            "abc1234",
+            "fix: my_feature implemented",
+            "Alice Walker",
+            "alice@example.com",
+            dt
+        ));
 
         let q_slash = CommitSearchQuery::parse("/(fix|feat):/");
         assert_eq!(q_slash.regexes.len(), 1);

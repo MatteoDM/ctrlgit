@@ -2,8 +2,8 @@ use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces, widen_co
 use ctrlgit_core::git::parse::detect_submodules;
 use ctrlgit_core::ops::{
     get_conflict_versions, get_merge_side_labels, get_unresolved_conflict_paths,
-    mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_base, resolve_conflict_with_side,
-    save_conflict_resolution, stash_push,
+    mark_conflict_resolved, merge_abort, merge_continue, resolve_conflict_with_base,
+    resolve_conflict_with_side, save_conflict_resolution, stash_push,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -288,13 +288,36 @@ fn keeping_the_base_of_a_deleted_file_writes_and_stages_stage_one() {
 
     resolve_conflict_with_base(root, "conflict.txt").expect("keep the base");
 
-    assert_eq!(std::fs::read_to_string(repo.path().join("conflict.txt")).expect("read file"), "base\n");
-    assert!(get_unresolved_conflict_paths(root).expect("list conflicts").is_empty());
-    assert_eq!(git(repo.path(), &["rev-parse", ":0:conflict.txt"]), base, "stage 1 is now in the index");
-    assert_eq!(git(repo.path(), &["status", "--porcelain", "--", "conflict.txt"]).trim(), "A  conflict.txt");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("conflict.txt")).expect("read file"),
+        "base\n"
+    );
+    assert!(
+        get_unresolved_conflict_paths(root)
+            .expect("list conflicts")
+            .is_empty()
+    );
+    assert_eq!(
+        git(repo.path(), &["rev-parse", ":0:conflict.txt"]),
+        base,
+        "stage 1 is now in the index"
+    );
+    assert_eq!(
+        git(
+            repo.path(),
+            &["status", "--porcelain", "--", "conflict.txt"]
+        )
+        .trim(),
+        "A  conflict.txt"
+    );
 
-    ctrlgit_core::ops::restart_conflict_resolution(root, Some(&["conflict.txt".to_string()])).expect("restart");
-    assert_eq!(get_unresolved_conflict_paths(root).expect("list conflicts"), ["conflict.txt"], "and it can be undone");
+    ctrlgit_core::ops::restart_conflict_resolution(root, Some(&["conflict.txt".to_string()]))
+        .expect("restart");
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list conflicts"),
+        ["conflict.txt"],
+        "and it can be undone"
+    );
 }
 
 /// As `git checkout-index --stage=1`: the file as a checkout would write it, not the blob's bytes.
@@ -306,10 +329,18 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     git(path, &["config", "user.name", "CtrlGit Test"]);
     git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
     // As `git init` sets it: where files have no executable bit, git keeps the index's mode.
-    git(path, &["config", "core.fileMode", if cfg!(unix) { "true" } else { "false" }]);
+    git(
+        path,
+        &[
+            "config",
+            "core.fileMode",
+            if cfg!(unix) { "true" } else { "false" },
+        ],
+    );
     git(path, &["config", "core.autocrlf", "false"]);
     std::fs::create_dir(path.join("dir")).expect("create a folder");
-    std::fs::write(path.join(".gitattributes"), "dir/*.txt text eol=crlf\n").expect("write attributes");
+    std::fs::write(path.join(".gitattributes"), "dir/*.txt text eol=crlf\n")
+        .expect("write attributes");
     std::fs::write(path.join("dir/text.txt"), "base\r\n").expect("write base");
     std::fs::write(path.join("dir/run.sh"), "base\n").expect("write base");
     git(path, &["add", "-A"]);
@@ -324,15 +355,25 @@ fn keeping_the_base_goes_through_the_filters_and_keeps_the_mode() {
     // Forced: where files have no executable bit, `run.sh` differs from the index in its mode.
     git(path, &["rm", "-qrf", "dir"]);
     git(path, &["commit", "-qm", "delete"]);
-    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().expect("start the merge");
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(path)
+        .output()
+        .expect("start the merge");
     assert!(!merge.status.success(), "the merge stops at the conflicts");
     let root = path.to_str().expect("UTF-8 temp path");
 
     resolve_conflict_with_base(root, "dir/text.txt").expect("keep the base");
     resolve_conflict_with_base(root, "dir/run.sh").expect("keep the base");
 
-    assert_eq!(std::fs::read(path.join("dir/text.txt")).expect("read file"), b"base\r\n");
-    assert!(git(path, &["ls-files", "--stage", "--", "dir/run.sh"]).starts_with("100755 "), "still executable");
+    assert_eq!(
+        std::fs::read(path.join("dir/text.txt")).expect("read file"),
+        b"base\r\n"
+    );
+    assert!(
+        git(path, &["ls-files", "--stage", "--", "dir/run.sh"]).starts_with("100755 "),
+        "still executable"
+    );
 }
 
 #[test]
@@ -353,7 +394,11 @@ fn a_conflict_without_a_base_refuses_to_keep_it() {
     std::fs::write(path.join("new.txt"), "current\n").expect("write current");
     git(path, &["add", "-A"]);
     git(path, &["commit", "-qm", "current"]);
-    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().expect("start the merge");
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(path)
+        .output()
+        .expect("start the merge");
     assert!(!merge.status.success(), "add/add stops at a conflict");
     let root = path.to_str().expect("UTF-8 temp path");
     let working = std::fs::read(path.join("new.txt")).expect("read file");
@@ -361,8 +406,15 @@ fn a_conflict_without_a_base_refuses_to_keep_it() {
     let error = resolve_conflict_with_base(root, "new.txt").expect_err("there is no base");
 
     assert!(error.to_string().contains("no base version"), "{error}");
-    assert_eq!(std::fs::read(path.join("new.txt")).expect("read file"), working, "nothing changed");
-    assert_eq!(get_unresolved_conflict_paths(root).expect("list conflicts"), ["new.txt"]);
+    assert_eq!(
+        std::fs::read(path.join("new.txt")).expect("read file"),
+        working,
+        "nothing changed"
+    );
+    assert_eq!(
+        get_unresolved_conflict_paths(root).expect("list conflicts"),
+        ["new.txt"]
+    );
 }
 
 #[test]
@@ -481,9 +533,15 @@ fn merge_detail_names_both_branches_and_continue_commits_the_given_message() {
     let repo = repo_with_merge_conflict();
     let root = repo.path().to_str().expect("UTF-8 temp path");
     let detail = ctrlgit_core::ops::operation_detail(root, "merge").expect("merge detail");
-    assert_eq!((detail.source.as_str(), detail.target.as_str()), ("incoming", "main"));
+    assert_eq!(
+        (detail.source.as_str(), detail.target.as_str()),
+        ("incoming", "main")
+    );
     assert!(
-        detail.message.as_deref().is_some_and(|m| m.contains("Merge branch 'incoming'") && !m.contains('#')),
+        detail
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("Merge branch 'incoming'") && !m.contains('#')),
         "{detail:?}"
     );
     // The refreshed state carries it too, for the conflict panel.
@@ -496,8 +554,16 @@ fn merge_detail_names_both_branches_and_continue_commits_the_given_message() {
     resolve_conflict_with_side(root, "conflict.txt", false).expect("take incoming");
     ctrlgit_core::ops::continue_operation(root, "merge", Some("Merged by hand\n\nwith details"))
         .expect("commit the merge");
-    assert_eq!(git(repo.path(), &["log", "-1", "--format=%B"]).trim(), "Merged by hand\n\nwith details");
-    assert_eq!(git(repo.path(), &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 3);
+    assert_eq!(
+        git(repo.path(), &["log", "-1", "--format=%B"]).trim(),
+        "Merged by hand\n\nwith details"
+    );
+    assert_eq!(
+        git(repo.path(), &["rev-list", "--parents", "-1", "HEAD"])
+            .split_whitespace()
+            .count(),
+        3
+    );
 }
 
 #[test]
@@ -520,12 +586,19 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     git(path, &["commit", "-qam", "main change"]);
     git(path, &["checkout", "-q", "feature"]);
     let before = git(path, &["rev-parse", "feature"]);
-    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    let rebase = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!rebase.status.success(), "rebase should stop at a conflict");
     let root = path.to_str().unwrap();
 
     let detail = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase detail");
-    assert_eq!((detail.source.as_str(), detail.target.as_str()), ("feature", "main"));
+    assert_eq!(
+        (detail.source.as_str(), detail.target.as_str()),
+        ("feature", "main")
+    );
     let (current, incoming) = get_merge_side_labels(root);
     assert!(current.ends_with("on main"), "{current}");
     assert!(incoming.ends_with("from feature"), "{incoming}");
@@ -535,13 +608,23 @@ fn rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted() {
     assert_eq!(git(path, &["branch", "--show-current"]).trim(), "feature");
 
     // Again, resolving and continuing without an editor.
-    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    let rebase = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!rebase.status.success());
     save_conflict_resolution(root, "f.txt", "main and feature\n").expect("resolve");
     ctrlgit_core::ops::continue_operation(root, "rebase", None).expect("continue the rebase");
     assert_eq!(git(path, &["branch", "--show-current"]).trim(), "feature");
-    assert_eq!(std::fs::read_to_string(path.join("f.txt")).unwrap(), "main and feature\n");
-    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "feature change");
+    assert_eq!(
+        std::fs::read_to_string(path.join("f.txt")).unwrap(),
+        "main and feature\n"
+    );
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%s"]).trim(),
+        "feature change"
+    );
 }
 
 #[cfg(unix)]
@@ -563,7 +646,12 @@ fn merge_tool_gets_base_ours_and_theirs_and_is_waited_for() {
     let leftovers = std::fs::read_dir(std::env::temp_dir())
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&format!("ctrlgit-merge-{}-", std::process::id())))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("ctrlgit-merge-{}-", std::process::id()))
+        })
         .count();
     assert_eq!(leftovers, 0);
 }
@@ -580,7 +668,9 @@ fn a_missing_merge_tool_is_reported_with_where_to_choose_another() {
     .expect_err("tool is not installed");
     assert!(error.to_string().contains("Settings"), "{error}");
     assert!(
-        std::fs::read_to_string(repo.path().join("conflict.txt")).unwrap().contains("<<<<<<<"),
+        std::fs::read_to_string(repo.path().join("conflict.txt"))
+            .unwrap()
+            .contains("<<<<<<<"),
         "the conflict is left untouched"
     );
 }
@@ -599,7 +689,16 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     git(path, &["commit", "-qm", "base"]);
     git(path, &["checkout", "-qb", "feature"]);
     std::fs::write(path.join("f.txt"), "feature\n").unwrap();
-    git(path, &["-c", "user.name=Ada", "commit", "-qam", "feature change\n\nwhy it changed"]);
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Ada",
+            "commit",
+            "-qam",
+            "feature change\n\nwhy it changed",
+        ],
+    );
     std::fs::write(path.join("g.txt"), "g\n").unwrap();
     git(path, &["add", "g.txt"]);
     git(path, &["commit", "-qm", "second feature commit"]);
@@ -609,29 +708,62 @@ fn the_message_can_be_edited_at_each_rebase_and_cherry_pick_stop() {
     let root = path.to_str().unwrap();
 
     git(path, &["checkout", "-q", "feature"]);
-    let rebase = Command::new("git").args(["rebase", "main"]).current_dir(path).output().unwrap();
+    let rebase = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!rebase.status.success());
     let detail = ctrlgit_core::ops::operation_detail(root, "rebase").expect("rebase detail");
-    assert_eq!(detail.message.as_deref(), Some("feature change\n\nwhy it changed"), "the stopped commit's own message");
-    assert!(detail.commit.is_some(), "which commit the rebase stopped at");
+    assert_eq!(
+        detail.message.as_deref(),
+        Some("feature change\n\nwhy it changed"),
+        "the stopped commit's own message"
+    );
+    assert!(
+        detail.commit.is_some(),
+        "which commit the rebase stopped at"
+    );
     save_conflict_resolution(root, "f.txt", "main and feature\n").unwrap();
-    ctrlgit_core::ops::continue_operation(root, "rebase", Some("feature change, rebased\n\nnew body"))
-        .expect("continue with an edited message");
-    assert_eq!(git(path, &["log", "-1", "--format=%B", "HEAD~1"]).trim(), "feature change, rebased\n\nnew body");
-    assert_eq!(git(path, &["log", "-1", "--format=%an", "HEAD~1"]).trim(), "Ada", "author kept");
-    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "second feature commit", "later commits untouched");
+    ctrlgit_core::ops::continue_operation(
+        root,
+        "rebase",
+        Some("feature change, rebased\n\nnew body"),
+    )
+    .expect("continue with an edited message");
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%B", "HEAD~1"]).trim(),
+        "feature change, rebased\n\nnew body"
+    );
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%an", "HEAD~1"]).trim(),
+        "Ada",
+        "author kept"
+    );
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%s"]).trim(),
+        "second feature commit",
+        "later commits untouched"
+    );
 
     // Cherry-pick: MERGE_MSG carries the message.
     git(path, &["checkout", "-q", "-b", "other", "main~1"]);
     std::fs::write(path.join("f.txt"), "other\n").unwrap();
     git(path, &["commit", "-qam", "other change"]);
     git(path, &["checkout", "-q", "-b", "pick", "main"]);
-    let pick = Command::new("git").args(["cherry-pick", "other"]).current_dir(path).output().unwrap();
+    let pick = Command::new("git")
+        .args(["cherry-pick", "other"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!pick.status.success());
     save_conflict_resolution(root, "f.txt", "picked\n").unwrap();
     ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("picked with a new message"))
         .expect("continue the cherry-pick");
-    assert_eq!(git(path, &["log", "-1", "--format=%s"]).trim(), "picked with a new message");
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%s"]).trim(),
+        "picked with a new message"
+    );
 }
 
 #[test]
@@ -655,7 +787,10 @@ fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_confl
     );
     let working = std::fs::read_to_string(repo.path().join("conflict.txt"))
         .expect("read recreated conflict file");
-    assert!(working.contains("<<<<<<<"), "conflict markers restored: {working}");
+    assert!(
+        working.contains("<<<<<<<"),
+        "conflict markers restored: {working}"
+    );
 
     // Delete/modify conflict resolved by deleting the file can also be restarted from REUC.
     let dm_repo = repo_with_delete_modify_conflict();
@@ -674,8 +809,7 @@ fn restart_conflict_resolution_restores_staged_three_way_and_delete_modify_confl
         get_unresolved_conflict_paths(dm_root).expect("unresolved after restart"),
         vec!["conflict.txt".to_string()]
     );
-    let versions =
-        get_conflict_versions(dm_root, "conflict.txt").expect("versions after restart");
+    let versions = get_conflict_versions(dm_root, "conflict.txt").expect("versions after restart");
     assert!(versions.current.is_none());
     assert_eq!(versions.incoming.as_deref(), Some("incoming\n"));
 }
@@ -743,7 +877,8 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
     assert!(!pick.status.success());
     for enabled in [true, false] {
         ctrlgit_core::git::inproc::set_enabled(enabled);
-        let d = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 1");
+        let d =
+            ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 1");
         assert_eq!((d.current_step, d.total_steps), (Some(1), Some(2)));
     }
     ctrlgit_core::git::inproc::set_enabled(true);
@@ -752,7 +887,8 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
     assert!(cont_pick.is_err(), "stops at second cherry-picked commit");
     for enabled in [true, false] {
         ctrlgit_core::git::inproc::set_enabled(enabled);
-        let d = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 2");
+        let d =
+            ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 2");
         assert_eq!((d.current_step, d.total_steps), (Some(2), Some(2)));
     }
     ctrlgit_core::git::inproc::set_enabled(true);
@@ -777,7 +913,11 @@ fn repo_with_markdown_conflict(extra: &str) -> TestRepo {
     git(path, &["checkout", "-q", "main"]);
     std::fs::write(path.join("README.md"), format!("current\n\n{extra}")).unwrap();
     git(path, &["commit", "-qam", "current"]);
-    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(path).output().unwrap();
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!merge.status.success(), "the merge should conflict");
     repo
 }
@@ -792,7 +932,10 @@ fn a_heading_underline_or_an_indented_marker_is_not_a_conflict() {
     std::fs::write(repo.path().join("README.md"), format!("resolved\n\n{text}")).unwrap();
     mark_conflict_resolved(root, "README.md").expect("no conflict left");
     assert!(get_unresolved_conflict_paths(root).unwrap().is_empty());
-    assert_eq!(git(repo.path(), &["show", ":README.md"]), format!("resolved\n\n{text}"));
+    assert_eq!(
+        git(repo.path(), &["show", ":README.md"]),
+        format!("resolved\n\n{text}")
+    );
 }
 
 #[test]
@@ -803,12 +946,24 @@ fn leftover_markers_block_mark_resolved_until_confirmed() {
 
     // The marker lines git wrote, without the `=======` (deleted by hand): still a conflict.
     let content = std::fs::read_to_string(repo.path().join("README.md")).unwrap();
-    let without_separator: String = content.lines().filter(|line| *line != "=======").map(|line| format!("{line}\n")).collect();
+    let without_separator: String = content
+        .lines()
+        .filter(|line| *line != "=======")
+        .map(|line| format!("{line}\n"))
+        .collect();
     std::fs::write(repo.path().join("README.md"), &without_separator).unwrap();
     let failures = ctrlgit_core::ops::mark_conflicts_resolved(root, &paths);
     assert_eq!(failures.len(), 1);
-    assert!(ctrlgit_core::ops::is_conflict_markers_error(&failures[0].1), "{:?}", failures[0].1);
-    assert_eq!(get_unresolved_conflict_paths(root).unwrap(), paths, "nothing staged");
+    assert!(
+        ctrlgit_core::ops::is_conflict_markers_error(&failures[0].1),
+        "{:?}",
+        failures[0].1
+    );
+    assert_eq!(
+        get_unresolved_conflict_paths(root).unwrap(),
+        paths,
+        "nothing staged"
+    );
 
     // Confirmed in the dialog: staged as it is, like `git add`.
     assert!(ctrlgit_core::ops::mark_conflicts_resolved_with_markers(root, &paths).is_empty());
@@ -820,15 +975,27 @@ fn leftover_markers_block_mark_resolved_until_confirmed() {
 fn markers_follow_the_conflict_marker_size_attribute() {
     let repo = repo_with_markdown_conflict("");
     let root = repo.path().to_str().unwrap();
-    std::fs::write(repo.path().join(".gitattributes"), "*.md conflict-marker-size=10\n").unwrap();
+    std::fs::write(
+        repo.path().join(".gitattributes"),
+        "*.md conflict-marker-size=10\n",
+    )
+    .unwrap();
     // Seven `<` are text in a file whose markers are ten long; ten are a conflict.
     std::fs::write(repo.path().join("README.md"), "<<<<<<< not a marker here\n").unwrap();
     mark_conflict_resolved(root, "README.md").expect("seven < with a marker size of 10");
 
     let repo = repo_with_markdown_conflict("");
     let root = repo.path().to_str().unwrap();
-    std::fs::write(repo.path().join(".gitattributes"), "*.md conflict-marker-size=10\n").unwrap();
-    std::fs::write(repo.path().join("README.md"), "<<<<<<<<<< HEAD\nx\n>>>>>>>>>> incoming\n").unwrap();
+    std::fs::write(
+        repo.path().join(".gitattributes"),
+        "*.md conflict-marker-size=10\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("README.md"),
+        "<<<<<<<<<< HEAD\nx\n>>>>>>>>>> incoming\n",
+    )
+    .unwrap();
     mark_conflict_resolved(root, "README.md").expect_err("ten < with a marker size of 10");
 }
 
@@ -838,24 +1005,46 @@ fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
     let repo = repo_with_merge_conflict();
     let root = repo.path().to_str().unwrap();
     resolve_conflict_with_side(root, "conflict.txt", false).expect("take incoming");
-    ctrlgit_core::ops::continue_operation(root, "merge", Some("Merge incoming\n\n## Summary\n#123 fixed"))
-        .expect("commit the merge");
-    assert_eq!(git(repo.path(), &["log", "-1", "--format=%B"]).trim(), "Merge incoming\n\n## Summary\n#123 fixed");
+    ctrlgit_core::ops::continue_operation(
+        root,
+        "merge",
+        Some("Merge incoming\n\n## Summary\n#123 fixed"),
+    )
+    .expect("commit the merge");
+    assert_eq!(
+        git(repo.path(), &["log", "-1", "--format=%B"]).trim(),
+        "Merge incoming\n\n## Summary\n#123 fixed"
+    );
 
     // A cherry-pick stopped on a conflict: the message shown keeps the commit's own `#` lines
     // and drops only git's `# Conflicts:` block; continued, the commit keeps them.
     let path = repo.path();
     git(path, &["checkout", "-q", "-b", "other", "main~1"]);
     std::fs::write(path.join("conflict.txt"), "other\n").unwrap();
-    git(path, &["commit", "-qam", "other change\n\n## Summary\n#123 fixed"]);
+    git(
+        path,
+        &["commit", "-qam", "other change\n\n## Summary\n#123 fixed"],
+    );
     git(path, &["checkout", "-q", "main"]);
-    let pick = Command::new("git").args(["cherry-pick", "other"]).current_dir(path).output().unwrap();
+    let pick = Command::new("git")
+        .args(["cherry-pick", "other"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!pick.status.success());
-    let detail = ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick detail");
-    assert_eq!(detail.message.as_deref(), Some("other change\n\n## Summary\n#123 fixed"));
+    let detail =
+        ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick detail");
+    assert_eq!(
+        detail.message.as_deref(),
+        Some("other change\n\n## Summary\n#123 fixed")
+    );
     save_conflict_resolution(root, "conflict.txt", "picked\n").unwrap();
-    ctrlgit_core::ops::continue_operation(root, "cherry-pick", detail.message.as_deref()).expect("continue");
-    assert_eq!(git(path, &["log", "-1", "--format=%B"]).trim(), "other change\n\n## Summary\n#123 fixed");
+    ctrlgit_core::ops::continue_operation(root, "cherry-pick", detail.message.as_deref())
+        .expect("continue");
+    assert_eq!(
+        git(path, &["log", "-1", "--format=%B"]).trim(),
+        "other change\n\n## Summary\n#123 fixed"
+    );
 
     // Two commits picked, stopped on the first: continued, the second is picked too.
     git(path, &["checkout", "-q", "-b", "two", "main~2"]);
@@ -865,14 +1054,25 @@ fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
     git(path, &["add", "later.txt"]);
     git(path, &["commit", "-qm", "second of two"]);
     git(path, &["checkout", "-q", "main"]);
-    let pick = Command::new("git").args(["cherry-pick", "two~1", "two"]).current_dir(path).output().unwrap();
+    let pick = Command::new("git")
+        .args(["cherry-pick", "two~1", "two"])
+        .current_dir(path)
+        .output()
+        .unwrap();
     assert!(!pick.status.success());
     save_conflict_resolution(root, "conflict.txt", "both\n").unwrap();
-    ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("first of two\n\n#7")).expect("continue");
-    assert_eq!(git(path, &["log", "-2", "--format=%B"]).trim(), "second of two\n\nfirst of two\n\n#7");
-    assert_eq!(ctrlgit_core::git::gitdir::detect_operation(path), None, "the sequence is over");
+    ctrlgit_core::ops::continue_operation(root, "cherry-pick", Some("first of two\n\n#7"))
+        .expect("continue");
+    assert_eq!(
+        git(path, &["log", "-2", "--format=%B"]).trim(),
+        "second of two\n\nfirst of two\n\n#7"
+    );
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(path),
+        None,
+        "the sequence is over"
+    );
 }
-
 
 #[test]
 fn test_am_conflict_detection_abort_and_continue() {
@@ -926,7 +1126,8 @@ fn test_am_conflict_detection_abort_and_continue() {
     assert!(detail.source.contains("add feature"));
 
     // 3. Test aborting (test both passing 'am' and fallback when 'rebase' was passed from stale UI)
-    ctrlgit_core::ops::abort_operation(root, "rebase").expect("fallback abort rebase->am must succeed");
+    ctrlgit_core::ops::abort_operation(root, "rebase")
+        .expect("fallback abort rebase->am must succeed");
     assert_eq!(
         ctrlgit_core::git::gitdir::detect_operation(path),
         None,
@@ -940,14 +1141,18 @@ fn test_am_conflict_detection_abort_and_continue() {
         .output()
         .unwrap();
     assert!(!am_res2.status.success());
-    assert_eq!(ctrlgit_core::git::gitdir::detect_operation(path), Some("am".to_string()));
+    assert_eq!(
+        ctrlgit_core::git::gitdir::detect_operation(path),
+        Some("am".to_string())
+    );
 
     // Resolve conflict
     std::fs::write(path.join("file.txt"), "resolved content\n").unwrap();
     git(path, &["add", "file.txt"]);
 
     // Continue operation
-    ctrlgit_core::ops::continue_operation(root, "am", Some("add feature (resolved)")).expect("continue am must succeed");
+    ctrlgit_core::ops::continue_operation(root, "am", Some("add feature (resolved)"))
+        .expect("continue am must succeed");
     assert_eq!(
         ctrlgit_core::git::gitdir::detect_operation(path),
         None,
@@ -956,12 +1161,20 @@ fn test_am_conflict_detection_abort_and_continue() {
 
     let last_msg = git(path, &["log", "-1", "--format=%B"]);
     assert!(last_msg.contains("add feature (resolved)"));
-    assert_eq!(std::fs::read_to_string(path.join("file.txt")).unwrap(), "resolved content\n");
+    assert_eq!(
+        std::fs::read_to_string(path.join("file.txt")).unwrap(),
+        "resolved content\n"
+    );
 }
 
 /// A merge of `current` and `incoming` (`None`: the file is added by both), stopped at its
 /// conflict in `a.txt`.
-fn merge_of(base: Option<&str>, current: &str, incoming: &str, config: &[(&str, &str)]) -> TestRepo {
+fn merge_of(
+    base: Option<&str>,
+    current: &str,
+    incoming: &str,
+    config: &[(&str, &str)],
+) -> TestRepo {
     let repo = TestRepo::new();
     let root = repo.path();
     git(root, &["init", "-q", "-b", "main"]);
@@ -985,7 +1198,11 @@ fn merge_of(base: Option<&str>, current: &str, incoming: &str, config: &[(&str, 
     std::fs::write(root.join("a.txt"), current).expect("write current");
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "current"]);
-    let merge = Command::new("git").args(["merge", "incoming"]).current_dir(root).output().expect("start git");
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(root)
+        .output()
+        .expect("start git");
     assert!(!merge.status.success(), "the merge stops at a conflict");
     repo
 }
@@ -998,7 +1215,9 @@ fn whole_sides(repo: &TestRepo) -> Vec<(String, String)> {
         .expect("the conflicts with each side whole")
         .into_iter()
         .filter_map(|piece| match piece {
-            ConflictPiece::Conflict { current, incoming, .. } => Some((current.concat(), incoming.concat())),
+            ConflictPiece::Conflict {
+                current, incoming, ..
+            } => Some((current.concat(), incoming.concat())),
             ConflictPiece::Context(_) => None,
         })
         .collect()
@@ -1011,17 +1230,30 @@ fn a_long_shared_stretch_does_not_split_two_functions_added_together() {
     let incoming = format!("top\nfn incoming() {{\n{shared}    incoming();\n}}\n");
     let repo = merge_of(Some("top\n"), &current, &incoming, &[]);
     let written = std::fs::read_to_string(repo.path().join("a.txt")).expect("read the conflict");
-    assert_eq!(written.matches("<<<<<<<").count(), 2, "git splits them around what they share: {written}");
+    assert_eq!(
+        written.matches("<<<<<<<").count(),
+        2,
+        "git splits them around what they share: {written}"
+    );
     assert_eq!(
         whole_sides(&repo),
-        vec![(current["top\n".len()..].to_string(), incoming["top\n".len()..].to_string())]
+        vec![(
+            current["top\n".len()..].to_string(),
+            incoming["top\n".len()..].to_string()
+        )]
     );
 }
 
 #[test]
 fn a_file_added_by_both_sides_is_one_conflict_of_both_files() {
     let repo = merge_of(None, "same\nours\nend\n", "same\ntheirs\nend\n", &[]);
-    assert_eq!(whole_sides(&repo), vec![("same\nours\nend\n".to_string(), "same\ntheirs\nend\n".to_string())]);
+    assert_eq!(
+        whole_sides(&repo),
+        vec![(
+            "same\nours\nend\n".to_string(),
+            "same\ntheirs\nend\n".to_string()
+        )]
+    );
 }
 
 #[test]
@@ -1032,17 +1264,30 @@ fn whole_conflicts_do_not_depend_on_the_conflict_style_configured() {
         "top\nmiddle\ntheirs\nend\n",
         &[("merge.conflictStyle", "zdiff3")],
     );
-    assert_eq!(whole_sides(&repo), vec![("ours\nend\n".to_string(), "theirs\nend\n".to_string())]);
+    assert_eq!(
+        whole_sides(&repo),
+        vec![("ours\nend\n".to_string(), "theirs\nend\n".to_string())]
+    );
 }
 
 #[test]
 fn parts_git_merged_by_itself_stay_merged_around_a_whole_conflict() {
     let base = "1\n2\n3\n4\n5\n6\n7\n8\n";
-    let repo = merge_of(Some(base), "1 ours\n2\n3\n4\n5\n6\n7\n8\nours\nend\n", "1\n2\n3\n4\n5\n6\n7\n8 theirs\ntheirs\nend\n", &[]);
+    let repo = merge_of(
+        Some(base),
+        "1 ours\n2\n3\n4\n5\n6\n7\n8\nours\nend\n",
+        "1\n2\n3\n4\n5\n6\n7\n8 theirs\ntheirs\nend\n",
+        &[],
+    );
     let root = repo.path().to_str().expect("UTF-8 path");
     let versions = get_conflict_versions(root, "a.txt").expect("read conflict versions");
-    let pieces = versions.whole_conflicts.expect("the conflicts with each side whole");
-    assert_eq!(pieces[0], ConflictPiece::Context("1 ours\n2\n3\n4\n5\n6\n7\n".to_string()));
+    let pieces = versions
+        .whole_conflicts
+        .expect("the conflicts with each side whole");
+    assert_eq!(
+        pieces[0],
+        ConflictPiece::Context("1 ours\n2\n3\n4\n5\n6\n7\n".to_string())
+    );
 }
 
 #[test]
@@ -1062,7 +1307,13 @@ fn crlf_in_the_working_tree_is_kept_in_whole_conflicts() {
     let file = repo.path().join("a.txt");
     let written = std::fs::read_to_string(&file).expect("read the conflict");
     std::fs::write(&file, written.replace('\n', "\r\n")).expect("write CRLF");
-    assert_eq!(whole_sides(&repo), vec![("ours\r\nend\r\n".to_string(), "theirs\r\nend\r\n".to_string())]);
+    assert_eq!(
+        whole_sides(&repo),
+        vec![(
+            "ours\r\nend\r\n".to_string(),
+            "theirs\r\nend\r\n".to_string()
+        )]
+    );
 }
 
 /// A small pseudo-random generator: the same cases on every run and every platform.
@@ -1070,12 +1321,17 @@ struct Random(u64);
 
 impl Random {
     fn below(&mut self, limit: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) as usize) % limit.max(1)
     }
 
     fn file(&mut self, lines: usize) -> Vec<String> {
-        (0..lines).map(|_| format!("line {}\n", self.below(6))).collect()
+        (0..lines)
+            .map(|_| format!("line {}\n", self.below(6)))
+            .collect()
     }
 
     fn edited(&mut self, base: &[String]) -> Vec<String> {
@@ -1103,7 +1359,13 @@ fn merge_file(dir: &Path, extra: &[&str]) -> String {
         .current_dir(dir)
         .output()
         .expect("start git");
-    assert!(output.status.code().is_some_and(|code| (0..128).contains(&code)), "git merge-file failed");
+    assert!(
+        output
+            .status
+            .code()
+            .is_some_and(|code| (0..128).contains(&code)),
+        "git merge-file failed"
+    );
     String::from_utf8(output.stdout).expect("UTF-8 output")
 }
 
@@ -1115,7 +1377,9 @@ fn sides(pieces: &[ConflictPiece]) -> (String, String) {
                 sides.0.push_str(text);
                 sides.1.push_str(text);
             }
-            ConflictPiece::Conflict { current, incoming, .. } => {
+            ConflictPiece::Conflict {
+                current, incoming, ..
+            } => {
                 sides.0.push_str(&current.concat());
                 sides.1.push_str(&incoming.concat());
             }
@@ -1138,7 +1402,11 @@ fn whole_conflicts_agree_with_git_on_random_merges() {
         let base = random.file(lines);
         let (current, incoming) = (random.edited(&base), random.edited(&base));
         let (base, current, incoming) = (base.concat(), current.concat(), incoming.concat());
-        for (name, text) in [("base", &base), ("current", &current), ("incoming", &incoming)] {
+        for (name, text) in [
+            ("base", &base),
+            ("current", &current),
+            ("incoming", &incoming),
+        ] {
             std::fs::write(dir.join(name), text).expect("write a version");
         }
         let written = merge_file(dir, &[]);
@@ -1150,13 +1418,19 @@ fn whole_conflicts_agree_with_git_on_random_merges() {
             gave_up += 1;
             continue;
         };
-        assert_eq!(sides(&pieces), sides(&parse_conflict_pieces(&written)), "base {base:?}\nA {current:?}\nB {incoming:?}");
+        assert_eq!(
+            sides(&pieces),
+            sides(&parse_conflict_pieces(&written)),
+            "base {base:?}\nA {current:?}\nB {incoming:?}"
+        );
         let diff3 = parse_conflict_pieces(&merge_file(dir, &["--diff3"]));
         if pieces == diff3 {
             same_as_git += 1;
         }
     }
-    let summary = format!("{conflicted} conflicted, {same_as_git} as git merge-file --diff3, {gave_up} left to git");
+    let summary = format!(
+        "{conflicted} conflicted, {same_as_git} as git merge-file --diff3, {gave_up} left to git"
+    );
     assert!(conflicted > 200, "the cases are worth something: {summary}");
     assert!(same_as_git * 10 >= conflicted * 9, "{summary}");
 }

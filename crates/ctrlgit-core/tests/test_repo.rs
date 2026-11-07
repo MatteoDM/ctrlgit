@@ -293,7 +293,11 @@ fn a_commit_dated_before_its_parent_is_still_listed_above_it() {
             .current_dir(&root)
             .output()
             .expect("git should start");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     commit_at("root", "@1000000000 +0000");
     commit_at("parent", "@1000000300 +0000");
@@ -303,8 +307,14 @@ fn a_commit_dated_before_its_parent_is_still_listed_above_it() {
     // Committed on a machine whose clock was behind: older than its own parent.
     commit_at("skewed child", "@1000000200 +0000");
 
-    let state = assemble_repo_state(root.to_str().unwrap(), 100, None, None, &AppConfig::default())
-        .expect("assemble state");
+    let state = assemble_repo_state(
+        root.to_str().unwrap(),
+        100,
+        None,
+        None,
+        &AppConfig::default(),
+    )
+    .expect("assemble state");
     let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
     assert_eq!(subjects, ["newest", "skewed child", "parent", "root"]);
     let _ = std::fs::remove_dir_all(&root);
@@ -322,8 +332,11 @@ fn searching_commits_matches_the_text_not_a_pattern() {
     let config = AppConfig::default();
     let root_str = root.to_str().unwrap();
     let subjects = |query: &str| -> Vec<String> {
-        let filter = ctrlgit_core::types::Filter::Message { query: query.to_string() };
-        let state = assemble_repo_state(root_str, 10, Some(&filter), None, &config).expect("search");
+        let filter = ctrlgit_core::types::Filter::Message {
+            query: query.to_string(),
+        };
+        let state =
+            assemble_repo_state(root_str, 10, Some(&filter), None, &config).expect("search");
         state.rows.into_iter().map(|row| row.subject).collect()
     };
     assert_eq!(subjects("[WIP]"), ["[WIP] draft"]);
@@ -352,10 +365,11 @@ fn test_remote_crud_operations() {
 
     // 1. Add remote
     ctrlgit_core::ops::add_remote(root_str, "origin", bare_str).expect("add_remote");
-    
+
     // Check with assemble_repo_state
     let config = AppConfig::default();
-    let state = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    let state =
+        assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
     assert_eq!(state.remotes, vec!["origin"]);
     assert_eq!(state.remote_details.len(), 1);
     assert_eq!(state.remote_details[0].name, "origin");
@@ -363,14 +377,23 @@ fn test_remote_crud_operations() {
 
     // 2. Set remote URL with separate push URL
     let push_url = format!("file://{}", bare_str);
-    ctrlgit_core::ops::set_remote_url(root_str, "origin", bare_str, Some(&push_url)).expect("set_remote_url");
-    let state2 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
-    assert_eq!(state2.remote_details[0].fetch_url.as_deref(), Some(bare_str));
-    assert_eq!(state2.remote_details[0].push_url.as_deref(), Some(push_url.as_str()));
+    ctrlgit_core::ops::set_remote_url(root_str, "origin", bare_str, Some(&push_url))
+        .expect("set_remote_url");
+    let state2 =
+        assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    assert_eq!(
+        state2.remote_details[0].fetch_url.as_deref(),
+        Some(bare_str)
+    );
+    assert_eq!(
+        state2.remote_details[0].push_url.as_deref(),
+        Some(push_url.as_str())
+    );
 
     // 3. Rename remote
     ctrlgit_core::ops::rename_remote(root_str, "origin", "upstream").expect("rename_remote");
-    let state3 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    let state3 =
+        assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
     assert_eq!(state3.remotes, vec!["upstream"]);
     assert_eq!(state3.remote_details[0].name, "upstream");
 
@@ -380,7 +403,8 @@ fn test_remote_crud_operations() {
 
     // 5. Remove remote
     ctrlgit_core::ops::remove_remote(root_str, "upstream").expect("remove_remote");
-    let state4 = assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
+    let state4 =
+        assemble_repo_state(root_str, 10, None, None, &config).expect("assemble_repo_state");
     assert!(state4.remotes.is_empty());
     assert!(state4.remote_details.is_empty());
 
@@ -401,7 +425,12 @@ fn test_tag_annotated_and_signed_crud() {
             .args(args)
             .output()
             .expect("git exec");
-        assert!(output.status.success(), "git {:?} failed: {:?}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {:?}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     run_git(&["init", "-q"]);
@@ -410,27 +439,46 @@ fn test_tag_annotated_and_signed_crud() {
     run_git(&["commit", "--allow-empty", "-m", "initial commit", "-q"]);
 
     // 1. Lightweight tag
-    ctrlgit_core::ops::create_tag(root, "v0.1.0-light", "HEAD", None, false).expect("create lightweight tag");
-    let detail_light = ctrlgit_core::ops::read_tag_detail(root, "v0.1.0-light").expect("read light tag");
+    ctrlgit_core::ops::create_tag(root, "v0.1.0-light", "HEAD", None, false)
+        .expect("create lightweight tag");
+    let detail_light =
+        ctrlgit_core::ops::read_tag_detail(root, "v0.1.0-light").expect("read light tag");
     assert_eq!(detail_light.name, "v0.1.0-light");
     assert!(!detail_light.is_annotated);
     assert!(!detail_light.is_signed);
-    assert_eq!(detail_light.signature_status, ctrlgit_core::types::SignatureStatus::None);
+    assert_eq!(
+        detail_light.signature_status,
+        ctrlgit_core::types::SignatureStatus::None
+    );
 
     // 2. Annotated tag
     let ann_msg = "Version 1.0.0 Release
 
 - Feature A
 - Feature B";
-    ctrlgit_core::ops::create_tag(root, "v1.0.0-ann", "HEAD", Some(ann_msg), false).expect("create annotated tag");
-    let detail_ann = ctrlgit_core::ops::read_tag_detail(root, "v1.0.0-ann").expect("read annotated tag");
+    ctrlgit_core::ops::create_tag(root, "v1.0.0-ann", "HEAD", Some(ann_msg), false)
+        .expect("create annotated tag");
+    let detail_ann =
+        ctrlgit_core::ops::read_tag_detail(root, "v1.0.0-ann").expect("read annotated tag");
     assert_eq!(detail_ann.name, "v1.0.0-ann");
     assert!(detail_ann.is_annotated);
     assert!(!detail_ann.is_signed);
     assert_eq!(detail_ann.tagger_name.as_deref(), Some("Tag Tester"));
     assert_eq!(detail_ann.tagger_email.as_deref(), Some("tag@tester.org"));
-    assert!(detail_ann.message.as_deref().unwrap().contains("Version 1.0.0 Release"));
-    assert!(detail_ann.message.as_deref().unwrap().contains("- Feature A"));
+    assert!(
+        detail_ann
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("Version 1.0.0 Release")
+    );
+    assert!(
+        detail_ann
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("- Feature A")
+    );
 
     // 3. Signed tag using SSH key
     let key_file = dir.join("ssh_key");
@@ -440,26 +488,48 @@ fn test_tag_annotated_and_signed_crud() {
         .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
         .status();
     if let Ok(status) = ssh_keygen
-        && status.success() {
-            run_git(&["config", "gpg.format", "ssh"]);
-            run_git(&["config", "user.signingkey", &key_pub]);
-            let allowed_signers = dir.join("allowed_signers");
-            let pub_content = std::fs::read_to_string(&key_pub).unwrap();
-            std::fs::write(&allowed_signers, format!("tag@tester.org {pub_content}")).unwrap();
-            run_git(&["config", "gpg.ssh.allowedSignersFile", allowed_signers.to_str().unwrap()]);
+        && status.success()
+    {
+        run_git(&["config", "gpg.format", "ssh"]);
+        run_git(&["config", "user.signingkey", &key_pub]);
+        let allowed_signers = dir.join("allowed_signers");
+        let pub_content = std::fs::read_to_string(&key_pub).unwrap();
+        std::fs::write(&allowed_signers, format!("tag@tester.org {pub_content}")).unwrap();
+        run_git(&[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            allowed_signers.to_str().unwrap(),
+        ]);
 
-            let signed_msg = "Version 2.0.0 Signed
+        let signed_msg = "Version 2.0.0 Signed
 
 Cryptographically verified release.";
-            ctrlgit_core::ops::create_tag(root, "v2.0.0-signed", "HEAD", Some(signed_msg), true).expect("create signed tag");
-            let detail_signed = ctrlgit_core::ops::read_tag_detail(root, "v2.0.0-signed").expect("read signed tag");
-            assert_eq!(detail_signed.name, "v2.0.0-signed");
-            assert!(detail_signed.is_annotated);
-            assert!(detail_signed.is_signed);
-            assert_eq!(detail_signed.signature_status, ctrlgit_core::types::SignatureStatus::Good);
-            assert!(detail_signed.signature_signer.as_deref().unwrap_or("").contains("tag@tester.org"));
-            assert!(detail_signed.message.as_deref().unwrap().contains("Version 2.0.0 Signed"));
-        }
+        ctrlgit_core::ops::create_tag(root, "v2.0.0-signed", "HEAD", Some(signed_msg), true)
+            .expect("create signed tag");
+        let detail_signed =
+            ctrlgit_core::ops::read_tag_detail(root, "v2.0.0-signed").expect("read signed tag");
+        assert_eq!(detail_signed.name, "v2.0.0-signed");
+        assert!(detail_signed.is_annotated);
+        assert!(detail_signed.is_signed);
+        assert_eq!(
+            detail_signed.signature_status,
+            ctrlgit_core::types::SignatureStatus::Good
+        );
+        assert!(
+            detail_signed
+                .signature_signer
+                .as_deref()
+                .unwrap_or("")
+                .contains("tag@tester.org")
+        );
+        assert!(
+            detail_signed
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("Version 2.0.0 Signed")
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -477,7 +547,12 @@ fn test_commit_changes_ext_signoff_and_gpg() {
             .args(args)
             .output()
             .expect("git exec");
-        assert!(output.status.success(), "git {:?} failed: {:?}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {:?}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     run_git(&["init", "-q"]);
@@ -487,7 +562,8 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     // 1. Commit with signoff = true
     std::fs::write(dir.join("file.txt"), "hello world\n").unwrap();
     run_git(&["add", "file.txt"]);
-    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit", false, true, None).expect("commit with signoff");
+    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit", false, true, None)
+        .expect("commit with signoff");
     let log_out = std::process::Command::new("git")
         .current_dir(root)
         .args(["log", "-1"])
@@ -499,7 +575,8 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     // 2. Commit with amend = true, signoff = true
     std::fs::write(dir.join("file.txt"), "hello world amended\n").unwrap();
     run_git(&["add", "file.txt"]);
-    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit amended", true, true, None).expect("amend with signoff");
+    ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit amended", true, true, None)
+        .expect("amend with signoff");
     let log_out2 = std::process::Command::new("git")
         .current_dir(root)
         .args(["log", "-1"])
@@ -517,34 +594,44 @@ fn test_commit_changes_ext_signoff_and_gpg() {
         .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
         .status();
     if let Ok(status) = ssh_keygen
-        && status.success() {
-            run_git(&["config", "gpg.format", "ssh"]);
-            run_git(&["config", "user.signingkey", &key_pub]);
-            let allowed_signers = dir.join("allowed_signers");
-            let pub_content = std::fs::read_to_string(&key_pub).unwrap();
-            std::fs::write(&allowed_signers, format!("dev@signoff.org {pub_content}")).unwrap();
-            run_git(&["config", "gpg.ssh.allowedSignersFile", allowed_signers.to_str().unwrap()]);
+        && status.success()
+    {
+        run_git(&["config", "gpg.format", "ssh"]);
+        run_git(&["config", "user.signingkey", &key_pub]);
+        let allowed_signers = dir.join("allowed_signers");
+        let pub_content = std::fs::read_to_string(&key_pub).unwrap();
+        std::fs::write(&allowed_signers, format!("dev@signoff.org {pub_content}")).unwrap();
+        run_git(&[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            allowed_signers.to_str().unwrap(),
+        ]);
 
-            std::fs::write(dir.join("signed.txt"), "signed data\n").unwrap();
-            run_git(&["add", "signed.txt"]);
-            ctrlgit_core::ops::commit_changes_ext(root, "feat: signed commit", false, true, Some(true)).expect("commit with gpg_sign");
-            let log_sig = std::process::Command::new("git")
-                .current_dir(root)
-                .args(["log", "-1", "--show-signature"])
-                .output()
-                .unwrap();
-            let sig_str = format!("{}{}", String::from_utf8_lossy(&log_sig.stdout), String::from_utf8_lossy(&log_sig.stderr));
-            assert!(sig_str.contains("Good") || sig_str.contains("signature"));
-        }
+        std::fs::write(dir.join("signed.txt"), "signed data\n").unwrap();
+        run_git(&["add", "signed.txt"]);
+        ctrlgit_core::ops::commit_changes_ext(root, "feat: signed commit", false, true, Some(true))
+            .expect("commit with gpg_sign");
+        let log_sig = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["log", "-1", "--show-signature"])
+            .output()
+            .unwrap();
+        let sig_str = format!(
+            "{}{}",
+            String::from_utf8_lossy(&log_sig.stdout),
+            String::from_utf8_lossy(&log_sig.stderr)
+        );
+        assert!(sig_str.contains("Good") || sig_str.contains("signature"));
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn test_assume_unchanged_and_skip_worktree_crud() {
     use ctrlgit_core::types::LocalIgnoreKind;
-    let dir = std::env::temp_dir().join(format!("ctrlgit_test_local_ignore_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_test_local_ignore_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.to_str().unwrap();
@@ -565,8 +652,12 @@ fn test_assume_unchanged_and_skip_worktree_crud() {
     let config_file = dir.join("config.local.json");
     std::fs::write(&config_file, r#"{"env": "dev"}"#).unwrap();
     let normal_file = dir.join("normal.txt");
-    std::fs::write(&normal_file, "normal content
-").unwrap();
+    std::fs::write(
+        &normal_file,
+        "normal content
+",
+    )
+    .unwrap();
 
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "initial commit"]);
@@ -576,7 +667,8 @@ fn test_assume_unchanged_and_skip_worktree_crud() {
     assert!(list_initial.is_empty());
 
     // 1. Mark config.local.json as assume-unchanged
-    ctrlgit_core::ops::set_assume_unchanged(root, &["config.local.json".to_string()], true).unwrap();
+    ctrlgit_core::ops::set_assume_unchanged(root, &["config.local.json".to_string()], true)
+        .unwrap();
     let list1 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
     assert_eq!(list1.len(), 1);
     assert_eq!(list1[0].path, "config.local.json");
@@ -586,8 +678,16 @@ fn test_assume_unchanged_and_skip_worktree_crud() {
     ctrlgit_core::ops::set_skip_worktree(root, &["normal.txt".to_string()], true).unwrap();
     let list2 = ctrlgit_core::ops::list_locally_ignored_files(root).unwrap();
     assert_eq!(list2.len(), 2);
-    assert!(list2.iter().any(|f| f.path == "config.local.json" && f.kind == LocalIgnoreKind::AssumeUnchanged));
-    assert!(list2.iter().any(|f| f.path == "normal.txt" && f.kind == LocalIgnoreKind::SkipWorktree));
+    assert!(
+        list2
+            .iter()
+            .any(|f| f.path == "config.local.json" && f.kind == LocalIgnoreKind::AssumeUnchanged)
+    );
+    assert!(
+        list2
+            .iter()
+            .any(|f| f.path == "normal.txt" && f.kind == LocalIgnoreKind::SkipWorktree)
+    );
 
     // 3. Clear all assume-unchanged
     let cleared_assume = ctrlgit_core::ops::clear_all_assume_unchanged(root).unwrap();
@@ -648,11 +748,18 @@ fn test_submodule_crud_ops() {
 
     // 1. Add submodule
     ctrlgit_core::ops::add_submodule(parent_root, child_root, "deps/child", Some("main")).unwrap();
-    assert!(parent_dir.join(".gitmodules").exists(), ".gitmodules must exist");
-    assert!(parent_dir.join("deps/child/child.txt").exists(), "submodule files must be checked out");
+    assert!(
+        parent_dir.join(".gitmodules").exists(),
+        ".gitmodules must exist"
+    );
+    assert!(
+        parent_dir.join("deps/child/child.txt").exists(),
+        "submodule files must be checked out"
+    );
 
     // 2. Sync submodule
-    ctrlgit_core::ops::sync_submodules(parent_root, Some(&["deps/child".to_string()]), false).unwrap();
+    ctrlgit_core::ops::sync_submodules(parent_root, Some(&["deps/child".to_string()]), false)
+        .unwrap();
 
     // 3. Deinit submodule
     ctrlgit_core::ops::deinit_submodule(parent_root, "deps/child", true).unwrap();
@@ -701,7 +808,10 @@ fn test_read_reflog_parsing_and_execution() {
     assert_eq!(entries[0].author_name, "Reflog Tester");
 
     let branch_entries = ctrlgit_core::ops::read_reflog(root, Some("main"), 50).unwrap();
-    assert!(!branch_entries.is_empty(), "expected reflog entries for main");
+    assert!(
+        !branch_entries.is_empty(),
+        "expected reflog entries for main"
+    );
     assert_eq!(branch_entries[0].selector, "main@{0}");
     assert_eq!(branch_entries[0].action, "commit");
     assert_eq!(branch_entries[0].message, "second commit");
@@ -711,7 +821,8 @@ fn test_read_reflog_parsing_and_execution() {
 
 #[test]
 fn test_patch_and_archive_ops() {
-    let dir = std::env::temp_dir().join(format!("ctrlgit_test_patch_archive_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_test_patch_archive_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -730,13 +841,21 @@ fn test_patch_and_archive_ops() {
     run_git(&["config", "user.email", "patch@tester.org"]);
     run_git(&["config", "core.autocrlf", "false"]);
 
-    std::fs::write(dir.join("file1.txt"), "initial content
-").unwrap();
+    std::fs::write(
+        dir.join("file1.txt"),
+        "initial content
+",
+    )
+    .unwrap();
     run_git(&["add", "file1.txt"]);
     run_git(&["commit", "-m", "Initial commit"]);
 
-    std::fs::write(dir.join("file2.txt"), "feature content
-").unwrap();
+    std::fs::write(
+        dir.join("file2.txt"),
+        "feature content
+",
+    )
+    .unwrap();
     run_git(&["add", "file2.txt"]);
     run_git(&["commit", "-m", "Add file2"]);
 
@@ -745,22 +864,35 @@ fn test_patch_and_archive_ops() {
     ctrlgit_core::ops::export_commit_patch(root, "HEAD", &patch_file).unwrap();
     assert!(patch_file.exists(), "patch file must exist");
     let patch_content = std::fs::read_to_string(&patch_file).unwrap();
-    assert!(patch_content.contains("Subject: [PATCH] Add file2"), "patch must contain subject");
-    assert!(patch_content.contains("feature content"), "patch must contain diff");
+    assert!(
+        patch_content.contains("Subject: [PATCH] Add file2"),
+        "patch must contain subject"
+    );
+    assert!(
+        patch_content.contains("feature content"),
+        "patch must contain diff"
+    );
 
     // 2. Export archive
     let zip_file = dir.join("repo.zip");
     ctrlgit_core::ops::export_archive(root, "HEAD", &zip_file, Some("my-project")).unwrap();
     assert!(zip_file.exists(), "zip archive must exist");
-    assert!(std::fs::metadata(&zip_file).unwrap().len() > 0, "zip archive cannot be empty");
+    assert!(
+        std::fs::metadata(&zip_file).unwrap().len() > 0,
+        "zip archive cannot be empty"
+    );
 
     let tar_file = dir.join("repo.tar.gz");
     ctrlgit_core::ops::export_archive(root, "HEAD", &tar_file, None).unwrap();
     assert!(tar_file.exists(), "tar archive must exist");
 
     // 3. Test working patch export and apply
-    std::fs::write(dir.join("file1.txt"), "modified content
-").unwrap();
+    std::fs::write(
+        dir.join("file1.txt"),
+        "modified content
+",
+    )
+    .unwrap();
     let work_patch = dir.join("working.patch");
     ctrlgit_core::ops::export_working_patch(root, false, &work_patch).unwrap();
     assert!(work_patch.exists());
@@ -769,16 +901,22 @@ fn test_patch_and_archive_ops() {
 
     // Reset modified file back to clean state
     run_git(&["checkout", "--", "file1.txt"]);
-    assert_eq!(std::fs::read_to_string(dir.join("file1.txt")).unwrap(), "initial content
-");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("file1.txt")).unwrap(),
+        "initial content
+"
+    );
 
     // Check patch cleanly
     ctrlgit_core::ops::check_patch(root, &work_patch).unwrap();
 
     // Apply patch to working copy
     ctrlgit_core::ops::apply_patch(root, &work_patch, false, false).unwrap();
-    assert_eq!(std::fs::read_to_string(dir.join("file1.txt")).unwrap(), "modified content
-");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("file1.txt")).unwrap(),
+        "modified content
+"
+    );
 
     // 4. Test am_patch
     run_git(&["checkout", "--", "file1.txt"]);
@@ -786,12 +924,14 @@ fn test_patch_and_archive_ops() {
     assert!(!dir.join("file2.txt").exists());
     ctrlgit_core::ops::am_patch(root, &patch_file, true).unwrap();
     assert!(dir.join("file2.txt").exists());
-    assert_eq!(std::fs::read_to_string(dir.join("file2.txt")).unwrap(), "feature content
-");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("file2.txt")).unwrap(),
+        "feature content
+"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 
 #[test]
 fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
@@ -861,7 +1001,10 @@ fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
     assert!(info1.enabled);
     assert_eq!(
         info1.active_files,
-        vec!["src/conflict_a.rs".to_string(), "src/conflict_b.rs".to_string()]
+        vec![
+            "src/conflict_a.rs".to_string(),
+            "src/conflict_b.rs".to_string()
+        ]
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -873,7 +1016,10 @@ struct Scratch(std::path::PathBuf);
 impl Scratch {
     fn new(name: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!(
             "ctrlgit_{name}_{}_{nanos}_{}",
             std::process::id(),
@@ -896,7 +1042,11 @@ impl Scratch {
         run_git(&self.0, &["commit", "-qm", message]);
     }
     fn stdout(&self, args: &[&str]) -> String {
-        let out = Command::new("git").args(args).current_dir(&self.0).output().unwrap();
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 }
@@ -918,21 +1068,33 @@ fn a_patch_git_applies_with_warnings_or_three_way_is_reported_applied() {
     run_git(&repo.0, &["diff", &format!("--output={}", patch.display())]);
     run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
 
-    ctrlgit_core::ops::check_patch(repo.root(), &patch).expect("a patch with a whitespace warning applies");
-    ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false).expect("applied with a warning");
-    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "a\nb\nc  \n");
+    ctrlgit_core::ops::check_patch(repo.root(), &patch)
+        .expect("a patch with a whitespace warning applies");
+    ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false)
+        .expect("applied with a warning");
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+        "a\nb\nc  \n"
+    );
 
     run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
-    let said = ctrlgit_core::ops::apply_patch(repo.root(), &patch, true, false).expect("applied with --3way");
+    let said = ctrlgit_core::ops::apply_patch(repo.root(), &patch, true, false)
+        .expect("applied with --3way");
     assert!(said.contains("cleanly"), "{said}");
-    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "a\nb\nc  \n");
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+        "a\nb\nc  \n"
+    );
 
     // A patch that does not apply is still an error, and changes nothing.
     std::fs::write(repo.0.join("f.txt"), "x\n").unwrap();
     run_git(&repo.0, &["commit", "-qam", "rewrite"]);
     assert!(ctrlgit_core::ops::check_patch(repo.root(), &patch).is_err());
     assert!(ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false).is_err());
-    assert_eq!(std::fs::read_to_string(repo.0.join("f.txt")).unwrap(), "x\n");
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+        "x\n"
+    );
 }
 
 #[test]
@@ -943,7 +1105,8 @@ fn a_fixup_commit_takes_the_staged_changes_and_runs_the_hooks() {
     std::fs::write(repo.0.join("f.txt"), "one\ntwo\n").unwrap();
 
     // Nothing staged: refused, and nothing committed behind the user's back.
-    let error = ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect_err("nothing staged");
+    let error =
+        ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect_err("nothing staged");
     assert!(error.to_string().contains("Nothing is staged"), "{error}");
     assert_eq!(repo.stdout(&["rev-parse", "HEAD"]), target);
 
@@ -959,13 +1122,18 @@ fn a_fixup_commit_takes_the_staged_changes_and_runs_the_hooks() {
     }
     run_git(&repo.0, &["add", "f.txt"]);
     if cfg!(unix) {
-        let error = ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect_err("the hook refuses");
+        let error = ctrlgit_core::ops::create_fixup_commit(repo.root(), &target)
+            .expect_err("the hook refuses");
         assert!(error.to_string().contains("refused by hook"), "{error}");
         assert_eq!(repo.stdout(&["rev-parse", "HEAD"]), target);
     }
     std::fs::remove_file(&hook).unwrap();
-    ctrlgit_core::ops::create_fixup_commit(repo.root(), &target).expect("fixup of the staged change");
-    assert_eq!(repo.stdout(&["log", "-1", "--format=%s"]), "fixup! feat: one");
+    ctrlgit_core::ops::create_fixup_commit(repo.root(), &target)
+        .expect("fixup of the staged change");
+    assert_eq!(
+        repo.stdout(&["log", "-1", "--format=%s"]),
+        "fixup! feat: one"
+    );
 }
 
 #[test]
@@ -986,8 +1154,15 @@ fn the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made() {
 
     let entries = ctrlgit_core::ops::read_reflog(repo.root(), Some("HEAD"), 10).unwrap();
     assert_eq!(entries.len(), 2);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    assert!(now - entries[0].timestamp < 600, "the checkout happened now: {}", entries[0].timestamp);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(
+        now - entries[0].timestamp < 600,
+        "the checkout happened now: {}",
+        entries[0].timestamp
+    );
     assert_eq!(entries[0].selector, "HEAD@{0}");
     assert_eq!(entries[1].selector, "HEAD@{1}");
     assert_eq!(entries[0].action, "checkout");
@@ -1015,14 +1190,34 @@ fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
     run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
 
     let provider = ctrlgit_core::forge::ForgeProvider::AzureDevOps;
-    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 5, Some("feature/inventory")).expect("checkout");
+    ctrlgit_core::forge::checkout_pull_request(
+        local.root(),
+        provider,
+        5,
+        Some("feature/inventory"),
+    )
+    .expect("checkout");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
-    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "feature/inventory");
-    assert_eq!(local.stdout(&["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature/inventory");
+    assert_eq!(
+        local.stdout(&["symbolic-ref", "--short", "HEAD"]),
+        "feature/inventory"
+    );
+    assert_eq!(
+        local.stdout(&["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/feature/inventory"
+    );
 
-    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 1, Some("deleted-after-merge"))
-        .expect_err("no branch");
-    assert!(error.contains("'deleted-after-merge' is no longer on 'origin'"), "{error}");
+    let error = ctrlgit_core::forge::checkout_pull_request(
+        local.root(),
+        provider,
+        1,
+        Some("deleted-after-merge"),
+    )
+    .expect_err("no branch");
+    assert!(
+        error.contains("'deleted-after-merge' is no longer on 'origin'"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1053,9 +1248,14 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     local.commit("mine.txt", "mine\n", "my review fix");
     let mine = local.stdout(&["rev-parse", "HEAD"]);
     run_git(&local.0, &["checkout", "-q", "main"]);
-    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None).expect_err("diverged");
+    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None)
+        .expect_err("diverged");
     assert!(error.contains("already exists"), "{error}");
-    assert_eq!(local.stdout(&["rev-parse", "pr-7"]), mine, "the local commit is kept");
+    assert_eq!(
+        local.stdout(&["rev-parse", "pr-7"]),
+        mine,
+        "the local commit is kept"
+    );
 }
 
 #[test]
@@ -1066,17 +1266,27 @@ fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
 
     // Unsigned commits are answered in process: no git, no gpg.
     ctrlgit_core::clear_git_command_log();
-    let answers = ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&unsigned)).unwrap();
-    assert_eq!(answers, vec![(unsigned.clone(), ctrlgit_core::types::SignatureStatus::None)]);
+    let answers =
+        ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&unsigned))
+            .unwrap();
+    assert_eq!(
+        answers,
+        vec![(unsigned.clone(), ctrlgit_core::types::SignatureStatus::None)]
+    );
     if ctrlgit_core::git::inproc::enabled() {
         assert!(
-            !ctrlgit_core::get_git_command_log().iter().any(|e| e.command.contains("--no-walk") && e.command.contains(repo.root())),
+            !ctrlgit_core::get_git_command_log()
+                .iter()
+                .any(|e| e.command.contains("--no-walk") && e.command.contains(repo.root())),
             "no git process for unsigned commits"
         );
     }
 
     let key = repo.0.join("key");
-    let Ok(status) = Command::new("ssh-keygen").args(["-t", "ed25519", "-N", "", "-q", "-f", key.to_str().unwrap()]).status() else {
+    let Ok(status) = Command::new("ssh-keygen")
+        .args(["-t", "ed25519", "-N", "", "-q", "-f", key.to_str().unwrap()])
+        .status()
+    else {
         return;
     };
     if !status.success() {
@@ -1086,8 +1296,18 @@ fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
     let allowed = repo.0.join("allowed_signers");
     std::fs::write(&allowed, format!("review@example.invalid {public}")).unwrap();
     run_git(&repo.0, &["config", "gpg.format", "ssh"]);
-    run_git(&repo.0, &["config", "user.signingkey", key.to_str().unwrap()]);
-    run_git(&repo.0, &["config", "gpg.ssh.allowedSignersFile", allowed.to_str().unwrap()]);
+    run_git(
+        &repo.0,
+        &["config", "user.signingkey", key.to_str().unwrap()],
+    );
+    run_git(
+        &repo.0,
+        &[
+            "config",
+            "gpg.ssh.allowedSignersFile",
+            allowed.to_str().unwrap(),
+        ],
+    );
     std::fs::write(repo.0.join("b.txt"), "b\n").unwrap();
     run_git(&repo.0, &["add", "b.txt"]);
     run_git(&repo.0, &["commit", "-qS", "-m", "signed"]);
@@ -1095,11 +1315,22 @@ fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
 
     // What git says, in the order asked; a signature git can't trust is not "Verified".
     let answers: std::collections::HashMap<_, _> =
-        ctrlgit_core::ops::signature_statuses(repo.root(), &[signed.clone(), unsigned.clone()]).unwrap().into_iter().collect();
+        ctrlgit_core::ops::signature_statuses(repo.root(), &[signed.clone(), unsigned.clone()])
+            .unwrap()
+            .into_iter()
+            .collect();
     let expected = repo.stdout(&["log", "-1", "--format=%G?", &signed]);
     assert_eq!(answers[&signed].to_flag().to_string(), expected);
-    assert_eq!(answers[&unsigned], ctrlgit_core::types::SignatureStatus::None);
+    assert_eq!(
+        answers[&unsigned],
+        ctrlgit_core::types::SignatureStatus::None
+    );
     std::fs::write(&allowed, "").unwrap();
-    let untrusted = ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&signed)).unwrap();
-    assert_ne!(untrusted[0].1, ctrlgit_core::types::SignatureStatus::Good, "an unknown key does not verify");
+    let untrusted =
+        ctrlgit_core::ops::signature_statuses(repo.root(), std::slice::from_ref(&signed)).unwrap();
+    assert_ne!(
+        untrusted[0].1,
+        ctrlgit_core::types::SignatureStatus::Good,
+        "an unknown key does not verify"
+    );
 }

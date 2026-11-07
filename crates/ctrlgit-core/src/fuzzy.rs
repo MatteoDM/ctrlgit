@@ -100,7 +100,12 @@ pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
             match_score += 40; // Start of string or basename
         } else {
             let prev_char = text_chars[t_idx - 1];
-            if prev_char == '/' || prev_char == '\\' || prev_char == '_' || prev_char == '-' || prev_char == '.' {
+            if prev_char == '/'
+                || prev_char == '\\'
+                || prev_char == '_'
+                || prev_char == '-'
+                || prev_char == '.'
+            {
                 match_score += 35; // Delimiter boundary
             } else if prev_char.is_lowercase() && text_chars[t_idx].is_uppercase() {
                 match_score += 35; // CamelCase boundary
@@ -137,7 +142,9 @@ where
         .collect();
     // Sort descending by score. If scores are equal, sort alphabetically by key.
     scored.sort_by(|(score_a, item_a), (score_b, item_b)| {
-        score_b.cmp(score_a).then_with(|| key_fn(item_a).cmp(key_fn(item_b)))
+        score_b
+            .cmp(score_a)
+            .then_with(|| key_fn(item_a).cmp(key_fn(item_b)))
     });
     scored
 }

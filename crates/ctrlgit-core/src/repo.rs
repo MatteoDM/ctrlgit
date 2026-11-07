@@ -255,16 +255,24 @@ fn assemble_repo_state_with_status(
         parent_repo,
     ) = std::thread::scope(|s| {
         let t_head = checks.spawn(s, || {
-            read_or_git(root, inproc_state::head_commit, &["rev-parse", "--verify", "--quiet", "HEAD"])
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
+            read_or_git(
+                root,
+                inproc_state::head_commit,
+                &["rev-parse", "--verify", "--quiet", "HEAD"],
+            )
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
         });
         let t_branch = checks.spawn(s, || {
-            read_or_git(root, inproc_state::head_branch, &["symbolic-ref", "--quiet", "HEAD"])
-                .ok()
-                .map(|s| s.trim().replace("refs/heads/", ""))
-                .filter(|s| !s.is_empty())
+            read_or_git(
+                root,
+                inproc_state::head_branch,
+                &["symbolic-ref", "--quiet", "HEAD"],
+            )
+            .ok()
+            .map(|s| s.trim().replace("refs/heads/", ""))
+            .filter(|s| !s.is_empty())
         });
         let t_refs = checks.spawn(s, || {
             let format = format!("--format={}", REF_FORMAT);
@@ -274,29 +282,32 @@ fn assemble_repo_state_with_status(
         });
         let t_stashes = checks.spawn(s, || {
             let format = format!("--format={}", STASH_FORMAT);
-            let stash_out =
-                read_or_git(root, inproc_state::stash_output, &["stash", "list", "-z", &format])
-                    .unwrap_or_default();
+            let stash_out = read_or_git(
+                root,
+                inproc_state::stash_output,
+                &["stash", "list", "-z", &format],
+            )
+            .unwrap_or_default();
             parse_stashes(&stash_out)
         });
         let t_worktrees = checks.spawn(s, || {
-            let worktree_out =
-                read_or_git(root, inproc_state::worktree_output, &["worktree", "list", "--porcelain"])
-                    .unwrap_or_default();
+            let worktree_out = read_or_git(
+                root,
+                inproc_state::worktree_output,
+                &["worktree", "list", "--porcelain"],
+            )
+            .unwrap_or_default();
             let mut worktrees = parse_worktrees(&worktree_out, root);
             mark_current_worktree_by_real_path(&mut worktrees, root);
             for worktree in worktrees.iter_mut().filter(|w| !w.current && !w.prunable) {
-                worktree.operation = crate::git::gitdir::detect_operation(Path::new(&worktree.path));
+                worktree.operation =
+                    crate::git::gitdir::detect_operation(Path::new(&worktree.path));
             }
             worktrees
         });
         let t_remotes = checks.spawn(s, || {
-            let remote_v_out = read_or_git(
-                root,
-                inproc_state::remote_v_output,
-                &["remote", "-v"],
-            )
-            .unwrap_or_default();
+            let remote_v_out = read_or_git(root, inproc_state::remote_v_output, &["remote", "-v"])
+                .unwrap_or_default();
             let remote_details = parse_remotes_v(&remote_v_out);
             let remotes = if !remote_details.is_empty() {
                 remote_details.iter().map(|r| r.name.clone()).collect()
@@ -338,16 +349,16 @@ fn assemble_repo_state_with_status(
                 &["rev-parse", "--show-superproject-working-tree"],
             )
             .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(|p| {
-                    let name = Path::new(&p)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("repo")
-                        .to_string();
-                    RepoInfo { root: p, name }
-                })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|p| {
+                let name = Path::new(&p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("repo")
+                    .to_string();
+                RepoInfo { root: p, name }
+            })
         });
 
         (
@@ -448,7 +459,8 @@ fn assemble_repo_state_with_status(
                         }
                         log_args.push("HEAD".to_string());
                         for s in stashes.iter() {
-                            let listed = muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
+                            let listed =
+                                muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
                             if *hide_stashes == listed {
                                 stdin_tips.push(s.hash.clone());
                             }
@@ -511,7 +523,10 @@ fn assemble_repo_state_with_status(
         (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
     };
 
-    let rows: Vec<Row> = children_before_parents(commits).into_iter().map(commit_row).collect();
+    let rows: Vec<Row> = children_before_parents(commits)
+        .into_iter()
+        .map(commit_row)
+        .collect();
 
     let conflict_files = conflict_files_from(&working);
     let submodules = detect_submodules_with_status(root, &working);
@@ -538,7 +553,9 @@ fn assemble_repo_state_with_status(
         changes: changes_count,
         working,
         conflict_files,
-        operation_detail: op.as_deref().and_then(|kind| crate::ops::operation_detail(root, kind)),
+        operation_detail: op
+            .as_deref()
+            .and_then(|kind| crate::ops::operation_detail(root, kind)),
         operation: op,
         bisect,
         identity,
@@ -631,7 +648,10 @@ pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> His
         }
         let has_more = walk.has_more();
         HistoryPage::More {
-            rows: children_before_parents(page).into_iter().map(commit_row).collect(),
+            rows: children_before_parents(page)
+                .into_iter()
+                .map(commit_row)
+                .collect(),
             has_more,
             cursor: has_more.then(|| HistoryCursor(Arc::new(walk))),
         }
@@ -668,7 +688,9 @@ enum WalkSource {
     InProcess(LogWalk),
     /// `git log --skip` with the walk's `git_args`; `shown_hashes` are the rows' commits,
     /// which the in-process walk knows itself.
-    Git { shown_hashes: HashSet<String> },
+    Git {
+        shown_hashes: HashSet<String>,
+    },
 }
 
 impl HistoryWalk {
@@ -717,7 +739,9 @@ impl HistoryWalk {
                     log_args.push(format!("--format={}", LOG_FORMAT));
                     log_args.extend(self.git_args.iter().cloned());
                     let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
-                    parse_log(&git_exec_stdin(root, &str_log_args, &self.git_stdin).unwrap_or_default())
+                    parse_log(
+                        &git_exec_stdin(root, &str_log_args, &self.git_stdin).unwrap_or_default(),
+                    )
                 }
             };
             self.exhausted = commits.len() < want;
@@ -738,7 +762,9 @@ impl HistoryWalk {
 
     /// Whether a commit walked after the rows shown so far is still to be shown.
     fn has_more(&self) -> bool {
-        self.pending.iter().any(|c| !self.internal.contains(&c.hash))
+        self.pending
+            .iter()
+            .any(|c| !self.internal.contains(&c.hash))
     }
 
     /// Whether a commit of `page` has a parent among the rows shown before it: git's order
@@ -781,8 +807,11 @@ impl HistoryWalk {
 fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
-    let index: HashMap<&str, usize> =
-        commits.iter().enumerate().map(|(i, c)| (c.hash.as_str(), i)).collect();
+    let index: HashMap<&str, usize> = commits
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.hash.as_str(), i))
+        .collect();
     let mut misplaced = false;
     let mut children = vec![0usize; commits.len()];
     for (i, commit) in commits.iter().enumerate() {
@@ -797,8 +826,10 @@ fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
         return commits;
     }
     // Kahn's algorithm, always taking the earliest ready commit: an already valid prefix stays put.
-    let mut ready: BinaryHeap<Reverse<usize>> =
-        (0..commits.len()).filter(|&i| children[i] == 0).map(Reverse).collect();
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..commits.len())
+        .filter(|&i| children[i] == 0)
+        .map(Reverse)
+        .collect();
     let mut order = Vec::with_capacity(commits.len());
     while let Some(Reverse(i)) = ready.pop() {
         order.push(i);
@@ -860,7 +891,11 @@ fn scope_on_current_refs(scope: Option<&Scope>, refs: &ParsedRefs) -> Option<Sco
         } => {
             let shown = |name: &String| !muted_branches.contains(name);
             let local = refs.branches.iter().map(|b| &b.name).filter(|n| shown(n));
-            let remote = refs.remote_branches.iter().map(|b| &b.name).filter(|n| shown(n));
+            let remote = refs
+                .remote_branches
+                .iter()
+                .map(|b| &b.name)
+                .filter(|n| shown(n));
             let visible_refs = local
                 .map(|n| format!("refs/heads/{n}"))
                 .chain(remote.map(|n| format!("refs/remotes/{n}")))
@@ -895,10 +930,15 @@ fn graph_walk_inproc(
     let tips: Vec<LogTip<'_>> = match (filter, scope) {
         (Some(Filter::Ref { r#ref, .. }), _) => vec![LogTip::Required(r#ref)],
         (Some(_), _) => return None,
-        (None, None) => [LogTip::Prefix("refs/heads/"), LogTip::Prefix("refs/remotes/"), LogTip::Prefix("refs/tags/"), LogTip::Rev("HEAD")]
-            .into_iter()
-            .chain(stashes.map(LogTip::Rev))
-            .collect(),
+        (None, None) => [
+            LogTip::Prefix("refs/heads/"),
+            LogTip::Prefix("refs/remotes/"),
+            LogTip::Prefix("refs/tags/"),
+            LogTip::Rev("HEAD"),
+        ]
+        .into_iter()
+        .chain(stashes.map(LogTip::Rev))
+        .collect(),
         (None, Some(Scope::Current)) => std::iter::once(LogTip::Required("HEAD"))
             .chain(stashes.map(LogTip::Required))
             .collect(),
@@ -906,15 +946,21 @@ fn graph_walk_inproc(
             .chain(stashes.map(LogTip::Required))
             .collect(),
         (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
-        (None, Some(Scope::Muted {
-            visible_refs,
-            hide_tags,
-            hide_stashes,
-            muted_tags,
-            muted_stashes,
-            ..
-        })) => {
-            let mut tips: Vec<LogTip<'_>> = visible_refs.iter().map(|r| LogTip::Required(r.as_str())).collect();
+        (
+            None,
+            Some(Scope::Muted {
+                visible_refs,
+                hide_tags,
+                hide_stashes,
+                muted_tags,
+                muted_stashes,
+                ..
+            }),
+        ) => {
+            let mut tips: Vec<LogTip<'_>> = visible_refs
+                .iter()
+                .map(|r| LogTip::Required(r.as_str()))
+                .collect();
             if !*hide_tags && muted_tags.is_empty() {
                 tips.push(LogTip::Prefix("refs/tags/"));
             } else if !*hide_tags || !muted_tags.is_empty() {
@@ -996,7 +1042,12 @@ fn read_or_git<T: Into<ReadOutput>>(
 ) -> AppResult<String> {
     if crate::git::inproc::enabled() {
         match read(root) {
-            Ok(out) => return out.into().0.ok_or_else(|| AppError::General("not found".into())),
+            Ok(out) => {
+                return out
+                    .into()
+                    .0
+                    .ok_or_else(|| AppError::General("not found".into()));
+            }
             Err(e) => log::debug!("in-process `git {}` fell back to git: {e}", args.join(" ")),
         }
     }
@@ -1135,15 +1186,16 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
                     "-z",
                     &format!("{}^3", hash),
                 ],
-            ) {
-                let untracked_files = parse_diff_stat(&untracked_files_out);
-                if !untracked_files.is_empty() {
-                    d.untracked = Some(UntrackedFiles {
-                        hash: format!("{}^3", hash),
-                        files: untracked_files,
-                    });
-                }
+            )
+        {
+            let untracked_files = parse_diff_stat(&untracked_files_out);
+            if !untracked_files.is_empty() {
+                d.untracked = Some(UntrackedFiles {
+                    hash: format!("{}^3", hash),
+                    files: untracked_files,
+                });
             }
+        }
     }
 
     Ok(detail)
@@ -1172,7 +1224,11 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
     let out = read_or_git(
         root,
         inproc_state::bisect_output,
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect"],
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/bisect",
+        ],
     )
     .ok()?;
     if out.trim().is_empty() {
@@ -1243,14 +1299,20 @@ impl CommitSearchQuery {
                 if !clean.is_empty() {
                     parsed.authors.push(clean);
                 }
-            } else if let Some(since) = token.strip_prefix("since:").or_else(|| token.strip_prefix("after:")) {
+            } else if let Some(since) = token
+                .strip_prefix("since:")
+                .or_else(|| token.strip_prefix("after:"))
+            {
                 let s = since.trim_matches('"');
                 if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
                     parsed.since_ts = local_timestamp(dt, 0, 0, 0);
                 } else if let Ok(ts) = s.parse::<i64>() {
                     parsed.since_ts = Some(ts);
                 }
-            } else if let Some(until) = token.strip_prefix("until:").or_else(|| token.strip_prefix("before:")) {
+            } else if let Some(until) = token
+                .strip_prefix("until:")
+                .or_else(|| token.strip_prefix("before:"))
+            {
                 let s = until.trim_matches('"');
                 if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
                     parsed.until_ts = local_timestamp(dt, 23, 59, 59);
@@ -1259,12 +1321,18 @@ impl CommitSearchQuery {
                 }
             } else if let Some(re) = token.strip_prefix("regex:") {
                 let pattern = re.trim_matches('"');
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                {
                     parsed.regexes.push(compiled);
                 }
             } else if token.starts_with('/') && token.ends_with('/') && token.len() > 2 {
                 let pattern = &token[1..token.len() - 1];
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern).case_insensitive(true).build() {
+                if let Ok(compiled) = regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                {
                     parsed.regexes.push(compiled);
                 }
             } else {
@@ -1355,7 +1423,12 @@ fn search_commits_universal(
                     scope_args.push(r.clone());
                 }
             }
-            Some(Scope::Muted { visible_refs, hide_tags, muted_tags, .. }) => {
+            Some(Scope::Muted {
+                visible_refs,
+                hide_tags,
+                muted_tags,
+                ..
+            }) => {
                 for r in visible_refs {
                     scope_args.push(r.clone());
                 }
@@ -1493,7 +1566,12 @@ fn search_commits_universal(
                 scope_args.push(r.clone());
             }
         }
-        Some(Scope::Muted { visible_refs, hide_tags, muted_tags, .. }) => {
+        Some(Scope::Muted {
+            visible_refs,
+            hide_tags,
+            muted_tags,
+            ..
+        }) => {
             for r in visible_refs {
                 scope_args.push(r.clone());
             }
@@ -1561,7 +1639,6 @@ fn search_commits_universal(
     all_commits
 }
 
-
 /// Reads raw file bytes from disk or a git revision/index.
 /// - `revision = None`: reads working copy file from disk.
 /// - `revision = Some(":")`: reads staged file from git index.
@@ -1605,15 +1682,22 @@ pub fn lfs_pointer_oid(bytes: &[u8]) -> Option<&str> {
     if !text.starts_with("version https://git-lfs.github.com/spec/") {
         return None;
     }
-    let oid = text.lines().find_map(|line| line.strip_prefix("oid sha256:"))?.trim();
+    let oid = text
+        .lines()
+        .find_map(|line| line.strip_prefix("oid sha256:"))?
+        .trim();
     (oid.len() == 64 && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
 }
 
 /// The file a Git LFS pointer stands for, from the repository's LFS cache (`lfs/objects` in
 /// the git dir, nothing downloaded); anything else, or a file not downloaded, as it is.
 fn with_lfs_content(root: &str, bytes: Vec<u8>) -> Vec<u8> {
-    let Some(oid) = lfs_pointer_oid(&bytes) else { return bytes };
-    let Ok(common) = git_exec(root, &["rev-parse", "--git-common-dir"]) else { return bytes };
+    let Some(oid) = lfs_pointer_oid(&bytes) else {
+        return bytes;
+    };
+    let Ok(common) = git_exec(root, &["rev-parse", "--git-common-dir"]) else {
+        return bytes;
+    };
     let object = Path::new(root)
         .join(common.trim())
         .join("lfs")
@@ -1633,14 +1717,18 @@ pub fn read_diff_images_raw_bytes(
 ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     crate::git::inproc::config_checked_once(|| {
         let (old, new) = read_diff_sides_raw_bytes(root, source, file);
-        (old.map(|bytes| with_lfs_content(root, bytes)), new.map(|bytes| with_lfs_content(root, bytes)))
+        (
+            old.map(|bytes| with_lfs_content(root, bytes)),
+            new.map(|bytes| with_lfs_content(root, bytes)),
+        )
     })
 }
 
 /// The bytes of the image file `path` as the file view shows it: the working tree copy, or the
 /// committed one when it isn't on disk. A file tracked in Git LFS is read from its cache.
 pub fn read_file_image_raw_bytes(root: &str, path: &str) -> Option<Vec<u8>> {
-    let bytes = read_file_raw_bytes(root, None, path).or_else(|_| read_file_raw_bytes(root, Some("HEAD"), path));
+    let bytes = read_file_raw_bytes(root, None, path)
+        .or_else(|_| read_file_raw_bytes(root, Some("HEAD"), path));
     bytes.ok().map(|bytes| with_lfs_content(root, bytes))
 }
 
@@ -1674,10 +1762,19 @@ fn read_diff_sides_raw_bytes(
         DiffSource::Compare { from, to } => {
             // Either side can be the files on disk, in Compare.
             let read = |rev: &str, path: &str| {
-                read_file_raw_bytes(root, (rev != crate::ops::WORKING_TREE).then_some(rev), path).ok()
+                read_file_raw_bytes(root, (rev != crate::ops::WORKING_TREE).then_some(rev), path)
+                    .ok()
             };
-            let old_bytes = if status == "A" { None } else { read(from, old_path) };
-            let new_bytes = if status == "D" { None } else { read(to, new_path) };
+            let old_bytes = if status == "A" {
+                None
+            } else {
+                read(from, old_path)
+            };
+            let new_bytes = if status == "D" {
+                None
+            } else {
+                read(to, new_path)
+            };
             (old_bytes, new_bytes)
         }
         DiffSource::Staged => {

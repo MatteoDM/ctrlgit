@@ -4,8 +4,8 @@
 
 use ctrlgit_core::lfs_pointer_oid;
 use ctrlgit_core::ops::{get_lfs_state, is_lfs_installed, lfs_locks, lfs_prune, lfs_pull};
-use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use ctrlgit_core::types::{DiffSource, FileChange};
+use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +35,11 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 fn area() -> Area {
-    let dir = std::env::temp_dir().join(format!("ctrlgit_lfs_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_lfs_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).expect("create area");
     Area(dir)
 }
@@ -52,14 +56,23 @@ fn lfs_repo(area: &Area, days_ago: &[u64]) -> PathBuf {
     git(&work, &["config", "user.email", "ctrlgit@example.invalid"]);
     git(&work, &["config", "core.autocrlf", "false"]);
     git(&work, &["lfs", "install", "--local"]);
-    git(&work, &["remote", "add", "origin", &origin.to_string_lossy()]);
+    git(
+        &work,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    );
     git(&work, &["lfs", "track", "*.bin"]);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     for (i, days) in days_ago.iter().enumerate() {
         std::fs::write(work.join("a.bin"), format!("version {i}\n")).unwrap();
         git(&work, &["add", "-A"]);
         let date = format!("{} +0000", now - days * 86_400);
-        let env = [("GIT_AUTHOR_DATE", date.clone()), ("GIT_COMMITTER_DATE", date)];
+        let env = [
+            ("GIT_AUTHOR_DATE", date.clone()),
+            ("GIT_COMMITTER_DATE", date),
+        ];
         git_env(&work, &["commit", "-qm", &format!("version {i}")], &env);
     }
     git(&work, &["push", "-q", "origin", "main"]);
@@ -71,7 +84,13 @@ fn local_objects(work: &Path) -> usize {
         std::fs::read_dir(dir).map_or(0, |entries| {
             entries
                 .flatten()
-                .map(|e| if e.path().is_dir() { count(&e.path()) } else { 1 })
+                .map(|e| {
+                    if e.path().is_dir() {
+                        count(&e.path())
+                    } else {
+                        1
+                    }
+                })
                 .sum()
         })
     }
@@ -91,21 +110,35 @@ fn the_lfs_state_counts_files_and_pull_downloads_the_missing_ones() {
     assert_eq!(state.tracked_patterns, ["*.bin"]);
     assert_eq!(state.filters_configured, Some(true));
     assert_eq!((state.files, state.files_not_downloaded), (1, 0));
-    assert_eq!(lfs_locks(&root).expect("a file remote has no locks"), Vec::new());
+    assert_eq!(
+        lfs_locks(&root).expect("a file remote has no locks"),
+        Vec::new()
+    );
 
     // A clone that skipped the downloads has only the pointer, until Pull.
     let clone = area.0.join("clone");
     let origin = area.0.join("origin.git").to_string_lossy().into_owned();
-    git_env(&area.0, &["clone", "-q", &origin, "clone"], &[("GIT_LFS_SKIP_SMUDGE", "1".to_string())]);
+    git_env(
+        &area.0,
+        &["clone", "-q", &origin, "clone"],
+        &[("GIT_LFS_SKIP_SMUDGE", "1".to_string())],
+    );
     git(&clone, &["lfs", "install", "--local"]);
     let clone_root = clone.to_string_lossy().into_owned();
     let state = get_lfs_state(&clone_root);
     assert_eq!((state.files, state.files_not_downloaded), (1, 1));
-    assert!(std::fs::read_to_string(clone.join("a.bin")).unwrap().starts_with("version https://git-lfs"));
+    assert!(
+        std::fs::read_to_string(clone.join("a.bin"))
+            .unwrap()
+            .starts_with("version https://git-lfs")
+    );
 
     lfs_pull(&clone_root).expect("git lfs pull");
     assert_eq!(get_lfs_state(&clone_root).files_not_downloaded, 0);
-    assert_eq!(std::fs::read_to_string(clone.join("a.bin")).unwrap(), "version 0\n");
+    assert_eq!(
+        std::fs::read_to_string(clone.join("a.bin")).unwrap(),
+        "version 0\n"
+    );
 }
 
 #[test]
@@ -120,18 +153,43 @@ fn prune_keeps_the_objects_of_the_retention_period() {
     assert_eq!(local_objects(&work), 3);
 
     // A commit's two versions are the files, from the LFS cache, not the pointers git stores.
-    let head = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&work).output().unwrap().stdout).unwrap();
-    let source = DiffSource::Commit { hash: head.trim().to_string(), parent: None };
-    let file = FileChange { status: "M".into(), path: "a.bin".into(), old_path: None };
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&work)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let source = DiffSource::Commit {
+        hash: head.trim().to_string(),
+        parent: None,
+    };
+    let file = FileChange {
+        status: "M".into(),
+        path: "a.bin".into(),
+        old_path: None,
+    };
     let (old, new) = read_diff_images_raw_bytes(&root, &source, &file);
-    assert_eq!((old.as_deref(), new.as_deref()), (Some(&b"version 1\n"[..]), Some(&b"version 2\n"[..])));
+    assert_eq!(
+        (old.as_deref(), new.as_deref()),
+        (Some(&b"version 1\n"[..]), Some(&b"version 2\n"[..]))
+    );
 
     lfs_prune(&root, 30).expect("prune keeping 30 days");
-    assert_eq!(local_objects(&work), 3, "30 days reach the change made 50 days ago");
+    assert_eq!(
+        local_objects(&work),
+        3,
+        "30 days reach the change made 50 days ago"
+    );
 
     lfs_prune(&root, 5).expect("prune keeping 5 days");
     assert_eq!(local_objects(&work), 2, "5 days keep the last change only");
-    assert_eq!(std::fs::read_to_string(work.join("a.bin")).unwrap(), "version 2\n");
+    assert_eq!(
+        std::fs::read_to_string(work.join("a.bin")).unwrap(),
+        "version 2\n"
+    );
 }
 
 /// Needs no git-lfs: git stores the pointer as any text, and the file is put in the LFS cache.
@@ -141,29 +199,54 @@ fn the_file_view_reads_an_image_in_lfs_from_its_cache() {
     let root = area.0.to_string_lossy().into_owned();
     git(&area.0, &["init", "-q", "-b", "main"]);
     git(&area.0, &["config", "user.name", "CtrlGit Test"]);
-    git(&area.0, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(
+        &area.0,
+        &["config", "user.email", "ctrlgit@example.invalid"],
+    );
     git(&area.0, &["config", "core.autocrlf", "false"]);
     let oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
     let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 5\n");
     std::fs::write(area.0.join("pic.png"), &pointer).unwrap();
     git(&area.0, &["add", "pic.png"]);
     git(&area.0, &["commit", "-qm", "pic"]);
-    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(pointer.as_bytes()), "not in the cache");
+    assert_eq!(
+        read_file_image_raw_bytes(&root, "pic.png").as_deref(),
+        Some(pointer.as_bytes()),
+        "not in the cache"
+    );
 
-    let cached = area.0.join(".git").join("lfs").join("objects").join(&oid[0..2]).join(&oid[2..4]);
+    let cached = area
+        .0
+        .join(".git")
+        .join("lfs")
+        .join("objects")
+        .join(&oid[0..2])
+        .join(&oid[2..4]);
     std::fs::create_dir_all(&cached).unwrap();
     std::fs::write(cached.join(oid), "image").unwrap();
-    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(&b"image"[..]), "the pointer on disk");
+    assert_eq!(
+        read_file_image_raw_bytes(&root, "pic.png").as_deref(),
+        Some(&b"image"[..]),
+        "the pointer on disk"
+    );
     std::fs::remove_file(area.0.join("pic.png")).unwrap();
-    assert_eq!(read_file_image_raw_bytes(&root, "pic.png").as_deref(), Some(&b"image"[..]), "the committed pointer");
+    assert_eq!(
+        read_file_image_raw_bytes(&root, "pic.png").as_deref(),
+        Some(&b"image"[..]),
+        "the committed pointer"
+    );
     assert_eq!(read_file_image_raw_bytes(&root, "gone.png"), None);
 }
 
 #[test]
 fn an_lfs_pointer_is_recognised() {
     let oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
-    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12345\n");
+    let pointer =
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12345\n");
     assert_eq!(lfs_pointer_oid(pointer.as_bytes()), Some(oid));
-    assert_eq!(lfs_pointer_oid(b"version https://git-lfs.github.com/spec/v1\noid sha256:short\nsize 1\n"), None);
+    assert_eq!(
+        lfs_pointer_oid(b"version https://git-lfs.github.com/spec/v1\noid sha256:short\nsize 1\n"),
+        None
+    );
     assert_eq!(lfs_pointer_oid(b"just a file"), None);
 }

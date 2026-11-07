@@ -217,7 +217,10 @@ impl MergeFiles {
                 .replace("$REMOTE", &self.remote.to_string_lossy())
                 .replace("$MERGED", &self.merged.to_string_lossy())
         };
-        split_command(command).iter().map(|word| replace(word)).collect()
+        split_command(command)
+            .iter()
+            .map(|word| replace(word))
+            .collect()
     }
 }
 
@@ -319,29 +322,47 @@ pub fn may_have_conflict_markers(text: &str) -> bool {
 /// [`has_conflict_markers_of_size`] with the marker size git uses for `path`, read only when
 /// `text` has a line that could be one.
 pub fn file_has_conflict_markers(root: &str, path: &str, text: &str) -> bool {
-    may_have_conflict_markers(text) && has_conflict_markers_of_size(text, conflict_marker_size(root, path))
+    may_have_conflict_markers(text)
+        && has_conflict_markers_of_size(text, conflict_marker_size(root, path))
 }
 
 /// The size of the conflict markers git writes in `path`: its `conflict-marker-size`
 /// attribute, or 7.
 pub fn conflict_marker_size(root: &str, path: &str) -> usize {
-    conflict_marker_sizes(root, &[path]).get(path).copied().unwrap_or(7)
+    conflict_marker_sizes(root, &[path])
+        .get(path)
+        .copied()
+        .unwrap_or(7)
 }
 
 /// [`conflict_marker_size`] of each of `paths`, with one `git check-attr`; a path whose
 /// attribute is unset is left out.
-pub fn conflict_marker_sizes(root: &str, paths: &[&str]) -> std::collections::HashMap<String, usize> {
+pub fn conflict_marker_sizes(
+    root: &str,
+    paths: &[&str],
+) -> std::collections::HashMap<String, usize> {
     if paths.is_empty() {
         return Default::default();
     }
     let input: String = paths.iter().map(|path| format!("{path}\0")).collect();
-    let output = crate::git::exec::git_exec_stdin(root, &["check-attr", "-z", "--stdin", "conflict-marker-size"], &input)
-        .unwrap_or_default();
+    let output = crate::git::exec::git_exec_stdin(
+        root,
+        &["check-attr", "-z", "--stdin", "conflict-marker-size"],
+        &input,
+    )
+    .unwrap_or_default();
     // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path.
     let fields: Vec<&str> = output.split('\0').collect();
     fields
-        .as_chunks::<3>().0.iter()
-        .filter_map(|record| Some((record[0].to_string(), record[2].parse().ok().filter(|size| *size > 0)?)))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|record| {
+            Some((
+                record[0].to_string(),
+                record[2].parse().ok().filter(|size| *size > 0)?,
+            ))
+        })
         .collect()
 }
 
@@ -359,7 +380,9 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
         .args(&arguments[1..])
         .current_dir(root)
         .status()
-        .map_err(|error| AppError::General(format!("Could not start {}: {error}", program.display())))?;
+        .map_err(|error| {
+            AppError::General(format!("Could not start {}: {error}", program.display()))
+        })?;
     let merged = std::fs::read_to_string(&files.merged).unwrap_or_default();
     Ok(MergeToolOutcome {
         tool: merge_tool_name(command),
@@ -374,22 +397,44 @@ mod tests {
 
     #[test]
     fn markers_are_read_as_git_diff_check_reads_them() {
-        assert!(has_conflict_markers("a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> topic\n"));
-        assert!(has_conflict_markers("<<<<<<<\n"), "a marker without a label");
+        assert!(has_conflict_markers(
+            "a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> topic\n"
+        ));
+        assert!(
+            has_conflict_markers("<<<<<<<\n"),
+            "a marker without a label"
+        );
         assert!(has_conflict_markers("x\n>>>>>>> topic\r\n"), "a CRLF file");
-        assert!(!has_conflict_markers("Install\n=======\n"), "a heading underline");
-        assert!(!has_conflict_markers("    <<<<<<< HEAD\n    >>>>>>> topic\n"), "indented: an example");
-        assert!(!has_conflict_markers("<<<<<<<< eight\n<<<<<<<x\n"), "not seven followed by a space");
+        assert!(
+            !has_conflict_markers("Install\n=======\n"),
+            "a heading underline"
+        );
+        assert!(
+            !has_conflict_markers("    <<<<<<< HEAD\n    >>>>>>> topic\n"),
+            "indented: an example"
+        );
+        assert!(
+            !has_conflict_markers("<<<<<<<< eight\n<<<<<<<x\n"),
+            "not seven followed by a space"
+        );
         assert!(has_conflict_markers_of_size("<<<<<<<<<< HEAD\n", 10));
         assert!(!has_conflict_markers_of_size("<<<<<<< HEAD\n", 10));
-        assert!(may_have_conflict_markers("<<<<<<<<<< HEAD\n") && !may_have_conflict_markers("=======\n"));
+        assert!(
+            may_have_conflict_markers("<<<<<<<<<< HEAD\n")
+                && !may_have_conflict_markers("=======\n")
+        );
     }
 
     #[test]
     fn commands_split_like_a_shell_without_running_one() {
         assert_eq!(
             split_command(r#""C:\Program Files\Tool\tool.exe" -o "$MERGED" 'two words'"#),
-            vec![r"C:\Program Files\Tool\tool.exe", "-o", "$MERGED", "two words"]
+            vec![
+                r"C:\Program Files\Tool\tool.exe",
+                "-o",
+                "$MERGED",
+                "two words"
+            ]
         );
         assert_eq!(split_command("  code   --wait  "), vec!["code", "--wait"]);
         assert_eq!(split_command(r#"tool """#), vec!["tool", ""]);
@@ -406,7 +451,14 @@ mod tests {
         };
         assert_eq!(
             files.arguments("kdiff3 $BASE $LOCAL $REMOTE -o $MERGED"),
-            vec!["kdiff3", "/tmp/a dir/f.BASE.c", "/tmp/a dir/f.LOCAL.c", "/tmp/a dir/f.REMOTE.c", "-o", "/repo/f.c"]
+            vec![
+                "kdiff3",
+                "/tmp/a dir/f.BASE.c",
+                "/tmp/a dir/f.LOCAL.c",
+                "/tmp/a dir/f.REMOTE.c",
+                "-o",
+                "/repo/f.c"
+            ]
         );
         assert_eq!(
             files.arguments("TortoiseGitMerge -merged:$MERGED"),
@@ -417,7 +469,13 @@ mod tests {
     #[test]
     fn names_come_from_presets_or_the_program() {
         assert_eq!(merge_tool_name(MERGE_TOOL_PRESETS[0].command), "VS Code");
-        assert_eq!(merge_tool_name("/opt/mytool/bin/mt $MERGED"), "/opt/mytool/bin/mt");
-        assert_eq!(effective_merge_tool("  custom $MERGED "), Some("custom $MERGED".into()));
+        assert_eq!(
+            merge_tool_name("/opt/mytool/bin/mt $MERGED"),
+            "/opt/mytool/bin/mt"
+        );
+        assert_eq!(
+            effective_merge_tool("  custom $MERGED "),
+            Some("custom $MERGED".into())
+        );
     }
 }

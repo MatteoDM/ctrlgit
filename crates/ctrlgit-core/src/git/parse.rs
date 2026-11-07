@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 pub const FIELD_SEP: char = '\x1f';
 pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
-pub const DETAIL_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
+pub const DETAIL_FORMAT: &str =
+    "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
 pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
 pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
 
@@ -51,9 +52,8 @@ const DESCRIPTION_PREVIEW_BYTES: usize = 200;
 /// gives nothing to show.
 pub fn description_preview(description: &str) -> String {
     let is_by_trailer = |line: &str| {
-        line.split_once(':').is_some_and(|(key, _)| {
-            !key.contains(' ') && key.to_ascii_lowercase().ends_with("-by")
-        })
+        line.split_once(':')
+            .is_some_and(|(key, _)| !key.contains(' ') && key.to_ascii_lowercase().ends_with("-by"))
     };
     let mut preview = String::new();
     for line in description.lines().filter(|line| !is_by_trailer(line)) {
@@ -547,15 +547,16 @@ pub fn parse_blame(output: &str) -> Vec<BlameLine> {
                 }
             }
         } else if !current_hash.is_empty()
-            && let Some(entry) = commits.get_mut(&current_hash) {
-                if let Some(author) = line.strip_prefix("author ") {
-                    entry.0 = author.trim().to_string();
-                } else if let Some(time_str) = line.strip_prefix("author-time ") {
-                    entry.1 = time_str.trim().parse::<i64>().unwrap_or(0);
-                } else if let Some(summary) = line.strip_prefix("summary ") {
-                    entry.2 = summary.trim().to_string();
-                }
+            && let Some(entry) = commits.get_mut(&current_hash)
+        {
+            if let Some(author) = line.strip_prefix("author ") {
+                entry.0 = author.trim().to_string();
+            } else if let Some(time_str) = line.strip_prefix("author-time ") {
+                entry.1 = time_str.trim().parse::<i64>().unwrap_or(0);
+            } else if let Some(summary) = line.strip_prefix("summary ") {
+                entry.2 = summary.trim().to_string();
             }
+        }
     }
 
     // Fill in author, date, and summary for all lines
@@ -845,8 +846,11 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
         .chain(&working.unstaged)
         .map(|file| file.path.as_str())
         .collect();
-    let conflicted_paths: HashSet<&str> =
-        working.conflicts.iter().map(|file| file.path.as_str()).collect();
+    let conflicted_paths: HashSet<&str> = working
+        .conflicts
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
 
     let mut result: Vec<Submodule> = std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(items.len());
@@ -1011,14 +1015,24 @@ mod tests {
     #[test]
     fn a_description_preview_is_one_bounded_line_without_by_trailers() {
         let body = "Why it changed,\n  in two lines.\n\n- and a list\n\nSigned-off-by: A <a@b.c>\nCo-Authored-By: B <b@c.d>\n";
-        assert_eq!(description_preview(body), "Why it changed, in two lines. - and a list");
+        assert_eq!(
+            description_preview(body),
+            "Why it changed, in two lines. - and a list"
+        );
         assert_eq!(description_preview("Reviewed-by: A <a@b.c>\n"), "");
-        assert_eq!(description_preview("Bug: the by-line: is kept\n"), "Bug: the by-line: is kept");
+        assert_eq!(
+            description_preview("Bug: the by-line: is kept\n"),
+            "Bug: the by-line: is kept"
+        );
         assert_eq!(description_preview(""), "");
 
         let long = "è ".repeat(500);
         let preview = description_preview(&long);
-        assert!(preview.len() <= 200 && preview.len() > 190, "{}", preview.len());
+        assert!(
+            preview.len() <= 200 && preview.len() > 190,
+            "{}",
+            preview.len()
+        );
     }
 
     #[test]
@@ -1041,11 +1055,23 @@ mod tests {
         let remotes = parse_remotes_v(sample);
         assert_eq!(remotes.len(), 2);
         assert_eq!(remotes[0].name, "origin");
-        assert_eq!(remotes[0].fetch_url.as_deref(), Some("https://github.com/user/repo.git"));
-        assert_eq!(remotes[0].push_url.as_deref(), Some("git@github.com:user/repo.git"));
+        assert_eq!(
+            remotes[0].fetch_url.as_deref(),
+            Some("https://github.com/user/repo.git")
+        );
+        assert_eq!(
+            remotes[0].push_url.as_deref(),
+            Some("git@github.com:user/repo.git")
+        );
         assert_eq!(remotes[1].name, "upstream");
-        assert_eq!(remotes[1].fetch_url.as_deref(), Some("https://github.com/upstream/repo.git"));
-        assert_eq!(remotes[1].push_url.as_deref(), Some("https://github.com/upstream/repo.git"));
+        assert_eq!(
+            remotes[1].fetch_url.as_deref(),
+            Some("https://github.com/upstream/repo.git")
+        );
+        assert_eq!(
+            remotes[1].push_url.as_deref(),
+            Some("https://github.com/upstream/repo.git")
+        );
     }
 
     #[test]
@@ -1055,7 +1081,10 @@ mod tests {
         );
         let detail = parse_commit_detail(&output, Vec::new()).expect("parse detail");
         assert_eq!(detail.signature_status, SignatureStatus::Good);
-        assert_eq!(detail.signer.as_deref(), Some("Signer Name <signer@ex.com>"));
+        assert_eq!(
+            detail.signer.as_deref(),
+            Some("Signer Name <signer@ex.com>")
+        );
         assert_eq!(detail.key.as_deref(), Some("KEY123456"));
         assert_eq!(detail.subject, "Commit subject");
     }

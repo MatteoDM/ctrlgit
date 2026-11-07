@@ -135,13 +135,25 @@ pub fn parse_azure_devops_coords(project_path: &str) -> Option<(String, String, 
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.len() >= 4 && parts[0] == "v3" {
-        return Some((parts[1].to_string(), parts[2].to_string(), parts[3].to_string()));
+        return Some((
+            parts[1].to_string(),
+            parts[2].to_string(),
+            parts[3].to_string(),
+        ));
     }
     if parts.len() >= 3 {
-        return Some((parts[0].to_string(), parts[1].to_string(), parts[2].to_string()));
+        return Some((
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[2].to_string(),
+        ));
     }
     if parts.len() == 2 {
-        return Some((parts[0].to_string(), parts[1].to_string(), parts[1].to_string()));
+        return Some((
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[1].to_string(),
+        ));
     }
     None
 }
@@ -171,7 +183,10 @@ pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)>
         .or_else(|| trimmed.strip_prefix("git://"))
     {
         let (host_part, path_part) = rest.split_once('/')?;
-        let host_no_user = host_part.rsplit_once('@').map(|(_, h)| h).unwrap_or(host_part);
+        let host_no_user = host_part
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(host_part);
         let clean_host = if is_http_or_https {
             // Keep host:port for HTTP/HTTPS so custom ports like :8080 or :8443 are preserved
             host_no_user
@@ -203,7 +218,10 @@ pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)>
     let host_lower = host.to_lowercase();
     let provider = if host_lower.contains("gitlab") {
         ForgeProvider::GitLab
-    } else if host_lower.contains("dev.azure.com") || host_lower.contains("visualstudio.com") || clean_path.contains("/_git/") {
+    } else if host_lower.contains("dev.azure.com")
+        || host_lower.contains("visualstudio.com")
+        || clean_path.contains("/_git/")
+    {
         ForgeProvider::AzureDevOps
     } else if host_lower.contains("github") {
         ForgeProvider::GitHub
@@ -225,7 +243,10 @@ pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
     let lower = remotes_v.to_lowercase();
     if lower.contains("gitlab") {
         ForgeProvider::GitLab
-    } else if lower.contains("dev.azure.com") || lower.contains("visualstudio.com") || lower.contains("/_git/") {
+    } else if lower.contains("dev.azure.com")
+        || lower.contains("visualstudio.com")
+        || lower.contains("/_git/")
+    {
         ForgeProvider::AzureDevOps
     } else if lower.contains("github") {
         ForgeProvider::GitHub
@@ -253,7 +274,10 @@ pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) 
             let lower = url.to_lowercase();
             if lower.contains("gitlab") {
                 return ForgeProvider::GitLab;
-            } else if lower.contains("dev.azure.com") || lower.contains("visualstudio.com") || lower.contains("/_git/") {
+            } else if lower.contains("dev.azure.com")
+                || lower.contains("visualstudio.com")
+                || lower.contains("/_git/")
+            {
                 return ForgeProvider::AzureDevOps;
             } else if lower.contains("github") {
                 return ForgeProvider::GitHub;
@@ -383,12 +407,18 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
     // The password CtrlGit's credential helper saved for this server's HTTPS remotes; git
     // names the server with its port, when there is one.
     let lower = host.trim().to_lowercase();
-    let authority = lower.split_once("://").map_or(lower.as_str(), |(_, rest)| rest);
+    let authority = lower
+        .split_once("://")
+        .map_or(lower.as_str(), |(_, rest)| rest);
     let authority = authority.split('/').next().unwrap_or(authority);
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let query = format!("protocol=https\nhost={host_port}\n\n");
     let mut cache = crate::credential_cache::CredentialCache::default();
-    if let Some(ans) = cache.handle("get", &query, Some(&crate::credential_cache::SystemKeychain)) {
+    if let Some(ans) = cache.handle(
+        "get",
+        &query,
+        Some(&crate::credential_cache::SystemKeychain),
+    ) {
         for line in ans.lines() {
             if let Some(pw) = line.strip_prefix("password=") {
                 let trimmed = pw.trim();
@@ -427,15 +457,29 @@ fn url_encode_project_path(project_path: &str) -> String {
 /// - `host_port`: host and port, e.g. `"tfs.corp.local:8080"` or `"dev.azure.com"`
 /// - `path`: subpath without leading/trailing slashes, e.g. `"tfs"`, `"tfs/DefaultCollection"`, `"myorg"`
 /// - `base_url`: full base URL, e.g. `"http://tfs.corp.local:8080/tfs"`
-pub fn normalize_forge_endpoint(raw_host: &str, default_domain: &str) -> (String, String, String, String) {
+pub fn normalize_forge_endpoint(
+    raw_host: &str,
+    default_domain: &str,
+) -> (String, String, String, String) {
     let raw = raw_host.trim();
     if raw.is_empty() {
-        return ("https".to_string(), default_domain.to_string(), String::new(), format!("https://{default_domain}"));
+        return (
+            "https".to_string(),
+            default_domain.to_string(),
+            String::new(),
+            format!("https://{default_domain}"),
+        );
     }
 
-    let (scheme, rest) = if let Some(s) = raw.strip_prefix("http://").or_else(|| raw.strip_prefix("HTTP://")) {
+    let (scheme, rest) = if let Some(s) = raw
+        .strip_prefix("http://")
+        .or_else(|| raw.strip_prefix("HTTP://"))
+    {
         ("http", s)
-    } else if let Some(s) = raw.strip_prefix("https://").or_else(|| raw.strip_prefix("HTTPS://")) {
+    } else if let Some(s) = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("HTTPS://"))
+    {
         ("https", s)
     } else if raw.contains(":8080") || raw.contains(":80/") || raw.ends_with(":80") {
         ("http", raw)
@@ -450,14 +494,23 @@ pub fn normalize_forge_endpoint(raw_host: &str, default_domain: &str) -> (String
         (trimmed_rest.trim(), "")
     };
 
-    let final_host = if host_port.is_empty() { default_domain } else { host_port };
+    let final_host = if host_port.is_empty() {
+        default_domain
+    } else {
+        host_port
+    };
     let base_url = if path.is_empty() {
         format!("{scheme}://{final_host}")
     } else {
         format!("{scheme}://{final_host}/{path}")
     };
 
-    (scheme.to_string(), final_host.to_string(), path.to_string(), base_url)
+    (
+        scheme.to_string(),
+        final_host.to_string(),
+        path.to_string(),
+        base_url,
+    )
 }
 
 pub fn to_base64(input: &[u8]) -> String {
@@ -485,13 +538,17 @@ pub fn to_base64(input: &[u8]) -> String {
 
 pub fn split_curl_stdout(stdout: &[u8]) -> (&[u8], u16, String) {
     let mut end = stdout.len();
-    while end > 0 && (stdout[end - 1] == b'\n' || stdout[end - 1] == b'\r' || stdout[end - 1] == b' ') {
+    while end > 0
+        && (stdout[end - 1] == b'\n' || stdout[end - 1] == b'\r' || stdout[end - 1] == b' ')
+    {
         end -= 1;
     }
     let trimmed = &stdout[..end];
 
     if let Some(pos2) = trimmed.iter().rposition(|&b| b == b'\n') {
-        let eff_url = String::from_utf8_lossy(&trimmed[pos2 + 1..]).trim().to_string();
+        let eff_url = String::from_utf8_lossy(&trimmed[pos2 + 1..])
+            .trim()
+            .to_string();
         let remaining = &trimmed[..pos2];
         if let Some(pos1) = remaining.iter().rposition(|&b| b == b'\n') {
             let status_code = std::str::from_utf8(&remaining[pos1 + 1..])
@@ -522,22 +579,25 @@ pub fn extract_html_title(body: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(body);
     let lower = s.to_lowercase();
     if let Some(start) = lower.find("<title")
-        && let Some(tag_end) = lower[start..].find('>') {
-            let content_start = start + tag_end + 1;
-            if let Some(end) = lower[content_start..].find("</title>") {
-                let title = s[content_start..content_start + end].trim();
-                if !title.is_empty() {
-                    return Some(title.to_string());
-                }
+        && let Some(tag_end) = lower[start..].find('>')
+    {
+        let content_start = start + tag_end + 1;
+        if let Some(end) = lower[content_start..].find("</title>") {
+            let title = s[content_start..content_start + end].trim();
+            if !title.is_empty() {
+                return Some(title.to_string());
             }
         }
+    }
     None
 }
 
 /// Who Azure DevOps' `connectionData` says the token belongs to. A public organization answers
 /// a token it doesn't accept as an anonymous visitor (`System:PublicAccess`), not with 401.
 fn azure_connection_user(val: &serde_json::Value) -> Result<String, String> {
-    let user = val.get("authenticatedUser").or_else(|| val.get("authorizedUser"));
+    let user = val
+        .get("authenticatedUser")
+        .or_else(|| val.get("authorizedUser"));
     let anonymous = user
         .and_then(|u| u.get("descriptor"))
         .and_then(|d| d.as_str())
@@ -546,7 +606,11 @@ fn azure_connection_user(val: &serde_json::Value) -> Result<String, String> {
         return Err("Azure DevOps: the Personal Access Token was not accepted (the organization answered as to an anonymous visitor). Check that it is valid, not expired, made for this organization, and has the 'Code: Read' scope.".to_string());
     }
     let name = user
-        .and_then(|u| u.get("providerDisplayName").or_else(|| u.get("customDisplayName")).or_else(|| u.get("uniqueName")))
+        .and_then(|u| {
+            u.get("providerDisplayName")
+                .or_else(|| u.get("customDisplayName"))
+                .or_else(|| u.get("uniqueName"))
+        })
         .and_then(|n| n.as_str());
     Ok(match name {
         Some(name) => format!("Connected to Azure DevOps as {name}"),
@@ -563,15 +627,23 @@ pub fn format_http_or_html_error(
     let title = extract_html_title(body);
     let is_signin = effective_url.contains("_signin")
         || effective_url.contains("login")
-        || title.as_deref().is_some_and(|t| t.to_lowercase().contains("sign in") || t.to_lowercase().contains("login"));
+        || title.as_deref().is_some_and(|t| {
+            t.to_lowercase().contains("sign in") || t.to_lowercase().contains("login")
+        });
 
     if is_signin || status_code == 203 || status_code == 401 {
         let scopes = match provider_name {
-            "GitHub" => "'repo' for a classic token, or 'Pull requests: Read' for a fine-grained one",
+            "GitHub" => {
+                "'repo' for a classic token, or 'Pull requests: Read' for a fine-grained one"
+            }
             "GitLab" => "'read_api' (or 'api')",
             _ => "'Code: Read'",
         };
-        let answer = if is_signin { " and returned a login page" } else { "" };
+        let answer = if is_signin {
+            " and returned a login page"
+        } else {
+            ""
+        };
         format!(
             "{provider_name}: Authentication failed (HTTP {status_code}). The server rejected the Personal Access Token{answer}. Check that it is valid, not expired, and has the scope it needs: {scopes}."
         )
@@ -584,9 +656,13 @@ pub fn format_http_or_html_error(
             "{provider_name}: Access forbidden (HTTP 403). The token does not have permission to access this organization or repository."
         )
     } else if let Some(t) = title {
-        format!("{provider_name}: Server returned an HTML page ('{t}') [HTTP {status_code}]. Check URL, collection, and token.")
+        format!(
+            "{provider_name}: Server returned an HTML page ('{t}') [HTTP {status_code}]. Check URL, collection, and token."
+        )
     } else if is_html_response(body) {
-        format!("{provider_name}: Server returned an HTML response [HTTP {status_code}] instead of JSON. Check server URL and credentials.")
+        format!(
+            "{provider_name}: Server returned an HTML response [HTTP {status_code}] instead of JSON. Check server URL and credentials."
+        )
     } else {
         let msg = String::from_utf8_lossy(body).trim().to_string();
         if !msg.is_empty() {
@@ -630,10 +706,16 @@ fn curl_config(
         config.push_str("location\n");
     }
     config.push_str(&format!("max-time = \"{timeout_secs}\"\n"));
-    config.push_str(&format!("write-out = {}\n", curl_config_quote("\n%{http_code}\n%{url_effective}")));
+    config.push_str(&format!(
+        "write-out = {}\n",
+        curl_config_quote("\n%{http_code}\n%{url_effective}")
+    ));
     config.push_str(&format!("url = {}\n", curl_config_quote(url)));
     for (name, value) in headers {
-        config.push_str(&format!("header = {}\n", curl_config_quote(&format!("{name}: {value}"))));
+        config.push_str(&format!(
+            "header = {}\n",
+            curl_config_quote(&format!("{name}: {value}"))
+        ));
     }
     if let Some(body) = body {
         config.push_str(&format!("data-binary = {}\n", curl_config_quote(body)));
@@ -653,7 +735,14 @@ pub fn curl_request(
     follow_redirects: bool,
     timeout_secs: u32,
 ) -> Result<(Vec<u8>, u16, String), String> {
-    curl_request_stoppable(url, headers, body, follow_redirects, timeout_secs, &std::sync::atomic::AtomicBool::new(false))
+    curl_request_stoppable(
+        url,
+        headers,
+        body,
+        follow_redirects,
+        timeout_secs,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
 /// [`curl_request`], which ends as soon as `cancel` is set.
@@ -673,11 +762,12 @@ pub fn curl_request_stoppable(
     let config = curl_config(url, headers, body, follow_redirects, timeout_secs);
     // curl stops at `timeout_secs`, with its own message: this is only for one that hangs.
     let patience = std::time::Duration::from_secs(u64::from(timeout_secs) + 10);
-    let output = run_stoppable(cmd, config.as_bytes(), patience, cancel).map_err(|stop| match stop {
-        RunStop::Failed(error) => format!("Failed to run curl: {error}"),
-        RunStop::TimedOut => "The request timed out".to_string(),
-        RunStop::Cancelled => "The request was cancelled".to_string(),
-    })?;
+    let output =
+        run_stoppable(cmd, config.as_bytes(), patience, cancel).map_err(|stop| match stop {
+            RunStop::Failed(error) => format!("Failed to run curl: {error}"),
+            RunStop::TimedOut => "The request timed out".to_string(),
+            RunStop::Cancelled => "The request was cancelled".to_string(),
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         if stderr.to_lowercase().contains("certificate") {
@@ -687,7 +777,11 @@ pub fn curl_request_stoppable(
                  CURL_CA_BUNDLE to it)."
             ));
         }
-        return Err(if stderr.is_empty() { "HTTP request failed".into() } else { stderr });
+        return Err(if stderr.is_empty() {
+            "HTTP request failed".into()
+        } else {
+            stderr
+        });
     }
 
     let (body, status, eff_url) = split_curl_stdout(&output.stdout);
@@ -695,7 +789,10 @@ pub fn curl_request_stoppable(
 }
 
 /// A `GET` of a forge's REST API, following redirects.
-pub fn run_forge_curl(url: &str, headers: &[(&str, &str)]) -> Result<(Vec<u8>, u16, String), String> {
+pub fn run_forge_curl(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<(Vec<u8>, u16, String), String> {
     curl_request(url, headers, None, true, 12)
 }
 
@@ -771,10 +868,7 @@ fn fetch_gitlab_mrs_via_rest(
     let env_token = get_saved_forge_token(ForgeProvider::GitLab, host);
 
     let run_curl_gl = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
-        let mut headers = vec![
-            ("Accept", "application/json"),
-            ("User-Agent", "CtrlGit"),
-        ];
+        let mut headers = vec![("Accept", "application/json"), ("User-Agent", "CtrlGit")];
         let tok_str;
         if let Some(t) = token {
             tok_str = t.to_string();
@@ -800,7 +894,10 @@ fn fetch_gitlab_mrs_via_rest(
     }
 
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
-        && let Some(msg) = v.get("message").or_else(|| v.get("error")).and_then(|m| m.as_str())
+        && let Some(msg) = v
+            .get("message")
+            .or_else(|| v.get("error"))
+            .and_then(|m| m.as_str())
     {
         return Err(format!("GitLab ({host}): {msg}"));
     }
@@ -846,7 +943,10 @@ pub fn test_forge_connection(
             if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
                 return Err(format!("GitHub error: {msg}"));
             }
-            let login = val.get("login").and_then(|l| l.as_str()).unwrap_or("authenticated user");
+            let login = val
+                .get("login")
+                .and_then(|l| l.as_str())
+                .unwrap_or("authenticated user");
             let name = val.get("name").and_then(|n| n.as_str());
             if let Some(display_name) = name {
                 Ok(format!("Connected as @{login} ({display_name})"))
@@ -874,9 +974,11 @@ pub fn test_forge_connection(
                     ("Authorization", &bearer_hdr),
                 ];
                 if let Ok(retry_res) = run_forge_curl(&url, &headers)
-                    && retry_res.1 < 400 && !is_html_response(&retry_res.0) {
-                        res = retry_res;
-                    }
+                    && retry_res.1 < 400
+                    && !is_html_response(&retry_res.0)
+                {
+                    res = retry_res;
+                }
             }
 
             let (body, status, eff_url) = res;
@@ -886,10 +988,17 @@ pub fn test_forge_connection(
 
             let val: serde_json::Value = serde_json::from_slice(&body)
                 .map_err(|e| format!("Failed to parse GitLab response: {e}"))?;
-            if let Some(msg) = val.get("message").or_else(|| val.get("error")).and_then(|m| m.as_str()) {
+            if let Some(msg) = val
+                .get("message")
+                .or_else(|| val.get("error"))
+                .and_then(|m| m.as_str())
+            {
                 return Err(format!("GitLab error: {msg}"));
             }
-            let username = val.get("username").and_then(|u| u.as_str()).unwrap_or("authenticated user");
+            let username = val
+                .get("username")
+                .and_then(|u| u.as_str())
+                .unwrap_or("authenticated user");
             let name = val.get("name").and_then(|n| n.as_str());
             if let Some(display_name) = name {
                 Ok(format!("Connected as @{username} ({display_name})"))
@@ -907,7 +1016,9 @@ pub fn test_forge_connection(
                 if !path.is_empty() {
                     candidates.push(format!("{base_url}/_apis/connectionData"));
                 } else if !clean_user.is_empty() {
-                    candidates.push(format!("https://dev.azure.com/{clean_user}/_apis/connectionData"));
+                    candidates.push(format!(
+                        "https://dev.azure.com/{clean_user}/_apis/connectionData"
+                    ));
                 } else {
                     return Err(
                         "Azure DevOps (dev.azure.com) requires your organization name. Enter it in 'Host / Server Domain' (e.g. dev.azure.com/your-org) or in 'Account Username / Organization'.".to_string()
@@ -921,7 +1032,8 @@ pub fn test_forge_connection(
                         candidates.push(format!("{base_url}/{clean_user}/_apis/connectionData"));
                     }
                     if path.eq_ignore_ascii_case("tfs") {
-                        candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData"));
+                        candidates
+                            .push(format!("{base_url}/DefaultCollection/_apis/connectionData"));
                     }
                 } else {
                     if !clean_user.is_empty() {
@@ -929,7 +1041,9 @@ pub fn test_forge_connection(
                     }
                     candidates.push(format!("{base_url}/_apis/connectionData"));
                     candidates.push(format!("{base_url}/tfs/_apis/connectionData"));
-                    candidates.push(format!("{base_url}/tfs/DefaultCollection/_apis/connectionData"));
+                    candidates.push(format!(
+                        "{base_url}/tfs/DefaultCollection/_apis/connectionData"
+                    ));
                     candidates.push(format!("{base_url}/DefaultCollection/_apis/connectionData"));
                 }
             }
@@ -953,7 +1067,12 @@ pub fn test_forge_connection(
 
                 let (body, status, eff_url) = res;
                 if is_html_response(&body) || status >= 400 {
-                    last_err = Some(format_http_or_html_error("Azure DevOps", status, &eff_url, &body));
+                    last_err = Some(format_http_or_html_error(
+                        "Azure DevOps",
+                        status,
+                        &eff_url,
+                        &body,
+                    ));
                     // If authentication failure, don't keep probing other endpoints
                     if status == 401 || status == 203 || eff_url.contains("_signin") {
                         break;
@@ -972,7 +1091,10 @@ pub fn test_forge_connection(
                 }
             }
 
-            Err(last_err.unwrap_or_else(|| "Could not connect to Azure DevOps server. Please check the URL and token.".to_string()))
+            Err(last_err.unwrap_or_else(|| {
+                "Could not connect to Azure DevOps server. Please check the URL and token."
+                    .to_string()
+            }))
         }
         ForgeProvider::None => Err("No forge provider selected".to_string()),
     }
@@ -992,7 +1114,9 @@ fn fetch_azure_devops_prs_via_rest(
     let (org, project, repo) = parse_azure_devops_coords(project_path)
         .unwrap_or_else(|| ("".to_string(), "".to_string(), project_path.to_string()));
     if org.is_empty() || project.is_empty() {
-        return Err("Could not determine organization and project for Azure DevOps URL".to_string());
+        return Err(
+            "Could not determine organization and project for Azure DevOps URL".to_string(),
+        );
     }
 
     let (scheme, host_port, path_prefix, _) = normalize_forge_endpoint(host, "dev.azure.com");
@@ -1008,10 +1132,7 @@ fn fetch_azure_devops_prs_via_rest(
 
     let token = get_saved_forge_token(ForgeProvider::AzureDevOps, host);
 
-    let mut headers = vec![
-        ("Accept", "application/json"),
-        ("User-Agent", "CtrlGit"),
-    ];
+    let mut headers = vec![("Accept", "application/json"), ("User-Agent", "CtrlGit")];
     let b64_token;
     if let Some(ref t) = token {
         b64_token = format!("Basic {}", to_base64(format!(":{t}").as_bytes()));
@@ -1021,10 +1142,21 @@ fn fetch_azure_devops_prs_via_rest(
     let (body, status, eff_url) = run_forge_curl(&url, &headers)?;
 
     if is_html_response(&body) || status >= 400 {
-        return Err(format_http_or_html_error("Azure DevOps", status, &eff_url, &body));
+        return Err(format_http_or_html_error(
+            "Azure DevOps",
+            status,
+            &eff_url,
+            &body,
+        ));
     }
 
-    parse_azure_devops_pr_list(&body, &format!("{scheme}://{host_port}"), &org, &project, &repo)
+    parse_azure_devops_pr_list(
+        &body,
+        &format!("{scheme}://{host_port}"),
+        &org,
+        &project,
+        &repo,
+    )
 }
 
 /// Lists pull requests / merge requests for the repository using `gh`/`glab` CLI with automatic
@@ -1096,7 +1228,8 @@ pub fn list_pull_requests(
             }
 
             Err(cli_err.unwrap_or_else(|| {
-                "GitHub CLI ('gh') is not installed and no GitHub remote URL could be parsed.".to_string()
+                "GitHub CLI ('gh') is not installed and no GitHub remote URL could be parsed."
+                    .to_string()
             }))
         }
         ForgeProvider::GitLab => {
@@ -1150,12 +1283,17 @@ pub fn list_pull_requests(
             }
 
             Err(cli_err.unwrap_or_else(|| {
-                "GitLab CLI ('glab') is not installed and no GitLab remote URL could be parsed.".to_string()
+                "GitLab CLI ('glab') is not installed and no GitLab remote URL could be parsed."
+                    .to_string()
             }))
         }
         ForgeProvider::AzureDevOps => {
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::AzureDevOps) {
-                return fetch_azure_devops_prs_via_rest(&info.host, &info.project_path, state_filter);
+                return fetch_azure_devops_prs_via_rest(
+                    &info.host,
+                    &info.project_path,
+                    state_filter,
+                );
             }
             Err("No Azure DevOps remote repository information found".to_string())
         }
@@ -1220,7 +1358,9 @@ pub fn checkout_pull_request(
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
     if provider == ForgeProvider::AzureDevOps
-        && let Some(branch) = source_branch.map(|b| b.trim_start_matches("refs/heads/")).filter(|b| !b.is_empty())
+        && let Some(branch) = source_branch
+            .map(|b| b.trim_start_matches("refs/heads/"))
+            .filter(|b| !b.is_empty())
     {
         let tracking = format!("{remote_name}/{branch}");
         let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
@@ -1229,7 +1369,8 @@ pub fn checkout_pull_request(
                 "The pull request's branch '{branch}' is no longer on '{remote_name}' (it is deleted once a pull request is completed), so there is nothing to check out"
             ));
         }
-        return crate::ops::checkout(root, &tracking).map_err(|e| format!("Failed to checkout '{branch}': {e}"));
+        return crate::ops::checkout(root, &tracking)
+            .map_err(|e| format!("Failed to checkout '{branch}': {e}"));
     }
     let (refspec, local_branch) = match provider {
         ForgeProvider::GitHub => (
@@ -1502,34 +1643,53 @@ pub fn parse_azure_devops_pr_list(
     }
     let resp: AzPrResponse = serde_json::from_slice(json_bytes)
         .map_err(|e| format!("Failed to parse Azure DevOps PR response: {e}"))?;
-    Ok(resp.value.into_iter().map(|item| {
-        let author = item.created_by
-            .and_then(|u| u.display_name.or(u.unique_name))
-            .unwrap_or_else(|| "unknown".to_string());
-        let head_ref = item.source_ref_name.strip_prefix("refs/heads/").unwrap_or(&item.source_ref_name).to_string();
-        let base_ref = item.target_ref_name.strip_prefix("refs/heads/").unwrap_or(&item.target_ref_name).to_string();
-        let state = match item.status.to_ascii_lowercase().as_str() {
-            "active" => PullRequestState::Open,
-            "completed" => PullRequestState::Merged,
-            _ => PullRequestState::Closed,
-        };
-        let web_url = if host.starts_with("http://") || host.starts_with("https://") {
-            format!("{host}/{org}/{project}/_git/{repo}/pullrequest/{}", item.pull_request_id)
-        } else {
-            format!("https://{host}/{org}/{project}/_git/{repo}/pullrequest/{}", item.pull_request_id)
-        };
-        PullRequestItem {
-            number: item.pull_request_id,
-            title: item.title,
-            author,
-            head_ref,
-            base_ref,
-            state,
-            is_draft: item.is_draft,
-            url: web_url,
-            updated_at: item.creation_date,
-        }
-    }).collect())
+    Ok(resp
+        .value
+        .into_iter()
+        .map(|item| {
+            let author = item
+                .created_by
+                .and_then(|u| u.display_name.or(u.unique_name))
+                .unwrap_or_else(|| "unknown".to_string());
+            let head_ref = item
+                .source_ref_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&item.source_ref_name)
+                .to_string();
+            let base_ref = item
+                .target_ref_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&item.target_ref_name)
+                .to_string();
+            let state = match item.status.to_ascii_lowercase().as_str() {
+                "active" => PullRequestState::Open,
+                "completed" => PullRequestState::Merged,
+                _ => PullRequestState::Closed,
+            };
+            let web_url = if host.starts_with("http://") || host.starts_with("https://") {
+                format!(
+                    "{host}/{org}/{project}/_git/{repo}/pullrequest/{}",
+                    item.pull_request_id
+                )
+            } else {
+                format!(
+                    "https://{host}/{org}/{project}/_git/{repo}/pullrequest/{}",
+                    item.pull_request_id
+                )
+            };
+            PullRequestItem {
+                number: item.pull_request_id,
+                title: item.title,
+                author,
+                head_ref,
+                base_ref,
+                state,
+                is_draft: item.is_draft,
+                url: web_url,
+                updated_at: item.creation_date,
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -1547,10 +1707,22 @@ mod tests {
         );
         assert!(config.contains("location\n"), "{config}");
         assert!(config.contains("max-time = \"12\"\n"), "{config}");
-        assert!(config.contains("url = \"https://api.example.com/x?key=s\\\"e cret\"\n"), "{config}");
-        assert!(config.contains("header = \"Authorization: Bearer tok\\\\en\"\n"), "{config}");
-        assert!(config.contains("data-binary = \"{\\\"a\\\":\\\"line\\\\nnext\\\"}\"\n"), "{config}");
-        assert!(config.contains("write-out = \"\\n%{http_code}\\n%{url_effective}\"\n"), "{config}");
+        assert!(
+            config.contains("url = \"https://api.example.com/x?key=s\\\"e cret\"\n"),
+            "{config}"
+        );
+        assert!(
+            config.contains("header = \"Authorization: Bearer tok\\\\en\"\n"),
+            "{config}"
+        );
+        assert!(
+            config.contains("data-binary = \"{\\\"a\\\":\\\"line\\\\nnext\\\"}\"\n"),
+            "{config}"
+        );
+        assert!(
+            config.contains("write-out = \"\\n%{http_code}\\n%{url_effective}\"\n"),
+            "{config}"
+        );
         assert!(!curl_config("u", &[], None, false, 5).contains("location"));
     }
 
@@ -1682,20 +1854,35 @@ mod tests {
     #[test]
     fn an_azure_token_answered_as_anonymous_is_not_accepted() {
         let anonymous = serde_json::json!({"authenticatedUser": {"descriptor": "System:PublicAccess;aaaa", "providerDisplayName": "Anonymous"}});
-        assert!(super::azure_connection_user(&anonymous).unwrap_err().contains("was not accepted"));
+        assert!(
+            super::azure_connection_user(&anonymous)
+                .unwrap_err()
+                .contains("was not accepted")
+        );
         let user = serde_json::json!({"authenticatedUser": {"descriptor": "Microsoft.IdentityModel.Claims.ClaimsIdentity;x", "providerDisplayName": "Ada"}});
-        assert_eq!(super::azure_connection_user(&user).unwrap(), "Connected to Azure DevOps as Ada");
+        assert_eq!(
+            super::azure_connection_user(&user).unwrap(),
+            "Connected to Azure DevOps as Ada"
+        );
     }
 
     #[test]
     fn test_azure_devops_parsing() {
-        let (prov, host, path) = parse_forge_url("https://dev.azure.com/myorg/myproject/_git/myrepo").unwrap();
+        let (prov, host, path) =
+            parse_forge_url("https://dev.azure.com/myorg/myproject/_git/myrepo").unwrap();
         assert_eq!(prov, ForgeProvider::AzureDevOps);
         assert_eq!(host, "dev.azure.com");
         assert_eq!(path, "myorg/myproject/_git/myrepo");
 
         let coords = parse_azure_devops_coords(&path).unwrap();
-        assert_eq!(coords, ("myorg".to_string(), "myproject".to_string(), "myrepo".to_string()));
+        assert_eq!(
+            coords,
+            (
+                "myorg".to_string(),
+                "myproject".to_string(),
+                "myrepo".to_string()
+            )
+        );
 
         let json = br#"{
             "value": [
@@ -1715,7 +1902,9 @@ mod tests {
             ]
         }"#;
 
-        let items = parse_azure_devops_pr_list(json, "dev.azure.com", "myorg", "myproject", "myrepo").unwrap();
+        let items =
+            parse_azure_devops_pr_list(json, "dev.azure.com", "myorg", "myproject", "myrepo")
+                .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].number, 305);
         assert_eq!(items[0].title, "Feature Auth Service");
@@ -1723,24 +1912,32 @@ mod tests {
         assert_eq!(items[0].head_ref, "feature/auth");
         assert_eq!(items[0].base_ref, "main");
         assert_eq!(items[0].state, PullRequestState::Open);
-        assert_eq!(items[0].url, "https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/305");
+        assert_eq!(
+            items[0].url,
+            "https://dev.azure.com/myorg/myproject/_git/myrepo/pullrequest/305"
+        );
     }
 
     #[test]
     fn test_normalize_forge_endpoint_and_base64() {
-        let (s1, h1, p1, b1) = normalize_forge_endpoint("http://tfs.corp.local:8080/tfs/DefaultCollection", "dev.azure.com");
+        let (s1, h1, p1, b1) = normalize_forge_endpoint(
+            "http://tfs.corp.local:8080/tfs/DefaultCollection",
+            "dev.azure.com",
+        );
         assert_eq!(s1, "http");
         assert_eq!(h1, "tfs.corp.local:8080");
         assert_eq!(p1, "tfs/DefaultCollection");
         assert_eq!(b1, "http://tfs.corp.local:8080/tfs/DefaultCollection");
 
-        let (s2, h2, p2, b2) = normalize_forge_endpoint("https://dev.azure.com/myorg/", "dev.azure.com");
+        let (s2, h2, p2, b2) =
+            normalize_forge_endpoint("https://dev.azure.com/myorg/", "dev.azure.com");
         assert_eq!(s2, "https");
         assert_eq!(h2, "dev.azure.com");
         assert_eq!(p2, "myorg");
         assert_eq!(b2, "https://dev.azure.com/myorg");
 
-        let (s3, h3, p3, b3) = normalize_forge_endpoint("http://gitlab.local:3000/subpath", "gitlab.com");
+        let (s3, h3, p3, b3) =
+            normalize_forge_endpoint("http://gitlab.local:3000/subpath", "gitlab.com");
         assert_eq!(s3, "http");
         assert_eq!(h3, "gitlab.local:3000");
         assert_eq!(p3, "subpath");
@@ -1756,12 +1953,22 @@ mod tests {
         let html_body = b"<!DOCTYPE html><html><head><title>Sign in to your account</title></head><body>Login</body></html>";
         assert!(is_html_response(html_body));
 
-        let err = format_http_or_html_error("Azure DevOps", 203, "https://dev.azure.com/_signin", html_body);
+        let err = format_http_or_html_error(
+            "Azure DevOps",
+            203,
+            "https://dev.azure.com/_signin",
+            html_body,
+        );
         assert!(err.contains("Authentication failed"));
         assert!(err.contains("Personal Access Token"));
 
         let not_found_html = b"<html><head><title>404 - Page not found</title></head></html>";
-        let err_404 = format_http_or_html_error("Azure DevOps", 404, "https://dev.azure.com/fake/_apis", not_found_html);
+        let err_404 = format_http_or_html_error(
+            "Azure DevOps",
+            404,
+            "https://dev.azure.com/fake/_apis",
+            not_found_html,
+        );
         assert!(err_404.contains("Endpoint not found (HTTP 404)"));
 
         let stdout = b"{\"user\":\"test\"}\n200\nhttps://api.github.com/user\n";
@@ -1774,16 +1981,33 @@ mod tests {
     #[test]
     fn test_azure_devops_server_on_premise_urls() {
         // Test preserving custom port in HTTP URL
-        let (prov, host, path) = parse_forge_url("http://tfs.corp.local:8080/tfs/DefaultCollection/MyProject/_git/MyRepo").unwrap();
+        let (prov, host, path) = parse_forge_url(
+            "http://tfs.corp.local:8080/tfs/DefaultCollection/MyProject/_git/MyRepo",
+        )
+        .unwrap();
         assert_eq!(prov, ForgeProvider::AzureDevOps);
         assert_eq!(host, "tfs.corp.local:8080");
         assert_eq!(path, "tfs/DefaultCollection/MyProject/_git/MyRepo");
 
         let coords = parse_azure_devops_coords(&path).unwrap();
-        assert_eq!(coords, ("tfs/DefaultCollection".to_string(), "MyProject".to_string(), "MyRepo".to_string()));
+        assert_eq!(
+            coords,
+            (
+                "tfs/DefaultCollection".to_string(),
+                "MyProject".to_string(),
+                "MyRepo".to_string()
+            )
+        );
 
         // Single-level collection format
         let coords_single = parse_azure_devops_coords("DefaultCollection/_git/MyRepo").unwrap();
-        assert_eq!(coords_single, ("DefaultCollection".to_string(), "DefaultCollection".to_string(), "MyRepo".to_string()));
+        assert_eq!(
+            coords_single,
+            (
+                "DefaultCollection".to_string(),
+                "DefaultCollection".to_string(),
+                "MyRepo".to_string()
+            )
+        );
     }
 }

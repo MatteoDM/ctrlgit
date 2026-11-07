@@ -224,7 +224,8 @@ fn test_live_git_operations_and_diagnostics() {
     );
 
     // Test staging, unstaging, and committing through CtrlGit
-    unstage_files(repo_dir, std::slice::from_ref(&staged_file.path)).expect("unstage should succeed");
+    unstage_files(repo_dir, std::slice::from_ref(&staged_file.path))
+        .expect("unstage should succeed");
     let after_unstage = assemble_repo_state(repo_dir, 50, None, None, &config).unwrap();
     assert_eq!(after_unstage.working.staged.len(), 0);
 

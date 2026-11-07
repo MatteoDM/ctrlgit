@@ -11,7 +11,11 @@ use egui::{Color32, Sense, Stroke, Ui, vec2};
 /// "Wed 22 Oct 2026, 19:48" in local time.
 pub fn format_date(timestamp: i64) -> String {
     DateTime::from_timestamp(timestamp, 0)
-        .map(|date| date.with_timezone(&Local).format("%a %d %b %Y, %H:%M").to_string())
+        .map(|date| {
+            date.with_timezone(&Local)
+                .format("%a %d %b %Y, %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -31,7 +35,10 @@ pub fn relative_age(timestamp: i64, now: i64) -> String {
 
 /// The part of a commit message after its subject line.
 pub fn message_description(message: &str) -> &str {
-    message.split_once('\n').map(|(_, rest)| rest.trim()).unwrap_or("")
+    message
+        .split_once('\n')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("")
 }
 
 pub fn avatar(ui: &mut Ui, name: &str, email: &str, size: f32) {
@@ -48,17 +55,33 @@ fn person_row(ui: &mut Ui, role: &str, name: &str, email: &str, date: i64, now: 
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::Label::new(egui::RichText::new(name).font(font_body()).strong().color(text_bright()))
-                        .truncate(),
+                    egui::Label::new(
+                        egui::RichText::new(name)
+                            .font(font_body())
+                            .strong()
+                            .color(text_bright()),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(format!("{role}: {name} <{email}>"));
             });
-            ui.add(egui::Label::new(egui::RichText::new(email).font(font_small()).color(text_muted())).truncate());
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(format!("{role} {} · {}", format_date(date), relative_age(date, now)))
+                    egui::RichText::new(email)
                         .font(font_small())
-                        .color(text_dim()),
+                        .color(text_muted()),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "{role} {} · {}",
+                        format_date(date),
+                        relative_age(date, now)
+                    ))
+                    .font(font_small())
+                    .color(text_dim()),
                 )
                 .truncate(),
             );
@@ -71,7 +94,11 @@ fn chip(ui: &mut Ui, icon: Codicon, text: &str, color: Color32) -> egui::Respons
 }
 
 fn small_heading(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(font_small()).color(text_dim()));
+    ui.label(
+        egui::RichText::new(text)
+            .font(font_small())
+            .color(text_dim()),
+    );
 }
 
 /// The description scrolls once it is taller than `state.message_height` and shrinks to fit when
@@ -79,7 +106,10 @@ fn small_heading(ui: &mut Ui, text: &str) {
 /// Whatever the saved height, it never takes more than `room`, so the people, the parents and the
 /// changed files stay on screen.
 fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description: &str, room: f32) {
-    let max_height = state.message_height.clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT).min(room.max(MESSAGE_MIN_HEIGHT));
+    let max_height = state
+        .message_height
+        .clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT)
+        .min(room.max(MESSAGE_MIN_HEIGHT));
     let output = ui
         .scope(|ui| {
             // A solid bar, shown whenever the message is cut off, not only on hover.
@@ -90,17 +120,25 @@ fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(description).font(font_small()).color(text_muted()))
-                            .wrap(),
+                        egui::Label::new(
+                            egui::RichText::new(description)
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .wrap(),
                     );
                 })
         })
         .inner;
     let overflows = output.content_size.y > output.inner_rect.height() + 1.0;
 
-    let (rect, handle) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::click_and_drag());
-    handle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize commit message"));
-    let handle = handle.on_hover_text("Drag to show more or less of the message (double-click to reset)");
+    let (rect, handle) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::click_and_drag());
+    handle.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize commit message")
+    });
+    let handle =
+        handle.on_hover_text("Drag to show more or less of the message (double-click to reset)");
     let active = handle.hovered() || handle.dragged();
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -127,10 +165,13 @@ fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description
         ui.data_mut(|data| data.insert_temp(start_id, shown));
     }
     if handle.dragged() {
-        let start = ui.data(|data| data.get_temp::<f32>(start_id)).unwrap_or(max_height);
+        let start = ui
+            .data(|data| data.get_temp::<f32>(start_id))
+            .unwrap_or(max_height);
         let origin = ui.input(|input| input.pointer.press_origin());
         if let (Some(origin), Some(pointer)) = (origin, handle.interact_pointer_pos()) {
-            state.message_height = (start + pointer.y - origin.y).clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT);
+            state.message_height =
+                (start + pointer.y - origin.y).clamp(MESSAGE_MIN_HEIGHT, MESSAGE_MAX_HEIGHT);
         }
     }
     if handle.drag_stopped() {
@@ -175,12 +216,22 @@ pub fn render_commit_info(
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(title).font(font_heading()).strong().color(text_bright()),
+                        egui::RichText::new(title)
+                            .font(font_heading())
+                            .strong()
+                            .color(text_bright()),
                     )
                     .wrap(),
                 );
                 if !git_part.is_empty() {
-                    ui.add(egui::Label::new(egui::RichText::new(git_part).font(font_small()).color(text_dim())).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(git_part)
+                                .font(font_small())
+                                .color(text_dim()),
+                        )
+                        .wrap(),
+                    );
                 }
             });
     });
@@ -193,10 +244,19 @@ pub fn render_commit_info(
 
     person_row(ui, "Authored", &d.author, &d.email, d.date, now);
     // The committer only differs after a rebase, cherry-pick or amend by someone else.
-    let committed_apart = d.committer != d.author || d.committer_email != d.email || (d.commit_date - d.date).abs() > 60;
+    let committed_apart = d.committer != d.author
+        || d.committer_email != d.email
+        || (d.commit_date - d.date).abs() > 60;
     if committed_apart && !d.committer.is_empty() {
         ui.add_space(6.0);
-        person_row(ui, "Committed", &d.committer, &d.committer_email, d.commit_date, now);
+        person_row(
+            ui,
+            "Committed",
+            &d.committer,
+            &d.committer_email,
+            d.commit_date,
+            now,
+        );
     }
 
     // Signature status (GPG / SSH verification badge)
@@ -262,14 +322,24 @@ pub fn render_commit_info(
     }
 
     // Branches and tags on this commit.
-    let branches: Vec<&str> = repo.branches.iter().filter(|b| b.hash == d.hash).map(|b| b.name.as_str()).collect();
+    let branches: Vec<&str> = repo
+        .branches
+        .iter()
+        .filter(|b| b.hash == d.hash)
+        .map(|b| b.name.as_str())
+        .collect();
     let remotes: Vec<&str> = repo
         .remote_branches
         .iter()
         .filter(|b| b.hash == d.hash)
         .map(|b| b.name.as_str())
         .collect();
-    let tags: Vec<&str> = repo.tags.iter().filter(|t| t.hash == d.hash).map(|t| t.name.as_str()).collect();
+    let tags: Vec<&str> = repo
+        .tags
+        .iter()
+        .filter(|t| t.hash == d.hash)
+        .map(|t| t.name.as_str())
+        .collect();
     if !branches.is_empty() || !remotes.is_empty() || !tags.is_empty() {
         ui.add_space(8.0);
         small_heading(ui, "On");
@@ -290,17 +360,32 @@ pub fn render_commit_info(
     // A stash's other parents are git's snapshots of the index and untracked files: only the
     // commit it was saved on means something.
     let is_stash = repo.stashes.iter().any(|stash| stash.hash == d.hash);
-    let parents = if is_stash { &d.parents[..d.parents.len().min(1)] } else { &d.parents[..] };
+    let parents = if is_stash {
+        &d.parents[..d.parents.len().min(1)]
+    } else {
+        &d.parents[..]
+    };
     if !parents.is_empty() {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            small_heading(ui, if is_stash { "Saved on" } else if parents.len() > 1 { "Merge of" } else { "Parent" });
+            small_heading(
+                ui,
+                if is_stash {
+                    "Saved on"
+                } else if parents.len() > 1 {
+                    "Merge of"
+                } else {
+                    "Parent"
+                },
+            );
             for parent in parents {
                 let short = &parent[..7.min(parent.len())];
                 let response = ui
                     .add(
-                        egui::Button::new(egui::RichText::new(short).font(font_code()).color(info()))
-                            .frame(false),
+                        egui::Button::new(
+                            egui::RichText::new(short).font(font_code()).color(info()),
+                        )
+                        .frame(false),
                     )
                     .on_hover_text(format!("Select parent {parent}"));
                 if response.clicked() {
@@ -317,7 +402,11 @@ pub fn render_commit_info(
         ("modified", count("M"), warning()),
         ("deleted", count("D"), danger()),
         ("renamed", count("R"), purple()),
-        ("untracked", d.untracked.as_ref().map_or(0, |u| u.files.len()), text_secondary()),
+        (
+            "untracked",
+            d.untracked.as_ref().map_or(0, |u| u.files.len()),
+            text_secondary(),
+        ),
     ];
     if kinds.iter().any(|(_, n, _)| *n > 0) {
         ui.add_space(6.0);
@@ -325,7 +414,11 @@ pub fn render_commit_info(
             small_heading(ui, "Changes");
             for (label, n, color) in kinds {
                 if n > 0 {
-                    ui.label(egui::RichText::new(format!("{n} {label}")).font(font_small()).color(color));
+                    ui.label(
+                        egui::RichText::new(format!("{n} {label}"))
+                            .font(font_small())
+                            .color(color),
+                    );
                 }
             }
         });
@@ -345,12 +438,19 @@ mod tests {
         assert_eq!(relative_age(now - 5 * 3_600, now), "5 hours ago");
         assert_eq!(relative_age(now - 2 * 86_400, now), "2 days ago");
         assert_eq!(relative_age(now - 400 * 86_400, now), "1 year ago");
-        assert_eq!(relative_age(now + 100, now), "just now", "clock skew is not negative");
+        assert_eq!(
+            relative_age(now + 100, now),
+            "just now",
+            "clock skew is not negative"
+        );
     }
 
     #[test]
     fn the_description_leaves_the_subject_out() {
         assert_eq!(message_description("subject"), "");
-        assert_eq!(message_description("subject\n\nwhy it changed\nmore"), "why it changed\nmore");
+        assert_eq!(
+            message_description("subject\n\nwhy it changed\nmore"),
+            "why it changed\nmore"
+        );
     }
 }

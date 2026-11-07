@@ -19,31 +19,34 @@ pub fn discover_repos(paths: Vec<String>) -> Vec<RepoInfo> {
         // Check if path itself is a git repository
         if let Some(repo_root) = find_repo_root(&path)
             && let Ok(canonical) = canonical_path(&repo_root)
-                && seen_canonical.insert(canonical.clone()) {
+            && seen_canonical.insert(canonical.clone())
+        {
+            let name = get_repo_name(&canonical);
+            discovered.push(RepoInfo {
+                root: canonical.to_string_lossy().to_string(),
+                name,
+            });
+        }
+
+        // Check one level deep inside directory
+        if path.is_dir()
+            && let Ok(entries) = fs::read_dir(&path)
+        {
+            for entry in entries.flatten() {
+                let child_path = entry.path();
+                if child_path.is_dir()
+                    && is_git_repo(&child_path)
+                    && let Ok(canonical) = canonical_path(&child_path)
+                    && seen_canonical.insert(canonical.clone())
+                {
                     let name = get_repo_name(&canonical);
                     discovered.push(RepoInfo {
                         root: canonical.to_string_lossy().to_string(),
                         name,
                     });
                 }
-
-        // Check one level deep inside directory
-        if path.is_dir()
-            && let Ok(entries) = fs::read_dir(&path) {
-                for entry in entries.flatten() {
-                    let child_path = entry.path();
-                    if child_path.is_dir()
-                        && is_git_repo(&child_path)
-                            && let Ok(canonical) = canonical_path(&child_path)
-                                && seen_canonical.insert(canonical.clone()) {
-                                    let name = get_repo_name(&canonical);
-                                    discovered.push(RepoInfo {
-                                        root: canonical.to_string_lossy().to_string(),
-                                        name,
-                                    });
-                                }
-                }
             }
+        }
     }
 
     discovered
@@ -137,6 +140,9 @@ mod tests {
         }
 
         let long = format!(r"\\?\C:\{}", "a".repeat(300));
-        assert_eq!(simplify_verbatim_path(PathBuf::from(&long)), PathBuf::from(long));
+        assert_eq!(
+            simplify_verbatim_path(PathBuf::from(&long)),
+            PathBuf::from(long)
+        );
     }
 }

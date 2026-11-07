@@ -77,13 +77,18 @@ pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
 
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
-    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+    let (row, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
     if selected {
         paint_azzurrino_selection(ui.painter(), row);
     } else if response.hovered() {
-        ui.painter().rect_filled(row, CornerRadius::same(2), bg_hover());
+        ui.painter()
+            .rect_filled(row, CornerRadius::same(2), bg_hover());
     }
-    let badge_rect = Rect::from_min_size(pos2(row.left() + 3.0, row.center().y - 8.0), vec2(18.0, 16.0));
+    let badge_rect = Rect::from_min_size(
+        pos2(row.left() + 3.0, row.center().y - 8.0),
+        vec2(18.0, 16.0),
+    );
     paint_file_status(ui.painter(), badge_rect, badge);
     crate::fit::paint_path(
         ui.painter(),
@@ -93,10 +98,19 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui
         &file.path,
         font_small(),
         text_muted(),
-        if selected { text_bright() } else { text_primary() },
+        if selected {
+            text_bright()
+        } else {
+            text_primary()
+        },
     );
-    accessible(response, egui::Role::Button, Some(selected), &format!("{badge} {}", file.path))
-        .on_hover_text(&file.path)
+    accessible(
+        response,
+        egui::Role::Button,
+        Some(selected),
+        &format!("{badge} {}", file.path),
+    )
+    .on_hover_text(&file.path)
 }
 
 pub fn render_operation_panel(
@@ -129,8 +143,12 @@ pub fn render_operation_panel(
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(&title).font(font_heading()).strong());
             ui.add(
-                egui::Label::new(egui::RichText::new(&subtitle).font(font_small()).color(text_dim()))
-                    .truncate(),
+                egui::Label::new(
+                    egui::RichText::new(&subtitle)
+                        .font(font_small())
+                        .color(text_dim()),
+                )
+                .truncate(),
             )
             .on_hover_text(&subtitle);
         });
@@ -144,8 +162,10 @@ pub fn render_operation_panel(
         repo.working.staged.len(),
     );
     let rerere = ui.ctx().data_mut(|d| {
-        if let Some((cached_key, info)) =
-            d.get_temp::<((String, String, usize, usize), ctrlgit_core::ops::RerereInfo)>(rerere_cache_id)
+        if let Some((cached_key, info)) = d.get_temp::<(
+            (String, String, usize, usize),
+            ctrlgit_core::ops::RerereInfo,
+        )>(rerere_cache_id)
             && cached_key == rerere_key
         {
             return info;
@@ -158,10 +178,18 @@ pub fn render_operation_panel(
         ui.horizontal(|ui| {
             let (ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_codicon(ui.painter(), ic, Codicon::GitMerge, accent());
-            ui.label(egui::RichText::new(format!("rerere: active ({} cached)", rerere.cache_count)).font(font_small()).color(accent()));
+            ui.label(
+                egui::RichText::new(format!("rerere: active ({} cached)", rerere.cache_count))
+                    .font(font_small())
+                    .color(accent()),
+            );
             if !rerere.active_files.is_empty() {
-                ui.label(egui::RichText::new(format!("• {} files recorded", rerere.active_files.len())).font(font_small()).color(success()))
-                    .on_hover_text(rerere.active_files.join("\n"));
+                ui.label(
+                    egui::RichText::new(format!("• {} files recorded", rerere.active_files.len()))
+                        .font(font_small())
+                        .color(success()),
+                )
+                .on_hover_text(rerere.active_files.join("\n"));
             }
         });
         ui.add_space(2.0);

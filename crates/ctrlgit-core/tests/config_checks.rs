@@ -12,8 +12,16 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").args(args).current_dir(root).output().expect("start git");
-    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("start git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -24,8 +32,14 @@ fn commit(repo: &Path, content: &str, message: &str) {
 
 #[test]
 fn a_request_checks_the_configuration_files_once() {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos();
-    let dir = std::env::temp_dir().join(format!("ctrlgit_config_checks_{}_{nanos}", std::process::id()));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_config_checks_{}_{nanos}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).expect("create the repository");
     git(&dir, &["init", "-q", "-b", "main"]);
     for (key, value) in [
@@ -44,8 +58,15 @@ fn a_request_checks_the_configuration_files_once() {
     git(&dir, &["checkout", "-q", "main"]);
     commit(&dir, "ours\n", "ours");
     let hash = git(&dir, &["rev-parse", "HEAD"]);
-    let source = DiffSource::Commit { hash: hash.clone(), parent: Some(git(&dir, &["rev-parse", "HEAD~1"])) };
-    let merge = Command::new("git").args(["merge", "-q", "theirs"]).current_dir(&dir).output().expect("run git merge");
+    let source = DiffSource::Commit {
+        hash: hash.clone(),
+        parent: Some(git(&dir, &["rev-parse", "HEAD~1"])),
+    };
+    let merge = Command::new("git")
+        .args(["merge", "-q", "theirs"])
+        .current_dir(&dir)
+        .output()
+        .expect("run git merge");
     assert!(!merge.status.success(), "the merge stops on a conflict");
     let root = dir.to_str().expect("UTF-8 temp path");
 

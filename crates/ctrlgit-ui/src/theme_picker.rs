@@ -323,7 +323,8 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> 
             if other_slot == slot {
                 continue;
             }
-            let other_label = custom_slot_display_name(other_slot, config.custom_theme_slot(other_slot));
+            let other_label =
+                custom_slot_display_name(other_slot, config.custom_theme_slot(other_slot));
             if ui
                 .small_button(format!("Copy → {other_label}"))
                 .on_hover_text(format!(

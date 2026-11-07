@@ -107,12 +107,19 @@ fn idle_refresh_runs_no_git_and_stashes_need_no_rev_list() {
     commit_file(&repo, "file.txt", "base\n", "base");
     std::fs::write(repo.join("file.txt"), "stashed\n").expect("modify file");
     std::fs::write(repo.join("new.txt"), "untracked\n").expect("write untracked file");
-    git(&repo, &["stash", "push", "-u", "-q", "-m", "with untracked"]);
+    git(
+        &repo,
+        &["stash", "push", "-u", "-q", "-m", "with untracked"],
+    );
 
     let before = last_command_id();
     let (state, cursor) = full_state(&repo);
     let stash = &state.stashes[0];
-    assert_eq!(stash.snapshot_parents.len(), 2, "index and untracked snapshots");
+    assert_eq!(
+        stash.snapshot_parents.len(),
+        2,
+        "index and untracked snapshots"
+    );
     for snapshot in &stash.snapshot_parents {
         assert!(
             !state.rows.iter().any(|row| &row.hash == snapshot),
@@ -129,7 +136,10 @@ fn idle_refresh_runs_no_git_and_stashes_need_no_rev_list() {
 
     let before = last_command_id();
     let (outcome, next) = refresh(&repo, Some(&cursor));
-    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+    assert!(
+        matches!(outcome, RefreshOutcome::Unchanged),
+        "got {outcome:?}"
+    );
     assert_eq!(next, cursor);
     // The status is read in process, so an idle refresh starts no git process at all.
     let commands = commands_since(&repo, before);
@@ -146,7 +156,15 @@ fn full_refresh_runs_no_git_in_an_ordinary_repository() {
     git(&repo, &["tag", "-a", "-m", "release", "v1"]);
     std::fs::write(repo.join("file.txt"), "stashed\n").expect("modify file");
     git(&repo, &["stash", "push", "-q"]);
-    git(&repo, &["remote", "add", "origin", "https://github.com/example/repo.git"]);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/repo.git",
+        ],
+    );
     git(&repo, &["checkout", "-q", "-"]);
 
     // Everything a refresh after an operation reads (refs, upstreams, stashes, remotes, the
@@ -185,7 +203,10 @@ fn working_tree_edits_are_incremental_and_new_commits_rebuild_history() {
         "a second edit of a modified file is a change, got {outcome:?}"
     );
     let (outcome, cursor) = refresh(&repo, Some(&cursor));
-    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+    assert!(
+        matches!(outcome, RefreshOutcome::Unchanged),
+        "got {outcome:?}"
+    );
 
     git(&repo, &["commit", "-qam", "outside CtrlGit"]);
     let (outcome, _) = refresh(&repo, Some(&cursor));
@@ -278,7 +299,10 @@ fn a_commit_inside_a_submodule_refreshes_only_the_submodules() {
 fn background_fetch_updates_remote_branches_without_writing_fetch_head() {
     let area = TestArea::new("fetch");
     let remote = area.0.join("origin.git");
-    git(&area.0, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
     let upstream = area.repo("upstream");
     commit_file(&upstream, "file.txt", "one\n", "one");
     git(&upstream, &["remote", "add", "origin", root(&remote)]);
@@ -313,7 +337,10 @@ fn background_fetch_updates_remote_branches_without_writing_fetch_head() {
 fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
     let area = TestArea::new("remote_tags");
     let remote = area.0.join("origin.git");
-    git(&area.0, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
     let upstream = area.repo("upstream");
     commit_file(&upstream, "file.txt", "one\n", "one");
     git(&upstream, &["tag", "v1"]);
@@ -327,14 +354,22 @@ fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
     configure(&local);
     fetch_in_background(root(&local), true).expect("background fetch lists remote tags");
     let (state, cursor) = full_state(&local);
-    assert!(state.remote_only_tags.is_empty(), "every remote tag exists locally");
+    assert!(
+        state.remote_only_tags.is_empty(),
+        "every remote tag exists locally"
+    );
 
     // A fetch that finds nothing new must not force a history rebuild.
     fetch_in_background(root(&local), true).expect("second fetch");
     let (outcome, cursor) = refresh(&local, Some(&cursor));
-    assert!(matches!(outcome, RefreshOutcome::Unchanged), "got {outcome:?}");
+    assert!(
+        matches!(outcome, RefreshOutcome::Unchanged),
+        "got {outcome:?}"
+    );
 
-    let v2_commit = git(&local, &["rev-parse", "v2^{commit}"]).trim().to_string();
+    let v2_commit = git(&local, &["rev-parse", "v2^{commit}"])
+        .trim()
+        .to_string();
     git(&local, &["tag", "-d", "v2"]);
     let (outcome, _) = refresh(&local, Some(&cursor));
     let RefreshOutcome::Full(state) = outcome else {
@@ -343,7 +378,10 @@ fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
     assert_eq!(state.remote_only_tags.len(), 1);
     let remote_tag = &state.remote_only_tags[0];
     assert_eq!(remote_tag.name, "v2");
-    assert_eq!(remote_tag.hash, v2_commit, "annotated tags point at their commit");
+    assert_eq!(
+        remote_tag.hash, v2_commit,
+        "annotated tags point at their commit"
+    );
     assert_eq!(remote_tag.remotes, ["origin"]);
     assert!(state.rows.iter().any(|row| row.hash == v2_commit));
 

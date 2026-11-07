@@ -62,7 +62,11 @@ pub enum PromptKind {
     /// ssh asks for the passphrase (or the PIN) of a key.
     Passphrase { key: String },
     /// ssh meets a host it has never connected to: `yes` adds its key to `known_hosts`.
-    HostKey { host: String, fingerprint: String, details: String },
+    HostKey {
+        host: String,
+        fingerprint: String,
+        details: String,
+    },
     /// A yes/no question: `SSH_ASKPASS_PROMPT=confirm` (a key added with `ssh-add -c`), or
     /// ssh asking again for `yes` or `no`.
     Confirm,
@@ -96,29 +100,43 @@ pub fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     // git: "Username for 'https://host': ", "Password for 'https://user@host': ", the URL
     // percent-encoded ("me%40mail.com@host"): shown as the user typed it.
     if let Some(rest) = text.strip_prefix("Username for ") {
-        return PromptKind::Username { url: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))) };
+        return PromptKind::Username {
+            url: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))),
+        };
     }
     if let Some(rest) = text.strip_prefix("Password for ") {
-        return PromptKind::Password { account: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))) };
+        return PromptKind::Password {
+            account: percent_decoded(&quoted(rest).unwrap_or_else(|| unquoted(rest))),
+        };
     }
     // ssh: "The authenticity of host 'h (1.2.3.4)' can't be established.\nED25519 key fingerprint
     // is SHA256:….\n…\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "
     if lower.contains("continue connecting (yes/no") {
         let host = text
             .lines()
-            .find_map(|line| line.strip_prefix("The authenticity of host ").and_then(quoted))
+            .find_map(|line| {
+                line.strip_prefix("The authenticity of host ")
+                    .and_then(quoted)
+            })
             .or_else(|| quoted(text))
             .unwrap_or_default();
         let fingerprint = text
             .lines()
-            .find_map(|line| line.split_once("key fingerprint is ").map(|(_, fp)| fp.trim().trim_end_matches('.').to_string()))
+            .find_map(|line| {
+                line.split_once("key fingerprint is ")
+                    .map(|(_, fp)| fp.trim().trim_end_matches('.').to_string())
+            })
             .unwrap_or_default();
         let details = text
             .lines()
             .filter(|line| !line.to_lowercase().contains("continue connecting (yes/no"))
             .collect::<Vec<_>>()
             .join("\n");
-        return PromptKind::HostKey { host, fingerprint, details };
+        return PromptKind::HostKey {
+            host,
+            fingerprint,
+            details,
+        };
     }
     // ssh, after an answer it did not understand: "Please type 'yes' or 'no': ".
     if lower.contains("type 'yes'") {
@@ -127,14 +145,20 @@ pub fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     // ssh: "Enter passphrase for key '/home/me/.ssh/id_ed25519': ", "Enter PIN for ED25519-SK
     // key …: "; ssh-keygen: "Enter passphrase: ".
     if lower.contains("passphrase") || lower.starts_with("enter pin") {
-        return PromptKind::Passphrase { key: quoted(text).unwrap_or_default() };
+        return PromptKind::Passphrase {
+            key: quoted(text).unwrap_or_default(),
+        };
     }
     // ssh: "git@host's password: ".
     if let Some(account) = text.strip_suffix("'s password:") {
-        return PromptKind::Password { account: account.to_string() };
+        return PromptKind::Password {
+            account: account.to_string(),
+        };
     }
     // Shown in clear only what is clearly not a secret.
-    PromptKind::Other { secret: !lower.contains("username") && !lower.contains("user name") }
+    PromptKind::Other {
+        secret: !lower.contains("username") && !lower.contains("user name"),
+    }
 }
 
 /// The text between the first pair of quotes (`'` or `"`) in `text`.
@@ -155,9 +179,14 @@ fn percent_decoded(text: &str) -> String {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let byte = bytes.get(i + 1..i + 3).filter(|_| bytes[i] == b'%').and_then(|hex| {
-            std::str::from_utf8(hex).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        });
+        let byte = bytes
+            .get(i + 1..i + 3)
+            .filter(|_| bytes[i] == b'%')
+            .and_then(|hex| {
+                std::str::from_utf8(hex)
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            });
         match byte {
             Some(byte) => {
                 decoded.push(byte);
@@ -206,7 +235,14 @@ impl AskpassRequest {
     /// A question used in a test, answered through `reply`.
     pub fn for_test(prompt: &str) -> (Self, Receiver<Option<String>>) {
         let (reply, answers) = crossbeam_channel::bounded(1);
-        (Self { prompt: prompt.to_string(), kind: classify(prompt, None), reply }, answers)
+        (
+            Self {
+                prompt: prompt.to_string(),
+                kind: classify(prompt, None),
+                reply,
+            },
+            answers,
+        )
     }
 }
 
@@ -226,7 +262,9 @@ struct Tokens {
 
 impl std::fmt::Debug for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Endpoint").field("address", &self.address).finish_non_exhaustive()
+        f.debug_struct("Endpoint")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 
@@ -252,7 +290,9 @@ pub fn set_save_credentials(save: bool) {
 
 /// The keychain the credentials go to, when they are saved.
 fn keychain() -> Option<&'static dyn Keychain> {
-    SAVE_CREDENTIALS.load(Ordering::Relaxed).then_some(&SystemKeychain as &'static dyn Keychain)
+    SAVE_CREDENTIALS
+        .load(Ordering::Relaxed)
+        .then_some(&SystemKeychain as &'static dyn Keychain)
 }
 
 /// Receives the questions of the git processes CtrlGit starts. Created by the thread that
@@ -272,7 +312,10 @@ impl AskpassServer {
     /// Starts listening. `program` is what git and ssh run to ask (this executable, see
     /// [`run_as_askpass`]); without one git is not told about the server. `wake` is called
     /// when a question arrives, from another thread.
-    pub fn start(program: Option<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+    pub fn start(
+        program: Option<PathBuf>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let token = random_hex(32)?;
         let credential_token = random_hex(32)?;
         #[cfg(unix)]
@@ -285,25 +328,37 @@ impl AskpassServer {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let credentials = Arc::new(Mutex::new(CredentialCache::default()));
         {
-            let tokens = Tokens { askpass: endpoint.token.clone(), credential: credential_token.clone() };
+            let tokens = Tokens {
+                askpass: endpoint.token.clone(),
+                credential: credential_token.clone(),
+            };
             let (stop, credentials) = (stop.clone(), credentials.clone());
-            std::thread::Builder::new().name("ctrlgit-askpass".into()).spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
+            std::thread::Builder::new()
+                .name("ctrlgit-askpass".into())
+                .spawn(move || {
+                    for stream in listener.incoming() {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let Ok(stream) = stream else { continue };
+                        let (tokens, tx, wake, credentials) = (
+                            tokens.clone(),
+                            tx.clone(),
+                            wake.clone(),
+                            credentials.clone(),
+                        );
+                        let _ = std::thread::Builder::new()
+                            .name("ctrlgit-askpass-question".into())
+                            .spawn(move || {
+                                if let Err(error) =
+                                    serve(stream, &tokens, &tx, &*wake, &credentials)
+                                {
+                                    // The error only: never the question, never the answer.
+                                    log::debug!("askpass: question refused: {error}");
+                                }
+                            });
                     }
-                    let Ok(stream) = stream else { continue };
-                    let (tokens, tx, wake, credentials) = (tokens.clone(), tx.clone(), wake.clone(), credentials.clone());
-                    let _ = std::thread::Builder::new()
-                        .name("ctrlgit-askpass-question".into())
-                        .spawn(move || {
-                            if let Err(error) = serve(stream, &tokens, &tx, &*wake, &credentials) {
-                                // The error only: never the question, never the answer.
-                                log::debug!("askpass: question refused: {error}");
-                            }
-                        });
-                }
-            })?;
+                })?;
         }
         if let Ok(mut active) = ACTIVE.write() {
             *active = Some(Active {
@@ -327,7 +382,9 @@ impl AskpassServer {
     /// Makes git and ssh run `program` to ask from now on.
     pub fn set_program(&self, program: Option<PathBuf>) {
         if let Ok(mut active) = ACTIVE.write()
-            && let Some(active) = active.as_mut().filter(|active| active.endpoint.address == self.endpoint.address)
+            && let Some(active) = active
+                .as_mut()
+                .filter(|active| active.endpoint.address == self.endpoint.address)
         {
             active.program = program;
         }
@@ -346,13 +403,15 @@ impl AskpassServer {
     /// thread of its own (the keychain may be slow to answer); `done` gets the outcome.
     pub fn forget_credentials(&self, done: impl FnOnce(Result<(), String>) + Send + 'static) {
         let credentials = self.credentials.clone();
-        let spawned = std::thread::Builder::new().name("ctrlgit-forget-credentials".into()).spawn(move || {
-            let result = match credentials.lock() {
-                Ok(mut cache) => cache.forget_all(&SystemKeychain),
-                Err(_) => Err("the credentials are unavailable".to_string()),
-            };
-            done(result);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-forget-credentials".into())
+            .spawn(move || {
+                let result = match credentials.lock() {
+                    Ok(mut cache) => cache.forget_all(&SystemKeychain),
+                    Err(_) => Err("the credentials are unavailable".to_string()),
+                };
+                done(result);
+            });
         if let Err(error) = spawned {
             log::warn!("Could not forget the credentials: {error}");
         }
@@ -361,7 +420,10 @@ impl AskpassServer {
     /// Where the credential helper connects, with the token that only reads and stores
     /// credentials.
     pub fn credential_endpoint(&self) -> Endpoint {
-        Endpoint { address: self.endpoint.address.clone(), token: self.credential_token.clone() }
+        Endpoint {
+            address: self.endpoint.address.clone(),
+            token: self.credential_token.clone(),
+        }
     }
 }
 
@@ -369,7 +431,9 @@ impl Drop for AskpassServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Ok(mut active) = ACTIVE.write()
-            && active.as_ref().is_some_and(|active| active.endpoint.address == self.endpoint.address)
+            && active
+                .as_ref()
+                .is_some_and(|active| active.endpoint.address == self.endpoint.address)
         {
             *active = None;
         }
@@ -424,14 +488,23 @@ fn serve(
     let may_ask = same_secret(question.token.as_bytes(), tokens.askpass.as_bytes());
     let answer = if let Some(exchange) = question.credential.take() {
         if !may_ask && !same_secret(question.token.as_bytes(), tokens.credential.as_bytes()) {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "wrong token"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "wrong token",
+            ));
         }
-        let answer = credentials.lock().ok().and_then(|mut cache| cache.handle(&exchange.action, &exchange.input, keychain()));
+        let answer = credentials
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.handle(&exchange.action, &exchange.input, keychain()));
         wipe(exchange.input);
         answer
     } else {
         if !may_ask {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "wrong token"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "wrong token",
+            ));
         }
         let (reply, answers) = crossbeam_channel::bounded(1);
         let request = AskpassRequest {
@@ -448,7 +521,8 @@ fn serve(
     };
     // Room for the longest escaped form, so the secret is never copied by a reallocation.
     let answer = Answer { answer };
-    let mut message = Vec::with_capacity(answer.answer.as_ref().map_or(0, |answer| answer.len() * 6) + 32);
+    let mut message =
+        Vec::with_capacity(answer.answer.as_ref().map_or(0, |answer| answer.len() * 6) + 32);
     let written = serde_json::to_writer(&mut message, &answer)
         .map_err(std::io::Error::other)
         .and_then(|_| {
@@ -472,29 +546,50 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
 /// prints the user's answer and returns the exit code. `None` when it was started normally.
 pub fn run_as_askpass() -> Option<i32> {
     let address = std::env::var(SOCKET_ENV).ok()?;
-    let endpoint = Endpoint { address, token: std::env::var(TOKEN_ENV).unwrap_or_default() };
-    let prompt = std::env::args_os().nth(1).map(|prompt| prompt.to_string_lossy().into_owned()).unwrap_or_default();
+    let endpoint = Endpoint {
+        address,
+        token: std::env::var(TOKEN_ENV).unwrap_or_default(),
+    };
+    let prompt = std::env::args_os()
+        .nth(1)
+        .map(|prompt| prompt.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let hint = std::env::var("SSH_ASKPASS_PROMPT").ok();
     Some(match ask(&endpoint, &prompt, hint.as_deref()) {
         Ok(Some(answer)) => {
             let mut out = std::io::stdout().lock();
-            let written = out.write_all(answer.as_bytes()).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
+            let written = out
+                .write_all(answer.as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .and_then(|()| out.flush());
             wipe(answer);
             i32::from(written.is_err())
         }
         Ok(None) => 1,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "CtrlGit could not ask the question: {error}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "CtrlGit could not ask the question: {error}"
+            );
             1
         }
     })
 }
 
 /// Asks the CtrlGit at `endpoint`, and waits for the user's answer. `None` when cancelled.
-pub fn ask(endpoint: &Endpoint, prompt: &str, hint: Option<&str>) -> std::io::Result<Option<String>> {
+pub fn ask(
+    endpoint: &Endpoint,
+    prompt: &str,
+    hint: Option<&str>,
+) -> std::io::Result<Option<String>> {
     exchange(
         endpoint,
-        Question { token: endpoint.token.clone(), prompt: prompt.to_string(), hint: hint.map(str::to_string), credential: None },
+        Question {
+            token: endpoint.token.clone(),
+            prompt: prompt.to_string(),
+            hint: hint.map(str::to_string),
+            credential: None,
+        },
     )
 }
 
@@ -507,12 +602,21 @@ pub fn run_as_credential_helper() -> Option<i32> {
     if args.next()? != CREDENTIAL_HELPER_ARG {
         return None;
     }
-    let action = args.next().map(|action| action.to_string_lossy().into_owned()).unwrap_or_default();
+    let action = args
+        .next()
+        .map(|action| action.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut input = String::new();
-    let read = std::io::stdin().lock().take(MAX_MESSAGE).read_to_string(&mut input);
+    let read = std::io::stdin()
+        .lock()
+        .take(MAX_MESSAGE)
+        .read_to_string(&mut input);
     let endpoint = std::env::var(CREDENTIAL_SOCKET_ENV)
         .ok()
-        .map(|address| Endpoint { address, token: std::env::var(CREDENTIAL_TOKEN_ENV).unwrap_or_default() });
+        .map(|address| Endpoint {
+            address,
+            token: std::env::var(CREDENTIAL_TOKEN_ENV).unwrap_or_default(),
+        });
     if let (Ok(_), Some(endpoint)) = (read, endpoint) {
         match credential_exchange(&endpoint, &action, &input) {
             Ok(Some(answer)) => {
@@ -522,7 +626,10 @@ pub fn run_as_credential_helper() -> Option<i32> {
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = writeln!(std::io::stderr(), "CtrlGit could not read its credentials: {error}");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "CtrlGit could not read its credentials: {error}"
+                );
             }
         }
     }
@@ -532,11 +639,23 @@ pub fn run_as_credential_helper() -> Option<i32> {
 
 /// One exchange of git's credential helper protocol with the CtrlGit at `endpoint`: what `get`
 /// finds, as lines for git; `None` otherwise.
-pub fn credential_exchange(endpoint: &Endpoint, action: &str, input: &str) -> std::io::Result<Option<String>> {
-    let credential = CredentialExchange { action: action.to_string(), input: input.to_string() };
+pub fn credential_exchange(
+    endpoint: &Endpoint,
+    action: &str,
+    input: &str,
+) -> std::io::Result<Option<String>> {
+    let credential = CredentialExchange {
+        action: action.to_string(),
+        input: input.to_string(),
+    };
     exchange(
         endpoint,
-        Question { token: endpoint.token.clone(), prompt: String::new(), hint: None, credential: Some(credential) },
+        Question {
+            token: endpoint.token.clone(),
+            prompt: String::new(),
+            hint: None,
+            credential: Some(credential),
+        },
     )
 }
 
@@ -579,7 +698,9 @@ pub fn let_git_ask(cmd: &mut Command) {
         forbid_prompts(cmd);
         return;
     }
-    let Some(program) = active.program.as_ref() else { return };
+    let Some(program) = active.program.as_ref() else {
+        return;
+    };
     cmd.env("GIT_ASKPASS", program)
         .env("SSH_ASKPASS", program)
         .env("SSH_ASKPASS_REQUIRE", "force")
@@ -593,11 +714,19 @@ pub fn let_git_ask(cmd: &mut Command) {
 /// `GIT_CONFIG_COUNT` adds to the configuration without touching the command line, and after
 /// any entries it already holds.
 fn use_session_credentials(cmd: &mut Command, active: &Active) {
-    let Some(program) = active.program.as_ref() else { return };
-    let index = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse::<usize>().ok()).unwrap_or(0);
+    let Some(program) = active.program.as_ref() else {
+        return;
+    };
+    let index = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
     cmd.env("GIT_CONFIG_COUNT", (index + 1).to_string())
         .env(format!("GIT_CONFIG_KEY_{index}"), "credential.helper")
-        .env(format!("GIT_CONFIG_VALUE_{index}"), credential_helper_command(program))
+        .env(
+            format!("GIT_CONFIG_VALUE_{index}"),
+            credential_helper_command(program),
+        )
         .env(CREDENTIAL_SOCKET_ENV, &active.endpoint.address)
         .env(CREDENTIAL_TOKEN_ENV, &active.credential_token);
 }
@@ -704,26 +833,50 @@ mod tests {
     fn questions_are_read_from_what_git_and_ssh_ask() {
         assert_eq!(
             classify("Username for 'https://github.com': ", None),
-            PromptKind::Username { url: "https://github.com".into() }
+            PromptKind::Username {
+                url: "https://github.com".into()
+            }
         );
         assert_eq!(
             classify("Password for 'https://me@github.com': ", None),
-            PromptKind::Password { account: "https://me@github.com".into() }
+            PromptKind::Password {
+                account: "https://me@github.com".into()
+            }
         );
         assert_eq!(
-            classify("Password for 'https://matteo%40example.com@github.com': ", None),
-            PromptKind::Password { account: "https://matteo@example.com@github.com".into() }
+            classify(
+                "Password for 'https://matteo%40example.com@github.com': ",
+                None
+            ),
+            PromptKind::Password {
+                account: "https://matteo@example.com@github.com".into()
+            }
         );
         assert_eq!(
             classify("Username for 'https://h/a%2Gb%': ", None),
-            PromptKind::Username { url: "https://h/a%2Gb%".into() }
+            PromptKind::Username {
+                url: "https://h/a%2Gb%".into()
+            }
         );
         assert_eq!(
-            classify("Enter passphrase for key '/home/me/.ssh/id_ed25519': ", None),
-            PromptKind::Passphrase { key: "/home/me/.ssh/id_ed25519".into() }
+            classify(
+                "Enter passphrase for key '/home/me/.ssh/id_ed25519': ",
+                None
+            ),
+            PromptKind::Passphrase {
+                key: "/home/me/.ssh/id_ed25519".into()
+            }
         );
-        assert_eq!(classify("Enter passphrase: ", None), PromptKind::Passphrase { key: String::new() });
-        assert_eq!(classify("git@example.com's password: ", None), PromptKind::Password { account: "git@example.com".into() });
+        assert_eq!(
+            classify("Enter passphrase: ", None),
+            PromptKind::Passphrase { key: String::new() }
+        );
+        assert_eq!(
+            classify("git@example.com's password: ", None),
+            PromptKind::Password {
+                account: "git@example.com".into()
+            }
+        );
         let host_key = "The authenticity of host 'github.com (140.82.121.4)' can't be established.\n\
             ED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n\
             This key is not known by any other names.\n\
@@ -739,10 +892,22 @@ mod tests {
                     .into(),
             }
         );
-        assert_eq!(classify("Please type 'yes', 'no' or the fingerprint: ", None), PromptKind::Confirm);
-        assert_eq!(classify("Allow use of key id_ed25519?", Some("confirm")), PromptKind::Confirm);
-        assert_eq!(classify("Confirm user presence for key ED25519-SK", Some("none")), PromptKind::Notice);
-        assert_eq!(classify("Verification code: ", None), PromptKind::Other { secret: true });
+        assert_eq!(
+            classify("Please type 'yes', 'no' or the fingerprint: ", None),
+            PromptKind::Confirm
+        );
+        assert_eq!(
+            classify("Allow use of key id_ed25519?", Some("confirm")),
+            PromptKind::Confirm
+        );
+        assert_eq!(
+            classify("Confirm user presence for key ED25519-SK", Some("none")),
+            PromptKind::Notice
+        );
+        assert_eq!(
+            classify("Verification code: ", None),
+            PromptKind::Other { secret: true }
+        );
         assert!(!classify("Username: ", None).is_secret());
     }
 
@@ -756,7 +921,11 @@ mod tests {
         request.confirm(false);
         assert_eq!(answers.recv().unwrap(), Some("no".to_string()));
         let (reply, answers) = crossbeam_channel::bounded(1);
-        let request = AskpassRequest { prompt: "Allow use of key?".into(), kind: PromptKind::Confirm, reply };
+        let request = AskpassRequest {
+            prompt: "Allow use of key?".into(),
+            kind: PromptKind::Confirm,
+            reply,
+        };
         request.confirm(false);
         assert_eq!(answers.recv().unwrap(), None);
     }

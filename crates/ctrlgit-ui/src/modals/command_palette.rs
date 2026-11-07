@@ -152,28 +152,42 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
             PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit GPG Signing (-S)",
             PaletteCommand::ToggleHexDiff => "View: Toggle Hex Diff Viewer (Binary / Hex)",
-            PaletteCommand::ManageLocallyIgnored => "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)...",
+            PaletteCommand::ManageLocallyIgnored => {
+                "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)..."
+            }
             PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
             PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
             PaletteCommand::AddSubmodule => "Git: Add Submodule...",
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
-            PaletteCommand::UpdateAllSubmodules => "Git: Update All Submodules (git submodule update --init --recursive)",
+            PaletteCommand::UpdateAllSubmodules => {
+                "Git: Update All Submodules (git submodule update --init --recursive)"
+            }
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
             PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
             PaletteCommand::ApplyPatch => "Git: Apply Patch from File... (git apply / git am)",
             PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch...",
-            PaletteCommand::ExportArchive => "Git: Export Repository / Commit as Archive (.zip / .tar.gz)...",
-            PaletteCommand::CheckoutPullRequest => "Git: Browse & Checkout Pull Requests (gh / glab)...",
+            PaletteCommand::ExportArchive => {
+                "Git: Export Repository / Commit as Archive (.zip / .tar.gz)..."
+            }
+            PaletteCommand::CheckoutPullRequest => {
+                "Git: Browse & Checkout Pull Requests (gh / glab)..."
+            }
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests (gh / glab)",
             PaletteCommand::UnmuteAllBranches => "Git: Unmute All Branches in Graph",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files...",
-            PaletteCommand::LfsPrune => "Git LFS: Prune Local LFS Objects (keeps the retention period of Settings)",
+            PaletteCommand::LfsPrune => {
+                "Git LFS: Prune Local LFS Objects (keeps the retention period of Settings)"
+            }
             PaletteCommand::LfsPull => "Git LFS: Pull LFS Files for Current Branch (git lfs pull)",
             PaletteCommand::LfsFetchAll => "Git LFS: Fetch All LFS Objects (git lfs fetch --all)",
             PaletteCommand::LfsOpenSettings => "Git LFS: Open Git LFS Settings...",
             PaletteCommand::RerereRun => "Git rerere: Apply Recorded Resolutions (git rerere)",
-            PaletteCommand::RerereToggle => "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)",
-            PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message from Staged Changes (Ollama / Claude / OpenAI / Gemini)", 
+            PaletteCommand::RerereToggle => {
+                "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)"
+            }
+            PaletteCommand::AiGenerateCommitMessage => {
+                "AI: Generate Commit Message from Staged Changes (Ollama / Claude / OpenAI / Gemini)"
+            }
             PaletteCommand::NewRepoTab => "Tabs: New Repository Tab...",
             PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
@@ -356,13 +370,19 @@ impl CommandPaletteModal {
             self.selected_index = 0;
             self.last_query = self.query.clone();
             if is_commands_mode {
-                self.matching_commands = ctrlgit_core::fuzzy_search(PaletteCommand::ALL, effective_pattern, |cmd| cmd.title())
+                self.matching_commands =
+                    ctrlgit_core::fuzzy_search(PaletteCommand::ALL, effective_pattern, |cmd| {
+                        cmd.title()
+                    })
                     .into_iter()
                     .map(|(_, &cmd)| cmd)
                     .collect();
                 self.matching_files.clear();
             } else {
-                self.matching_files = ctrlgit_core::fuzzy_search(&self.cached_files, effective_pattern, |s| s.as_str())
+                self.matching_files =
+                    ctrlgit_core::fuzzy_search(&self.cached_files, effective_pattern, |s| {
+                        s.as_str()
+                    })
                     .into_iter()
                     .take(150)
                     .map(|(_, s)| s.clone())
@@ -517,11 +537,16 @@ impl CommandPaletteModal {
                                         ui.painter(),
                                         icon_rect,
                                         cmd.icon(),
-                                        if is_selected { text_primary() } else { text_muted() },
+                                        if is_selected {
+                                            text_primary()
+                                        } else {
+                                            text_muted()
+                                        },
                                     );
 
                                     // Draw title
-                                    let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
+                                    let text_pos =
+                                        pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
                                     let title_color = text_primary();
                                     ui.painter().text(
                                         text_pos,
@@ -533,7 +558,8 @@ impl CommandPaletteModal {
 
                                     // Draw shortcut hint on right
                                     if let Some(sc) = cmd.shortcut() {
-                                        let sc_pos = pos2(row_rect.right() - 8.0, row_rect.top() + 7.0);
+                                        let sc_pos =
+                                            pos2(row_rect.right() - 8.0, row_rect.top() + 7.0);
                                         ui.painter().text(
                                             sc_pos,
                                             egui::Align2::RIGHT_TOP,
@@ -568,7 +594,8 @@ impl CommandPaletteModal {
                                     }
 
                                     if row_resp.clicked() {
-                                        chosen_action = Some(PaletteAction::OpenFile(file_path.clone()));
+                                        chosen_action =
+                                            Some(PaletteAction::OpenFile(file_path.clone()));
                                     }
 
                                     // Draw file icon
@@ -580,7 +607,11 @@ impl CommandPaletteModal {
                                         ui.painter(),
                                         icon_rect,
                                         Codicon::File,
-                                        if is_selected { text_primary() } else { text_muted() },
+                                        if is_selected {
+                                            text_primary()
+                                        } else {
+                                            text_muted()
+                                        },
                                     );
 
                                     // Split into basename and directory
@@ -595,7 +626,8 @@ impl CommandPaletteModal {
                                         .filter(|d| !d.is_empty())
                                         .unwrap_or("");
 
-                                    let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
+                                    let text_pos =
+                                        pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
                                     let galley_name = ui.painter().layout_no_wrap(
                                         basename.to_string(),
                                         egui::FontId::proportional(13.0),
@@ -605,7 +637,8 @@ impl CommandPaletteModal {
                                     ui.painter().galley(text_pos, galley_name, Color32::WHITE);
 
                                     if !dir.is_empty() {
-                                        let dir_pos = pos2(text_pos.x + name_w + 8.0, text_pos.y + 1.5);
+                                        let dir_pos =
+                                            pos2(text_pos.x + name_w + 8.0, text_pos.y + 1.5);
                                         ui.painter().text(
                                             dir_pos,
                                             egui::Align2::LEFT_TOP,

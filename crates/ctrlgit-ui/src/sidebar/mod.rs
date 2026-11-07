@@ -2,9 +2,9 @@ use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
 use crate::icons::*;
 use crate::inspector::file_tree::{RepoTreeAction, TreeNode, render_repo_tree_node_actions};
 use crate::theme::*;
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::types::RepoState;
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
 mod branch_tree;
@@ -12,7 +12,10 @@ mod branch_tree;
 pub enum SidebarAction {
     SelectCommit(String),
     /// Lock (`lock`) or unlock a file on the Git LFS server.
-    LfsLock { path: String, lock: bool },
+    LfsLock {
+        path: String,
+        lock: bool,
+    },
     CheckoutBranch(String),
     CreateBranchPrompt(String),
     CreateTagPrompt(String),
@@ -25,7 +28,10 @@ pub enum SidebarAction {
     ToggleMuteRemoteGroup(String),
     /// The eye of a branch folder (`feature/` in LOCAL, `origin/feature/` in REMOTE): hides
     /// `branches`, or shows them when all are hidden.
-    ToggleMuteBranchFolder { folder: String, branches: Vec<String> },
+    ToggleMuteBranchFolder {
+        folder: String,
+        branches: Vec<String>,
+    },
     ToggleHideTags,
     ToggleHideStashes,
     ToggleMuteTag(String),
@@ -40,12 +46,18 @@ pub enum SidebarAction {
     CheckoutTag(String),
     ViewTagDetails(String),
     /// Recreate a tag that exists only on a remote.
-    FetchRemoteTag { remote: String, tag: String },
+    FetchRemoteTag {
+        remote: String,
+        tag: String,
+    },
     DeleteRemoteTagPrompt(String),
     DeleteTag(String),
     PushTag(String),
     CopyTagName(String),
-    UpdateSubmodule { path: String, recursive: bool },
+    UpdateSubmodule {
+        path: String,
+        recursive: bool,
+    },
     AddSubmodulePrompt,
     SyncSubmodule(String),
     SyncAllSubmodules,
@@ -81,7 +93,10 @@ pub enum SidebarAction {
     OpenWorktree(String),
     /// Add a worktree checking out this reference (the current branch when `None`).
     AddWorktreePrompt(Option<String>),
-    RemoveWorktree { path: String, force: bool },
+    RemoveWorktree {
+        path: String,
+        force: bool,
+    },
     LockWorktreePrompt(String),
     UnlockWorktree(String),
     PruneWorktrees,
@@ -169,7 +184,8 @@ impl Picks {
     /// Handles a click on a row: Ctrl (Cmd) adds or removes it, Shift picks the run from the
     /// last one clicked. Returns whether it was such a pick; a plain click drops the picks.
     fn click(&mut self, ui: &Ui, kind: PickKind, name: &str) -> bool {
-        let (command, shift) = ui.input(|i| (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift));
+        let (command, shift) =
+            ui.input(|i| (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift));
         if !command && !shift {
             self.clear();
             self.anchor = Some(name.to_string());
@@ -177,13 +193,22 @@ impl Picks {
         }
         if self.kind != Some(kind) {
             self.names.clear();
-            if self.anchor.as_deref().is_some_and(|a| !self.order.iter().any(|(k, n)| *k == kind && n == a)) {
+            if self
+                .anchor
+                .as_deref()
+                .is_some_and(|a| !self.order.iter().any(|(k, n)| *k == kind && n == a))
+            {
                 self.anchor = None;
             }
         }
         self.kind = Some(kind);
         if shift {
-            let rows: Vec<&String> = self.order.iter().filter(|(k, _)| *k == kind).map(|(_, n)| n).collect();
+            let rows: Vec<&String> = self
+                .order
+                .iter()
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, n)| n)
+                .collect();
             let at = |n: &str| rows.iter().position(|r| r.as_str() == n);
             match (self.anchor.as_deref().and_then(at), at(name)) {
                 (Some(a), Some(b)) => {
@@ -265,26 +290,45 @@ impl Picks {
 
     /// The menu of a picked row while more than one is picked; `None` otherwise, for the row's
     /// own menu.
-    fn menu(&mut self, ui: &mut Ui, kind: PickKind, name: &str, current_branch: Option<&str>) -> Option<Option<SidebarAction>> {
+    fn menu(
+        &mut self,
+        ui: &mut Ui,
+        kind: PickKind,
+        name: &str,
+        current_branch: Option<&str>,
+    ) -> Option<Option<SidebarAction>> {
         if self.names.len() < 2 || !self.contains(kind, name) {
             return None;
         }
         let mut action = None;
         let what = kind.count(self.names.len());
-        ui.label(egui::RichText::new(format!("{what} picked")).font(font_heading()).color(text_bright()));
+        ui.label(
+            egui::RichText::new(format!("{what} picked"))
+                .font(font_heading())
+                .color(text_bright()),
+        );
         ui.separator();
         match kind {
             PickKind::Stash => {
-                if ui.button(egui::RichText::new(format!("🗑 Drop {what}")).color(danger())).clicked() {
+                if ui
+                    .button(egui::RichText::new(format!("🗑 Drop {what}")).color(danger()))
+                    .clicked()
+                {
                     action = self.delete_action();
                 }
             }
             PickKind::Local => {
                 let current = current_branch.filter(|c| self.names.iter().any(|n| n == c));
-                let deletable: Vec<String> =
-                    self.ordered().into_iter().filter(|n| Some(n.as_str()) != current).collect();
+                let deletable: Vec<String> = self
+                    .ordered()
+                    .into_iter()
+                    .filter(|n| Some(n.as_str()) != current)
+                    .collect();
                 let label = format!("🗑 Delete {}", kind.count(deletable.len()));
-                let resp = ui.add_enabled(!deletable.is_empty(), egui::Button::new(egui::RichText::new(label).color(danger())));
+                let resp = ui.add_enabled(
+                    !deletable.is_empty(),
+                    egui::Button::new(egui::RichText::new(label).color(danger())),
+                );
                 let resp = match current {
                     Some(c) => resp.on_hover_text(format!("'{c}' is checked out and is kept")),
                     None => resp,
@@ -297,12 +341,21 @@ impl Picks {
                 if ui.button(format!("⬆ Push {what}")).clicked() {
                     action = Some(SidebarAction::PushTags(self.ordered()));
                 }
-                if ui.button(egui::RichText::new(format!("🗑 Delete {what}")).color(danger())).clicked() {
+                if ui
+                    .button(egui::RichText::new(format!("🗑 Delete {what}")).color(danger()))
+                    .clicked()
+                {
                     action = self.delete_action();
                 }
             }
             PickKind::Remote => {
-                if ui.button(egui::RichText::new(format!("🗑 Delete {what} on the remote")).color(danger())).clicked() {
+                if ui
+                    .button(
+                        egui::RichText::new(format!("🗑 Delete {what} on the remote"))
+                            .color(danger()),
+                    )
+                    .clicked()
+                {
                     action = self.delete_action();
                 }
             }
@@ -325,8 +378,14 @@ impl Picks {
 
 /// Paints a picked row.
 fn paint_picked(ui: &Ui, row_rect: Rect) {
-    ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_selected());
-    ui.painter().rect_stroke(row_rect, CornerRadius::same(3), Stroke::new(1.0, accent()), egui::StrokeKind::Inside);
+    ui.painter()
+        .rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+    ui.painter().rect_stroke(
+        row_rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, accent()),
+        egui::StrokeKind::Inside,
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,7 +505,15 @@ impl Default for SidebarState {
 }
 
 /// Config keys of the collapsible sections, in display order.
-const SECTION_KEYS: [&str; 7] = ["local", "remote", "pull_requests", "submodules", "tags", "worktrees", "stashes"];
+const SECTION_KEYS: [&str; 7] = [
+    "local",
+    "remote",
+    "pull_requests",
+    "submodules",
+    "tags",
+    "worktrees",
+    "stashes",
+];
 
 impl SidebarState {
     /// The default state with the sections expanded or collapsed as saved in the config.
@@ -518,7 +585,10 @@ struct SectionHeaderResponse {
 
 /// Remote branch `name` (`origin/fix/a`) without its remote `remote`: `fix/a`.
 fn name_in_remote<'a>(remote: &str, name: &'a str) -> &'a str {
-    match name.strip_prefix(remote).and_then(|rest| rest.strip_prefix('/')) {
+    match name
+        .strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
         Some(rest) => rest,
         None => name.split_once('/').map_or(name, |(_, rest)| rest),
     }
@@ -552,7 +622,11 @@ fn show_branch_tree<'a, T>(
                 branch(ui, item, label, indent);
                 continue;
             }
-            branch_tree::Node::Folder { name, path, children } => (name, path, children),
+            branch_tree::Node::Folder {
+                name,
+                path,
+                children,
+            } => (name, path, children),
         };
         let id = ui.make_persistent_id(("sidebar_branch_folder", id_scope, path.as_str()));
         let mut is_open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
@@ -562,9 +636,18 @@ fn show_branch_tree<'a, T>(
         let names: Vec<String> = node.branches().into_iter().map(full_name).collect();
         let all_muted = names.iter().all(|n| muted.contains(n));
 
-        let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
-        let resp = crate::icons::accessible(resp, egui::Role::Button, Some(is_open), &format!("Branch folder {path}"));
-        let eye_rect = Rect::from_min_size(pos2(row_rect.right() - 22.0, row_rect.top()), vec2(22.0, row_rect.height()));
+        let (row_rect, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+        let resp = crate::icons::accessible(
+            resp,
+            egui::Role::Button,
+            Some(is_open),
+            &format!("Branch folder {path}"),
+        );
+        let eye_rect = Rect::from_min_size(
+            pos2(row_rect.right() - 22.0, row_rect.top()),
+            vec2(22.0, row_rect.height()),
+        );
         let eye_resp = ui.interact(eye_rect, id.with("eye"), Sense::click());
         if eye_resp.clicked() {
             eye_clicked = Some((path.clone(), names.clone()));
@@ -573,53 +656,112 @@ fn show_branch_tree<'a, T>(
         }
         ui.ctx().data_mut(|d| d.insert_persisted(id, is_open));
         if resp.hovered() {
-            ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+            ui.painter()
+                .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
         let shown_open = is_open || filtering;
         let painter = ui.painter();
         let left = row_rect.left() + indent;
-        let chevron_rect = Rect::from_min_size(pos2(left + 2.0, row_rect.center().y - 6.0), vec2(12.0, 12.0));
-        let chevron = if shown_open { Codicon::ChevronDown } else { Codicon::ChevronRight };
+        let chevron_rect = Rect::from_min_size(
+            pos2(left + 2.0, row_rect.center().y - 6.0),
+            vec2(12.0, 12.0),
+        );
+        let chevron = if shown_open {
+            Codicon::ChevronDown
+        } else {
+            Codicon::ChevronRight
+        };
         paint_codicon(painter, chevron_rect, chevron, text_dim());
-        let icon_rect = Rect::from_min_size(pos2(left + 16.0, row_rect.center().y - 7.0), vec2(14.0, 14.0));
-        let folder = if shown_open { Codicon::FolderOpen } else { Codicon::Folder };
-        let color = if all_muted { text_muted() } else { text_secondary() };
+        let icon_rect = Rect::from_min_size(
+            pos2(left + 16.0, row_rect.center().y - 7.0),
+            vec2(14.0, 14.0),
+        );
+        let folder = if shown_open {
+            Codicon::FolderOpen
+        } else {
+            Codicon::Folder
+        };
+        let color = if all_muted {
+            text_muted()
+        } else {
+            text_secondary()
+        };
         paint_codicon(painter, icon_rect, folder, color);
 
         let count_text = names.len().to_string();
         let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
-        painter.text(pos2(row_rect.right() - 26.0, row_rect.center().y), Align2::RIGHT_CENTER, &count_text, font_small(), text_dim());
+        painter.text(
+            pos2(row_rect.right() - 26.0, row_rect.center().y),
+            Align2::RIGHT_CENTER,
+            &count_text,
+            font_small(),
+            text_dim(),
+        );
         let label_left = left + 34.0;
         let label_right = row_rect.right() - 26.0 - count_w - 4.0;
         crate::fit::paint_elided(
-            &painter.with_clip_rect(Rect::from_min_max(pos2(label_left, row_rect.top()), pos2(label_right, row_rect.bottom()))),
+            &painter.with_clip_rect(Rect::from_min_max(
+                pos2(label_left, row_rect.top()),
+                pos2(label_right, row_rect.bottom()),
+            )),
             pos2(label_left, row_rect.center().y),
             egui::Align::Min,
             name,
             font_body(),
-            if all_muted { text_muted() } else { text_primary() },
+            if all_muted {
+                text_muted()
+            } else {
+                text_primary()
+            },
             (label_right - label_left).max(0.0),
         );
 
         if all_muted || resp.hovered() || eye_resp.hovered() {
             let (eye_icon, eye_color, tooltip) = if all_muted {
-                (Codicon::EyeClosed, warning(), format!("The branches in '{path}' are hidden in graph. Click to show them."))
+                (
+                    Codicon::EyeClosed,
+                    warning(),
+                    format!("The branches in '{path}' are hidden in graph. Click to show them."),
+                )
             } else {
-                (Codicon::Eye, text_muted(), format!("Click to hide the branches in '{path}' from graph"))
+                (
+                    Codicon::Eye,
+                    text_muted(),
+                    format!("Click to hide the branches in '{path}' from graph"),
+                )
             };
             if eye_resp.hovered() {
                 painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
             }
             let eye_icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
-            paint_codicon(painter, eye_icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
+            paint_codicon(
+                painter,
+                eye_icon_rect,
+                eye_icon,
+                if eye_resp.hovered() {
+                    warning()
+                } else {
+                    eye_color
+                },
+            );
             eye_resp.on_hover_text(tooltip);
         }
         resp.on_hover_text(format!("{path}/ — {} branch(es)", names.len()));
 
         if shown_open
-            && let Some(clicked) = show_branch_tree(ui, children, depth + 1, id_scope, open, filtering, muted, full_name, branch)
+            && let Some(clicked) = show_branch_tree(
+                ui,
+                children,
+                depth + 1,
+                id_scope,
+                open,
+                filtering,
+                muted,
+                full_name,
+                branch,
+            )
         {
             eye_clicked = Some(clicked);
         }
@@ -729,9 +871,10 @@ fn render_collapsing_section_header(
                 }
             }
             if let Some(tooltip) = add_tooltip
-                && codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
-                    response.add_clicked = true;
-                }
+                && codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked()
+            {
+                response.add_clicked = true;
+            }
             if !compact {
                 ui.label(
                     egui::RichText::new(count_text)
@@ -819,9 +962,9 @@ pub fn render_sidebar(
                     if state.show_repo_manager
                         && codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository")
                             .clicked()
-                        {
-                            state.show_repo_manager = false;
-                        }
+                    {
+                        state.show_repo_manager = false;
+                    }
                 },
             );
         }
@@ -891,11 +1034,12 @@ pub fn render_sidebar(
                     let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                     if (ui.button("✔").clicked()
                         || (enter_pressed && (r.has_focus() || r.lost_focus())))
-                        && !state.new_group_buffer.trim().is_empty() {
-                            config.add_group(state.new_group_buffer.trim());
-                            let _ = ctrlgit_core::config::save_config(config);
-                            state.show_new_group_row = false;
-                        }
+                        && !state.new_group_buffer.trim().is_empty()
+                    {
+                        config.add_group(state.new_group_buffer.trim());
+                        let _ = ctrlgit_core::config::save_config(config);
+                        state.show_new_group_row = false;
+                    }
                     if ui.button("✕").clicked() || (esc_pressed && r.has_focus()) {
                         state.show_new_group_row = false;
                     }
@@ -983,9 +1127,10 @@ pub fn render_sidebar(
                                 }
                                 if let Some(payload) =
                                     drop_response.dnd_release_payload::<RepoDragPayload>()
-                                    && !group.repos.contains(&payload.path) {
-                                        dropped_repo = Some(payload.path.clone());
-                                    }
+                                    && !group.repos.contains(&payload.path)
+                                {
+                                    dropped_repo = Some(payload.path.clone());
+                                }
                                 if drop_response.clicked() {
                                     toggle_group = true;
                                 }
@@ -1003,12 +1148,7 @@ pub fn render_sidebar(
                                 );
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                paint_codicon(
-                                    ui.painter(),
-                                    icon_rect,
-                                    Codicon::Folder,
-                                    info(),
-                                );
+                                paint_codicon(ui.painter(), icon_rect, Codicon::Folder, info());
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&group.name)
@@ -1090,11 +1230,8 @@ pub fn render_sidebar(
                     });
 
                     if is_current {
-                        ui.painter().rect_filled(
-                            row_rect,
-                            CornerRadius::same(3),
-                            bg_selected(),
-                        );
+                        ui.painter()
+                            .rect_filled(row_rect, CornerRadius::same(3), bg_selected());
                     } else if resp.hovered() {
                         ui.painter()
                             .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
@@ -1125,11 +1262,7 @@ pub fn render_sidebar(
                         painter,
                         icon_rect,
                         Codicon::Repo,
-                        if is_current {
-                            info()
-                        } else {
-                            text_muted()
-                        },
+                        if is_current { info() } else { text_muted() },
                     );
 
                     if del_resp.hovered() {
@@ -1158,7 +1291,11 @@ pub fn render_sidebar(
                         20.0,
                         base_name,
                         font_body(),
-                        if is_current { text_bright() } else { text_primary() },
+                        if is_current {
+                            text_bright()
+                        } else {
+                            text_primary()
+                        },
                         &badges,
                     );
 
@@ -1174,11 +1311,10 @@ pub fn render_sidebar(
                         }
                         ui.menu_button("Move to Category...", |ui| {
                             for g_name in &all_groups {
-                                if *g_name != current_grp
-                                    && ui.button(g_name).clicked() {
-                                        repo_to_move = Some((path_owned.clone(), g_name.clone()));
-                                        ui.close();
-                                    }
+                                if *g_name != current_grp && ui.button(g_name).clicked() {
+                                    repo_to_move = Some((path_owned.clone(), g_name.clone()));
+                                    ui.close();
+                                }
                             }
                         });
                         ui.separator();
@@ -1192,7 +1328,8 @@ pub fn render_sidebar(
                             ui.close();
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
+                            let ed_name =
+                                ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("📝 Open in {}", ed_name)).clicked() {
                                 requested_action =
                                     Some(SidebarAction::EditorPath(path_owned.clone()));
@@ -1267,7 +1404,8 @@ pub fn render_sidebar(
         } else {
             "Git Refs".to_string()
         };
-        let (refs_rect, refs_resp) = ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
+        let (refs_rect, refs_resp) =
+            ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
         let refs_bg = if is_refs {
             bg_selected()
         } else if refs_resp.hovered() {
@@ -1285,11 +1423,7 @@ pub fn render_sidebar(
             ui.painter(),
             icon_rect,
             Codicon::GitBranch,
-            if is_refs {
-                accent()
-            } else {
-                text_muted()
-            },
+            if is_refs { accent() } else { text_muted() },
         );
         if compact_tabs {
             ui.painter().text(
@@ -1297,11 +1431,7 @@ pub fn render_sidebar(
                 Align2::RIGHT_CENTER,
                 &refs_label,
                 font_small(),
-                if is_refs {
-                    text_bright()
-                } else {
-                    text_muted()
-                },
+                if is_refs { text_bright() } else { text_muted() },
             );
         } else if btn_w >= 45.0 {
             ui.painter().text(
@@ -1309,11 +1439,7 @@ pub fn render_sidebar(
                 Align2::LEFT_CENTER,
                 &refs_label,
                 font_small(),
-                if is_refs {
-                    text_bright()
-                } else {
-                    text_muted()
-                },
+                if is_refs { text_bright() } else { text_muted() },
             );
         }
         if refs_resp.clicked() {
@@ -1338,11 +1464,7 @@ pub fn render_sidebar(
             ui.painter(),
             icon_rect,
             Codicon::Folder,
-            if is_explorer {
-                accent()
-            } else {
-                text_muted()
-            },
+            if is_explorer { accent() } else { text_muted() },
         );
         if compact_tabs {
             ui.painter().text(
@@ -1377,7 +1499,11 @@ pub fn render_sidebar(
     if state.tab == SidebarTab::Explorer {
         ui.add_space(4.0);
 
-        if let Some(files) = state.files_loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(files) = state
+            .files_loading
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
             state.repo_files = files;
             state.files_loaded = true;
             state.files_loading = None;
@@ -1433,7 +1559,10 @@ pub fn render_sidebar(
 
         // Laid out right to left: the reload at the end of the row, as in the other lists.
         let folders_open = !state.expanded_folders.is_empty();
-        let has_folders = state.cached_tree.as_ref().is_some_and(TreeNode::has_folders);
+        let has_folders = state
+            .cached_tree
+            .as_ref()
+            .is_some_and(TreeNode::has_folders);
         crate::toolbar::filter_row(ui, &mut state.files_filter, "Filter files...", |ui| {
             if codicon_icon_button(ui, Codicon::Refresh, 14.0, "Reload Files").clicked() {
                 reload_clicked = true;
@@ -1446,7 +1575,9 @@ pub fn render_sidebar(
         if toggle_folders {
             state.expanded_folders.clear();
             if !folders_open && let Some(ref tree) = state.cached_tree {
-                state.expanded_folders = TreeNode::collect_all_folder_paths(tree).into_iter().collect();
+                state.expanded_folders = TreeNode::collect_all_folder_paths(tree)
+                    .into_iter()
+                    .collect();
             }
         }
         if reload_clicked {
@@ -1460,7 +1591,11 @@ pub fn render_sidebar(
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.spinner();
-                ui.label(egui::RichText::new("Loading files…").font(font_small()).color(text_dim()));
+                ui.label(
+                    egui::RichText::new("Loading files…")
+                        .font(font_small())
+                        .color(text_dim()),
+                );
             });
         }
 
@@ -1491,7 +1626,11 @@ pub fn render_sidebar(
                         });
                     } else {
                         let lfs = ctrlgit_core::ops::is_lfs_installed()
-                            && crate::inspector::lfs_local_state_cached(ui.ctx(), &state.last_repo_root).has_lfs_attributes;
+                            && crate::inspector::lfs_local_state_cached(
+                                ui.ctx(),
+                                &state.last_repo_root,
+                            )
+                            .has_lfs_attributes;
                         for node in tree.values() {
                             if let Some(action) = render_repo_tree_node_actions(
                                 ui,
@@ -1514,10 +1653,12 @@ pub fn render_sidebar(
                                         requested_action = Some(SidebarAction::RevealPath(path));
                                     }
                                     RepoTreeAction::FilterGraph(path) => {
-                                        requested_action = Some(SidebarAction::FilterGraphByPath(path));
+                                        requested_action =
+                                            Some(SidebarAction::FilterGraphByPath(path));
                                     }
                                     RepoTreeAction::LfsLock(path, lock) => {
-                                        requested_action = Some(SidebarAction::LfsLock { path, lock });
+                                        requested_action =
+                                            Some(SidebarAction::LfsLock { path, lock });
                                     }
                                 }
                             }
@@ -3350,14 +3491,12 @@ Right-click for options",
         state.stashes_open = body_opt.is_some();
     });
 
-
     if state.sections() != sections_before && remember_sections(state, config) {
         let _ = ctrlgit_core::config::save_config(config);
     }
 
     requested_action
 }
-
 
 // ---------------------------------------------------------------------------
 // Row layout: icon on the left, badges pinned to the right, label in between.
@@ -3454,7 +3593,10 @@ pub(crate) fn paint_row_label_and_badges(
         } else {
             (&badge.full, full[index])
         };
-        let rect = Rect::from_min_size(pos2(x - width, row_rect.center().y - 8.0), vec2(width, 16.0));
+        let rect = Rect::from_min_size(
+            pos2(x - width, row_rect.center().y - 8.0),
+            vec2(width, 16.0),
+        );
         painter.rect_filled(rect, CornerRadius::same(3), badge.fill);
         if badge.outlined {
             painter.rect_stroke(
@@ -3464,7 +3606,13 @@ pub(crate) fn paint_row_label_and_badges(
                 egui::epaint::StrokeKind::Inside,
             );
         }
-        painter.text(rect.center(), Align2::CENTER_CENTER, text, font_small(), badge.color);
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            font_small(),
+            badge.color,
+        );
         x -= width + BADGE_GAP;
     }
 
@@ -3535,20 +3683,25 @@ mod tests {
 
         let prs = [pr_open.clone(), pr_draft.clone(), pr_merged.clone()];
 
-        let open_prs: Vec<_> = prs.iter().filter(|pr| {
-            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open)
-        }).collect();
+        let open_prs: Vec<_> = prs
+            .iter()
+            .filter(|pr| matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open))
+            .collect();
         assert_eq!(open_prs.len(), 2);
 
-        let open_no_drafts: Vec<_> = prs.iter().filter(|pr| {
-            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open) && !pr.is_draft
-        }).collect();
+        let open_no_drafts: Vec<_> = prs
+            .iter()
+            .filter(|pr| {
+                matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open) && !pr.is_draft
+            })
+            .collect();
         assert_eq!(open_no_drafts.len(), 1);
         assert_eq!(open_no_drafts[0].number, 101);
 
-        let merged_prs: Vec<_> = prs.iter().filter(|pr| {
-            matches!(pr.state, ctrlgit_core::forge::PullRequestState::Merged)
-        }).collect();
+        let merged_prs: Vec<_> = prs
+            .iter()
+            .filter(|pr| matches!(pr.state, ctrlgit_core::forge::PullRequestState::Merged))
+            .collect();
         assert_eq!(merged_prs.len(), 1);
         assert_eq!(merged_prs[0].number, 100);
     }
@@ -3559,9 +3712,15 @@ mod tests {
         let compact = [16.0, 16.0];
         let total_full = 40.0 + 50.0 + 2.0 * BADGE_GAP;
         // Wide row: full badges, label keeps at least MIN_LABEL_WIDTH.
-        assert_eq!(fit_badges(total_full + MIN_LABEL_WIDTH, &full, &compact), (false, 0));
+        assert_eq!(
+            fit_badges(total_full + MIN_LABEL_WIDTH, &full, &compact),
+            (false, 0)
+        );
         // Narrower: compact badges before the label disappears.
-        assert_eq!(fit_badges(total_full + MIN_LABEL_WIDTH - 1.0, &full, &compact), (true, 0));
+        assert_eq!(
+            fit_badges(total_full + MIN_LABEL_WIDTH - 1.0, &full, &compact),
+            (true, 0)
+        );
         // Room for both compact badges only: label hidden, badges stay.
         assert_eq!(fit_badges(40.0, &full, &compact), (true, 0));
         // Room for one: the leftmost badge is dropped, the rightmost stays.
@@ -3613,16 +3772,35 @@ mod tests {
                 .find(|(text, _, _)| text == "SYNC" || text == "✓")
                 .unwrap_or_else(|| panic!("badge missing at width {width}: {texts:?}"));
             assert!(badge.1.right() <= width, "badge leaves the row at {width}");
-            assert!(badge.1.left() >= ROW_LABEL_X, "badge covers the icon at {width}");
-            if let Some(label) = texts.iter().find(|(text, _, _)| text.starts_with("feature")) {
+            assert!(
+                badge.1.left() >= ROW_LABEL_X,
+                "badge covers the icon at {width}"
+            );
+            if let Some(label) = texts
+                .iter()
+                .find(|(text, _, _)| text.starts_with("feature"))
+            {
                 assert!(label.2, "label is ellipsized at {width}");
-                assert!(label.1.right() <= badge.1.left(), "label overlaps the badge at {width}");
+                assert!(
+                    label.1.right() <= badge.1.left(),
+                    "label overlaps the badge at {width}"
+                );
             }
         }
-        let wide = paint_row(260.0, long_name, &[RowBadge::new("SYNC", "✓", text_muted())]);
-        assert!(wide.iter().any(|(text, _, _)| text == "SYNC"), "full badge on a wide row");
+        let wide = paint_row(
+            260.0,
+            long_name,
+            &[RowBadge::new("SYNC", "✓", text_muted())],
+        );
+        assert!(
+            wide.iter().any(|(text, _, _)| text == "SYNC"),
+            "full badge on a wide row"
+        );
         let narrow = paint_row(60.0, long_name, &[RowBadge::new("SYNC", "✓", text_muted())]);
-        assert!(narrow.iter().any(|(text, _, _)| text == "✓"), "compact badge on a narrow row");
+        assert!(
+            narrow.iter().any(|(text, _, _)| text == "✓"),
+            "compact badge on a narrow row"
+        );
     }
 
     #[test]
@@ -3638,7 +3816,10 @@ mod tests {
             ..Default::default()
         };
         assert!(remember_sections(&state, &mut config));
-        assert!(!remember_sections(&state, &mut config), "nothing to save the second time");
+        assert!(
+            !remember_sections(&state, &mut config),
+            "nothing to save the second time"
+        );
         assert_eq!(config.sidebar_open_sections.get("local"), Some(&false));
         assert_eq!(config.sidebar_open_sections.get("stashes"), Some(&true));
 
