@@ -316,7 +316,7 @@ CtrlGit provides first-class support for Git linked worktrees:
   - **Prune Worktrees**: Cleans up metadata for deleted worktree directories.
 - **Graph Worktree Badges**: Commits checked out in linked worktrees show a cyan fork badge (`wt: <branch>`). Click to switch active repository context.
 
-**Files for new worktrees.** *Settings → Submodules & Worktrees → Files for New Worktrees* lists untracked files and folders a new worktree needs but git leaves out: *Copy files and folders* (one path per line, such as `.env`) are copied from the main worktree (a symbolic link inside them is copied as a link, as `cp -R` does), *Link folders* (such as `node_modules`) are linked so every worktree shares them (on Windows linking needs Developer Mode). Nothing already in the new worktree is overwritten, and the Add Worktree dialog says what it will bring.
+**Files for new worktrees.** *Settings → Submodules & Worktrees → Files for New Worktrees* lists untracked files and folders a new worktree needs but git leaves out: *Copy files and folders* (one path per line, such as `.env`) are copied from the main worktree (a symbolic link inside them is copied as a link, as `cp -R` does; on Windows without Developer Mode a link to a file is copied as the file, and a link to a folder is not copied), *Link folders* (such as `node_modules`) are linked so every worktree shares them (on Windows linking needs Developer Mode). Nothing already in the new worktree is overwritten, and the Add Worktree dialog says what it will bring.
 
 ---
 

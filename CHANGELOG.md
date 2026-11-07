@@ -115,7 +115,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   conflict markers are found after the tool also in a file that is not UTF-8.
 - The files a new worktree copies from the main one (*Settings → Submodules & Worktrees → Copy files and folders*) keep
   their symbolic links as links: a link to a folder above was followed, and the repository was
-  copied into the new worktree many times over before the copy failed.
+  copied into the new worktree many times over before the copy failed. On Windows without
+  Developer Mode, where links can't be made, a link to a file is copied as the file.
 - Autosquash in the rebase editor puts a `fixup!` or `squash!` commit after the commit with
   exactly that subject, as git does, before one whose subject only starts with it; `fixup! <id>`
   finds its commit by id.

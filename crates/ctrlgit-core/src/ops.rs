@@ -4926,23 +4926,8 @@ pub fn worktree_bring_files(
             std::fs::copy(from, to).map(|_| ())
         }
     }
-    #[cfg(unix)]
     fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
-    }
-    #[cfg(windows)]
-    fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
-        let target = std::fs::read_link(from)?;
-        // Windows tells a link to a folder from a link to a file.
-        if std::fs::metadata(from).is_ok_and(|meta| meta.is_dir()) {
-            std::os::windows::fs::symlink_dir(target, to)
-        } else {
-            std::os::windows::fs::symlink_file(target, to)
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
-        Err(std::io::Error::other("links are not supported here"))
+        copy_link_with(from, to, make_link)
     }
     #[cfg(unix)]
     fn link_folder(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -5001,6 +4986,46 @@ pub fn worktree_bring_files(
         Ok(said.join("; "))
     } else {
         Err(format!("could not bring {}", problems.join("; ")))
+    }
+}
+
+/// A link with the same target as `link` (`folder` when it points to a folder): what `cp -R`
+/// makes of a link.
+#[cfg(unix)]
+fn make_link(target: &Path, link: &Path, _folder: bool) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+#[cfg(windows)]
+fn make_link(target: &Path, link: &Path, folder: bool) -> std::io::Result<()> {
+    // Windows tells a link to a folder from a link to a file.
+    if folder {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+#[cfg(not(any(unix, windows)))]
+fn make_link(_: &Path, _: &Path, _: bool) -> std::io::Result<()> {
+    Err(std::io::Error::other("links are not supported here"))
+}
+
+/// Copies the link `from` to `to` with `make_link`. Where links cannot be made (Windows without
+/// Developer Mode or the right to create them), a link to a file becomes a copy of that file; a
+/// link to a folder stays an error, since following it could copy a folder into itself.
+fn copy_link_with(
+    from: &Path,
+    to: &Path,
+    make_link: impl FnOnce(&Path, &Path, bool) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    let pointed = std::fs::metadata(from);
+    let folder = pointed.as_ref().is_ok_and(|meta| meta.is_dir());
+    match make_link(&target, to, folder) {
+        Ok(()) => Ok(()),
+        Err(_) if pointed.as_ref().is_ok_and(|meta| meta.is_file()) => {
+            std::fs::copy(from, to).map(|_| ())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -6357,6 +6382,51 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
             !reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"),
             "{reworded}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn where_links_cannot_be_made_a_link_to_a_file_is_copied_and_one_to_a_folder_is_not() {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_copy_link_fallback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("from/folder")).unwrap();
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        std::fs::write(dir.join("from/file.txt"), "content\n").unwrap();
+        std::os::unix::fs::symlink("file.txt", dir.join("from/alias.txt")).unwrap();
+        std::os::unix::fs::symlink("folder", dir.join("from/alias-dir")).unwrap();
+        // As on Windows without Developer Mode.
+        let refused =
+            |_: &Path, _: &Path, _: bool| Err(std::io::Error::other("privilege not held"));
+
+        copy_link_with(
+            &dir.join("from/alias.txt"),
+            &dir.join("to/alias.txt"),
+            refused,
+        )
+        .expect("a copy of the file");
+        let copied = dir.join("to/alias.txt");
+        assert!(!copied.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "content\n");
+        copy_link_with(
+            &dir.join("from/alias-dir"),
+            &dir.join("to/alias-dir"),
+            refused,
+        )
+        .expect_err("a link to a folder is never followed");
+        assert!(dir.join("to/alias-dir").symlink_metadata().is_err());
+        // Where links can be made, a link stays a link.
+        copy_link_with(
+            &dir.join("from/alias.txt"),
+            &dir.join("to/link.txt"),
+            make_link,
+        )
+        .expect("a link");
+        assert_eq!(
+            std::fs::read_link(dir.join("to/link.txt")).unwrap(),
+            Path::new("file.txt")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
