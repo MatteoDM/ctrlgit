@@ -30,6 +30,10 @@ $exe = (Resolve-Path 'target\release\ctrlgit.exe').Path
 
 # The notices of the crates built into the binary (as scripts/third_party_licenses.sh does).
 $notices = 'target\package\THIRD_PARTY_LICENSES.txt'
+# packaging/about.toml covers every platform: their crates are needed, and a build fetches only
+# this one's ("failed to download ... --frozen was specified").
+cargo fetch --locked
+if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed with exit code $LASTEXITCODE" }
 cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $notices packaging/about.hbs
 if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE (cargo install --locked --features cli cargo-about)" }
 

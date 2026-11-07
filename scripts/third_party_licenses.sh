@@ -17,6 +17,9 @@ if ! cargo about --version >/dev/null 2>&1; then
 fi
 
 mkdir -p "$(dirname "$out")"
+# packaging/about.toml covers every platform, and a build downloads only the crates of its own:
+# the others come first, at the versions in Cargo.lock ("failed to download ... --frozen").
+(cd "$root" && cargo fetch --locked)
 # --frozen: only Cargo.lock and the sources already downloaded, no network. --fail: a crate
 # whose license cannot be read stops the release instead of being left out.
 (cd "$root" && cargo about generate --frozen --fail --workspace \
