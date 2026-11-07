@@ -5583,12 +5583,16 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
         {
             return Ok(());
         }
-        std::process::Command::new("cmd.exe")
+        // Hidden: `start` gives the new `cmd.exe` a console of its own, and this one would first
+        // flash a window of its own (tried on Windows 11: one window less, the real one opens).
+        let mut start = std::process::Command::new("cmd.exe");
+        crate::git::exec::hide_console_window(&mut start);
+        start
             .args(["/c", "start", "cmd.exe"])
             .current_dir(clean_path)
             .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(());
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     #[cfg(target_os = "macos")]
@@ -5596,8 +5600,8 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
         std::process::Command::new("open")
             .args(["-a", "Terminal", clean_path])
             .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(());
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     #[cfg(target_os = "linux")]
@@ -6296,31 +6300,35 @@ mod platform_tests {
         dir
     }
 
-    /// Git for Windows keeps `git-lfs.exe` in `mingw64\bin`, off `PATH`; `PATH` alone took
-    /// Git LFS for missing (7.1).
+    /// Git for Windows keeps `git-lfs.exe` in `mingw64\bin` (`ucrt64\bin` from 2.56, where it
+    /// moved its programs), off `PATH`; `PATH` alone took Git LFS for missing (7.1).
     #[test]
     fn git_lfs_is_found_where_git_for_windows_keeps_it() {
-        let installation = scratch("lfs");
         let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        for dir in ["cmd", "bin", "mingw64/bin"] {
-            std::fs::create_dir_all(installation.join(dir)).expect("folder");
-            std::fs::write(installation.join(dir).join(exe("git")), "").expect("git");
-        }
-        assert_eq!(
-            lfs_next_to_git(&installation.join("cmd").join(exe("git"))),
-            None
-        );
-
-        let lfs = installation.join("mingw64/bin").join(exe("git-lfs"));
-        std::fs::write(&lfs, "").expect("git-lfs");
-        for git in ["cmd", "bin", "mingw64/bin"] {
+        for tools in ["mingw64", "ucrt64"] {
+            let installation = scratch(&format!("lfs-{tools}"));
+            let tools_bin = format!("{tools}/bin");
+            let git_dirs = ["cmd", "bin", tools_bin.as_str()];
+            for dir in git_dirs {
+                std::fs::create_dir_all(installation.join(dir)).expect("folder");
+                std::fs::write(installation.join(dir).join(exe("git")), "").expect("git");
+            }
             assert_eq!(
-                lfs_next_to_git(&installation.join(git).join(exe("git"))),
-                Some(lfs.clone()),
-                "git in {git}"
+                lfs_next_to_git(&installation.join("cmd").join(exe("git"))),
+                None
             );
+
+            let lfs = installation.join(&tools_bin).join(exe("git-lfs"));
+            std::fs::write(&lfs, "").expect("git-lfs");
+            for git in git_dirs {
+                assert_eq!(
+                    lfs_next_to_git(&installation.join(git).join(exe("git"))),
+                    Some(lfs.clone()),
+                    "git in {git}"
+                );
+            }
+            std::fs::remove_dir_all(&installation).expect("remove scratch folder");
         }
-        std::fs::remove_dir_all(&installation).expect("remove scratch folder");
 
         // Elsewhere, next to git.
         let dir = scratch("lfs-next");
@@ -7962,8 +7970,8 @@ pub fn is_lfs_installed() -> bool {
 }
 
 /// `git-lfs` next to the executable `git`: in its folder or, for Git for Windows (`git.exe` in
-/// `cmd`, `bin` or `mingw64\bin` of the installation), in the installation's `mingw64\bin` or
-/// `clangarm64\bin`. Those are not on `PATH`, and git finds `git lfs` there by itself, so a
+/// `cmd`, `bin`, or the `bin` of its tools folder), in the installation's `ucrt64\bin` (from
+/// Git for Windows 2.56), `mingw64\bin` (before) or `clangarm64\bin` (Arm). Those are not on `PATH`, and git finds `git lfs` there by itself, so a
 /// look at `PATH` alone takes Git LFS for missing. Only looks at the disk.
 pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
     let name = format!("git-lfs{}", std::env::consts::EXE_SUFFIX);
@@ -7971,7 +7979,8 @@ pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
     let installation_roots = [dir.parent(), dir.parent().and_then(Path::parent)];
     std::iter::once(dir.join(&name))
         .chain(installation_roots.into_iter().flatten().flat_map(|root| {
-            ["mingw64", "clangarm64"].map(|tools| root.join(tools).join("bin").join(&name))
+            ["ucrt64", "mingw64", "clangarm64"]
+                .map(|tools| root.join(tools).join("bin").join(&name))
         }))
         .find(|candidate| candidate.is_file())
 }

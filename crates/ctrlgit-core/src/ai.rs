@@ -2013,6 +2013,7 @@ impl RunFolder {
             u64::from_ne_bytes(bytes)
         );
         let path = std::env::temp_dir().join(name);
+        #[cfg_attr(not(unix), allow(unused_mut))] // Only Unix sets a mode.
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

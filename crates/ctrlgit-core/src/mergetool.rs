@@ -243,6 +243,7 @@ fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
         std::process::id(),
         u64::from_ne_bytes(bytes)
     ));
+    #[cfg_attr(not(unix), allow(unused_mut))] // Only Unix sets a mode.
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -279,6 +280,9 @@ pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
         // `--prefix` puts the file at `<prefix><path>`, in a folder of its own for each stage
         // inside the private folder; then it gets its name next to the others.
         let staging = dir.join(format!("stage-{stage}"));
+        // Made here: git creates the folders of `--prefix` only where it has a `/`, and a
+        // Windows path has `\` ("unable to create file …\stage-1\a.txt").
+        std::fs::create_dir(&staging)?;
         let mut prefix = staging.clone().into_os_string();
         prefix.push(std::path::MAIN_SEPARATOR_STR);
         let prefix_arg = format!("--prefix={}", prefix.to_string_lossy());

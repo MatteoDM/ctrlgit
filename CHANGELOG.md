@@ -62,12 +62,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   every space, so *Open in Editor* failed and Settings said the editor was not found.
 - Windows: a merge tool started through a `.cmd` file (VS Code's `code --wait`) no longer keeps an
   empty console window open while you resolve the conflict.
+- Windows: **Terminal**, without Windows Terminal installed, opens the Command Prompt without first
+  flashing a second, empty console window.
 - macOS: opened from the Dock or the Finder, CtrlGit finds Homebrew's programs — Git LFS, and the
   `node` or `python3` your hooks run — and the integrated terminal starts in UTF-8. Such an app
   gets the system's minimum `PATH` and no `LANG`, unlike one started from a terminal.
-- Windows: Git LFS installed with Git for Windows is found. Git for Windows keeps `git-lfs.exe`
-  outside `PATH`, so CtrlGit said Git LFS was not installed and left its files, locks and
-  auto-prune off; it now also looks next to the `git` it runs.
+- Windows: Git LFS installed with Git for Windows is found when only Git's `bin` folder, or an
+  older Git for Windows, is on `PATH`: Git for Windows keeps `git-lfs.exe` in `ucrt64in`
+  (`mingw64in` before 2.56), so CtrlGit said Git LFS was not installed and left its files,
+  locks and auto-prune off; it now also looks next to the `git` it runs.
 - **Ctrl+P** opens at once and finds files added since it was last opened: it listed the
   repository's files with Git before showing (37 ms with 80 000 files, far longer under an
   antivirus), and only the first time. It now lists them in the background at every opening,

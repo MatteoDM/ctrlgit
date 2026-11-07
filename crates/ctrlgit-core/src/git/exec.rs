@@ -200,10 +200,11 @@ pub fn run_stoppable(
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().map_err(RunStop::Failed)?;
+    let tree = ProcessTree::of(&child);
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        stop_process_tree(&mut child);
+        stop_process_tree(&mut child, &tree);
         return Err(RunStop::Failed(std::io::Error::other(
             "the process started without its pipes",
         )));
@@ -219,11 +220,11 @@ pub fn run_stoppable(
     let mut status = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            stop_process_tree(&mut child);
+            stop_process_tree(&mut child, &tree);
             return Err(RunStop::Cancelled);
         }
         if Instant::now() >= deadline {
-            stop_process_tree(&mut child);
+            stop_process_tree(&mut child, &tree);
             return Err(RunStop::TimedOut);
         }
         if status.is_none() {
@@ -241,12 +242,73 @@ pub fn run_stoppable(
     })
 }
 
+/// What reaches everything a started process starts, when it has to be stopped: on Unix its
+/// process group, which needs nothing kept here; on Windows the job object it was put in.
+#[derive(Default)]
+struct ProcessTree {
+    #[cfg(windows)]
+    job: Option<Job>,
+}
+
+impl ProcessTree {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn of(child: &std::process::Child) -> Self {
+        Self {
+            #[cfg(windows)]
+            job: Job::holding(child),
+        }
+    }
+}
+
+/// A Windows job object holding a started process: what it starts joins the job, and stopping
+/// the job stops all of them at once. `taskkill /T` walks parent ids instead, and misses a
+/// process whose parent has already gone (a shell killed while it started `sleep`, a hook that
+/// left a program in the background), which then holds git's output pipes open: CtrlGit waited
+/// for it until it ended. Closing the handle stops nothing: a `git gc --auto` left running by a
+/// command that ended goes on.
+#[cfg(windows)]
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    /// `None` when Windows refuses (no job left, or a parent job that forbids it): the stop then
+    /// relies on `taskkill /T` alone.
+    fn holding(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: no security attributes and no name: a new unnamed job, or null.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        let job = Self(handle);
+        // SAFETY: both handles are open: the job just made, and the child not yet waited for.
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } != 0;
+        assigned.then_some(job)
+    }
+
+    fn stop_all(&self) {
+        // SAFETY: the handle is open until `drop`.
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle was opened by `holding` and is closed only here.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// Stops a process started in a group of its own ([`run_stoppable`], a [`cancellable`] git) and
 /// whatever it started: a CLI is often a shim that hands over to another program, git starts ssh
 /// and git-lfs. On Unix the group first gets `SIGTERM`, which git answers by removing its lock
 /// files (`index.lock`, a ref's lock) before it exits; what is still there after a moment gets
-/// `SIGKILL`.
-fn stop_process_tree(child: &mut std::process::Child) {
+/// `SIGKILL`. On Windows the job ([`Job`]) is stopped, then `taskkill /T` for what started before
+/// the process joined it.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
     #[cfg(unix)]
     if let Ok(group) = i32::try_from(child.id()) {
         // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
@@ -261,6 +323,9 @@ fn stop_process_tree(child: &mut std::process::Child) {
     }
     #[cfg(windows)]
     {
+        if let Some(job) = &tree.job {
+            job.stop_all();
+        }
         let mut taskkill = Command::new("taskkill");
         hide_console_window(&mut taskkill);
         let _ = taskkill
@@ -641,6 +706,7 @@ fn wait_for_output(
     child: &mut std::process::Child,
     input: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
+    tree: &ProcessTree,
 ) -> std::io::Result<Option<std::process::Output>> {
     fn read_all(mut pipe: impl Read) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -663,7 +729,7 @@ fn wait_for_output(
             None => child.wait().map(Some),
             Some(cancel) => loop {
                 if cancel.load(Ordering::Relaxed) {
-                    stop_process_tree(child);
+                    stop_process_tree(child, tree);
                     break Ok(None);
                 }
                 match child.try_wait() {
@@ -734,7 +800,13 @@ fn git_exec_raw<S: AsRef<str>>(
         AppError::GitError(format!("Failed to start git process: {}", e))
     })?;
 
-    let output = wait_for_output(&mut child, stdin_data, cancel.as_deref());
+    // Only a command that can be cancelled is ever stopped.
+    let tree = if cancel.is_some() {
+        ProcessTree::of(&child)
+    } else {
+        ProcessTree::default()
+    };
+    let output = wait_for_output(&mut child, stdin_data, cancel.as_deref(), &tree);
     let output = match output {
         Ok(Some(output)) => output,
         Ok(None) => {
@@ -1033,6 +1105,36 @@ mod tests {
         std::thread::sleep(Duration::from_millis(2300));
         assert!(!marker.exists(), "what git started was stopped too");
         assert!(git_exec(&repo.0, &["status"]).is_ok(), "outside, git runs");
+    }
+
+    /// A process whose parent has already ended still holds git's output: the stop reaches it
+    /// too, or CtrlGit would wait for it. On Windows `taskkill /T` walks parent ids and finds
+    /// nothing to walk from (seen under load: `sh` killed while it started `sleep`).
+    #[test]
+    fn a_cancelled_command_stops_what_outlived_its_parent() {
+        let repo = scratch_repo("cancel_orphan");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            set.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = cancellable(cancel, || {
+            git_exec(
+                &repo.0,
+                &["-c", "alias.orphan=!(sleep 30 &); sleep 30", "orphan"],
+            )
+        });
+        assert!(
+            matches!(&result, Err(AppError::GitError(e)) if is_cancelled(e)),
+            "{result:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "waited for the orphan: {:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(unix)]
