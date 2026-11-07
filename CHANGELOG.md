@@ -109,6 +109,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   used to disagree, so new files appeared and disappeared from the list on their own.
 - A file added with `git add -N` in place of one deleted (Git shows it as renamed in the working
   tree) no longer adds rows with a broken name and status to the list of changes.
+- The external merge tool gets the base, ours and theirs versions as `git mergetool` writes them,
+  through the repository's filters: a Git LFS file shows its content instead of its pointer, and
+  line endings match the file being merged instead of making every line look changed. Leftover
+  conflict markers are found after the tool also in a file that is not UTF-8.
 
 ## [0.14.0] - 2026-11-06
 

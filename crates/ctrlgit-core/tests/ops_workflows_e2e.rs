@@ -1439,6 +1439,64 @@ fn ignoring_a_file_ignores_that_file_and_no_other() {
 }
 
 #[test]
+fn the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding() {
+    // The versions were the raw blobs: LF where the merged file has CRLF, an LFS pointer
+    // instead of the content; a merged file not in UTF-8 read as empty, "no markers left"
+    // (docs/CODE_REVIEW_2026-11.md, 4.9).
+    // Here, not in test_conflict_ops.rs: a test there counts the merge folders of this process.
+    let area = TestArea::new("merge_tool_filters");
+    let repo = area.repo("repo");
+    let path = repo.as_path();
+    fs::write(path.join(".gitattributes"), "*.txt text eol=crlf\n").expect("attributes");
+    fs::create_dir_all(path.join("sub dir")).expect("folder");
+    fs::write(path.join("sub dir/x.txt"), "base\r\n").expect("write");
+    fs::write(path.join("latin.dat"), b"base\n").expect("write");
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-qm", "base"]);
+    git(path, &["checkout", "-qb", "other"]);
+    fs::write(path.join("sub dir/x.txt"), "theirs\r\n").expect("write");
+    fs::write(path.join("latin.dat"), b"caf\xe9 theirs\n").expect("write");
+    git(path, &["commit", "-qam", "theirs"]);
+    git(path, &["checkout", "-q", "main"]);
+    fs::write(path.join("sub dir/x.txt"), "ours\r\n").expect("write");
+    fs::write(path.join("latin.dat"), b"caf\xe9 ours\n").expect("write");
+    git(path, &["commit", "-qam", "ours"]);
+    let merge = Command::new("git")
+        .args(["merge", "other"])
+        .current_dir(path)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at the conflicts");
+    let root = path.to_str().expect("UTF-8 temp path");
+
+    let files = ctrlgit_core::mergetool::prepare_merge_files(root, "sub dir/x.txt")
+        .expect("the three versions");
+    assert_eq!(fs::read(&files.base).expect("base"), b"base\r\n");
+    assert_eq!(fs::read(&files.local).expect("local"), b"ours\r\n");
+    assert_eq!(fs::read(&files.remote).expect("remote"), b"theirs\r\n");
+    assert!(
+        files
+            .base
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("x.BASE")
+    );
+    drop(files);
+
+    #[cfg(unix)]
+    {
+        // A "tool" that leaves the Latin-1 file as git wrote it, markers included.
+        let outcome = ctrlgit_core::mergetool::run_merge_tool(root, "latin.dat", "true $MERGED")
+            .expect("run the merge tool");
+        assert!(
+            outcome.markers_remain,
+            "markers in a file that is not UTF-8"
+        );
+    }
+}
+
+#[test]
 fn undo_of_an_amend_brings_back_the_amended_changes_staged() {
     let area = TestArea::new("undo_amend");
     let repo = area.repo("repo");

@@ -255,6 +255,10 @@ fn private_temp_dir(prefix: &str) -> AppResult<PathBuf> {
 
 /// Writes the base, ours and theirs versions of a conflicted file to a temporary folder, named
 /// after the file so tools show the right syntax highlighting. A missing stage is an empty file.
+///
+/// Each version is checked out as `git mergetool` does it (`git checkout-index --stage=N`),
+/// through the repository's filters: a Git LFS file gives its content, not its pointer, and
+/// line endings follow `core.autocrlf` and `eol` like the file being merged.
 pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
     let stages = crate::ops::conflict_stage_entries(root, path)?;
     let dir = private_temp_dir("ctrlgit-merge")?;
@@ -268,24 +272,34 @@ pub fn prepare_merge_files(root: &str, path: &str) -> AppResult<MergeFiles> {
     };
     let write_stage = |stage: u8, label: &str| -> AppResult<PathBuf> {
         let target = dir.join(format!("{stem}.{label}{ext}"));
-        let content = match stages.get(&stage) {
-            Some((_, object_id)) => {
-                let mut cmd = std::process::Command::new(crate::git::exec::find_git()?);
-                crate::git::exec::hide_console_window(&mut cmd);
-                let output = cmd
-                    .args(["cat-file", "blob", object_id])
-                    .current_dir(root)
-                    .output()?;
-                if !output.status.success() {
-                    return Err(AppError::GitError(format!(
-                        "Could not read the {label} version of '{path}'"
-                    )));
-                }
-                output.stdout
-            }
-            None => Vec::new(),
-        };
-        std::fs::write(&target, content)?;
+        if !stages.contains_key(&stage) {
+            std::fs::write(&target, b"")?;
+            return Ok(target);
+        }
+        // `--prefix` puts the file at `<prefix><path>`, in a folder of its own for each stage
+        // inside the private folder; then it gets its name next to the others.
+        let staging = dir.join(format!("stage-{stage}"));
+        let mut prefix = staging.clone().into_os_string();
+        prefix.push(std::path::MAIN_SEPARATOR_STR);
+        let prefix_arg = format!("--prefix={}", prefix.to_string_lossy());
+        let stage_arg = format!("--stage={stage}");
+        crate::git::exec::git_exec(
+            root,
+            &[
+                "checkout-index",
+                stage_arg.as_str(),
+                prefix_arg.as_str(),
+                "--",
+                path,
+            ],
+        )
+        .map_err(|error| {
+            AppError::GitError(format!(
+                "Could not read the {label} version of '{path}': {error}"
+            ))
+        })?;
+        std::fs::rename(staging.join(path), &target)?;
+        let _ = std::fs::remove_dir_all(&staging);
         Ok(target)
     };
     let files = MergeFiles {
@@ -401,7 +415,10 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
         .map_err(|error| {
             AppError::General(format!("Could not start {}: {error}", program.display()))
         })?;
-    let merged = std::fs::read_to_string(&files.merged).unwrap_or_default();
+    // Lossy: a file in another encoding still shows the markers left in it.
+    let merged = std::fs::read(&files.merged)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     Ok(MergeToolOutcome {
         tool: merge_tool_name(command),
         exit_success: status.success(),

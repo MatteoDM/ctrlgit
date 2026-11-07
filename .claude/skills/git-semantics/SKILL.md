@@ -101,7 +101,9 @@ Tests: `a_heading_underline_or_an_indented_marker_is_not_a_conflict`,
 **Keeping the base.** The base of a conflict is written with `git checkout-index --stage=1
 --force`, then `git add` (`ops::resolve_conflict_with_base`), never from the blob's bytes: a
 checkout applies the filters, the line endings and the mode. A conflict without a stage 1 is
-refused with a sentence. Tests: `keeping_the_base_goes_through_the_filters_and_keeps_the_mode`,
+refused with a sentence. The external merge tool gets its BASE, LOCAL and REMOTE the same way
+(`git checkout-index --stage=N --prefix=`, as `git mergetool`), never raw blobs: test
+`the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding`. Tests: `keeping_the_base_goes_through_the_filters_and_keeps_the_mode`,
 `a_conflict_without_a_base_refuses_to_keep_it`, `e2e_a_file_one_side_deleted_keeps_its_base_version`.
 
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
