@@ -1268,7 +1268,15 @@ pub fn stash_push_with_options(
     }
 
     let previous_stash = latest_stash(root)?;
-    git_exec(root, &args)?;
+    git_exec(root, &args).map_err(|error| {
+        needs_newer_git(
+            root,
+            error,
+            "staged",
+            "2.35",
+            "Stashing only the staged changes",
+        )
+    })?;
     let current_stash = latest_stash(root)?;
     if current_stash.trim() == previous_stash.trim() {
         return Err(AppError::GitError(
@@ -1277,6 +1285,35 @@ pub fn stash_push_with_options(
         ));
     }
     Ok(())
+}
+
+/// `error`, when it is git refusing the option `--<option>` it doesn't know yet, said with the
+/// version `what` needs and the one in use (`git --version` in `root`): the README asks for a recent enough git, but nothing checks it, and
+/// LTS distributions ship older ones (Ubuntu 22.04 has 2.34).
+fn needs_newer_git(
+    root: &str,
+    error: AppError,
+    option: &str,
+    version: &str,
+    what: &str,
+) -> AppError {
+    let text = error.to_string();
+    let refused = [
+        format!("unknown option `{option}'"),
+        format!("unknown option '{option}'"),
+    ]
+    .iter()
+    .any(|refusal| text.contains(refusal.as_str()));
+    if !refused {
+        return error;
+    }
+    let installed = git_exec(root, &["--version"]).unwrap_or_default();
+    let installed = installed.trim();
+    AppError::GitError(if installed.is_empty() {
+        format!("{what} needs Git {version} or newer.")
+    } else {
+        format!("{what} needs Git {version} or newer; this is {installed}.")
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6408,6 +6445,41 @@ mod platform_tests {
         assert_eq!(
             default_worktree_path(Path::new("/w/app"), "", "nul"),
             Path::new("/w/app.worktrees").join("nul-")
+        );
+    }
+
+    /// *Stash staged* passes `--staged`, which git knows from 2.35: an older git's refusal says
+    /// which version is needed (7.10).
+    #[test]
+    fn an_option_an_old_git_does_not_know_says_the_version_needed() {
+        let refusal = AppError::GitError(
+            "error: unknown option `staged'\nusage: git stash [push] [-p | --patch]".to_string(),
+        );
+        let here = std::env::temp_dir();
+        let here = here.to_str().expect("UTF-8");
+        let said = needs_newer_git(
+            here,
+            refusal,
+            "staged",
+            "2.35",
+            "Stashing only the staged changes",
+        )
+        .to_string();
+        assert!(
+            said.contains("Stashing only the staged changes needs Git 2.35 or newer"),
+            "{said}"
+        );
+        assert!(!said.contains("usage:"), "{said}");
+        assert!(
+            said.contains("this is git version"),
+            "the git in use is named: {said}"
+        );
+
+        let other = AppError::GitError("error: unknown option `keep'".to_string());
+        assert_eq!(
+            needs_newer_git(here, other, "staged", "2.35", "x").to_string(),
+            "Git error: error: unknown option `keep'",
+            "any other error stays as git said it"
         );
     }
 

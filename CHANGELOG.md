@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- *Stash staged* with a Git older than 2.35 (Ubuntu 22.04 ships 2.34) says that it needs Git 2.35
+  and which version is installed, instead of Git's "unknown option" and usage text. The README
+  now asks for Git 2.35.
 - **Clone**: a repository on a disk or a share written as Windows writes it (`C:\work\proj`,
   `\\server\share\repo.git`) proposes the folder `proj` or `repo`, not the path after the drive.
 - The folder proposed for a new worktree is one Windows can make: the characters git allows in

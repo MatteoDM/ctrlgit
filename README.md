@@ -247,7 +247,7 @@ Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/
 
 ### Prerequisites
 - **Rust Toolchain**: Rust 2024 edition (version 1.85 or newer recommended).
-- **Git CLI**: Git 2.30+ installed and accessible in `$PATH`.
+- **Git CLI**: Git 2.35+ installed and accessible in `$PATH` (older versions run, but *Stash staged* needs 2.35 and remembering a password for the session needs 2.31).
 - **Linux GPU / Windowing Dependencies** (Ubuntu / Debian):
   ```bash
   sudo apt install -y pkg-config libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev
