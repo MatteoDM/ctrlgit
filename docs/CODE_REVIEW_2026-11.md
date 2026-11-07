@@ -1462,5 +1462,9 @@ fine 999 superati, 0 falliti, 9 ignorati).
 - 4.7: la strada con git costa un `git config --get` in più a ogni refresh, solo quando le
   letture in process sono spente o tornano a git.
 - 4.4: con commit di storie senza antenato comune l'ordine resta quello delle date.
-- Nessuna correzione è stata provata nella finestra reale: test del core e suite completa (gli e2e
-  della UI passano, ma nessuno è nuovo in questa fase).
+- Provate nella finestra reale (build di debug su Xvfb, repository di prova con un remoto
+  locale): 4.1 (*Force with Lease* rifiutato, il commit del collega resta sul remoto), 4.2 (*Save
+  Message* con un file in stage: albero uguale, il file resta in stage), 4.3 (*Discard All*, poi
+  Undo: "Undid the last commit", Redo lo rimette), 4.5 (*Quick Stash File* su `a[1].txt`: `a1.txt`
+  resta modificato), 4.6 (*Add to .gitignore* su `src/[slug].tsx`: sparisce solo quel file). Gli
+  altri punti sono coperti solo dai test; nessuna prova su Windows o macOS.
