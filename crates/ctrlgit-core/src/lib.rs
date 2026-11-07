@@ -15,6 +15,7 @@ pub mod git;
 pub mod hex_diff;
 pub mod inline_diff;
 pub mod interactive_rebase;
+pub mod launch_env;
 pub mod mergetool;
 pub mod ops;
 pub mod prefetch;

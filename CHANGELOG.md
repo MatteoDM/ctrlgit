@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- macOS: opened from the Dock or the Finder, CtrlGit finds Homebrew's programs — Git LFS, and the
+  `node` or `python3` your hooks run — and the integrated terminal starts in UTF-8. Such an app
+  gets the system's minimum `PATH` and no `LANG`, unlike one started from a terminal.
 - Windows: Git LFS installed with Git for Windows is found. Git for Windows keeps `git-lfs.exe`
   outside `PATH`, so CtrlGit said Git LFS was not installed and left its files, locks and
   auto-prune off; it now also looks next to the `git` it runs.

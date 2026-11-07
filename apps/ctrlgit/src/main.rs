@@ -35,6 +35,10 @@ fn main() -> eframe::Result {
     if let Some(code) = ctrlgit_core::askpass::run_as_askpass() {
         std::process::exit(code);
     }
+    // Opened from the Dock or the Finder, the app has the system's minimum PATH and no LANG:
+    // completed before any thread starts (ctrlgit_core::launch_env).
+    #[cfg(target_os = "macos")]
+    ctrlgit_core::launch_env::complete_for_an_app_opened_from_the_dock();
 
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();
