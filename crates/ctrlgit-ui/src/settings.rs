@@ -225,6 +225,10 @@ pub struct SettingsState {
     pub search_query: String,
     pub last_saved_time: Option<Instant>,
     pub feedback_message: Option<(String, Instant)>,
+    /// *Reset Defaults* was pressed and waits for its confirmation.
+    pub confirm_reset: bool,
+    /// *Clear All Recent Repositories* was pressed and waits for its confirmation.
+    pub confirm_clear_repositories: bool,
     pub git_name_input: String,
     pub git_email_input: String,
     pub clone_folder_input: String,
@@ -283,6 +287,8 @@ impl Default for SettingsState {
             search_query: String::new(),
             last_saved_time: None,
             feedback_message: None,
+            confirm_reset: false,
+            confirm_clear_repositories: false,
             git_name_input: String::new(),
             git_email_input: String::new(),
             clone_folder_input: String::new(),
@@ -579,22 +585,51 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    if ui
-                        .button("↺ Reset Defaults")
-                        .on_hover_text("Reset all application settings to factory defaults")
-                        .clicked()
+                    if !state.confirm_reset
+                        && ui
+                            .button("↺ Reset Defaults")
+                            .on_hover_text("Reset all application settings to factory defaults")
+                            .clicked()
                     {
-                        *config = CtrlGitConfig::default();
-                        state.sync_inputs_from_config(config);
-                        crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
-                        apply_theme(ui.ctx(), &resolve_config_theme(config));
-                        crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
-                        let _ = save_config(config);
-                        state.last_saved_time = Some(Instant::now());
-                        state.feedback_message =
-                            Some(("Reset all settings to defaults".to_string(), Instant::now()));
+                        state.confirm_reset = true;
                     }
                 });
+                // Asked in place: the preferences cannot be brought back.
+                let mut reset_now = false;
+                if state.confirm_reset {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Reset every preference to its default? Repositories, categories, trusted repositories and forge accounts are kept.",
+                            )
+                            .color(warning()),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        if ui.button("Cancel").clicked() {
+                            state.confirm_reset = false;
+                        }
+                        if ui.button("Reset preferences").clicked() {
+                            state.confirm_reset = false;
+                            reset_now = true;
+                        }
+                    });
+                }
+                if reset_now {
+                    *config = ctrlgit_core::config::preferences_reset(config);
+                    // The default AI provider's key, if one is saved, as at startup.
+                    ctrlgit_core::secrets::fill(config);
+                    state.sync_inputs_from_config(config);
+                    crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
+                    apply_theme(ui.ctx(), &resolve_config_theme(config));
+                    crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
+                    let _ = save_config(config);
+                    state.last_saved_time = Some(Instant::now());
+                    state.feedback_message =
+                        Some(("Reset the preferences to their defaults".to_string(), Instant::now()));
+                }
             });
     });
 }
@@ -1626,10 +1661,33 @@ fn render_general_section(
                     }
 
                     ui.add_space(8.0);
-                    if ui.button("Clear All Recent Repositories").clicked() {
-                        config.recent_repos.clear();
-                        config.repo_groups.clear();
-                        changed = true;
+                    if !state.confirm_clear_repositories
+                        && ui.button("Clear All Recent Repositories").clicked()
+                    {
+                        state.confirm_clear_repositories = true;
+                    }
+                    if state.confirm_clear_repositories {
+                        let question = if config.repo_groups.is_empty() {
+                            "Remove every repository from CtrlGit's list? The folders stay on disk."
+                                .to_string()
+                        } else {
+                            format!(
+                                "Remove every repository from CtrlGit's list, and its {} categories? The folders stay on disk.",
+                                config.repo_groups.len()
+                            )
+                        };
+                        ui.label(egui::RichText::new(question).color(warning()));
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                state.confirm_clear_repositories = false;
+                            }
+                            if ui.button("Clear the list").clicked() {
+                                state.confirm_clear_repositories = false;
+                                config.recent_repos.clear();
+                                config.repo_groups.clear();
+                                changed = true;
+                            }
+                        });
                     }
                 }
             },

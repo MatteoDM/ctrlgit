@@ -1612,8 +1612,60 @@ pub fn import_config_from_path(
 
 pub type CtrlGitConfig = AppConfig;
 
+/// What *Reset Defaults* leaves: every preference as it is out of the box, but not what belongs to
+/// the repositories (the list and its categories, which ones are trusted, what each hides in the
+/// graph, its AI instructions) nor the forge accounts. Saving the forge accounts empty would also
+/// delete their tokens from the keychain (`secrets::save`).
+pub fn preferences_reset(current: &AppConfig) -> AppConfig {
+    AppConfig {
+        recent_repos: current.recent_repos.clone(),
+        repo_groups: current.repo_groups.clone(),
+        last_opened_repo: current.last_opened_repo.clone(),
+        trusted_repositories: current.trusted_repositories.clone(),
+        graph_hidden_refs: current.graph_hidden_refs.clone(),
+        ai_repository_instructions: current.ai_repository_instructions.clone(),
+        integrations: current.integrations.clone(),
+        ..AppConfig::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_reset_to_defaults_keeps_what_belongs_to_the_repositories() {
+        let mut current = AppConfig {
+            ui_theme: "light-plus".into(),
+            ui_font_size: 19.0,
+            recent_repos: vec!["/r/one".into()],
+            repo_groups: vec![RepoGroup {
+                name: "Work".into(),
+                repos: vec!["/r/one".into()],
+            }],
+            last_opened_repo: Some("/r/one".into()),
+            trusted_repositories: vec!["key".into()],
+            ..AppConfig::default()
+        };
+        current
+            .ai_repository_instructions
+            .insert("/r/one".into(), "Prefer tabs".into());
+        current
+            .graph_hidden_refs
+            .insert("/r/one".into(), HiddenRefs::default());
+        let reset = preferences_reset(&current);
+        let defaults = AppConfig::default();
+        assert_eq!(reset.ui_theme, defaults.ui_theme);
+        assert_eq!(reset.ui_font_size, defaults.ui_font_size);
+        assert_eq!(reset.recent_repos, current.recent_repos);
+        assert_eq!(reset.repo_groups.len(), 1);
+        assert_eq!(reset.last_opened_repo, current.last_opened_repo);
+        assert_eq!(reset.trusted_repositories, current.trusted_repositories);
+        assert_eq!(
+            reset.ai_repository_instructions,
+            current.ai_repository_instructions
+        );
+        assert!(reset.graph_hidden_refs.contains_key("/r/one"));
+    }
     use super::*;
 
     #[test]

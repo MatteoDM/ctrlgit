@@ -47,6 +47,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Reset Defaults** in Settings asks first and resets only the preferences: the repository list
+  and its categories, the trusted repositories, what each repository hides in the graph, its AI
+  instructions and the forge accounts stay. It used to wipe them all at the first click, and the
+  forge tokens saved in the system keychain with them. **Clear All Recent Repositories** asks
+  first too, and says when it also removes the categories.
 - **Force Remove Worktree** and **Restart Conflicts** ask first: the first deletes what is not
   committed in the worktree, the second puts the conflict markers back over the resolutions you
   wrote. Both ran at the first click.

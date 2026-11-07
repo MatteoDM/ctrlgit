@@ -3469,9 +3469,28 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
             d.settle();
             assert!(export_path.exists(), "settings file exported");
 
-            // Reset to defaults, then import the exported settings file
+            // Reset to defaults, then import the exported settings file. The reset asks first,
+            // and keeps what belongs to the repositories (docs/CODE_REVIEW_2026-11.md, 5.5).
+            d.app.config.repo_groups = vec![ctrlgit_core::config::RepoGroup {
+                name: "Work".into(),
+                repos: vec![repo.to_string_lossy().into_owned()],
+            }];
+            d.app.config.trusted_repositories = vec!["trusted-key".into()];
+            d.app.config.recent_repos = vec![repo.to_string_lossy().into_owned()];
+            let recent = d.app.config.recent_repos.clone();
             d.click_label("↺ Reset Defaults");
             d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert!(!d.app.settings_state.confirm_reset);
+            d.click_label("↺ Reset Defaults");
+            d.click_label("Reset preferences");
+            d.settle();
+            assert_eq!(d.app.config.recent_repos, recent);
+            assert_eq!(d.app.config.repo_groups.len(), 1);
+            assert_eq!(d.app.config.trusted_repositories, ["trusted-key"]);
             assert_eq!(d.app.config.ui_theme, "dark-plus");
             assert!(d.app.config.custom_theme_2.is_empty());
 
