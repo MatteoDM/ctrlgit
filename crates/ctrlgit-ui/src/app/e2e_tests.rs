@@ -2363,6 +2363,51 @@ fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
     );
 }
 
+#[test]
+fn e2e_force_removing_a_worktree_asks_first() {
+    run_isolated("e2e_force_removing_a_worktree_asks_first", |area| {
+        // `git worktree remove --force` deletes what is not committed there; it ran at the first
+        // click (docs/CODE_REVIEW_2026-11.md, 5.3).
+        let repo = fixture_repo(area);
+        let side = repo.parent().unwrap().join("side-tree");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+        );
+        fs::write(side.join("work.txt"), "not committed\n").expect("write work.txt");
+        let mut d = Driver::open(&repo);
+        d.run_until("the worktree to be listed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.worktrees.len() == 2)
+        });
+        d.settle_until_still();
+        d.context_click_label("side-tree");
+        d.click_label("⚠ Force Remove Worktree");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::ForceRemoveWorktree { .. }
+            })
+        ));
+        d.click_label("Cancel");
+        d.settle();
+        assert!(side.join("work.txt").exists());
+
+        d.context_click_label("side-tree");
+        d.click_label("⚠ Force Remove Worktree");
+        d.click_label("Force remove worktree");
+        d.run_until("the worktree to be removed", |app| {
+            app.local_jobs_pending == 0
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 1)
+        });
+        assert!(!side.exists());
+    });
+}
+
 fn head_hash(repo: &Path) -> String {
     git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
 }
@@ -10052,8 +10097,31 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
                 d.visible_labels()
             );
 
-            // Restart conflicts on commit 1: restores conflict markers and reopens conflict editor.
+            // Restart conflicts on commit 1 asks first: the resolution would be lost
+            // (docs/CODE_REVIEW_2026-11.md, 5.4). Keeping it changes nothing.
+            let resolved = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.clone().staged)
+                .unwrap_or_default();
             d.click_label("Restart Conflicts");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::RestartConflictsConfirm { paths: None })
+            ));
+            d.click_label("Keep resolutions");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty() && r.working.staged == resolved)
+            );
+            // Confirmed: restores conflict markers and reopens conflict editor.
+            d.click_label("Restart Conflicts");
+            d.click_label("Put markers back");
             d.run_until("conflict restored on commit 1", |app| {
                 app.repo_state
                     .as_ref()

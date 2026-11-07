@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Force Remove Worktree** and **Restart Conflicts** ask first: the first deletes what is not
+  committed in the worktree, the second puts the conflict markers back over the resolutions you
+  wrote. Both ran at the first click.
 - `Ctrl+Enter` in a dialog or another text field (creating a tag, a search box) no longer also
   commits the message being written in the commit box: it commits from the message, or when no
   text field or dialog has the keys. `Alt+←` while typing moves a word back instead of closing

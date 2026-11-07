@@ -136,6 +136,10 @@ pub enum DestructiveAction {
         path: String,
         owner: String,
     },
+    /// A linked worktree removed with what is not committed in it (`git worktree remove --force`).
+    ForceRemoveWorktree {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +316,11 @@ pub enum PromptModal {
         /// What the format of the file says against it.
         doubt: Option<String>,
     },
+    /// Put the conflict markers back (`None`: every conflict of the commit), dropping what was
+    /// written to resolve them?
+    RestartConflictsConfirm {
+        paths: Option<Vec<String>>,
+    },
     SkipCommitConfirm {
         operation: String,
         /// The commit being skipped (short hash), when known.
@@ -428,6 +437,8 @@ enum DialogRun {
     },
     /// Stage these conflicted files although conflict markers remain in them.
     MarkResolvedWithMarkers(Vec<String>),
+    /// Put the conflict markers back in these files (`None`: all of the commit's).
+    RestartConflicts(Option<Vec<String>>),
     /// Send what the user saw to the AI, about the file still open.
     ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
     /// Save the open file with its answers of low confidence.
@@ -2995,7 +3006,8 @@ impl CtrlGitApp {
             DestructiveAction::DeleteBranches { .. }
             | DestructiveAction::DeleteTags { .. }
             | DestructiveAction::DeleteRemoteBranches { .. }
-            | DestructiveAction::ForceUnlockLfs { .. } => true,
+            | DestructiveAction::ForceUnlockLfs { .. }
+            | DestructiveAction::ForceRemoveWorktree { .. } => true,
         };
         if confirm {
             self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
@@ -3386,7 +3398,8 @@ impl CtrlGitApp {
                                 .on_hover_text("Reset all conflicts of this commit back to their initial conflicted state")
                                 .clicked()
                         {
-                            self.restart_conflicts(None);
+                            self.prompt_modal =
+                                Some(PromptModal::RestartConflictsConfirm { paths: None });
                         }
                         if let Some(kind) = operation.clone()
                             && ui
@@ -7354,6 +7367,9 @@ impl CtrlGitApp {
                 *next_open_repo = Some(path);
             }
             SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
+            SidebarAction::RemoveWorktree { path, force: true } => {
+                self.request_destructive(DestructiveAction::ForceRemoveWorktree { path });
+            }
             SidebarAction::RemoveWorktree { path, force } => {
                 self.queue_local_job("Removing worktree", None, move |root| {
                     worktree_remove(root, &path, force)
@@ -10573,7 +10589,7 @@ impl eframe::App for CtrlGitApp {
                                             self.mark_conflicts_resolved(paths, false);
                                         }
                                         InspectorAction::RestartConflicts(paths) => {
-                                            self.restart_conflicts(paths);
+                                            self.prompt_modal = Some(PromptModal::RestartConflictsConfirm { paths });
                                         }
                                         InspectorAction::StageFiles(paths) => {
                                             self.queue_local_job("Staging", None, move |root| {
@@ -11997,6 +12013,7 @@ impl eframe::App for CtrlGitApp {
                     self.queue_local_job(&label, follow_up, job);
                 }
             }
+            Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
                 self.refresh_after_git_action();
@@ -12450,6 +12467,12 @@ fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
             },
             "Force unlock",
         ),
+        DestructiveAction::ForceRemoveWorktree { path } => (
+            format!(
+                "Remove the worktree at {path} with everything not committed in it? Its modified and untracked files are deleted with the folder. This cannot be undone."
+            ),
+            "Force remove worktree",
+        ),
     }
 }
 
@@ -12577,6 +12600,12 @@ fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
                 Err(e) => format!("Force unlock of '{path}' failed: {e}"),
             }
         }
+        DestructiveAction::ForceRemoveWorktree { path } => {
+            match worktree_remove(repo_root, path, true) {
+                Ok(()) => format!("Removed worktree '{path}'"),
+                Err(e) => format!("Error removing worktree: {e}"),
+            }
+        }
     }
 }
 
@@ -12621,6 +12650,7 @@ fn render_prompt_modal(
                 }
                 DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
                 DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
+                DestructiveAction::ForceRemoveWorktree { .. } => "Force Remove Worktree",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",
@@ -12663,6 +12693,7 @@ fn render_prompt_modal(
                 _ => "Abort Merge",
             },
             PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
+            PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
             PromptModal::ResolveWithAi { .. } => "Resolve with AI",
             PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
@@ -13059,6 +13090,31 @@ fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Save anyway", Tone::Warning)).clicked() {
                                     *run = Some(DialogRun::SaveLowConfidence(path.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RestartConflictsConfirm { paths } => {
+                        let what = match paths.as_deref() {
+                            Some([path]) => format!("'{path}'"),
+                            Some(paths) => format!("{} files", paths.len()),
+                            None => "every conflicted file of this commit".to_string(),
+                        };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Put the conflict markers back in {what}? What you wrote or picked to resolve them, saved or marked resolved, is lost."
+                            ))
+                            .color(text_dim()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Keep resolutions").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Put markers back", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::RestartConflicts(paths.clone()));
                                     close = true;
                                 }
                             });
