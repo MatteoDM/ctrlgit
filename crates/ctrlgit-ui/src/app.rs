@@ -11648,10 +11648,16 @@ impl eframe::App for CtrlGitApp {
                                     self.update_commit_selection_details();
                                 }
                                 GraphAction::SelectRange(hash) => {
-                                    if let Some(start_idx) = self.graph_state.last_clicked_index
-                                        && let Some(end_idx) = repo.rows.iter().position(|r| r.hash == hash)
-                                    {
+                                    let row_of = |wanted: &str| repo.rows.iter().position(|r| r.hash == wanted);
+                                    let anchor = self.graph_state.last_clicked_hash.as_deref().and_then(row_of);
+                                    if let Some(end_idx) = row_of(&hash) {
+                                        // The commit the range started from is gone (history moved):
+                                        // only the one clicked.
+                                        let start_idx = anchor.unwrap_or(end_idx);
                                         self.selected_hashes = history_range(&repo.rows, start_idx, end_idx).into_iter().collect();
+                                        if anchor.is_none() {
+                                            self.graph_state.last_clicked_hash = Some(hash);
+                                        }
                                     }
                                     self.update_commit_selection_details();
                                 }

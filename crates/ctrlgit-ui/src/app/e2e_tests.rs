@@ -1358,6 +1358,47 @@ fn e2e_multi_commit_selection_reads_files_in_the_background() {
 }
 
 #[test]
+fn e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive() {
+    run_isolated(
+        "e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive",
+        |area| {
+            // The range started from a row number: a commit added on top moved it to another
+            // commit (docs/CODE_REVIEW_2026-11.md, 5.6).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let base = d.target("base").expect("the root commit");
+            d.click(base);
+            fs::write(repo.join("late.txt"), "late\n").expect("write late.txt");
+            git(&repo, &["add", "late.txt"]);
+            git(&repo, &["commit", "-qm", "late commit"]);
+            d.app.refresh_state();
+            d.run_until("the new commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.subject == "late commit"))
+            });
+            d.settle_until_still();
+            let second = d.target("second").expect("the second commit");
+            d.shift_click(second);
+            let picked: HashSet<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|row| d.app.selected_hashes.contains(&row.hash))
+                .map(|row| row.subject.clone())
+                .collect();
+            assert_eq!(
+                picked,
+                ["second", "base"].iter().map(|s| s.to_string()).collect()
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits() {
     run_isolated(
         "e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits",

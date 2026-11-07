@@ -1455,7 +1455,9 @@ pub struct GraphCanvasState {
     /// The stashes the graph shows, each on a lane of its own.
     pub stash_lanes: usize,
     pub last_refs_hash: u64,
-    pub last_clicked_index: Option<usize>,
+    /// The commit clicked last, where a Shift+click range starts. Its id, not its row: a refresh,
+    /// a filter or another repository moves the rows.
+    pub last_clicked_hash: Option<String>,
     pub custom_graph_width: Option<f32>,
     /// The Branch / Tag column, left of the graph (`ctrlgit.graph.refsWidth`, `.showRefs`).
     pub refs_width: f32,
@@ -1534,7 +1536,7 @@ impl Default for GraphCanvasState {
             max_lanes: 0,
             stash_lanes: 0,
             last_refs_hash: 0,
-            last_clicked_index: None,
+            last_clicked_hash: None,
             custom_graph_width: None,
             refs_width: DEFAULT_REFS_COLUMN_WIDTH,
             show_refs: true,
@@ -2252,7 +2254,7 @@ pub fn render_graph_canvas(
                     GraphAction::OpenWorkingChanges
                 } else {
                     let row_idx = target - extra_wip_rows;
-                    state.last_clicked_index = Some(row_idx);
+                    state.last_clicked_hash = Some(repo.rows[row_idx].hash.clone());
                     GraphAction::SelectCommit(repo.rows[row_idx].hash.clone())
                 });
             }
@@ -2562,19 +2564,19 @@ pub fn render_graph_canvas(
                 // Click and Multi-Selection on ENTIRE row
                 if resp.double_clicked() {
                     requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
-                    state.last_clicked_index = Some(row_idx);
+                    state.last_clicked_hash = Some(row.hash.clone());
                 } else if resp.clicked() {
                     let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
                     let is_shift = ui.input(|i| i.modifiers.shift);
 
                     if is_ctrl {
                         requested_action = Some(GraphAction::ToggleSelectCommit(row.hash.clone()));
-                        state.last_clicked_index = Some(row_idx);
-                    } else if is_shift && state.last_clicked_index.is_some() {
+                        state.last_clicked_hash = Some(row.hash.clone());
+                    } else if is_shift && state.last_clicked_hash.is_some() {
                         requested_action = Some(GraphAction::SelectRange(row.hash.clone()));
                     } else {
                         requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                        state.last_clicked_index = Some(row_idx);
+                        state.last_clicked_hash = Some(row.hash.clone());
                     }
                 }
 
@@ -3234,7 +3236,7 @@ pub fn render_graph_canvas(
                 };
                 if let Some(action) = label_action {
                     if matches!(action, GraphAction::SelectCommit(_)) {
-                        state.last_clicked_index = Some(row_idx);
+                        state.last_clicked_hash = Some(row.hash.clone());
                     }
                     requested_action = Some(action);
                 }
@@ -3275,12 +3277,12 @@ pub fn render_graph_canvas(
                     let is_shift = ui.input(|i| i.modifiers.shift);
                     if is_ctrl {
                         requested_action = Some(GraphAction::ToggleSelectCommit(row.hash.clone()));
-                        state.last_clicked_index = Some(row_idx);
-                    } else if is_shift && state.last_clicked_index.is_some() {
+                        state.last_clicked_hash = Some(row.hash.clone());
+                    } else if is_shift && state.last_clicked_hash.is_some() {
                         requested_action = Some(GraphAction::SelectRange(row.hash.clone()));
                     } else {
                         requested_action = Some(GraphAction::SelectCommit(row.hash.clone()));
-                        state.last_clicked_index = Some(row_idx);
+                        state.last_clicked_hash = Some(row.hash.clone());
                     }
                 }
 

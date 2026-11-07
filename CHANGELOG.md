@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Shift+click** in the graph selects from the commit clicked before, even after a refresh added
+  commits on top or a filter changed the rows: it used to start from the row the commit had been
+  on, so Revert or Cherry-Pick got another range of commits.
 - **Reset Defaults** in Settings asks first and resets only the preferences: the repository list
   and its categories, the trusted repositories, what each repository hides in the graph, its AI
   instructions and the forge accounts stay. It used to wipe them all at the first click, and the
