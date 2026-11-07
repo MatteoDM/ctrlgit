@@ -56,6 +56,14 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 4.10 | Basso | Riprodotto | La copia dei file in un worktree nuovo segue i link simbolici | **Corretto** |
 | 4.11 | Basso | Verificato sul codice | L'autosquash sceglie il primo commit che inizia con il soggetto | **Corretto** (`amend!` resta fuori) |
 | 4.12 | Basso | Verificato sul codice | "Skip hooks when replaying commits" non vale per un continue con il messaggio | **Corretto** |
+| 5.1 | Alto | Riprodotto | *Start Rebase* con un piano preparato prima di un commit nuovo toglie quel commit dal branch | Da correggere |
+| 5.2 | Medio | Riprodotto | Ctrl+Enter in un dialogo (per esempio *Create Tag*) fa anche il commit del messaggio a metà | Da correggere |
+| 5.3 | Medio | Verificato sul codice | *Force Remove Worktree* cancella le modifiche non committate del worktree senza chiedere | Da correggere |
+| 5.4 | Medio | Riprodotto | *Restart Conflicts* butta le risoluzioni fatte a mano senza chiedere | Da correggere |
+| 5.5 | Medio | Verificato sul codice | *Reset Defaults* azzera senza chiedere anche repository, categorie e repository fidati | Da correggere |
+| 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | Da correggere |
+| 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | Da correggere |
+| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | Da correggere |
 
 ---
 
@@ -1468,3 +1476,230 @@ fine 999 superati, 0 falliti, 9 ignorati).
   Undo: "Undid the last commit", Redo lo rimette), 4.5 (*Quick Stash File* su `a[1].txt`: `a1.txt`
   resta modificato), 4.6 (*Add to .gitignore* su `src/[slug].tsx`: sparisce solo quel file). Gli
   altri punti sono coperti solo dai test; nessuna prova su Windows o macOS.
+
+---
+
+## Fase 5 — Layer UI
+
+Review sul commit `665f9ea`; le correzioni sono in fondo alla sezione. Le riproduzioni sono test
+e2e temporanei in `crates/ctrlgit-ui/src/app/e2e_tests.rs` (git 2.56.0), cancellati dopo l'uso.
+
+### Censimento
+
+Ambito: `crates/ctrlgit-ui`, soprattutto `app.rs`, `inspector/conflict_merge.rs`, `settings.rs`,
+`sidebar/mod.rs`, `inspector/diff_view.rs`, `graph/canvas.rs`, `app/compare_view.rs`. Checklist:
+le skill `git-semantics` (scorciatoie, conferme, errori), `write-tests` e `run-app`.
+
+- **Selezioni che arrivano al core**: tutti gli `HashSet` del layer UI. Le selezioni di file
+  (`selected_files`, `selected_staged_files`) passano sempre da un filtro sulla lista ordinata dei
+  file; le righe del diff (`selected_lines`) servono solo a sapere se una riga è scelta, la patch
+  segue l'ordine del diff; i ref nascosti si salvano ordinati. Le selezioni di commit vanno al core
+  in ordine qualsiasi, ma il core le ordina: `in_graph_order` (revert, fase 4), `cherry_pick_plan`
+  e `branch_rebase_plan` (`--topo-order`), `oldest_first` (Compare). Nessun punto nuovo.
+- **Scorciatoie** (109 punti con `key_pressed` o `consume_key`): Ctrl+Z/Y, Ctrl+W/T/Tab, frecce,
+  F7, Delete nella barra laterale e tasti dell'editor del rebase guardano già se un campo di testo
+  ha la tastiera. Non lo fanno Ctrl+Enter del commit (5.2), Alt+← (5.7) e G/B/S del bisect con un
+  dialogo aperto (5.7). Ctrl+F, Ctrl+P, Ctrl+O, Ctrl+B, Ctrl+J, Ctrl+`, F5 e lo zoom scattano anche
+  da un campo di testo, ma lì non scrivono niente: vanno bene.
+- **ID egui duplicati**: egui li segnala nei build di debug con un testo "🔥 … use of … ID". Un
+  test temporaneo li cerca in grafo, Changes (piatto e ad albero, con file in stage e no nella
+  stessa cartella), diff, Compare, tutte le pagine di Settings, Reflog, menu di un commit, Git
+  Console, palette dei comandi, due commit scelti, uno stash, un merge con conflitti e il merge
+  tool. Nessun duplicato. (Lo stesso controllo, provato su due widget con lo stesso ID, li trova.)
+- **Stato dopo un refresh o un cambio di repository**: `open_repository_now` e `swap_repo_view`
+  (`app/repo_view.rs`) azzerano o salvano per repository quasi tutto (selezioni, diff, editor,
+  Compare, reflog, ricerca, messaggi). I risultati dei thread portano il repository da cui
+  vengono (`root`) e un'epoca, e quelli di un repository lasciato vengono scartati o detti nella
+  barra di stato. Restano fuori l'editor del rebase interattivo (5.1) e l'ancora dello Shift+clic
+  nel grafo (5.6).
+- **Conferme sulle azioni distruttive**: `DestructiveAction` copre discard, hard reset, stash,
+  branch, tag, branch remoti e lock LFS; abort, skip, rimozione di remote e cancellazione di un
+  branch non unito hanno il loro dialogo. Mancano *Force Remove Worktree* (5.3), *Restart
+  Conflicts* (5.4) e *Reset Defaults* in Settings (5.5).
+- **Messaggi d'errore**: la barra di stato mostra la prima riga e il resto nel tooltip, e un
+  errore resta 15 secondi con un clic che apre la Git Console. Ma l'errore si riconosce dal
+  testo (5.8).
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 5.1 | Alto | Riprodotto | *Start Rebase* con un piano preparato prima di un commit nuovo toglie quel commit dal branch, e dice "completed" |
+| 5.2 | Medio | Riprodotto | Ctrl+Enter in un dialogo (per esempio *Create Tag*) fa anche il commit del messaggio scritto a metà nel pannello |
+| 5.3 | Medio | Verificato sul codice | *Force Remove Worktree* cancella le modifiche non committate e i file nuovi del worktree senza chiedere |
+| 5.4 | Medio | Riprodotto | *Restart Conflicts* rimette i marker nei file già risolti a mano, senza chiedere |
+| 5.5 | Medio | Verificato sul codice | *Reset Defaults* azzera senza chiedere anche repository recenti, categorie, repository fidati e istruzioni AI per repository |
+| 5.6 | Medio | Riprodotto | Dopo un refresh che aggiunge commit lo Shift+clic nel grafo parte dalla riga sbagliata |
+| 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre; G/B/S del bisect scattano sotto un dialogo |
+| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console |
+
+### 5.1 — *Start Rebase* con un piano preparato prima di un commit nuovo toglie quel commit dal branch · Alto
+
+**Dove**: `app.rs:4533` (`start_rebase_editor`), `interactive_rebase.rs:326`
+(`run_interactive_rebase`).
+
+**Cosa succede**: l'editor del rebase interattivo prepara il piano (i commit da `base` a HEAD)
+quando si apre, e resta aperto finché l'utente non preme *Start Rebase*. Intanto il branch può
+cambiare: un commit dal pannello Commit (che resta usabile accanto all'editor), un pull, un
+commit da un terminale, un checkout di un altro branch dalla barra laterale. Al via CtrlGit
+scrive il piano vecchio come todo di `git rebase -i <base>`: per git un commit che non è nel todo
+è un commit da togliere (`rebase.missingCommitsCheck` vale `ignore`). Il commit nuovo sparisce dal
+branch (resta solo nel reflog) e la barra di stato dice **"Interactive rebase completed"**. Con un
+altro branch in checkout, quel branch viene riscritto con i commit del primo.
+
+**Riproduzione** (e2e temporaneo): *Interactive rebase from here...* su `second`, poi un commit
+`late commit` da git e un refresh; *Start Rebase* → `git log` = `second`, `base`.
+
+**Correzione proposta**: prima di scrivere il todo, `run_interactive_rebase` controlla che i commit
+di `base..HEAD` (o di tutta la storia, dalla radice) siano esattamente quelli del piano; se no
+rifiuta con una frase ("il branch è cambiato, apri di nuovo l'editor"). Per il cherry-pick
+interattivo, che va sempre su HEAD, la UI controlla che il branch sia ancora quello scritto
+nell'editor (*onto*).
+
+**Test**: core: un commit dopo il piano, e un checkout di un altro branch, fanno rifiutare il
+rebase senza toccare nulla. e2e: lo scenario sopra lascia `late commit` e dice perché.
+
+### 5.2 — Ctrl+Enter in un dialogo fa anche il commit del messaggio scritto a metà · Medio
+
+**Dove**: `inspector/mod.rs:1909`: il pannello Commit legge Ctrl+Enter con `key_pressed`, in
+qualunque punto della finestra.
+
+**Cosa succede**: il dialogo *Create Tag* crea il tag con Ctrl+Enter, e tutti i dialoghi con un
+campo confermano con Enter anche se Ctrl è premuto. Nessuno consuma il tasto: se nel pannello
+Commit c'è un messaggio (anche a metà) e qualcosa in stage, lo stesso Ctrl+Enter fa anche il
+commit, e il box del messaggio si svuota. Lo stesso vale da qualunque altro campo di testo con il
+pannello in vista (filtri, ricerca, editor del rebase). VS Code fa il commit con Ctrl+Enter solo
+dal box del messaggio.
+
+**Riproduzione** (e2e temporaneo): file in stage, "half written message" nel Summary, *Create Tag
+Here...* su `base`, nome `v1`, Ctrl+Enter → il tag c'è, e c'è anche un commit nuovo.
+
+**Correzione proposta**: Ctrl+Enter fa il commit quando il Summary o la Description hanno la
+tastiera, oppure quando nessun campo ce l'ha e nessun dialogo, menu o palette è aperto.
+
+**Test**: e2e: lo scenario sopra crea il tag e nessun commit, il messaggio resta; Ctrl+Enter dal
+Summary fa ancora il commit.
+
+### 5.3 — *Force Remove Worktree* cancella le modifiche del worktree senza chiedere · Medio
+
+**Dove**: `sidebar/mod.rs:3287`, `app.rs:7340` (`SidebarAction::RemoveWorktree`).
+
+**Cosa succede**: `git worktree remove --force` cancella la cartella del worktree anche con
+modifiche non committate e file non tracciati. Il pulsante sta subito sotto *Remove Worktree*, e
+spesso si preme proprio dopo che quello è stato rifiutato perché il worktree "contains modified
+or untracked files". Nessuna conferma: tutto il lavoro non committato di quel worktree è perso.
+*Discard All*, che fa lo stesso nella cartella aperta, chiede sempre.
+
+**Correzione proposta**: una `DestructiveAction::ForceRemoveWorktree` con la frase "le modifiche
+non committate e i file nuovi in <cartella> saranno cancellati", sempre chiesta come le altre
+azioni senza un'impostazione.
+
+**Test**: e2e: *Force Remove Worktree* su un worktree con una modifica chiede; Cancel lascia il
+worktree e la modifica, la conferma lo toglie.
+
+### 5.4 — *Restart Conflicts* butta le risoluzioni fatte a mano senza chiedere · Medio
+
+**Dove**: `app.rs:3389` (pulsante del banner), `inspector/operation_panel.rs:398` e `:422` (tutti e
+per file), `app.rs:3836` (`restart_conflicts`).
+
+**Cosa succede**: `restart_conflict_resolution` fa `git checkout --conflict=merge` dei file in
+conflitto e di quelli già segnati come risolti (attraverso `REUC`): il contenuto scritto a mano
+viene sostituito dai marker. È giusto che si possa fare, ma il pulsante del banner sta accanto ad
+*Abort*, che chiede conferma, e questo no. Una risoluzione lunga si perde con un clic (il blob
+risolto resta solo come oggetto non raggiungibile).
+
+**Riproduzione**: il test esistente
+`e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts` risolve un file, fa
+clic su *Restart Conflicts* e i marker tornano subito, senza dialogo.
+
+**Correzione proposta**: un dialogo che nomina i file (o "tutti i conflitti di questo commit") e
+dice che le risoluzioni scritte andranno perse.
+
+**Test**: e2e: *Restart conflicts* su un file risolto chiede; Cancel lascia la risoluzione, la
+conferma rimette i marker.
+
+### 5.5 — *Reset Defaults* azzera senza chiedere anche repository, categorie e repository fidati · Medio
+
+**Dove**: `settings.rs:583` (*Reset Defaults*), `settings.rs:1629` (*Clear All Recent
+Repositories*).
+
+**Cosa succede**: *Reset Defaults* ("Reset all application settings to factory defaults") mette
+`CtrlGitConfig::default()` e salva, al primo clic. Oltre alle preferenze perde anche dati che non
+sono preferenze: la lista dei repository e le categorie della barra laterale, i repository fidati
+(`trusted_repositories`: ognuno chiederà di nuovo), i ref nascosti per repository, le istruzioni
+AI per repository, i colori dei temi personalizzati. Non si annulla. *Clear All Recent
+Repositories* cancella senza chiedere anche tutte le categorie.
+
+**Correzione proposta**: una conferma nella pagina (il pulsante diventa "Reset all settings?" con
+*Reset* e *Cancel*), e il reset tiene i repository: lista, categorie, fiducia, ref nascosti e
+istruzioni AI per repository. *Clear All Recent Repositories* chiede allo stesso modo e lo dice se
+toglie anche le categorie.
+
+**Test**: e2e: *Reset Defaults* poi *Cancel* non cambia niente; la conferma rimette le preferenze
+e tiene repository, categorie e fiducia.
+
+### 5.6 — Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata · Medio
+
+**Dove**: `graph/canvas.rs:1458` (`last_clicked_index`), `app.rs:11605` (`SelectRange`).
+
+**Cosa succede**: l'inizio dell'intervallo dello Shift+clic è il **numero di riga** dell'ultimo
+commit cliccato, non il commit. Un refresh che aggiunge commit in cima (un commit, un pull, il
+fetch in background con un branch che avanza), un filtro del grafo o un cambio di repository
+spostano le righe, e lo Shift+clic seleziona un intervallo che parte da un altro commit. Il menu
+dice quanti commit sono scelti, ma *Revert*, *Cherry-Pick* ed *Edit messages* lavorano su
+quell'intervallo.
+
+**Riproduzione** (e2e temporaneo): clic su `base`, un commit nuovo da git e un refresh, Shift+clic
+su `second` → è scelto solo `second` (atteso: `second` e `base`).
+
+**Correzione proposta**: tenere l'id del commit cliccato e cercarne la riga al momento dello
+Shift+clic; se non c'è più, lo Shift+clic sceglie solo il commit cliccato.
+
+**Test**: e2e: lo scenario sopra sceglie `second` e `base`.
+
+### 5.7 — Alt+← mentre si scrive chiude il file aperto o porta al repository padre · Basso
+
+**Dove**: `app.rs:11459` (`editor_back`), `app.rs:9296` (`return_to_parent_key`),
+`bisect_panel.rs:89`.
+
+**Cosa succede**: in un campo di testo egui usa Alt+← per spostarsi di una parola (Option+← su
+macOS, dove è il tasto di tutti i giorni). Il diff guarda già se si sta scrivendo
+(`app.rs:11402`); l'editor di un file aperto no: Alt+← mentre si modifica il file chiude il file
+(le modifiche restano in memoria). In un submodule, Alt+← da qualunque campo (messaggio di commit,
+merge tool) apre il repository padre, o il dialogo che chiede se lasciarlo. Le lettere G, B e S
+del bisect guardano solo i campi di testo: con un dialogo senza campi aperto (una conferma) segnano
+il commit.
+
+**Riproduzione** (e2e temporaneo): `open_file_in_editor("a.txt")`, clic nel testo, Alt+← →
+`editor_file_path` è `None`.
+
+**Correzione proposta**: Alt+← torna indietro solo quando nessun campo di testo ha la tastiera;
+G/B/S solo senza dialoghi, menu o palette aperti.
+
+**Test**: e2e: Alt+← nell'editor sposta il cursore e il file resta aperto; fuori dal testo lo
+chiude ancora.
+
+### 5.8 — Alcuni errori si vedono come notizie · Basso
+
+**Dove**: `app.rs:15352` (`is_failure_status`).
+
+**Cosa succede**: la barra di stato riconosce un errore dal testo ("Could not", "Failed", " failed:"
+…). Restano fuori, e si vedono 5 secondi in blu senza il clic che apre la Git Console: l'errore di
+git di un push trascinato su un branch remoto (`push_branch_to`, il testo di git così com'è), le
+azioni su più ref fatte in parte ("Deleted branches: 1 of 2; not done: …"), "AI generation not
+started: …", "Created the worktree at …, but …", "… (repository refresh failed)", "The file's
+history stopped short: …", "Image decode error: …", "… is not a Git repository", "Not opened: …".
+
+**Correzione proposta**: per i messaggi costruiti dalla UI, una forma che il riconoscimento
+conosce; il push trascinato con "Push of '<branch>' failed: …". Separare del tutto errori e notizie
+(`set_error`) toccherebbe circa 300 chiamate: resta per la fase 9.
+
+**Test**: unit test di `is_failure_status` con i messaggi sopra.
+
+### Note
+
+- **Il layer UI regge bene il cambio di repository**: `RepoView` tiene per repository ricerca,
+  filtri, messaggio di commit, Compare e reflog; i risultati in ritardo vengono scartati o
+  detti con il nome del repository. I due punti di stato vecchio (5.1, 5.6) sono stati che non
+  sono legati al repository ma alle righe o al piano letti in un momento preciso.
+- **Le conferme mancanti** (5.3, 5.4, 5.5) sono azioni che il codice di `DestructiveAction` non
+  conosceva: non c'è un posto unico che elenca le azioni che buttano lavoro. La fase 9 può
+  proporlo.
