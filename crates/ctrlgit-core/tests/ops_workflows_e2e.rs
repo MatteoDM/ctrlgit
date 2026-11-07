@@ -2148,6 +2148,62 @@ fn branch_rebase_rewords_several_older_commits_and_keeps_their_content() {
 }
 
 #[test]
+fn a_rebase_plan_made_before_the_branch_changed_is_refused() {
+    let area = TestArea::new("interactive_rebase_stale_plan");
+    let repo = area.repo("stale");
+    commit_file(&repo, "a.txt", "a\n", "root");
+    let second = commit_file(&repo, "b.txt", "b\n", "second");
+    let (base, plan) =
+        branch_rebase_plan(root(&repo), std::slice::from_ref(&second)).expect("plan");
+    let steps: Vec<PlanStep> = plan
+        .iter()
+        .map(|c| step(&c.hash, RebaseAction::Reword, Some("second, reworded")))
+        .collect();
+
+    // A commit arrives while the plan is open: git would drop it, since the todo leaves it out.
+    let late = commit_file(&repo, "late.txt", "late\n", "late commit");
+    let error = run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::Branch { base: base.clone() },
+        &steps,
+    )
+    .expect_err("a plan without the new commit is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("1 commit(s) on it are not in the plan"),
+        "{error}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), late);
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "late commit\nsecond\nroot"
+    );
+
+    // Another branch checked out meanwhile is not rewritten with the plan's commits.
+    git(&repo, &["checkout", "-qb", "other", "HEAD~2"]);
+    let other = commit_file(&repo, "o.txt", "o\n", "other work");
+    let error = run_interactive_rebase(
+        root(&repo),
+        &RebaseTarget::Branch { base: base.clone() },
+        &steps,
+    )
+    .expect_err("the plan of another branch is refused");
+    assert!(error.to_string().contains("branch changed"), "{error}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), other);
+
+    // A plan that matches the branch runs.
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["reset", "-q", "--hard", &second]);
+    run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &steps)
+        .expect("the plan fits the branch");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "second, reworded\nroot"
+    );
+}
+
+#[test]
 fn interactive_rebase_stops_on_a_conflict_and_finishes_rewording_after_continue() {
     let area = TestArea::new("interactive_rebase_conflict");
     let repo = area.repo("conflict");

@@ -320,6 +320,46 @@ pub fn clean_rebase_work_dir(root: &str) {
     }
 }
 
+/// Why a plan of the current branch no longer fits it, if it does not: the commits from `base`
+/// (exclusive; `None`, the whole history) to HEAD must be exactly the plan's. A commit made, pulled
+/// or checked out after the plan was read is not in its todo, and git drops what a todo leaves
+/// out.
+fn plan_out_of_date(
+    root: &str,
+    base: Option<&str>,
+    steps: &[PlanStep],
+) -> AppResult<Option<String>> {
+    let range = match base {
+        Some(base) => format!("{base}..HEAD"),
+        None => "HEAD".to_string(),
+    };
+    let on_branch: std::collections::HashSet<String> = git_exec(root, &["rev-list", &range])?
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let planned: std::collections::HashSet<&str> =
+        steps.iter().map(|step| step.hash.as_str()).collect();
+    let unplanned = on_branch
+        .iter()
+        .filter(|hash| !planned.contains(hash.as_str()))
+        .count();
+    let gone = planned
+        .iter()
+        .filter(|hash| !on_branch.contains(**hash))
+        .count();
+    Ok(match (unplanned, gone) {
+        (0, 0) => None,
+        (0, _) => Some(
+            "The branch changed since this plan was made: some of its commits are no longer on the branch. Open the editor again."
+                .to_string(),
+        ),
+        (count, _) => Some(format!(
+            "The branch changed since this plan was made: {count} commit(s) on it are not in the plan and would be dropped. Open the editor again."
+        )),
+    })
+}
+
 /// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
 /// commit conflicts, or a command fails, the rebase stops there, in progress, and the error
 /// says so; at an `edit` step it stops without an error, as git does.
@@ -342,8 +382,11 @@ pub fn run_interactive_rebase(
         RebaseTarget::Branch { base: Some(base) } => args.push(base),
         RebaseTarget::Branch { base: None } => args.push("--root"),
     }
-    if let RebaseTarget::Branch { .. } = target {
+    if let RebaseTarget::Branch { base } = target {
         current_branch(root)?;
+        if let Some(problem) = plan_out_of_date(root, base.as_deref(), steps)? {
+            return Err(AppError::GitError(problem));
+        }
     }
 
     let work_dir = rebase_work_dir(root)?;

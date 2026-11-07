@@ -7573,6 +7573,70 @@ fn e2e_rebase_editor_stops_at_a_commit_to_edit() {
 }
 
 #[test]
+fn e2e_a_plan_made_before_the_branch_changed_is_not_applied() {
+    run_isolated(
+        "e2e_a_plan_made_before_the_branch_changed_is_not_applied",
+        |area| {
+            // The todo is the plan: a commit made after it was read would be dropped by git, and
+            // the status bar said "completed" (docs/CODE_REVIEW_2026-11.md, 5.1).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            d.app.selected_hashes = [head.clone()].into_iter().collect();
+            d.context_click_label("second");
+            d.click_label("Interactive rebase from here...");
+            d.target("Start Rebase").expect("the editor is shown");
+            fs::write(repo.join("late.txt"), "late\n").expect("write late.txt");
+            git(&repo, &["add", "late.txt"]);
+            git(&repo, &["commit", "-qm", "late commit"]);
+            d.app.refresh_state();
+            d.settle_until_still();
+            d.click_label("Start Rebase");
+            d.run_until("the rebase to be refused", |app| {
+                app.rebase_editor.is_none() && app.local_jobs_pending == 0
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s"]),
+                "late commit\nsecond\nbase\n"
+            );
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(status.contains("not in the plan"), "{status}");
+            assert!(is_failure_status(&status), "{status}");
+
+            // An interactive cherry-pick goes where the editor says, or nowhere.
+            d.app.selected_hashes = [head].into_iter().collect();
+            d.context_click_label("second");
+            d.click_label("Cherry-Pick 1 commit(s)...");
+            d.target("Start Cherry-Pick")
+                .expect("the cherry-pick editor is shown");
+            git(&repo, &["checkout", "-q", "-b", "elsewhere", "HEAD~2"]);
+            d.app.refresh_state();
+            d.run_until("the checkout to show", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branch.as_deref() == Some("elsewhere"))
+            });
+            d.click_label("Start Cherry-Pick");
+            d.settle();
+            assert!(d.app.rebase_editor.is_none());
+            assert_eq!(git_stdout(&repo, &["log", "--format=%s"]), "base\n");
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(status.starts_with("Cannot cherry-pick"), "{status}");
+        },
+    );
+}
+
+#[test]
 fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
     run_isolated(
         "e2e_rebase_editor_cherry_picks_selected_commits_dropping_one",

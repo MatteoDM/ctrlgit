@@ -159,7 +159,11 @@ Autosquash finds a `fixup!`/`squash!` target as git does: equal subject, then id
 subject (`autosquash_finds_the_target_as_git_does`). `edit`
 makes git exit 0 with the rebase still in progress — check `detect_operation` after a
 successful run (`RebaseOutcome::StoppedToEdit`) and keep the work files the remaining `exec`
-lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`.
+lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`. The editor stays
+open while the branch can move: a plan whose commits are no longer exactly `base..HEAD` is refused
+(`plan_out_of_date`), since git drops what the todo leaves out. Tests:
+`a_rebase_plan_made_before_the_branch_changed_is_refused`,
+`e2e_a_plan_made_before_the_branch_changed_is_not_applied`.
 
 **Push destinations.** Leave `push.default` to git. When git refuses a plain push because the
 upstream's name differs (`ops::is_upstream_name_mismatch`), ask where to push (**Where to

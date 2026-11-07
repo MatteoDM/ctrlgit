@@ -47,6 +47,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- **Start Rebase** no longer drops the commits made, pulled or checked out after the interactive
+  rebase editor opened: a plan that no longer matches the branch is refused with a sentence
+  (git drops what the todo leaves out, and the status bar said "completed"). An interactive
+  cherry-pick is refused when another branch is checked out than the one its editor names.
 - Rewording a commit with about 2 000 or more commits after it no longer hangs forever (and with it
   every staging, commit or checkout clicked afterwards): Git's answer is read while it is still
   being fed the commits.

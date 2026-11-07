@@ -4444,14 +4444,7 @@ impl CtrlGitApp {
                 return;
             }
         };
-        let repo = self.repo_state.as_ref();
-        let onto = repo
-            .and_then(|repo| repo.branch.clone())
-            .or_else(|| {
-                repo.and_then(|repo| repo.head.as_deref())
-                    .map(|head| head[..7.min(head.len())].to_string())
-            })
-            .unwrap_or_else(|| "HEAD".to_string());
+        let onto = self.cherry_pick_onto();
         self.active_tab = AppTab::Graph;
         self.rebase_editor = Some(RebaseEditorState::new(
             RebaseEditorKind::CherryPick { onto },
@@ -4530,7 +4523,31 @@ impl CtrlGitApp {
     }
 
     /// Runs the plan of the open rebase editor in the background and closes the editor.
+    /// Where an interactive cherry-pick goes: the branch checked out, or HEAD's short id.
+    fn cherry_pick_onto(&self) -> String {
+        let repo = self.repo_state.as_ref();
+        repo.and_then(|repo| repo.branch.clone())
+            .or_else(|| {
+                repo.and_then(|repo| repo.head.as_deref())
+                    .map(|head| head[..7.min(head.len())].to_string())
+            })
+            .unwrap_or_else(|| "HEAD".to_string())
+    }
+
     fn start_rebase_editor(&mut self) {
+        // The editor names where the commits go; after a checkout they would go elsewhere.
+        if let Some(RebaseEditorKind::CherryPick { onto }) =
+            self.rebase_editor.as_ref().map(|editor| &editor.kind)
+            && *onto != self.cherry_pick_onto()
+        {
+            let message = format!(
+                "Cannot cherry-pick: the plan was made for '{onto}', and '{}' is checked out now. Open the editor again.",
+                self.cherry_pick_onto()
+            );
+            self.rebase_editor = None;
+            self.set_status(message);
+            return;
+        }
         let Some(editor) = self.rebase_editor.take() else {
             return;
         };
