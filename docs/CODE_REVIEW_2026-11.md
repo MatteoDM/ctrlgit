@@ -70,17 +70,22 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | **Corretto** |
 | 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | **Corretto in parte** (la ricerca resta) |
 | 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | **Corretto** |
-| 7.1 | Medio | Verificato sul codice | Windows: con Git for Windows Git LFS risulta "non installato" e le funzioni LFS restano spente | **Corretto** (da confermare su Windows) |
+| 7.1 | Medio | Riprodotto (Windows) | Windows: con Git for Windows Git LFS risulta "non installato" e le funzioni LFS restano spente | **Corretto**, confermato su Windows (con `ucrt64` di Git 2.56) |
 | 7.2 | Medio | Dedotto | macOS: aperta dal Dock, l'app non trova i programmi di Homebrew (git-lfs, node degli hook) | **Corretto** (da confermare su macOS) |
 | 7.3 | Medio | Riprodotto | Un editor con spazi nel path e degli argomenti, o tra virgolette, non parte | **Corretto** |
-| 7.4 | Basso | Verificato sul codice | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta | **Corretto in parte** (il merge tool; il terminale no) |
-| 7.5 | Basso | Verificato sul codice | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta | Rimandato: da provare su Windows |
+| 7.4 | Basso | Riprodotto (Windows) | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta | **Corretto**, confermato su Windows (anche il terminale) |
+| 7.5 | Basso | Riprodotto (Windows) | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta | Rimandato: provato su Windows, serve un thread (vedi sotto) |
 | 7.6 | Basso | Verificato sul codice | README: per macOS 15+ l'istruzione per aprire l'app la prima volta non vale più | **Corretto** |
 | 7.7 | Basso | Riprodotto | Clone da un path Windows (`C:\work\proj`): il nome della cartella è sbagliato | **Corretto** |
 | 7.8 | Basso | Riprodotto | Worktree di un branch `nul` o `fix\|bug`: su Windows la cartella proposta non si può creare | **Corretto** |
 | 7.9 | Basso | Riprodotto | Fiducia: ogni file della cartella degli hook conta come hook (su Windows sempre) | **Corretto** |
 | 7.10 | Basso | Verificato sul codice | Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 | **Corretto** |
 | 7.11 | Basso | Dedotto | macOS: aperta dal Dock, il terminale integrato parte senza `LANG` | **Corretto** (da confermare su macOS) |
+| 7.12 | Medio | Riprodotto (Windows) | Windows: il merge tool non parte: git non crea la cartella di `--prefix` scritta con `\` | **Corretto** |
+| 7.13 | Medio | Riprodotto (Windows) | Windows: *Cancel* aspetta, fino alla sua fine, un processo rimasto senza padre | **Corretto** |
+| 7.14 | Medio | Riprodotto (Windows) | I pacchetti non si costruiscono: `cargo about --frozen` vuole i crate di tutte le piattaforme | **Corretto** |
+| 7.15 | Basso | Riprodotto (Windows) | Clippy con `-D warnings` fallisce su Windows: 8 errori sotto `cfg` | **Corretto** |
+| 7.16 | Basso | Riprodotto (Windows) | Due test falliscono su Windows per come sono scritti | **Corretto** |
 
 ---
 
@@ -2382,3 +2387,153 @@ solo Windows o macOS: coperti dai test, nessuna prova su quelle macchine.
   della sessione non si installa, senza errori (la password si chiede a ogni comando).
 - Le Note restano come sono: `--version` su Windows, smoke test che non avviano il binario (fase
   8), Terminal.app fisso su macOS, *Reveal* che non seleziona il file.
+
+## Verifica su Windows (2026-11-07)
+
+I punti della fase 7 da confermare su Windows, e il codice delle fasi 0–6 compilato ed eseguito
+per la prima volta su Windows. Macchina: Windows 11 Pro 26300 (personale, senza l'antivirus
+aziendale), Rust 1.99.1 MSVC, Git for Windows 2.52.0 e poi 2.56.0.4 (aggiornato durante la
+verifica), Git LFS anche dall'installer a parte, Windows Terminal, VS Code. Le prove sulle
+funzioni di `ctrlgit-core` sono programmi usa e getta nello scratchpad, alcuni con
+`windows_subsystem = "windows"` come la build di release (senza console, perché è lì che una
+console nuova si vede); le finestre di console si contano con `EnumWindows`
+(`ConsoleWindowClass`, `CASCADIA_HOSTING_WINDOW_CLASS`). Non ho cliccato nella finestra
+dell'app: in questa sessione non c'era il computer use.
+
+### Build, pacchetti e installazione
+
+`scripts/package.ps1` produce `ctrlgit-v0.14.0-windows-x86_64-setup.exe` e lo zip portabile
+(Inno Setup 6, cargo-about), ma solo dopo `cargo fetch` (7.14). L'installer, silenzioso e per
+utente, aggiorna la 0.14.0 già installata in `%LOCALAPPDATA%\Programs\CtrlGit`: Windows la
+registra come "CtrlGit 0.14.0" e l'app si apre. `ctrlgit --version` con l'output rediretto stampa
+`ctrlgit 0.14.0` (la Nota della fase 7 sulla console resta com'è).
+
+### Suite e lint su Windows
+
+Primo giro, sul codice com'era: `cargo test --workspace --locked --no-fail-fast` con **6 test
+falliti** (7.12, 7.13, 7.16) e clippy con `-D warnings` fermo su `ctrlgit-core` con 3 errori,
+dietro i quali ce n'erano altri 5 (7.15). Dopo le correzioni, con Git 2.52: **1005 superati, 0
+falliti, 9 ignorati**, clippy pulito; lo stesso con Git 2.56.
+
+### Punti della fase 7
+
+- **7.1, confermato e completato.** Con il PATH di un'installazione normale (sistema più
+  `Git\cmd`) il problema non c'è più: Git for Windows recente mette in `Git\cmd` un
+  `git-lfs.exe` di 46 KB che rimanda a quello vero, e `which` lo trova. C'è ancora con un git
+  preso da `Git\bin`, e con un Git for Windows vecchio. Con solo `Git\bin` nel PATH:
+  `lfs_next_to_git` trova `mingw64\bin\git-lfs.exe` (Git 2.52), `is_lfs_installed` è vero e
+  `get_lfs_state` conta i file di un repository LFS. **Ma Git for Windows 2.56 ha spostato i
+  suoi programmi da `mingw64` a `ucrt64`**: lì la ricerca non trovava niente e Git LFS risultava
+  di nuovo non installato. Ora guarda in `ucrt64\bin`, poi `mingw64\bin` e `clangarm64\bin`;
+  provato con Git 2.56 (`ucrt64\bin\git-lfs.exe`). Il test usa tutte e due le strutture.
+- **7.4, confermato.** Un `.cmd` avviato senza nascondere la console (il controllo) apre una
+  finestra di Windows Terminal per tutta la sua durata; il merge tool avviato da
+  `run_merge_tool` con un `.cmd` finto che aspetta 5 secondi non ne apre nessuna, e il file è
+  risolto. Per il terminale: `cmd.exe /c start cmd.exe` com'era apre e chiude una finestra di
+  Windows Terminal prima di quella vera; con `CREATE_NO_WINDOW` sul `cmd.exe` esterno si apre
+  solo quella vera. Il dubbio della fase 7 (nasconderla nasconde anche quella vera) non regge:
+  corretto in `open_terminal`.
+- **7.5, provato, resta rimandato.** Con la feature `shellexecute-on-windows` *Open Folder* apre
+  la cartella stessa, non quella sopra con la cartella selezionata (letto da `Shell.Application`:
+  stessa `LocationURL`, niente selezionato). La finestra arriva prima: 0,50–0,66 s dalla chiamata
+  invece di 1,27–1,56 s con PowerShell (3 prove ciascuno, avvio del programma di prova compreso).
+  Ma `that_detached` con ShellExecute **blocca chi chiama per 0,39–0,44 s**, contro i 9 ms di
+  adesso: dal thread dell'interfaccia sarebbe un frame fermo per mezzo secondo. La correzione è
+  la feature più l'apertura su un thread, in ogni punto che chiama `open::that_detached`.
+- **Note.** `open_in_editor` che ripete se l'errore è 26: non provato, resta innocuo.
+
+### 7.12 — Windows: il merge tool non parte · Medio
+
+**Dove**: `mergetool.rs` (`prepare_merge_files`, `git checkout-index --stage=N --prefix=…`).
+
+**Cosa succede**: git crea le cartelle di `--prefix` solo dove trova `/` (`create_directories`
+in `entry.c`). Il prefisso è `C:\…\ctrlgit-merge-…\stage-1\`, tutto con `\`: git non crea
+`stage-1` e si ferma con "unable to create file …\stage-1\a.txt: No such file or directory".
+Ogni *Open in merge tool* su Windows finisce con "Could not read the BASE version", senza avviare
+il tool. Non è nella v0.14.0: il passaggio da `checkout-index` è arrivato dopo.
+
+**Riproduzione**: `git checkout-index --stage=1 --prefix=<cartella>\stage-1\ -- a.txt` fallisce;
+con `/` o con la cartella già creata funziona. Due test della suite falliscono su Windows per
+questo.
+
+**Correzione**: `prepare_merge_files` crea la cartella `stage-N` prima di chiamare git.
+
+**Test**: `the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding`
+ed `e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository`, che c'erano già e su
+Windows ora passano. Provato anche con un `.cmd` vero: riceve i quattro path e risolve il file.
+
+### 7.13 — Windows: *Cancel* aspetta un processo rimasto senza padre · Medio
+
+**Dove**: `git/exec.rs` (`stop_process_tree`, `wait_for_output`, `run_stoppable`).
+
+**Cosa succede**: su Windows lo stop era `taskkill /T /F` sul git avviato. `taskkill /T`
+percorre gli id dei padri, e non trova un processo il cui padre è già finito: un `sh` fermato
+mentre avviava `sleep`, un hook che lascia un programma in background. Quel processo tiene
+aperte le pipe di git, e CtrlGit aspetta la fine delle letture: *Cancel* non ferma niente
+finché il processo non finisce da solo (30 s nel test, per sempre con un programma che non
+finisce). Su Linux e macOS il gruppo di processi lo prende.
+
+**Riproduzione**: `e2e_cancel_stops_the_git_action_running` fallisce nella suite completa e passa
+da solo; con 8 copie in parallelo 1 su 8 fallisce dopo 31 s, e 8 s dopo *Cancel* c'è un
+`sleep.exe 30` vivo con il padre morto. Deterministico: l'alias `!(sleep 30 &); sleep 30`.
+
+**Correzione**: su Windows git va in un *job object* appena avviato (`Job::holding`); lo stop
+termina il job (tutto quello che git ha avviato, anche senza padre), poi `taskkill /T` per
+quello che fosse partito prima di entrare nel job. Senza `KILL_ON_JOB_CLOSE`: chiudere il job
+non ferma niente, e un `git gc --auto` lasciato da un comando finito continua. Se Windows rifiuta
+il job resta `taskkill`. `windows-sys` 0.61 c'era già nel lock (`notify`, `gix`, `tempfile`):
+solo le feature `Win32_System_JobObjects`, `Win32_Security`, `Win32_Foundation`.
+
+**Test**: `a_cancelled_command_stops_what_outlived_its_parent` (tutte le piattaforme): 30,1 s
+senza la correzione, 1,2 s con.
+
+### 7.14 — I pacchetti non si costruiscono: `cargo about --frozen` · Medio
+
+**Dove**: `scripts/package.ps1`, `scripts/third_party_licenses.sh`, il passo *Package (Windows)*
+di `release.yml` (la correzione 0.2).
+
+**Cosa succede**: `packaging/about.toml` elenca cinque target, e `cargo about generate --frozen`
+legge i crate di tutti: su Windows mancano quelli che solo Linux o macOS usano ("failed to
+download `ab_glyph` … --frozen was specified"). Una build scarica solo i crate della sua
+piattaforma, quindi lo stesso succede nei job della release su un runner nuovo, su tutte e tre le
+piattaforme. Nessun tag contiene ancora la 0.2: la prossima release si sarebbe fermata qui.
+
+**Riproduzione**: `package.ps1` su Windows, con il registro di cargo riempito dalla sola build.
+
+**Correzione**: `cargo fetch --locked` prima di `cargo about`, nei tre punti: scarica le versioni
+del lock di tutte le piattaforme; `--frozen` resta per `cargo about`.
+
+**Test**: `package.ps1` produce installer e zip con `THIRD_PARTY_LICENSES.txt`. Il job della
+release non è stato provato (vedi sotto).
+
+### 7.15 — Clippy fallisce su Windows · Basso
+
+La CI fa il lint solo su Linux. Su Windows, con `-D warnings`: `let mut builder` senza mode in
+`ai.rs` e `mergetool.rs` (`unused_mut`), il `return Ok(())` finale di `open_terminal`
+(`needless_return`, lo stesso su macOS), e cinque funzioni o import usati solo da test Unix
+(`git_status_ok`, `open_in_editor` e `open_terminal` in `ops_workflows_e2e.rs`,
+`open_terminal_drawer`, `run_in_terminal`) o solo su Linux (`parse_folder_picker_result`).
+Corretti con `cfg` sui test e `cfg_attr(…, allow(…))` con il motivo; `open_terminal` restituisce
+il valore del blocco, come già faceva il ramo Linux.
+
+### 7.16 — Due test falliscono su Windows per come sono scritti · Basso
+
+- `option_like_names.rs`: il tag `--output=<path assoluto>` con un path di Windows contiene `:` e
+  `\`, che git rifiuta nei nomi dei ref su ogni piattaforma. Ora il marcatore è un nome relativo,
+  che git scriverebbe nella cartella in cui gira (il clone), ed è lì che il test controlla.
+- `e2e_command_palette_and_quick_file_open`: da 6.5 i file di Ctrl+P arrivano da un thread, e il
+  test guardava `a.txt` subito dopo il tasto. Su Linux git risponde entro quei frame, su Windows
+  no. Ora aspetta il caricamento, come il test di 6.5.
+
+### Restano
+
+- **macOS** e **la CI sulle tre piattaforme**: niente di questo è stato provato su macOS; il
+  job *build* della release (con la correzione 7.14) gira solo in CI.
+- **Nella finestra vera su Windows**, a mano: *Cancel* di un fetch, credenziali HTTPS (porta
+  locale con token), stage di righe con CRLF, richiesta di fiducia per gli hook, *Open in
+  Editor* e merge tool con VS Code.
+- 7.5 come sopra.
+- Nuova nota, tutte le piattaforme: `git_exec_stream` su *Cancel* ferma solo git
+  (`child.kill()`), non quello che ha avviato, e non mette git in un gruppo di processi.
+
+Suite con Git 2.56.0.4: clippy pulito, **1005 superati, 0 falliti, 9 ignorati**.

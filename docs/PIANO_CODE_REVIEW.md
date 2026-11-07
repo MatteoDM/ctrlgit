@@ -151,6 +151,6 @@ codice che coprono è cambiato.
 | 4. Correttezza del core | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 5. Layer UI | fatta e corretta (2026-11-07): 1 punto alto, 5 medi, 2 bassi |
 | 6. Prestazioni | fatta e corretta (2026-11-07): 3 punti medi, 3 bassi |
-| 7. Piattaforme | fatta e corretta (2026-11-07): 3 punti medi, 8 bassi; alcuni da confermare su Windows e macOS |
+| 7. Piattaforme | fatta e corretta (2026-11-07): 3 punti medi, 8 bassi; verificata su Windows (2026-11-07): 3 medi e 2 bassi in più, corretti; macOS da confermare |
 | 8. Test e CI | da fare |
 | 9. Manutenibilità | da fare |
