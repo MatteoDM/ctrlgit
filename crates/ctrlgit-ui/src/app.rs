@@ -7623,7 +7623,9 @@ impl CtrlGitApp {
                         set_upstream,
                         force_opt,
                     )
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| {
+                        format!("Push of '{local}' to {remote}/{remote_branch} failed: {e}")
+                    })
                 });
             }
             DropAction::Compare { base, head } => {
@@ -15456,7 +15458,15 @@ fn is_failure_status(message: &str) -> bool {
         || first.contains(" failed:")
         || first.contains(" failed in ")
         || first.ends_with(" failed")
+        || first.ends_with(" failed)")
         || first.starts_with("Push stopped")
+        // Several refs at once, some refused (`run_each`).
+        || first.contains("; not done: ")
+        || first.contains(" not started: ")
+        || first.contains(" stopped short: ")
+        || first.ends_with(" is not a Git repository")
+        || first.starts_with("Not opened: ")
+        || (first.starts_with("Created the worktree at ") && first.contains(", but "))
 }
 
 /// The push Git LFS stopped because someone else locked files it changes, said with the files
@@ -15505,6 +15515,15 @@ mod action_tests {
             "Failed to open editor: not found",
             "Background fetch failed: offline",
             "Push stopped by Git LFS locks: a.psd - Alice. Ask for them to be unlocked",
+            // Messages that did not start the usual way (docs/CODE_REVIEW_2026-11.md, 5.8).
+            "Push of 'main' to origin/main failed: ! [rejected] main -> main (fetch first)",
+            "Deleted branches: 1 of 2; not done: topic: not fully merged",
+            "AI generation not started: no API key",
+            "Created the worktree at '/w/x', but its submodules could not be cloned",
+            "Repository refreshed (repository refresh failed)",
+            "The file's history stopped short: bad object",
+            "/home/me/notes is not a Git repository",
+            "Not opened: 'file:///etc' is not a web address",
         ] {
             assert!(super::is_failure_status(failure), "{failure}");
         }
@@ -15513,6 +15532,8 @@ mod action_tests {
             "Reading Git LFS locks…",
             "Unlocked 'a.psd' (forced)",
             "Copied branch name: failed-build",
+            "Deleted branches: 2",
+            "Created the worktree at '/w/x'",
         ] {
             assert!(!super::is_failure_status(news), "{news}");
         }

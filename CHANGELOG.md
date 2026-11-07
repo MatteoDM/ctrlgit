@@ -47,6 +47,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- More failures show as errors in the status bar (red, 15 seconds, a click opens the Git Console)
+  instead of as passing news: a branch pushed by dragging it onto a remote branch and refused
+  (now "Push of '<branch>' to <remote>/<branch> failed: …"), branches, tags or stashes handled
+  together with some refused, an AI request not started, a worktree created without its
+  submodules, a folder that is not a repository.
 - **Shift+click** in the graph selects from the commit clicked before, even after a refresh added
   commits on top or a filter changed the rows: it used to start from the row the commit had been
   on, so Revert or Cherry-Pick got another range of commits.
