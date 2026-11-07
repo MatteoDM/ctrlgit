@@ -131,13 +131,19 @@ skill explains the budgets, the rules that keep large repositories fast, and ref
 
 | Task | Command | Notes |
 | :--- | :--- | :--- |
-| **Clippy** | `cargo clippy --workspace --all-targets --locked` | The codebase already has warnings (mostly `collapsible_if`). Check that the files you changed add none. |
-| **Format current file** | `rustfmt --edition 2024 <open file>` | Formats only the file in the editor. |
-| **Verify before commit** | Test everything, then Clippy | The check to run before committing or opening a pull request. |
+| **Clippy** | `cargo clippy --workspace --all-targets --locked -- -D warnings` | No warnings allowed. Lint levels are in `[workspace.lints]` in `Cargo.toml`. |
+| **Format** | `cargo fmt --all` | The whole workspace is rustfmt-clean. |
+| **Check formatting** | `cargo fmt --all --check` | |
+| **Verify before commit** | Test everything, Clippy, Check formatting | What CI checks: run it before committing or opening a pull request. |
 
-Do not run `cargo fmt` on the whole workspace: the code is not rustfmt-clean, and it would rewrite
-thousands of unrelated lines and bury your real change in the diff. Format new files, and files
-that were already clean. **Format current file** is the safe way to do that.
+CI runs the same checks in the *Lint* job (Linux only: code under `cfg(windows)` or
+`cfg(target_os = "macos")` is compiled by the tests on those platforms but not linted).
+The *Dependencies* workflow runs `cargo deny check` (configured in `deny.toml`) on every change to
+the dependencies and once a week: known vulnerabilities, yanked versions, licenses, sources.
+Locally: `cargo install --locked cargo-deny`, then `cargo deny check`.
+
+The formatting of the whole workspace is one commit, listed in `.git-blame-ignore-revs`; to have
+`git blame` skip it: `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
 ### Package
 
@@ -150,6 +156,11 @@ On Linux and macOS the task runs [`scripts/package.sh`](../scripts/package.sh) w
 it builds the release binary, takes the version from `Cargo.toml` and names the files after the
 platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
 
+- **Everywhere**: [cargo-about](https://github.com/EmbarkStudios/cargo-about)
+  (`cargo install --locked --features cli cargo-about`), which writes `THIRD_PARTY_LICENSES.txt`,
+  the license notices of every crate in the binary, shipped next to `LICENSE` in every package
+  ([`scripts/third_party_licenses.sh`](../scripts/third_party_licenses.sh), configured in
+  `packaging/about.toml`).
 - **Linux**: [nFPM](https://nfpm.goreleaser.com) and
   [appimagetool](https://github.com/AppImage/appimagetool) on `PATH`. CI pins the versions it uses
   in `.github/workflows/release.yml`; download the same ones.
@@ -190,4 +201,7 @@ release workflow (next section).
   WSL's. The other tasks work from any default terminal, Command Prompt included.
 - **`nfpm` or `appimagetool` not found**: install them as described in the Package section, or
   point the `NFPM` and `APPIMAGETOOL` environment variables at them.
+- **`cargo-about not found`, or it rejects a license**: install it as described in the Package
+  section. A dependency under a license that is not listed in `packaging/about.toml` stops the
+  packaging: check that it allows MIT distribution, then add it there and in `deny.toml`.
 - **The app crashed**: read the terminal output, or `ctrlgit_crash.log` in the temporary folder.

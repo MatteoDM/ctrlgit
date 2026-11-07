@@ -11,6 +11,8 @@
 #          link to /Applications to drag it onto.
 #   Linux: ctrlgit-v<version>-<label>.{deb,rpm,pkg.tar.zst,AppImage}. Needs nfpm and appimagetool,
 #          from PATH or from the NFPM and APPIMAGETOOL environment variables.
+#   Both ship THIRD_PARTY_LICENSES.txt, written by scripts/third_party_licenses.sh (needs
+#   cargo-about).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,12 +48,17 @@ mkdir -p "$dist"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
+# The notices of the crates built into the binary, next to LICENSE in every package.
+notices="$root/target/package/THIRD_PARTY_LICENSES.txt"
+"$root/scripts/third_party_licenses.sh" "$notices"
+
 package_macos() {
   local app="$stage/dmg/CtrlGit.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$bin" "$app/Contents/MacOS/ctrlgit"
   cp "$root/apps/ctrlgit/assets/icon.icns" "$app/Contents/Resources/icon.icns"
   cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+  cp "$notices" "$app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -107,8 +114,9 @@ package_linux() {
   # AppImage: a single executable that runs without installing anything.
   local appdir="$stage/CtrlGit.AppDir"
   mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" \
-    "$appdir/usr/share/icons/hicolor/256x256/apps"
+    "$appdir/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/share/licenses/ctrlgit"
   cp "$bin" "$appdir/usr/bin/ctrlgit"
+  cp "$root/LICENSE" "$notices" "$appdir/usr/share/licenses/ctrlgit/"
   cp "$root/packaging/linux/ctrlgit.desktop" "$appdir/ctrlgit.desktop"
   cp "$root/packaging/linux/ctrlgit.desktop" "$appdir/usr/share/applications/ctrlgit.desktop"
   cp "$root/apps/ctrlgit/assets/icon.png" "$appdir/ctrlgit.png"

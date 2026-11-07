@@ -2798,20 +2798,18 @@ fn line_widths(text: &str, lines: &[LineSpan]) -> (usize, usize) {
 }
 
 fn parse_hunk_numbers(line: &str, old_num: &mut usize, new_num: &mut usize) {
-    if let Some(start) = line.find('-') {
-        if let Some(space) = line[start + 1..].find(' ') {
+    if let Some(start) = line.find('-')
+        && let Some(space) = line[start + 1..].find(' ') {
             let old_part = &line[start + 1..start + 1 + space];
             let num = old_part.split(',').next().unwrap_or("0");
             *old_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
         }
-    }
-    if let Some(start) = line.find('+') {
-        if let Some(space) = line[start + 1..].find(' ') {
+    if let Some(start) = line.find('+')
+        && let Some(space) = line[start + 1..].find(' ') {
             let new_part = &line[start + 1..start + 1 + space];
             let num = new_part.split(',').next().unwrap_or("0");
             *new_num = num.parse::<usize>().unwrap_or(1).saturating_sub(1);
         }
-    }
 }
 
 #[cfg(test)]
@@ -3565,7 +3563,7 @@ index 1234567..89abcdef 100644
 
     #[test]
     fn side_by_side_horizontal_scrolling_is_synchronized_across_columns() {
-        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_testing = \"".to_string() + &"x".repeat(300) + &"\";\n").into();
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_testing = \"".to_string() + &"x".repeat(300) + "\";\n").into();
         let ctx = egui::Context::default();
         let mut mode = DiffMode::SideBySide;
         let mut selection = DiffSelectionState::default();
@@ -3611,7 +3609,7 @@ index 1234567..89abcdef 100644
 
     #[test]
     fn side_by_side_embedded_horizontal_scrolling_is_synchronized() {
-        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_embedded = \"".to_string() + &"y".repeat(300) + &"\";\n").into();
+        let diff: Arc<str> = ("@@ -1,2 +1,2 @@\n-short\n+let very_long_line_for_embedded = \"".to_string() + &"y".repeat(300) + "\";\n").into();
         let ctx = egui::Context::default();
         let file_path = "src/embedded.rs";
         let input = egui::RawInput {

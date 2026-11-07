@@ -728,11 +728,10 @@ fn render_collapsing_section_header(
                     response.eye_clicked = true;
                 }
             }
-            if let Some(tooltip) = add_tooltip {
-                if codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
+            if let Some(tooltip) = add_tooltip
+                && codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked() {
                     response.add_clicked = true;
                 }
-            }
             if !compact {
                 ui.label(
                     egui::RichText::new(count_text)
@@ -817,13 +816,12 @@ pub fn render_sidebar(
                 vec2(right_w, ui_px(24.0)),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    if state.show_repo_manager {
-                        if codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository")
+                    if state.show_repo_manager
+                        && codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository")
                             .clicked()
                         {
                             state.show_repo_manager = false;
                         }
-                    }
                 },
             );
         }
@@ -891,15 +889,13 @@ pub fn render_sidebar(
                     }
                     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if ui.button("✔").clicked()
-                        || (enter_pressed && (r.has_focus() || r.lost_focus()))
-                    {
-                        if !state.new_group_buffer.trim().is_empty() {
+                    if (ui.button("✔").clicked()
+                        || (enter_pressed && (r.has_focus() || r.lost_focus())))
+                        && !state.new_group_buffer.trim().is_empty() {
                             config.add_group(state.new_group_buffer.trim());
                             let _ = ctrlgit_core::config::save_config(config);
                             state.show_new_group_row = false;
                         }
-                    }
                     if ui.button("✕").clicked() || (esc_pressed && r.has_focus()) {
                         state.show_new_group_row = false;
                     }
@@ -987,11 +983,9 @@ pub fn render_sidebar(
                                 }
                                 if let Some(payload) =
                                     drop_response.dnd_release_payload::<RepoDragPayload>()
-                                {
-                                    if !group.repos.contains(&payload.path) {
+                                    && !group.repos.contains(&payload.path) {
                                         dropped_repo = Some(payload.path.clone());
                                     }
-                                }
                                 if drop_response.clicked() {
                                     toggle_group = true;
                                 }
@@ -1180,12 +1174,11 @@ pub fn render_sidebar(
                         }
                         ui.menu_button("Move to Category...", |ui| {
                             for g_name in &all_groups {
-                                if *g_name != current_grp {
-                                    if ui.button(g_name).clicked() {
+                                if *g_name != current_grp
+                                    && ui.button(g_name).clicked() {
                                         repo_to_move = Some((path_owned.clone(), g_name.clone()));
                                         ui.close();
                                     }
-                                }
                             }
                         });
                         ui.separator();
@@ -1876,12 +1869,11 @@ pub fn render_sidebar(
                                     tip.push_str(&format!("
 Fetch: {fetch}"));
                                 }
-                                if let Some(ref push) = d.push_url {
-                                    if Some(push) != d.fetch_url.as_ref() {
+                                if let Some(ref push) = d.push_url
+                                    && Some(push) != d.fetch_url.as_ref() {
                                         tip.push_str(&format!("
 Push:  {push}"));
                                     }
-                                }
                                 tip
                             }
                             None => format!("Remote '{}'", r_name),
@@ -2020,15 +2012,14 @@ Push:  {push}"));
                                     requested_action = Some(SidebarAction::RemoveRemotePrompt(r_name_clone.clone()));
                                     ui.close();
                                 }
-                                if let Some(detail) = r_detail {
-                                    if let Some(ref fetch) = detail.fetch_url {
+                                if let Some(detail) = r_detail
+                                    && let Some(ref fetch) = detail.fetch_url {
                                         ui.separator();
                                         if ui.button("Copy Remote URL").clicked() {
                                             ui.ctx().copy_text(fetch.clone());
                                             ui.close();
                                         }
                                     }
-                                }
                             });
                         });
 
@@ -2151,12 +2142,11 @@ Push:  {push}"));
                                         let contained = crate::branch_menu::is_ancestor(repo, &rb.hash, head) == Some(true);
                                         if let Some(ref current) = current_branch {
                                             let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
-                                            if short_name == current && behind {
-                                                if ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
+                                            if short_name == current && behind
+                                                && ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
                                                     requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
                                                     ui.close();
                                                 }
-                                            }
                                         }
                                         ui.separator();
                                         if let Some(ref current) = current_branch.as_ref().filter(|_| !contained) {
@@ -2399,11 +2389,10 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                                     .font(font_small())
                                     .color(text_dim()),
                             );
-                            if active_state_lower != "all" {
-                                if ui.small_button(format!("Show all ({total_loaded})")).clicked() {
+                            if active_state_lower != "all"
+                                && ui.small_button(format!("Show all ({total_loaded})")).clicked() {
                                     state.pull_requests_filter_state = Some("all".to_string());
                                 }
-                            }
                             if ui.small_button("↻").on_hover_text("Refresh pull requests").clicked() {
                                 requested_action = Some(SidebarAction::RefreshPullRequests);
                             }
@@ -3082,11 +3071,10 @@ Right-click for options",
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
-                    if resp.clicked() {
-                        if !wt.hash.is_empty() {
+                    if resp.clicked()
+                        && !wt.hash.is_empty() {
                             requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
                         }
-                    }
 
                     if resp.double_clicked() {
                         requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
@@ -3133,12 +3121,11 @@ Right-click for options",
                             requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
                             ui.close();
                         }
-                        if !wt_hash.is_empty() {
-                            if ui.button("● Select Commit in Graph").clicked() {
+                        if !wt_hash.is_empty()
+                            && ui.button("● Select Commit in Graph").clicked() {
                                 requested_action = Some(SidebarAction::SelectCommit(wt_hash.clone()));
                                 ui.close();
                             }
-                        }
                         ui.separator();
                         if is_locked {
                             if ui.button("🔓 Unlock Worktree").clicked() {
@@ -3546,7 +3533,7 @@ mod tests {
             updated_at: "2026-10-15".to_string(),
         };
 
-        let prs = vec![pr_open.clone(), pr_draft.clone(), pr_merged.clone()];
+        let prs = [pr_open.clone(), pr_draft.clone(), pr_merged.clone()];
 
         let open_prs: Vec<_> = prs.iter().filter(|pr| {
             matches!(pr.state, ctrlgit_core::forge::PullRequestState::Open)

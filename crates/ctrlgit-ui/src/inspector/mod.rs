@@ -369,22 +369,18 @@ pub fn render_inspector(
                                     "View diff in center stage",
                                 )
                                 .clicked()
-                                {
-                                    if let Some(first) = md.files.first() {
+                                    && let Some(first) = md.files.first() {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
-                                }
                             } else {
                                 if codicon_button(ui, Codicon::DiffUnified, "Diff")
                                     .on_hover_text("View diff in center stage")
                                     .clicked()
-                                {
-                                    if let Some(first) = md.files.first() {
+                                    && let Some(first) = md.files.first() {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
-                                }
                             }
                         }
                     },
@@ -649,22 +645,18 @@ pub fn render_inspector(
                                     "View diff in center stage",
                                 )
                                 .clicked()
-                                {
-                                    if let Some(first) = first_file {
+                                    && let Some(first) = first_file {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
-                                }
                             } else {
                                 if codicon_button(ui, Codicon::DiffUnified, "Diff")
                                     .on_hover_text("View diff in center stage")
                                     .clicked()
-                                {
-                                    if let Some(first) = first_file {
+                                    && let Some(first) = first_file {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(first.clone()));
                                     }
-                                }
                             }
                         }
                     },
@@ -1122,8 +1114,7 @@ pub fn render_inspector(
                             if resp.clicked() {
                                 let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
                                 let is_shift = ui.input(|i| i.modifiers.shift);
-                                if is_shift && state.last_clicked_file.is_some() {
-                                    let anchor = state.last_clicked_file.as_ref().unwrap();
+                                if let (true, Some(anchor)) = (is_shift, state.last_clicked_file.as_ref()) {
                                     let unstaged_paths: Vec<&str> = repo
                                         .working
                                         .unstaged
@@ -1137,10 +1128,8 @@ pub fn render_inspector(
                                             .position(|p| *p == file.path.as_str()),
                                     ) {
                                         let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
-                                        for idx in min..=max {
-                                            state
-                                                .selected_files
-                                                .insert(unstaged_paths[idx].to_string());
+                                        for path in &unstaged_paths[min..=max] {
+                                            state.selected_files.insert(path.to_string());
                                         }
                                     } else {
                                         state.selected_files.insert(file.path.clone());
@@ -1520,8 +1509,7 @@ pub fn render_inspector(
                             if resp.clicked() {
                                 let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
                                 let is_shift = ui.input(|i| i.modifiers.shift);
-                                if is_shift && state.last_clicked_file.is_some() {
-                                    let anchor = state.last_clicked_file.as_ref().unwrap();
+                                if let (true, Some(anchor)) = (is_shift, state.last_clicked_file.as_ref()) {
                                     let staged_paths: Vec<&str> = repo
                                         .working
                                         .staged
@@ -1533,10 +1521,9 @@ pub fn render_inspector(
                                         staged_paths.iter().position(|p| *p == file.path.as_str()),
                                     ) {
                                         let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
-                                        for idx in min..=max {
-                                            state
-                                                .selected_files
-                                                .insert(staged_paths[idx].to_string());
+                                        // The Staged list has its own selection.
+                                        for path in &staged_paths[min..=max] {
+                                            state.selected_staged_files.insert(path.to_string());
                                         }
                                     } else {
                                         state.selected_staged_files.insert(file.path.clone());
@@ -2118,26 +2105,22 @@ pub fn render_gitignore_menu(
                 *requested_action = Some(InspectorAction::AddToGitignore(opts.file_pattern.clone()));
                 ui.close();
             }
-            if let Some(ext) = &opts.ext_pattern {
-                if ui.button(format!("All '{}' Files", ext)).clicked() {
+            if let Some(ext) = &opts.ext_pattern
+                && ui.button(format!("All '{}' Files", ext)).clicked() {
                     *requested_action = Some(InspectorAction::AddToGitignore(ext.clone()));
                     ui.close();
                 }
-            }
-            if let Some(dir) = &opts.dir_pattern {
-                if ui.button(format!("Directory '{}'", dir)).clicked() {
+            if let Some(dir) = &opts.dir_pattern
+                && ui.button(format!("Directory '{}'", dir)).clicked() {
                     *requested_action = Some(InspectorAction::AddToGitignore(dir.clone()));
                     ui.close();
                 }
-            }
-            if let Some(top_dir) = &opts.top_dir_pattern {
-                if Some(top_dir) != opts.dir_pattern.as_ref() {
-                    if ui.button(format!("Top Directory '{}'", top_dir)).clicked() {
+            if let Some(top_dir) = &opts.top_dir_pattern
+                && Some(top_dir) != opts.dir_pattern.as_ref()
+                    && ui.button(format!("Top Directory '{}'", top_dir)).clicked() {
                         *requested_action = Some(InspectorAction::AddToGitignore(top_dir.clone()));
                         ui.close();
                     }
-                }
-            }
         });
     }
 }

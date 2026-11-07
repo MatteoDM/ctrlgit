@@ -3,7 +3,9 @@
 # scripts/package.sh.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
-# Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php), installed for all users or per user.
+# Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php), installed for all users or per user,
+# and cargo-about (`cargo install --locked --features cli cargo-about`) for the third-party
+# license notices.
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
@@ -22,12 +24,17 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found: install it from https://jrsoftware.org/isinfo.php" }
 
-New-Item -ItemType Directory -Force dist | Out-Null
+New-Item -ItemType Directory -Force dist, target\package | Out-Null
 $name = "ctrlgit-v$version-windows-x86_64"
 $exe = (Resolve-Path 'target\release\ctrlgit.exe').Path
 
+# The notices of the crates built into the binary (as scripts/third_party_licenses.sh does).
+$notices = 'target\package\THIRD_PARTY_LICENSES.txt'
+cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $notices packaging/about.hbs
+if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE (cargo install --locked --features cli cargo-about)" }
+
 # Portable build: unzip anywhere and run, nothing installed.
-Compress-Archive -Path $exe, README.md, LICENSE -DestinationPath "dist\$name-portable.zip" -Force
+Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath "dist\$name-portable.zip" -Force
 
 & $iscc /Qp "/DAppVersion=$version" "/DSourceExe=$exe" "/DOutputDir=$((Resolve-Path dist).Path)" packaging\windows\ctrlgit.iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }

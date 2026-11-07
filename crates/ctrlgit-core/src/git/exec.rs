@@ -127,17 +127,16 @@ pub fn log_git_command(
 }
 
 pub fn get_git_command_log() -> Vec<GitCommandLogEntry> {
-    if let Ok(lock) = COMMAND_LOG.read() {
-        if let Some(queue) = lock.as_ref() {
+    if let Ok(lock) = COMMAND_LOG.read()
+        && let Some(queue) = lock.as_ref() {
             return queue.iter().cloned().collect();
         }
-    }
     Vec::new()
 }
 
 pub fn get_git_command_log_summary() -> (usize, usize) {
-    if let Ok(lock) = COMMAND_LOG.read() {
-        if let Some(queue) = lock.as_ref() {
+    if let Ok(lock) = COMMAND_LOG.read()
+        && let Some(queue) = lock.as_ref() {
             let total = queue.len();
             let err_count = queue
                 .iter()
@@ -145,16 +144,14 @@ pub fn get_git_command_log_summary() -> (usize, usize) {
                 .count();
             return (total, err_count);
         }
-    }
     (0, 0)
 }
 
 pub fn clear_git_command_log() {
-    if let Ok(mut lock) = COMMAND_LOG.write() {
-        if let Some(queue) = lock.as_mut() {
+    if let Ok(mut lock) = COMMAND_LOG.write()
+        && let Some(queue) = lock.as_mut() {
             queue.clear();
         }
-    }
 }
 
 /// Why [`run_stoppable`] brought no output back.
@@ -417,11 +414,10 @@ fn git_command(git_bin: &Path, repo_path: &Path, str_args: &[&str], envs: &[(&st
     cmd.envs(envs.iter().copied());
 
     // Disable optional locks on read-only inspection commands to avoid contention
-    if let Some(&first) = str_args.first() {
-        if is_read_only(first) {
+    if let Some(&first) = str_args.first()
+        && is_read_only(first) {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
-    }
     cmd
 }
 
@@ -535,11 +531,10 @@ fn git_exec_raw<S: AsRef<str>>(
         AppError::GitError(format!("Failed to start git process: {}", e))
     })?;
 
-    if let Some(input) = stdin_data {
-        if let Some(mut stdin) = child.stdin.take() {
+    if let Some(input) = stdin_data
+        && let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input);
         }
-    }
 
     let output = child.wait_with_output().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;

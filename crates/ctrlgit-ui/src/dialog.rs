@@ -190,15 +190,14 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                     if let Some(ref d) = starting_dir {
                         cmd.arg(format!("--filename={}/", d.to_string_lossy()));
                     }
-                    if let Ok(output) = cmd.output() {
-                        if output.status.success() {
+                    if let Ok(output) = cmd.output()
+                        && output.status.success() {
                             let path_str =
                                 String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }
                         }
-                    }
                 }
 
                 if picked.is_none() && which::which("kdialog").is_ok() {
@@ -208,15 +207,14 @@ pub fn spawn_safe_file_dialog(tx: Sender<PathBuf>, starting_dir: Option<PathBuf>
                         cmd.arg(d.to_string_lossy().to_string());
                     }
                     cmd.args(["--title", &title_string]);
-                    if let Ok(output) = cmd.output() {
-                        if output.status.success() {
+                    if let Ok(output) = cmd.output()
+                        && output.status.success() {
                             let path_str =
                                 String::from_utf8_lossy(&output.stdout).trim().to_string();
                             if !path_str.is_empty() {
                                 picked = Some(PathBuf::from(path_str));
                             }
                         }
-                    }
                 }
             }
 
@@ -363,7 +361,7 @@ mod tests {
         ));
         assert!(matches!(
             parse_folder_picker_result(true, Some(0), b"/tmp/repository\n"),
-            FolderPickerResult::Selected(path) if path == PathBuf::from("/tmp/repository")
+            FolderPickerResult::Selected(path) if path == *"/tmp/repository"
         ));
     }
 }

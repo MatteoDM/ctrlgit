@@ -32,6 +32,9 @@ pub struct WorkingSnapshot {
 }
 
 /// Result of [`refresh_repo_state`].
+// One value per refresh, moved straight into the app: boxing `Working` too would only add an
+// allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum RefreshOutcome {
     /// History or refs changed (or there was no previous refresh): a complete new state.
@@ -1120,8 +1123,8 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
         d.files = parse_diff_stat(&files_out);
 
         // If this is a stash commit with untracked files (3 parents), also collect untracked files from ^3
-        if d.parents.len() >= 3 {
-            if let Ok(untracked_files_out) = git_exec(
+        if d.parents.len() >= 3
+            && let Ok(untracked_files_out) = git_exec(
                 root,
                 &[
                     "diff-tree",
@@ -1141,7 +1144,6 @@ pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitD
                     });
                 }
             }
-        }
     }
 
     Ok(detail)

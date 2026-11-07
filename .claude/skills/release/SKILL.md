@@ -8,7 +8,8 @@ description: Cut a CtrlGit release — bump the workspace version, verify, commi
 The `CI and Release` workflow (`.github/workflows/release.yml`) does the building. A release is
 just a version bump plus a matching tag.
 
-Pipeline: `test` (Linux, Windows, macOS) → `prepare` (reads the `ctrlgit` package version with
+Pipeline: `test` (Linux, Windows, macOS) and `lint` (Linux: `cargo fmt --all --check`, clippy
+with `-D warnings`) → `prepare` (reads the `ctrlgit` package version with
 `cargo metadata`; fails if the tag is not exactly `v<version>`) → `build` (5 targets:
 linux x86_64/aarch64, windows x86_64, macOS arm64/x86_64; each one packages and then smoke-tests
 what it produced) → `release` (only on `v*` tags: creates the GitHub release with the CHANGELOG
@@ -18,7 +19,11 @@ Files per release: Windows `…-windows-x86_64-setup.exe` (Inno Setup, `packagin
 per-user install without admin by default) and `…-windows-x86_64-portable.zip`; macOS
 `…-macos-{arm64,x86_64}.dmg`; Linux `…-linux-{x86_64,aarch64}.{deb,rpm,pkg.tar.zst,AppImage}`
 (nFPM `packaging/linux/nfpm.yaml` + appimagetool). nfpm and appimagetool versions and SHA256s are
-pinned in the workflow's *Install Linux packaging tools* step; bump both together. Never change the
+pinned in the workflow's *Install Linux packaging tools* step; bump both together. Every package
+also ships `THIRD_PARTY_LICENSES.txt`, written by cargo-about (`taiki-e/install-action`, version
+pinned in the build job) from `packaging/about.toml` and `packaging/about.hbs`; the smoke tests check
+it is there. A new dependency under a license missing from `packaging/about.toml` fails the build:
+add the license there and in `deny.toml` (the *Dependencies* workflow, `cargo deny check`). Never change the
 `AppId` GUID in `ctrlgit.iss`: Windows uses it to upgrade and uninstall. A tag with a `-`
 (e.g. `v0.3.0-rc.1`) is published as a prerelease. `workflow_dispatch` builds artifacts without
 publishing.
@@ -80,7 +85,8 @@ the same labels as CI). CI passes the three arguments explicitly and the binary 
 `scripts/package.sh <target|""> <label> <version>`, where the target is the Rust triple (empty for
 the host build in `target/release`). On
 macOS the script builds `CtrlGit.app` (Info.plist, icon, ad-hoc signature, not notarized) inside a
-`.dmg`. On Linux it builds the `.deb`, `.rpm`, `.pkg.tar.zst` and `.AppImage`; it needs `nfpm` and
+`.dmg`. Every platform needs cargo-about (`cargo install --locked --features cli cargo-about`)
+for `THIRD_PARTY_LICENSES.txt` (`scripts/third_party_licenses.sh`). On Linux it builds the `.deb`, `.rpm`, `.pkg.tar.zst` and `.AppImage`; it needs `nfpm` and
 `appimagetool` on `PATH` or in the `NFPM` / `APPIMAGETOOL` variables (download the versions pinned
 in the workflow). Output goes to `dist/` (not tracked; don't commit it). On Windows,
 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1` builds the release binary

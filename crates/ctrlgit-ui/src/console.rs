@@ -269,11 +269,10 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
         }
 
         // If no selection yet, select the last executed command
-        if state.selected_id.is_none() {
-            if let Some(last) = filtered_entries.last() {
+        if state.selected_id.is_none()
+            && let Some(last) = filtered_entries.last() {
                 state.selected_id = Some(last.id);
             }
-        }
 
         // Split view: Left = Master Command Table, Right = Output / Details Inspector
         let avail_w = ui.available_width();

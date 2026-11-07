@@ -1485,13 +1485,11 @@ impl CtrlGitApp {
                 return Some(p);
             }
         }
-        if !self.repo_root.is_empty() {
-            if let Some(parent) = std::path::Path::new(&self.repo_root).parent() {
-                if parent.is_dir() {
+        if !self.repo_root.is_empty()
+            && let Some(parent) = std::path::Path::new(&self.repo_root).parent()
+                && parent.is_dir() {
                     return Some(parent.to_path_buf());
                 }
-            }
-        }
         std::env::current_dir().ok()
     }
 
@@ -1998,7 +1996,7 @@ impl CtrlGitApp {
     pub fn prune_all_remotes(&mut self) {
         self.queue_local_job("Pruning all remotes", None, move |root| {
             ctrlgit_core::ops::prune_all_remotes(root)
-                .map(|out| format!("{out}"))
+                .map(|out| out.to_string())
                 .map_err(|e| format!("Error pruning remotes: {e}"))
         });
     }
@@ -3126,11 +3124,10 @@ impl CtrlGitApp {
                 ui.separator();
                 let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", true, compact)
                     .on_hover_text("Open a system terminal in the repository root");
-                if terminal_button.clicked() {
-                    if let Err(e) = open_terminal(&self.repo_root) {
+                if terminal_button.clicked()
+                    && let Err(e) = open_terminal(&self.repo_root) {
                         self.set_status(format!("Failed to open terminal: {}", e));
                     }
-                }
                 if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                     let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                     let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
@@ -3677,12 +3674,11 @@ impl CtrlGitApp {
             "{} closed; '{path}' still has conflict markers",
             outcome.tool
         ));
-        if editing_this {
-            if let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve) {
+        if editing_this
+            && let Ok(mut editor) = new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve) {
                 editor.external_tool = Some(outcome.tool);
                 self.inspector_state.conflict_editor = Some(editor);
             }
-        }
     }
 
     /// Opens the reword dialog with the commit's full message and, for an older commit, what
@@ -4090,33 +4086,27 @@ impl CtrlGitApp {
                 let trimmed = self.search_query.trim();
                 let path_filter_target = if let Some(p) = trimmed.strip_prefix("path:") {
                     Some(p.trim())
-                } else if let Some(p) = trimmed.strip_prefix("-- ") {
-                    Some(p.trim())
-                } else {
-                    None
-                };
+                } else { trimmed.strip_prefix("-- ").map(|p| p.trim()) };
 
                 if self.graph_search_filter {
-                    if let Some(p) = path_filter_target {
-                        if enter && !p.is_empty() {
+                    if let Some(p) = path_filter_target
+                        && enter && !p.is_empty() {
                             self.set_graph_path_filter(Some(p.to_string()));
                             self.search_query.clear();
                             self.graph_search_open = false;
                             return;
                         }
-                    }
                     if resp.changed() || (resp.lost_focus() && enter) {
                         self.refresh_state();
                     }
                 } else if (resp.lost_focus() && enter) || (resp.has_focus() && (up || down)) {
-                    if let Some(p) = path_filter_target {
-                        if enter && !p.is_empty() {
+                    if let Some(p) = path_filter_target
+                        && enter && !p.is_empty() {
                             self.set_graph_path_filter(Some(p.to_string()));
                             self.search_query.clear();
                             self.graph_search_open = false;
                             return;
                         }
-                    }
                     step = Some(!(up || (enter && shift)));
                 }
                 if resp.lost_focus() && enter {
@@ -4852,10 +4842,8 @@ impl CtrlGitApp {
             Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
                 let mut lines = std::collections::HashSet::new();
                 if let Some(hunk_map) = map.get(hunk_idx) {
-                    for (_line_idx, raw_pos) in hunk_map.iter().enumerate() {
-                        if let Some((raw_hunk, raw_line)) = raw_pos {
-                            lines.insert((*raw_hunk as usize, *raw_line as usize));
-                        }
+                    for (raw_hunk, raw_line) in hunk_map.iter().flatten() {
+                        lines.insert((*raw_hunk as usize, *raw_line as usize));
                     }
                 }
                 build_selected_patch(raw, path, &lines, mode)
@@ -5344,11 +5332,10 @@ impl CtrlGitApp {
     }
 
     pub fn switch_to_repo_tab(&mut self, index: usize) {
-        if let Some(target) = self.open_repo_tabs.get(index).cloned() {
-            if target != self.repo_root {
+        if let Some(target) = self.open_repo_tabs.get(index).cloned()
+            && target != self.repo_root {
                 self.open_repository(target);
             }
-        }
     }
 
     fn render_repo_tabs_bar(&mut self, ui: &mut egui::Ui, next_open_repo: &mut Option<String>, next_close_tab: &mut Option<usize>) {
@@ -6087,7 +6074,7 @@ impl CtrlGitApp {
                             }
                             SidebarAction::SyncSubmodule(path) => {
                                 self.queue_local_job(&format!("Syncing submodule '{path}'"), None, move |root| {
-                                    ctrlgit_core::ops::sync_submodules(root, Some(&[path.clone()]), false)
+                                    ctrlgit_core::ops::sync_submodules(root, Some(std::slice::from_ref(&path)), false)
                                         .map(|_| format!("Synchronized submodule '{path}'"))
                                         .map_err(|e| format!("Failed to sync submodule: {e}"))
                                 });
@@ -6124,7 +6111,7 @@ impl CtrlGitApp {
                                         .unwrap_or_else(|_| full_path.clone());
                                     let follow_up = Some(JobFollowUp::OpenRepository { path: full_path.clone() });
                                     self.queue_local_job(&format!("Initializing submodule '{rel_str}'"), follow_up, move |root| {
-                                        update_submodules(root, Some(&[rel_str.clone()]), true)
+                                        update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
                                             .map(|_| format!("Initialized submodule '{rel_str}'"))
                                             .map_err(|e| format!("Could not initialize submodule '{rel_str}': {e}"))
                                     });
@@ -6497,7 +6484,7 @@ impl CtrlGitApp {
             return;
         };
         let q = |s: &str| ctrlgit_core::forge::url_encode_component(s);
-        let path = |s: &str| s.split('/').map(|part| ctrlgit_core::forge::url_encode_component(part)).collect::<Vec<_>>().join("/");
+        let path = |s: &str| s.split('/').map(ctrlgit_core::forge::url_encode_component).collect::<Vec<_>>().join("/");
         let pr_url = match provider {
             ctrlgit_core::forge::ForgeProvider::GitHub => {
                 format!("https://{host}/{project}/compare/{}...{}?expand=1", path(&clean_base), path(&clean_head))
@@ -6707,8 +6694,8 @@ impl CtrlGitApp {
         }
 
         // Operation / Conflicts
-        if let Some(ref repo) = self.repo_state {
-            if repo.operation.is_some() && !repo.working.conflicts.is_empty() {
+        if let Some(ref repo) = self.repo_state
+            && repo.operation.is_some() && !repo.working.conflicts.is_empty() {
                 let conflicts = &repo.working.conflicts;
                 let current_idx = self
                     .inspector_state
@@ -6735,7 +6722,6 @@ impl CtrlGitApp {
                 self.open_conflict_file(conflict_file);
                 return;
             }
-        }
 
         // Working tree changes (WIP mode: unstaged first, staged second)
         if let Some(ref repo) = self.repo_state.clone() {
@@ -6849,16 +6835,14 @@ impl CtrlGitApp {
                 .iter()
                 .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
             if !is_present {
-                if let Some(stash) = repo.stashes.iter().find(|s| s.hash == hash) {
-                    if let Some(ref p) = stash.parent_hash {
-                        if repo.rows.iter().any(|r| {
+                if let Some(stash) = repo.stashes.iter().find(|s| s.hash == hash)
+                    && let Some(ref p) = stash.parent_hash
+                        && repo.rows.iter().any(|r| {
                             r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash)
                         }) {
                             self.graph_state.scroll_to_hash = Some(p.clone());
                             return;
                         }
-                    }
-                }
 
                 if repo.has_more {
                     let needed_count = match git_exec(
@@ -7941,15 +7925,14 @@ impl eframe::App for CtrlGitApp {
         let return_to_parent_key = ui.input(|i| {
             i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)
         });
-        if return_to_parent_key {
-            if let Some(parent) = self
+        if return_to_parent_key
+            && let Some(parent) = self
                 .repo_state
                 .as_ref()
                 .and_then(|r| r.parent_repo.as_ref())
             {
                 next_open_repo = Some(parent.root.clone());
             }
-        }
         if ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
@@ -8542,8 +8525,8 @@ impl eframe::App for CtrlGitApp {
                 });
 
                 // Zone B: Center Notification Badge (Dedicated isolated rect, no overlap with repo root or tools)
-                if has_status_msg {
-                    if let Some((ref msg, _)) = self.status_message {
+                if has_status_msg
+                    && let Some((ref msg, _)) = self.status_message {
                         let failure = is_failure_status(msg);
                         let (icon, tone) = if failure { (Codicon::Error, danger()) } else { (Codicon::Info, info()) };
                         let one_line = msg.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -8587,7 +8570,6 @@ impl eframe::App for CtrlGitApp {
                             badge.on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
                     }
-                }
 
                 // Zone C: Right Tools (Console, Terminal, Editor)
                 let right_alloc_w = ui.available_width();
@@ -11398,8 +11380,8 @@ fn render_prompt_modal(
                             }
                         }
 
-                        if let Some(msg) = &d.message {
-                            if !msg.trim().is_empty() {
+                        if let Some(msg) = &d.message
+                            && !msg.trim().is_empty() {
                                 ui.add_space(6.0);
                                 ui.label(egui::RichText::new("Message:").color(text_dim()));
                                 egui::Frame::new()
@@ -11413,7 +11395,6 @@ fn render_prompt_modal(
                                         });
                                     });
                             }
-                        }
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
@@ -12265,11 +12246,10 @@ Commits on your local branches will not be affected."
                         // Auto-suggest path if path is empty when url changes
                         if *url != prev_url && path.trim().is_empty() {
                             let clean_url = url.trim().trim_end_matches('/').trim_end_matches(".git");
-                            if let Some(name) = clean_url.rsplit('/').next().or_else(|| clean_url.rsplit('\\').next()) {
-                                if !name.is_empty() {
+                            if let Some(name) = clean_url.rsplit('/').next().or_else(|| clean_url.rsplit('\\').next())
+                                && !name.is_empty() {
                                     *path = name.to_string();
                                 }
-                            }
                         }
 
                         ui.add_space(6.0);
@@ -12425,8 +12405,8 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if !files.is_empty() {
-                                if ui.button("Restore All Files").clicked() {
+                            if !files.is_empty()
+                                && ui.button("Restore All Files").clicked() {
                                     *run = DialogRun::job(queue("Restoring all locally ignored files", None, move |root| {
                                         let c1 = ctrlgit_core::ops::clear_all_assume_unchanged(root)?;
                                         let c2 = ctrlgit_core::ops::clear_all_skip_worktree(root)?;
@@ -12434,7 +12414,6 @@ Commits on your local branches will not be affected."
                                     }));
                                     close = true;
                                 }
-                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Close").clicked() {
                                     close = true;
@@ -13684,8 +13663,8 @@ fn paint_tab_item(
         ui.painter()
             .text(text_pos, Align2::LEFT_CENTER, label, font, fg);
 
-        if let Some(count) = badge {
-            if count > 0 {
+        if let Some(count) = badge
+            && count > 0 {
                 let count_str = count.to_string();
                 let b_rect = Rect::from_min_size(
                     pos2(rect.right() - padding.x - 20.0, rect.center().y - 8.0),
@@ -13701,7 +13680,6 @@ fn paint_tab_item(
                     on_accent(),
                 );
             }
-        }
     }
     resp.clicked()
 }
@@ -13715,11 +13693,7 @@ fn ref_match_rank(name: &str, query: &str) -> Option<(u8, usize)> {
         Some((0, 0))
     } else if lower.starts_with(query) {
         Some((1, lower.len()))
-    } else if let Some(pos) = lower.find(query) {
-        Some((2, pos))
-    } else {
-        None
-    }
+    } else { lower.find(query).map(|pos| (2, pos)) }
 }
 
 fn commit_match_rank(c: &Row, query: &str) -> Option<(u8, usize)> {
@@ -13816,7 +13790,7 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
             .take(60)
             .collect()
     };
-    commits.sort_by(|(_, ra), (_, rb)| ra.cmp(rb));
+    commits.sort_by_key(|(_, ra)| *ra);
     choices.extend(commits.into_iter().map(|(c, _)| {
         let short = &c.hash[..7.min(c.hash.len())];
         RefChoice {
@@ -14049,9 +14023,9 @@ fn render_ref_picker(
         // Close on click outside or Escape
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             *is_open = false;
-        } else if ui.input(|i| i.pointer.any_pressed()) {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if !area_resp.response.rect.contains(pos)
+        } else if ui.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && !area_resp.response.rect.contains(pos)
                     && (pos.x < start_pos.x
                         || pos.x > start_pos.x + field_w
                         || pos.y < start_pos.y
@@ -14059,8 +14033,6 @@ fn render_ref_picker(
                 {
                     *is_open = false;
                 }
-            }
-        }
     }
     if changed || !*is_open {
         highlight = None;

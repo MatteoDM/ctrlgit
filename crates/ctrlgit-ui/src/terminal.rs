@@ -509,7 +509,7 @@ pub fn render_terminal_drawer(ui: &mut Ui, state: &mut TerminalDrawerState, cwd:
         session.in_view.store(shown == Some(index), Ordering::Relaxed);
     }
 
-    let max_height = (ui.available_height() - 60.0).min(MAX_HEIGHT).max(MIN_HEIGHT);
+    let max_height = (ui.available_height() - 60.0).clamp(MIN_HEIGHT, MAX_HEIGHT);
     let height = state.height.clamp(MIN_HEIGHT, max_height);
     let mut is_open = state.is_open;
     egui::Panel::bottom("terminal_drawer_panel")

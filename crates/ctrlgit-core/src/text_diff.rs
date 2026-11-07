@@ -130,6 +130,8 @@ pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitesp
             let mut new_at = 0;
             for hunk in block.hunks() {
                 context(new_at, hunk.after.start as usize, &mut body, &mut hunk_map);
+                // `i` indexes both `lines` and `raw_of`.
+                #[allow(clippy::needless_range_loop)]
                 for i in start + hunk.before.start as usize..start + hunk.before.end as usize {
                     emit(&mut body, &mut hunk_map, lines[i], raw_of(i));
                 }

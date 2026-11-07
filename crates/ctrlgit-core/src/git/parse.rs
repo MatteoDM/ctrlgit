@@ -546,8 +546,8 @@ pub fn parse_blame(output: &str) -> Vec<BlameLine> {
                     lines[idx].committed = is_committed;
                 }
             }
-        } else if !current_hash.is_empty() {
-            if let Some(entry) = commits.get_mut(&current_hash) {
+        } else if !current_hash.is_empty()
+            && let Some(entry) = commits.get_mut(&current_hash) {
                 if let Some(author) = line.strip_prefix("author ") {
                     entry.0 = author.trim().to_string();
                 } else if let Some(time_str) = line.strip_prefix("author-time ") {
@@ -556,7 +556,6 @@ pub fn parse_blame(output: &str) -> Vec<BlameLine> {
                     entry.2 = summary.trim().to_string();
                 }
             }
-        }
     }
 
     // Fill in author, date, and summary for all lines

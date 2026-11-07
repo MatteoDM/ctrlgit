@@ -784,14 +784,13 @@ fn parse_verify_tag_output(output: &str) -> (Option<String>, Option<String>) {
     let mut key = None;
     for line in output.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix(r#"Good "git" signature for "#) {
-            if let Some((s, k)) = rest.split_once(" with ") {
+        if let Some(rest) = trimmed.strip_prefix(r#"Good "git" signature for "#)
+            && let Some((s, k)) = rest.split_once(" with ") {
                 signer = Some(s.trim().to_string());
                 if let Some((_, key_val)) = k.split_once(" key ") {
                     key = Some(key_val.trim().to_string());
                 }
             }
-        }
         if let Some(rest) = trimmed.strip_prefix("gpg: Good signature from ") {
             signer = Some(rest.trim_matches(|c| c == '"' || c == ' ').to_string());
         }
@@ -1011,14 +1010,13 @@ pub fn stash_push_with_options(
         args.push(msg);
     }
 
-    if let Some(p) = paths {
-        if !p.is_empty() {
+    if let Some(p) = paths
+        && !p.is_empty() {
             args.push("--");
             for path in p {
                 args.push(path.as_str());
             }
         }
-    }
 
     let previous_stash = latest_stash(root)?;
     git_exec(root, &args)?;
@@ -1470,12 +1468,11 @@ fn continue_operation_with(root: &str, kind: &str, message: Option<&str>, skip_h
                 args.extend([kind, "--continue"]);
                 git_exec_env(root, &args, &no_editor)
             };
-            if let Err(ref e) = result {
-                if e.to_string().contains("'git am' is in progress") {
+            if let Err(ref e) = result
+                && e.to_string().contains("'git am' is in progress") {
                     git_exec_env(root, &["am", "--continue"], &no_editor)?;
                     return Ok(());
                 }
-            }
             if kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
@@ -1555,11 +1552,10 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
     match actual_kind {
         "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
             let res = git_exec(root, &[actual_kind, "--abort"]);
-            if let Err(ref e) = res {
-                if e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
+            if let Err(ref e) = res
+                && e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
                     return git_exec(root, &["am", "--abort"]).map(|_| ());
                 }
-            }
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
@@ -1611,11 +1607,10 @@ pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
     match actual_kind {
         "rebase" | "cherry-pick" | "revert" | "am" => {
             let res = git_exec_env(root, &[actual_kind, "--skip"], &[("GIT_EDITOR", "true")]);
-            if let Err(ref e) = res {
-                if e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
+            if let Err(ref e) = res
+                && e.to_string().contains("'git am' is in progress") && actual_kind != "am" {
                     return git_exec_env(root, &["am", "--skip"], &[("GIT_EDITOR", "true")]).map(|_| ());
                 }
-            }
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
@@ -2150,13 +2145,12 @@ pub fn save_conflict_resolution_with(
             "Conflict path resolves outside the repository".to_string(),
         ));
     }
-    if let Ok(metadata) = std::fs::symlink_metadata(&full_path) {
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
+    if let Ok(metadata) = std::fs::symlink_metadata(&full_path)
+        && (metadata.file_type().is_symlink() || !metadata.is_file()) {
             return Err(AppError::General(
                 "The built-in conflict editor only supports regular text files".to_string(),
             ));
         }
-    }
     let existing = std::fs::read(&full_path)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
@@ -2359,11 +2353,10 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
 
 /// Lists all files marked as `--assume-unchanged` or `--skip-worktree` in the repository index.
 pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>> {
-    if crate::git::inproc::enabled() {
-        if let Ok(files) = crate::git::inproc::locally_ignored_files(root) {
+    if crate::git::inproc::enabled()
+        && let Ok(files) = crate::git::inproc::locally_ignored_files(root) {
             return Ok(files);
         }
-    }
     let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
     let mut files = Vec::new();
     for entry in out.split(|&b| b == 0) {
@@ -4720,15 +4713,14 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
             cmd.spawn().is_ok()
         };
 
-        if let Ok(term) = std::env::var("TERMINAL") {
-            if !term.trim().is_empty() {
+        if let Ok(term) = std::env::var("TERMINAL")
+            && !term.trim().is_empty() {
                 let mut cmd = std::process::Command::new(&term);
                 cmd.current_dir(clean_path);
                 if spawn_detached(cmd) {
                     return Ok(());
                 }
             }
-        }
 
         if which::which("xdg-terminal-exec").is_ok() {
             let mut cmd = std::process::Command::new("xdg-terminal-exec");
@@ -5062,7 +5054,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
 
         cmd.spawn()
             .map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
-        return Ok(());
+        Ok(())
     }
 }
 
@@ -5149,14 +5141,13 @@ pub fn clone_repository_with_progress(
     let target_existed = target_path.exists();
     if target_existed {
         if target_path.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(target_path) {
-                if entries.count() > 0 {
+            if let Ok(entries) = std::fs::read_dir(target_path)
+                && entries.count() > 0 {
                     return Err(AppError::General(format!(
                         "Destination directory '{}' already exists and is not empty.",
                         clean_target
                     )));
                 }
-            }
         } else {
             return Err(AppError::General(format!(
                 "Destination path '{}' already exists and is a file.",

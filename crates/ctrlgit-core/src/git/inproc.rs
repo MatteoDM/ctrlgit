@@ -642,8 +642,7 @@ pub fn first_parent_count_since(root: &str, base_hex: &str) -> InprocResult<usiz
     let repo = open(root)?;
     let base = gix::ObjectId::from_hex(base_hex.as_bytes()).map_err(err)?;
     let mut cur = repo.head_id().map_err(err)?.detach();
-    let mut count = 0usize;
-    for _ in 0..10_000 {
+    for count in 0..10_000usize {
         if cur == base {
             return Ok(count);
         }
@@ -653,7 +652,6 @@ pub fn first_parent_count_since(root: &str, base_hex: &str) -> InprocResult<usiz
             return Err("reached root before base".into());
         };
         cur = parent;
-        count += 1;
     }
     Err("exceeded walk limit".into())
 }

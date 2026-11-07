@@ -476,9 +476,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
                         paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
 
                         // Title
-                        let text_color = if is_selected {
-                            text_bright()
-                        } else if hovered {
+                        let text_color = if is_selected || hovered {
                             text_bright()
                         } else {
                             text_primary()
@@ -632,8 +630,8 @@ pub fn render_settings_content(
                 }
 
                 // Saved status indicator
-                if let Some(time) = state.last_saved_time {
-                    if time.elapsed() < std::time::Duration::from_secs(3) {
+                if let Some(time) = state.last_saved_time
+                    && time.elapsed() < std::time::Duration::from_secs(3) {
                         ui.label(
                             egui::RichText::new("✓ Saved")
                                 .font(font_small())
@@ -641,11 +639,10 @@ pub fn render_settings_content(
                                 .strong(),
                         );
                     }
-                }
 
                 // Feedback message toast
-                if let Some((ref msg, time)) = state.feedback_message {
-                    if time.elapsed() < std::time::Duration::from_secs(4) {
+                if let Some((ref msg, time)) = state.feedback_message
+                    && time.elapsed() < std::time::Duration::from_secs(4) {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(msg)
@@ -655,7 +652,6 @@ pub fn render_settings_content(
                             .truncate(),
                         );
                     }
-                }
             },
             |ui| {
                 ui.add_space(8.0);
@@ -2124,8 +2120,8 @@ fn render_git_identity_section(
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
-                    if !repo_root.is_empty() {
-                        if ui
+                    if !repo_root.is_empty()
+                        && ui
                             .button("Apply to Current Repository")
                             .on_hover_text(
                                 "Execute git config user.name and user.email for this repository",
@@ -2146,7 +2142,6 @@ fn render_git_identity_section(
                             ));
                             changed = true;
                         }
-                    }
                     if ui
                         .button("Apply Globally (--global)")
                         .on_hover_text("Execute git config --global user.name and user.email")
@@ -3747,108 +3742,6 @@ fn render_ai_assistant_section(
     changed
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_git_on_path_is_looked_up_once_not_every_frame() {
-        let ctx = egui::Context::default();
-        let mut config = CtrlGitConfig::default();
-        let mut state = SettingsState::default();
-        let mut frame = |state: &mut SettingsState| {
-            let mut texts = Vec::new();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_git_executable_row(ui, &mut config, state);
-            });
-            output.textures_delta.clear();
-            for clipped in &output.shapes {
-                if let egui::Shape::Text(text) = &clipped.shape {
-                    texts.push(text.galley.text().to_string());
-                }
-            }
-            texts
-        };
-        frame(&mut state);
-        let found = state.system_git.clone().expect("looked up on the first frame");
-        assert_eq!(found, ctrlgit_core::git::exec::find_system_git().ok());
-        // What the page shows comes from that answer from then on: say git went missing.
-        state.system_git = Some(None);
-        for _ in 0..3 {
-            let texts = frame(&mut state);
-            assert!(texts.iter().any(|t| t == "git was not found on PATH"), "{texts:?}");
-        }
-    }
-
-    #[test]
-    fn test_settings_categories_coverage() {
-        let all = SettingsCategory::all();
-        assert_eq!(all.len(), 12);
-        assert!(all.contains(&SettingsCategory::Integrations));
-        for cat in all {
-            assert!(!cat.title().is_empty());
-            assert!(!cat.description().is_empty());
-        }
-    }
-
-    #[test]
-    fn test_matches_filter() {
-        assert!(matches_filter(None, &["rebase", "pull"]));
-        assert!(matches_filter(Some("rebase"), &["rebase", "pull"]));
-        assert!(matches_filter(Some("REBASE"), &["rebase", "pull"]));
-        assert!(!matches_filter(Some("cherry"), &["rebase", "pull"]));
-    }
-
-    #[test]
-    fn test_shortcuts_definitions() {
-        assert!(!SHORTCUTS.is_empty());
-        for sc in SHORTCUTS {
-            assert!(!sc.keys.is_empty());
-            assert!(!sc.action.is_empty());
-            assert!(!sc.description.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_integrations_pull_request_setting_filter_and_defaults() {
-        assert!(matches_filter(
-            Some("pull"),
-            &[
-                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
-                "cloud", "token", "pat", "account", "enterprise", "remote",
-                "pull", "request", "pr", "mr", "review",
-            ]
-        ));
-        assert!(matches_filter(
-            Some("review"),
-            &[
-                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
-                "cloud", "token", "pat", "account", "enterprise", "remote",
-                "pull", "request", "pr", "mr", "review",
-            ]
-        ));
-        let config = CtrlGitConfig::default();
-        assert_eq!(config.integrations.pr_state_filter, "open");
-        assert_eq!(config.integrations.pr_sidebar_limit, 25);
-        assert!(config.integrations.pr_include_drafts);
-    }
-
-    #[test]
-    fn test_editor_setting_filter_and_defaults() {
-        assert!(matches_filter(
-            Some("vscode"),
-            &["editor", "vscode", "code"]
-        ));
-        assert!(matches_filter(
-            Some("editor"),
-            &["editor", "vscode", "code"]
-        ));
-        let config = CtrlGitConfig::default();
-        assert_eq!(config.editor_command, "code");
-        assert!(!config.auto_open_in_editor);
-    }
-}
-
 fn render_integrations_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -3868,13 +3761,12 @@ fn render_integrations_section(
     }
 
     // Check for asynchronous test connection response
-    if let Some(ref rx) = state.forge_test_rx {
-        if let Ok(res) = rx.try_recv() {
+    if let Some(ref rx) = state.forge_test_rx
+        && let Ok(res) = rx.try_recv() {
             state.forge_test_status = Some(res);
             state.forge_test_loading = false;
             state.forge_test_rx = None;
         }
-    }
 
     card_frame(
         ui,
@@ -4309,4 +4201,106 @@ fn render_custom_hosts_form(
     );
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_git_on_path_is_looked_up_once_not_every_frame() {
+        let ctx = egui::Context::default();
+        let mut config = CtrlGitConfig::default();
+        let mut state = SettingsState::default();
+        let mut frame = |state: &mut SettingsState| {
+            let mut texts = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_git_executable_row(ui, &mut config, state);
+            });
+            output.textures_delta.clear();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push(text.galley.text().to_string());
+                }
+            }
+            texts
+        };
+        frame(&mut state);
+        let found = state.system_git.clone().expect("looked up on the first frame");
+        assert_eq!(found, ctrlgit_core::git::exec::find_system_git().ok());
+        // What the page shows comes from that answer from then on: say git went missing.
+        state.system_git = Some(None);
+        for _ in 0..3 {
+            let texts = frame(&mut state);
+            assert!(texts.iter().any(|t| t == "git was not found on PATH"), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn test_settings_categories_coverage() {
+        let all = SettingsCategory::all();
+        assert_eq!(all.len(), 12);
+        assert!(all.contains(&SettingsCategory::Integrations));
+        for cat in all {
+            assert!(!cat.title().is_empty());
+            assert!(!cat.description().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_matches_filter() {
+        assert!(matches_filter(None, &["rebase", "pull"]));
+        assert!(matches_filter(Some("rebase"), &["rebase", "pull"]));
+        assert!(matches_filter(Some("REBASE"), &["rebase", "pull"]));
+        assert!(!matches_filter(Some("cherry"), &["rebase", "pull"]));
+    }
+
+    #[test]
+    fn test_shortcuts_definitions() {
+        assert!(!SHORTCUTS.is_empty());
+        for sc in SHORTCUTS {
+            assert!(!sc.keys.is_empty());
+            assert!(!sc.action.is_empty());
+            assert!(!sc.description.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_integrations_pull_request_setting_filter_and_defaults() {
+        assert!(matches_filter(
+            Some("pull"),
+            &[
+                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
+                "cloud", "token", "pat", "account", "enterprise", "remote",
+                "pull", "request", "pr", "mr", "review",
+            ]
+        ));
+        assert!(matches_filter(
+            Some("review"),
+            &[
+                "integration", "integrations", "forge", "github", "gitlab", "azure", "devops",
+                "cloud", "token", "pat", "account", "enterprise", "remote",
+                "pull", "request", "pr", "mr", "review",
+            ]
+        ));
+        let config = CtrlGitConfig::default();
+        assert_eq!(config.integrations.pr_state_filter, "open");
+        assert_eq!(config.integrations.pr_sidebar_limit, 25);
+        assert!(config.integrations.pr_include_drafts);
+    }
+
+    #[test]
+    fn test_editor_setting_filter_and_defaults() {
+        assert!(matches_filter(
+            Some("vscode"),
+            &["editor", "vscode", "code"]
+        ));
+        assert!(matches_filter(
+            Some("editor"),
+            &["editor", "vscode", "code"]
+        ));
+        let config = CtrlGitConfig::default();
+        assert_eq!(config.editor_command, "code");
+        assert!(!config.auto_open_in_editor);
+    }
 }

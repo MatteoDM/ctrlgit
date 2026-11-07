@@ -284,11 +284,10 @@ impl CtrlGitApp {
                             self.reflog_state.scroll_to_selected = true;
                         }
                     }
-                } else if enter_pressed {
-                    if let Some(hash) = self.reflog_state.selected_hash.clone() {
+                } else if enter_pressed
+                    && let Some(hash) = self.reflog_state.selected_hash.clone() {
                         requested_action = Some(ReflogAction::ViewInGraph(hash));
                     }
-                }
             }
 
             let total_rows = if is_filter_empty {

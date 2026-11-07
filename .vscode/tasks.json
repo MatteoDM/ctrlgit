@@ -112,25 +112,33 @@
     // ── Quality ──────────────────────────────────────────────────────────────────────────────
     {
       "label": "CtrlGit: Clippy",
-      "detail": "Lints the workspace. The codebase already has some warnings: look only at the files you changed.",
+      "detail": "Lints the workspace as CI does: any warning fails.",
       "type": "shell",
       "command": "cargo",
-      "args": ["clippy", "--workspace", "--all-targets", "--locked"],
+      "args": ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"],
       "problemMatcher": ["$rustc"]
     },
     {
-      "label": "CtrlGit: Format current file",
-      "detail": "rustfmt on the open file only. Not on the whole workspace: it is not rustfmt-clean and would rewrite unrelated code.",
+      "label": "CtrlGit: Format",
+      "detail": "cargo fmt on the whole workspace (CI checks it with cargo fmt --all --check).",
       "type": "shell",
-      "command": "rustfmt",
-      "args": ["--edition", "2024", "${file}"],
+      "command": "cargo",
+      "args": ["fmt", "--all"],
+      "problemMatcher": []
+    },
+    {
+      "label": "CtrlGit: Check formatting",
+      "detail": "cargo fmt --all --check, as CI.",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["fmt", "--all", "--check"],
       "problemMatcher": []
     },
     {
       "label": "CtrlGit: Verify before commit",
-      "detail": "Runs the full test suite, then Clippy: what to check before committing or opening a pull request.",
+      "detail": "Runs the full test suite, Clippy and the formatting check: what CI checks.",
       "dependsOrder": "sequence",
-      "dependsOn": ["CtrlGit: Test everything (as CI)", "CtrlGit: Clippy"],
+      "dependsOn": ["CtrlGit: Test everything (as CI)", "CtrlGit: Clippy", "CtrlGit: Check formatting"],
       "problemMatcher": []
     },
 

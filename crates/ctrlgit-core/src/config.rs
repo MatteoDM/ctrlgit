@@ -875,11 +875,10 @@ impl AppConfig {
 
     pub fn rename_group(&mut self, old_name: &str, new_name: &str) {
         let trimmed = new_name.trim();
-        if !trimmed.is_empty() {
-            if let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name) {
+        if !trimmed.is_empty()
+            && let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name) {
                 group.name = trimmed.to_string();
             }
-        }
     }
 
     pub fn move_repo_to_group(&mut self, repo_path: &str, target_group: &str) {
@@ -1913,13 +1912,15 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file_path = dir.join("my-settings.json");
 
-        let mut cfg = AppConfig::default();
-        cfg.ui_theme = "custom-3".to_string();
+        let mut cfg = AppConfig {
+            ui_theme: "custom-3".to_string(),
+            pull_mode: "rebase".to_string(),
+            ..AppConfig::default()
+        };
         cfg.custom_theme_3
             .insert("name".to_string(), "Solar Custom".to_string());
         cfg.custom_theme_3
             .insert("accent".to_string(), "#abcdef".to_string());
-        cfg.pull_mode = "rebase".to_string();
 
         export_config_to_path(&cfg, &file_path).unwrap();
         assert!(file_path.exists());

@@ -53,10 +53,40 @@ jobs:
         # come last), so a single run shows every failure on every platform.
         run: cargo test --workspace --locked --no-fail-fast
 
+  # Formatting and clippy, on Linux only: the cfg(windows) and cfg(macos) code is compiled by
+  # the tests above but not linted.
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+
+      - name: Install Linux system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        # Lint levels are in [workspace.lints] in Cargo.toml.
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   # Stage 2: the version in Cargo.toml must match the tag being released.
   prepare:
     name: Prepare release
-    needs: test
+    needs: [test, lint]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
@@ -159,6 +189,12 @@ jobs:
           echo "NFPM=$tools/nfpm" >> "$GITHUB_ENV"
           echo "APPIMAGETOOL=$tools/appimagetool" >> "$GITHUB_ENV"
 
+      # For THIRD_PARTY_LICENSES.txt (scripts/third_party_licenses.sh); a prebuilt binary,
+      # checked against its published checksum.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
       - name: Build release binary
         run: cargo build --release --locked -p ctrlgit --target ${{ matrix.target }}
 
@@ -175,11 +211,15 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist, target/package | Out-Null
           $name = "ctrlgit-v$env:VERSION-$env:LABEL"
           $exe = "target/$env:TARGET/release/ctrlgit.exe"
+          # The notices of the crates built into the binary (as scripts/third_party_licenses.sh).
+          $notices = 'target/package/THIRD_PARTY_LICENSES.txt'
+          cargo about generate --frozen --fail --workspace -c packaging/about.toml -o $notices packaging/about.hbs
+          if ($LASTEXITCODE -ne 0) { throw "cargo about failed with exit code $LASTEXITCODE" }
           # Portable build: unzip anywhere and run, nothing installed.
-          Compress-Archive -Path $exe, README.md, LICENSE -DestinationPath "dist/$name-portable.zip" -Force
+          Compress-Archive -Path $exe, README.md, LICENSE, $notices -DestinationPath "dist/$name-portable.zip" -Force
           # Installer (packaging/windows/ctrlgit.iss); Inno Setup comes with the runner image,
           # otherwise it is installed from Chocolatey.
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -200,9 +240,10 @@ jobs:
           # /CURRENTUSER: the per-user install, the one that needs no administrator rights.
           Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -Wait
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\CtrlGit\ctrlgit.exe'
+          $notices = Join-Path $env:LOCALAPPDATA 'Programs\CtrlGit\THIRD_PARTY_LICENSES.txt'
           $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\CtrlGit.lnk'
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{BE9F6326-E9C2-4796-AC00-CEBE4E38DC03}_is1'
-          foreach ($path in @($exe, $shortcut, $key)) {
+          foreach ($path in @($exe, $notices, $shortcut, $key)) {
             if (-not (Test-Path $path)) { throw "Missing after a per-user install: $path" }
           }
           $uninstaller = (Get-ItemProperty $key).UninstallString.Trim('"')
@@ -222,6 +263,7 @@ jobs:
           test -x /usr/bin/ctrlgit
           test -f /usr/share/applications/ctrlgit.desktop
           test -f /usr/share/icons/hicolor/256x256/apps/ctrlgit.png
+          test -s /usr/share/licenses/ctrlgit/THIRD_PARTY_LICENSES.txt
           sudo apt-get remove -y ctrlgit
           # Listings go to files first: `cmd | grep -q` stops reading at the first match, and
           # with pipefail the writer's broken pipe would fail the step.
@@ -235,7 +277,7 @@ jobs:
           tar --zstd -xOf dist/ctrlgit-*.pkg.tar.zst .PKGINFO > "$listing"
           grep -qx 'depend = git' "$listing"
           appimage=$(realpath dist/ctrlgit-*.AppImage)
-          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null && test -x squashfs-root/usr/bin/ctrlgit && test -f squashfs-root/ctrlgit.desktop)
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null && test -x squashfs-root/usr/bin/ctrlgit && test -f squashfs-root/ctrlgit.desktop && test -s squashfs-root/usr/share/licenses/ctrlgit/THIRD_PARTY_LICENSES.txt)
           echo "deb installed and removed; rpm, pacman and AppImage contents checked"
 
       - name: Smoke test the disk image (macOS)
@@ -245,6 +287,7 @@ jobs:
           mount="$RUNNER_TEMP/ctrlgit-dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/ctrlgit-*.dmg
           test -x "$mount/CtrlGit.app/Contents/MacOS/ctrlgit"
+          test -s "$mount/CtrlGit.app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
           test -L "$mount/Applications"
           codesign --verify "$mount/CtrlGit.app"
           hdiutil detach "$mount"

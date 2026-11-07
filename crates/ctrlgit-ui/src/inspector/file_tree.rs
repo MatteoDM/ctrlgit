@@ -852,8 +852,8 @@ pub fn render_working_tree_node(
                         paths.iter().position(|p| *p == file.path.as_str()),
                     ) {
                         let (min, max) = (a_idx.min(c_idx), a_idx.max(c_idx));
-                        for idx in min..=max {
-                            selected_files.insert(paths[idx].to_string());
+                        for path in &paths[min..=max] {
+                            selected_files.insert(path.to_string());
                         }
                     } else {
                         selected_files.insert(file.path.clone());

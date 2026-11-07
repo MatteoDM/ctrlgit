@@ -8,8 +8,18 @@ members = [
 [workspace.package]
 version = "0.14.0"
 edition = "2024"
+# The oldest Rust that builds the workspace: egui 0.37 needs 1.95.
+rust-version = "1.95"
 license = "MIT"
 authors = ["Matteo Dal Molin <matteodalmo@gmail.com>"]
+
+# Lint levels for every crate (each has `[lints] workspace = true`). CI runs clippy with
+# `-D warnings`, so anything not allowed here must be fixed.
+[workspace.lints.clippy]
+# The UI draws with long argument lists and nested callback types by design (egui closures,
+# per-frame state passed down by reference); splitting them would not make the code clearer.
+too_many_arguments = "allow"
+type_complexity = "allow"
 
 [workspace.dependencies]
 ctrlgit-core = { path = "crates/ctrlgit-core" }
@@ -24,7 +34,7 @@ rfd = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
-notify = "7"
+notify = "8"
 thiserror = "2"
 log = "0.4"
 env_logger = "0.11"

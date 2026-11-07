@@ -578,8 +578,8 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
         ui.close();
     }
     action = delete_local_branches_items(ui, row, state).or(action);
-    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str()) {
-        if !tags.is_empty() {
+    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str())
+        && !tags.is_empty() {
             ui.separator();
             ui.label(egui::RichText::new("Tags on this commit:").font(font_small()).color(text_dim()));
             for t in tags {
@@ -596,7 +596,6 @@ fn remote_branch_menu(ui: &mut Ui, rb: &NamedRef, row: &Row, state: &GraphCanvas
                 }
             }
         }
-    }
     action
 }
 
@@ -1537,21 +1536,18 @@ pub fn render_graph_canvas(
         {
             state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
         }
-        if ui.checkbox(&mut state.show_author, "Author").changed() {
-            if state.show_author && state.author_width < 20.0 {
+        if ui.checkbox(&mut state.show_author, "Author").changed()
+            && state.show_author && state.author_width < 20.0 {
                 state.author_width = 130.0;
             }
-        }
-        if ui.checkbox(&mut state.show_date, "Date").changed() {
-            if state.show_date && state.date_width < 20.0 {
+        if ui.checkbox(&mut state.show_date, "Date").changed()
+            && state.show_date && state.date_width < 20.0 {
                 state.date_width = 85.0;
             }
-        }
-        if ui.checkbox(&mut state.show_sha, "Commit Hash").changed() {
-            if state.show_sha && state.sha_width < 20.0 {
+        if ui.checkbox(&mut state.show_sha, "Commit Hash").changed()
+            && state.show_sha && state.sha_width < 20.0 {
                 state.sha_width = 68.0;
             }
-        }
         ui.separator();
         if ui.button("Reset Column Widths").clicked() {
             state.custom_graph_width = None;
@@ -1904,12 +1900,11 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::StashChanges);
                                 ui.close();
                             }
-                            if !repo.working.staged.is_empty() {
-                                if ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                            if !repo.working.staged.is_empty()
+                                && ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                     requested_action = Some(GraphAction::StashStaged);
                                     ui.close();
                                 }
-                            }
                             if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                 requested_action = Some(GraphAction::StashPrompt);
                                 ui.close();
@@ -1956,18 +1951,16 @@ pub fn render_graph_canvas(
                         }
 
                         ui.separator();
-                        if !repo.working.unstaged.is_empty() {
-                            if ui.button("➕ Stage all changes").clicked() {
+                        if !repo.working.unstaged.is_empty()
+                            && ui.button("➕ Stage all changes").clicked() {
                                 requested_action = Some(GraphAction::StageAll);
                                 ui.close();
                             }
-                        }
-                        if !repo.working.staged.is_empty() {
-                            if ui.button("➖ Unstage all changes").clicked() {
+                        if !repo.working.staged.is_empty()
+                            && ui.button("➖ Unstage all changes").clicked() {
                                 requested_action = Some(GraphAction::UnstageAll);
                                 ui.close();
                             }
-                        }
                         if repo.changes > 0 {
                             ui.separator();
                             if ui.button(egui::RichText::new("🗑 Discard all changes...").color(danger())).clicked() {
@@ -1976,12 +1969,11 @@ pub fn render_graph_canvas(
                             }
                         }
                         ui.separator();
-                        if repo.changes > 0 {
-                            if ui.button("Export Working Changes as Patch...").clicked() {
+                        if repo.changes > 0
+                            && ui.button("Export Working Changes as Patch...").clicked() {
                                 requested_action = Some(GraphAction::ExportWorkingPatch(false));
                                 ui.close();
                             }
-                        }
                         if ui.button("Apply Patch from File...").clicked() {
                             requested_action = Some(GraphAction::ApplyPatch);
                             ui.close();
@@ -1993,7 +1985,7 @@ pub fn render_graph_canvas(
                     let chip_h = ui_px(18.0);
 
                     // Paint WIP Node using layout[0]
-                    if let Some(layout) = state.layouts.get(0) {
+                    if let Some(layout) = state.layouts.first() {
                         let y_top = rect.top();
                         let y_bottom = rect.bottom();
                         let graph_left = rect.left() + refs_col_width;
@@ -2618,12 +2610,11 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::StashChanges);
                                     ui.close();
                                 }
-                                if !repo.working.staged.is_empty() {
-                                    if ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                if !repo.working.staged.is_empty()
+                                    && ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                         requested_action = Some(GraphAction::StashStaged);
                                         ui.close();
                                     }
-                                }
                                 if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                     requested_action = Some(GraphAction::StashPrompt);
                                     ui.close();
@@ -2742,7 +2733,7 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                let is_stash = state.stashes_by_hash.get(row.hash.as_str()).is_some();
+                let is_stash = state.stashes_by_hash.contains_key(row.hash.as_str());
 
                 // 2. Bottom Lines (outgoing curves to parents & pass-throughs)
                 for line in &layout.bottom {
@@ -2846,23 +2837,21 @@ pub fn render_graph_canvas(
                         hash: row.hash.clone(),
                         summary: row.subject.clone(),
                     });
-                    if let Some(payload) = dot_resp.dnd_hover_payload::<CommitDragPayload>() {
-                        if payload.hash != row.hash {
+                    if let Some(payload) = dot_resp.dnd_hover_payload::<CommitDragPayload>()
+                        && payload.hash != row.hash {
                             ui.painter().circle_stroke(
                                 dot_center,
                                 (ROW_HEIGHT / 2.0).max(12.0),
                                 Stroke::new(2.0, accent()),
                             );
                         }
-                    }
-                    if let Some(payload) = dot_resp.dnd_release_payload::<CommitDragPayload>() {
-                        if payload.hash != row.hash {
+                    if let Some(payload) = dot_resp.dnd_release_payload::<CommitDragPayload>()
+                        && payload.hash != row.hash {
                             requested_action = Some(GraphAction::CommitDropped {
                                 source: payload.hash.clone(),
                                 target: row.hash.clone(),
                             });
                         }
-                    }
                 }
                 if dot_resp.clicked() {
                     let is_ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);

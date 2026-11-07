@@ -2,9 +2,14 @@
 name = "ctrlgit"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish = false
 license.workspace = true
 authors.workspace = true
 description = "CtrlGit - Fast pure-Rust Git client"
+
+[lints]
+workspace = true
 
 [dependencies]
 ctrlgit-core = { workspace = true }
@@ -12,7 +17,6 @@ ctrlgit-ui = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 env_logger = { workspace = true }
-log = { workspace = true }
 mimalloc = { version = "0.1", default-features = false }
 
 [build-dependencies]

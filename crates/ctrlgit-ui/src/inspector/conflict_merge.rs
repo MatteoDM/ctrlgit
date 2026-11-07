@@ -2138,12 +2138,11 @@ pub fn render_conflict_merge(
         let layout = std::mem::take(&mut state.layout);
         let output_height = ui.available_height().max(140.0);
         let focus_lines = state.pending_output_lines.take();
-        if let Some((first, count, frames)) = focus_lines {
-            if frames > 1 {
+        if let Some((first, count, frames)) = focus_lines
+            && frames > 1 {
                 state.pending_output_lines = Some((first, count, frames - 1));
                 ui.ctx().request_repaint();
             }
-        }
         Frame::new()
             .fill(diff_code_bg())
             .stroke(Stroke::new(1.0, border()))

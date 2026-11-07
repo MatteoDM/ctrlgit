@@ -462,7 +462,7 @@ pub fn normalize_forge_endpoint(raw_host: &str, default_domain: &str) -> (String
 
 pub fn to_base64(input: &[u8]) -> String {
     const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0];
         let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
@@ -521,8 +521,8 @@ pub fn is_html_response(body: &[u8]) -> bool {
 pub fn extract_html_title(body: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(body);
     let lower = s.to_lowercase();
-    if let Some(start) = lower.find("<title") {
-        if let Some(tag_end) = lower[start..].find('>') {
+    if let Some(start) = lower.find("<title")
+        && let Some(tag_end) = lower[start..].find('>') {
             let content_start = start + tag_end + 1;
             if let Some(end) = lower[content_start..].find("</title>") {
                 let title = s[content_start..content_start + end].trim();
@@ -531,7 +531,6 @@ pub fn extract_html_title(body: &[u8]) -> Option<String> {
                 }
             }
         }
-    }
     None
 }
 
@@ -874,11 +873,10 @@ pub fn test_forge_connection(
                     ("User-Agent", "CtrlGit"),
                     ("Authorization", &bearer_hdr),
                 ];
-                if let Ok(retry_res) = run_forge_curl(&url, &headers) {
-                    if retry_res.1 < 400 && !is_html_response(&retry_res.0) {
+                if let Ok(retry_res) = run_forge_curl(&url, &headers)
+                    && retry_res.1 < 400 && !is_html_response(&retry_res.0) {
                         res = retry_res;
                     }
-                }
             }
 
             let (body, status, eff_url) = res;

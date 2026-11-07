@@ -3084,7 +3084,7 @@ fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
         "e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored",
         |area| {
             let repo = fixture_repo(area);
-            git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
             let remote = area.join("origin.git");
             git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
             // Otherwise the fetch the app runs on opening follows the tag back in, and whether
@@ -3514,7 +3514,7 @@ fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
             let bare = area.join("origin.git");
             let repo = area.join("repo");
             fs::create_dir_all(&repo).expect("create repo");
-            git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
             git(&repo, &["init", "-q", "-b", "main"]);
             git(&repo, &["config", "user.name", "DND E2E"]);
             git(&repo, &["config", "user.email", "dnd@example.invalid"]);
@@ -3571,7 +3571,7 @@ fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
         let bare = area.join("origin.git");
         let repo = area.join("repo");
         fs::create_dir_all(&repo).expect("create repo");
-        git(&area.to_path_buf(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "user.name", "Rebase DND"]);
         git(&repo, &["config", "user.email", "rebase-dnd@example.invalid"]);
@@ -10928,6 +10928,47 @@ fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
             assert!(stashes.contains("selective f4 stash"), "stash list: {stashes}");
         },
     );
+}
+
+/// Shift+click selects a run of files in the flat Staged list as it does in the Unstaged one,
+/// and the run goes to the list it was picked in.
+#[test]
+fn e2e_shift_click_selects_a_run_in_the_flat_staged_and_unstaged_lists() {
+    run_isolated("e2e_shift_click_selects_a_run_in_the_flat_staged_and_unstaged_lists", |area| {
+        let repo = fixture_repo(area);
+        for i in 1..=4 {
+            fs::write(repo.join(format!("s{i}.txt")), format!("staged {i}\n")).unwrap();
+            fs::write(repo.join(format!("u{i}.txt")), format!("unstaged {i}\n")).unwrap();
+        }
+        git(&repo, &["add", "s1.txt", "s2.txt", "s3.txt", "s4.txt"]);
+
+        let config = CtrlGitConfig { files_tree_view: false, ..CtrlGitConfig::default() };
+        let mut d = Driver::open_with_config(&repo, config);
+        d.click_label("Changes");
+        d.run_until("four staged and four untracked files", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.len() == 4 && r.working.unstaged.len() >= 4)
+        });
+        d.settle();
+        assert!(!d.app.inspector_state.tree_mode, "the flat lists");
+
+        let sorted = |set: &std::collections::HashSet<String>| {
+            let mut v: Vec<String> = set.iter().cloned().collect();
+            v.sort();
+            v
+        };
+
+        d.click(d.target("s1.txt").expect("s1.txt row"));
+        d.shift_click(d.target("s3.txt").expect("s3.txt row"));
+        assert_eq!(sorted(&d.app.inspector_state.selected_staged_files), ["s1.txt", "s2.txt", "s3.txt"]);
+        assert!(d.app.inspector_state.selected_files.is_empty());
+
+        d.click(d.target("u2.txt").expect("u2.txt row"));
+        d.shift_click(d.target("u4.txt").expect("u4.txt row"));
+        assert_eq!(sorted(&d.app.inspector_state.selected_files), ["u2.txt", "u3.txt", "u4.txt"]);
+        assert!(d.app.inspector_state.selected_staged_files.is_empty());
+    });
 }
 
 #[test]

@@ -1808,9 +1808,9 @@ impl CtrlGitApp {
             _ => area,
         };
         let revealing = std::mem::take(&mut self.compare_list_reveal);
-        let view;
+        
 
-        if self.inspector_state.tree_mode {
+        let view = if self.inspector_state.tree_mode {
             let rows = list.tree_rows(&self.compare_index, &self.compare_closed_folders);
             let row = active_path.as_deref().filter(|_| revealing).and_then(|active| {
                 rows.iter().position(|row| {
@@ -1878,7 +1878,7 @@ impl CtrlGitApp {
                         }
                     }
                 });
-            view = (output.state.clamped_offset().y, output.inner_rect.height());
+            (output.state.clamped_offset().y, output.inner_rect.height())
         } else {
             let matched = &list.matched;
             let row = active_path.as_deref().filter(|_| revealing).and_then(|active| {
@@ -1909,8 +1909,8 @@ impl CtrlGitApp {
                         }
                     }
                 });
-            view = (output.state.clamped_offset().y, output.inner_rect.height());
-        }
+            (output.state.clamped_offset().y, output.inner_rect.height())
+        };
         self.compare_list_view = view;
 
         if let Some(path) = folder_to_toggle {

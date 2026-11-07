@@ -437,10 +437,10 @@ fn test_tag_annotated_and_signed_crud() {
     let key_path = key_file.to_str().unwrap();
     let key_pub = format!("{key_path}.pub");
     let ssh_keygen = std::process::Command::new("ssh-keygen")
-        .args(&["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
+        .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
         .status();
-    if let Ok(status) = ssh_keygen {
-        if status.success() {
+    if let Ok(status) = ssh_keygen
+        && status.success() {
             run_git(&["config", "gpg.format", "ssh"]);
             run_git(&["config", "user.signingkey", &key_pub]);
             let allowed_signers = dir.join("allowed_signers");
@@ -460,7 +460,6 @@ Cryptographically verified release.";
             assert!(detail_signed.signature_signer.as_deref().unwrap_or("").contains("tag@tester.org"));
             assert!(detail_signed.message.as_deref().unwrap().contains("Version 2.0.0 Signed"));
         }
-    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -491,7 +490,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit", false, true, None).expect("commit with signoff");
     let log_out = std::process::Command::new("git")
         .current_dir(root)
-        .args(&["log", "-1"])
+        .args(["log", "-1"])
         .output()
         .unwrap();
     let log_str = String::from_utf8_lossy(&log_out.stdout);
@@ -503,7 +502,7 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     ctrlgit_core::ops::commit_changes_ext(root, "feat: first commit amended", true, true, None).expect("amend with signoff");
     let log_out2 = std::process::Command::new("git")
         .current_dir(root)
-        .args(&["log", "-1"])
+        .args(["log", "-1"])
         .output()
         .unwrap();
     let log_str2 = String::from_utf8_lossy(&log_out2.stdout);
@@ -515,10 +514,10 @@ fn test_commit_changes_ext_signoff_and_gpg() {
     let key_path = key_file.to_str().unwrap();
     let key_pub = format!("{key_path}.pub");
     let ssh_keygen = std::process::Command::new("ssh-keygen")
-        .args(&["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
+        .args(["-t", "ed25519", "-N", "", "-f", key_path, "-q"])
         .status();
-    if let Ok(status) = ssh_keygen {
-        if status.success() {
+    if let Ok(status) = ssh_keygen
+        && status.success() {
             run_git(&["config", "gpg.format", "ssh"]);
             run_git(&["config", "user.signingkey", &key_pub]);
             let allowed_signers = dir.join("allowed_signers");
@@ -531,13 +530,12 @@ fn test_commit_changes_ext_signoff_and_gpg() {
             ctrlgit_core::ops::commit_changes_ext(root, "feat: signed commit", false, true, Some(true)).expect("commit with gpg_sign");
             let log_sig = std::process::Command::new("git")
                 .current_dir(root)
-                .args(&["log", "-1", "--show-signature"])
+                .args(["log", "-1", "--show-signature"])
                 .output()
                 .unwrap();
             let sig_str = format!("{}{}", String::from_utf8_lossy(&log_sig.stdout), String::from_utf8_lossy(&log_sig.stderr));
             assert!(sig_str.contains("Good") || sig_str.contains("signature"));
         }
-    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,12 +1,13 @@
 ---
 name: verify
-description: Check a CtrlGit change before committing or opening a PR — build, the right test subsets, the full workspace suite CI runs, and clippy/rustfmt limited to the touched code. Use after editing Rust code in this repo, before a commit or PR, or when asked whether a change is done, safe or passes CI.
+description: Check a CtrlGit change before committing or opening a PR — build, the right test subsets, the full workspace suite CI runs, clippy with -D warnings and cargo fmt --check, as the CI Lint job does. Use after editing Rust code in this repo, before a commit or PR, or when asked whether a change is done, safe or passes CI.
 ---
 
 # Verify a change
 
-CI (`.github/workflows/release.yml`) runs exactly `cargo test --workspace --locked --no-fail-fast` on Ubuntu,
-Windows and macOS. Nothing is released unless it passes on all three. Mirror that locally.
+CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Ubuntu,
+Windows and macOS, and a *Lint* job on Ubuntu (`cargo fmt --all --check`, then clippy with
+`-D warnings`). Nothing is released unless all of them pass. Mirror that locally.
 
 ## 1. Fast loop while iterating
 
@@ -24,23 +25,28 @@ cargo test --workspace --locked --no-fail-fast
 
 It takes ~1–2 minutes after a build; run it in the background. Keep `--no-fail-fast`: without
 it cargo stops at the first test binary with a failure, and the binaries after it (the UI e2e
-tests come last) never run, so one flaky core test hides every UI regression. All ~380 tests should pass. A
+tests come last) never run, so one flaky core test hides every UI regression. Every test should pass
+(about 940, a few `#[ignore]`d benchmarks and network tests excepted). A
 failure is real: report it with the output — don't retry until green or weaken an assertion.
 `--locked` fails if `Cargo.lock` is stale: if you changed dependencies, run `cargo build` once to
 update the lockfile and commit it.
 
-## 3. Lints — only on what you touched
+## 3. Lints — as the CI Lint job
 
-The codebase is **not** rustfmt-clean and has existing clippy warnings (mostly
-`collapsible_if`). Do not run `cargo fmt --all` or `cargo clippy --fix` on the workspace: it
-rewrites thousands of unrelated lines and buries the real diff.
+The workspace is rustfmt-clean and has no clippy warnings; CI fails on either.
 
-- Clippy: make sure you added no new warnings.
-  ```bash
-  cargo clippy --workspace --all-targets --locked 2>&1 | grep -A5 '<file you edited>'
-  ```
-- Formatting: format only new code by hand to match the file; `rustfmt --check <file>` only if
-  that file was already clean (`rustfmt --edition 2024 --check <file>` exits 0 before your change).
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+- Lint levels live in `[workspace.lints]` in the root `Cargo.toml` (`too_many_arguments` and
+  `type_complexity` are allowed there). Fix a warning rather than silencing it; when the pattern
+  is deliberate, put `#[allow(clippy::…)]` on the item with a one-line reason.
+- CI lints on Linux only: in code under `cfg(windows)` / `cfg(target_os = "macos")`, check by
+  reading that you did not add what clippy would flag.
+- If you changed dependencies, `cargo deny check` (licenses, advisories; `deny.toml`) is what the
+  *Dependencies* workflow runs.
 
 ## 4. Cross-platform review
 

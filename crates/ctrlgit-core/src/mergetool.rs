@@ -340,7 +340,7 @@ pub fn conflict_marker_sizes(root: &str, paths: &[&str]) -> std::collections::Ha
     // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path.
     let fields: Vec<&str> = output.split('\0').collect();
     fields
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .filter_map(|record| Some((record[0].to_string(), record[2].parse().ok().filter(|size| *size > 0)?)))
         .collect()
 }

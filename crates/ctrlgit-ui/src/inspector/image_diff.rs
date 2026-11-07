@@ -480,12 +480,11 @@ impl ImageDiffState {
         }
 
         // Handle swipe dragging interaction before borrowing images
-        if self.mode == ImageDiffMode::Swipe && (response.dragged() || response.clicked()) {
-            if let Some(pos) = response.interact_pointer_pos() {
+        if self.mode == ImageDiffMode::Swipe && (response.dragged() || response.clicked())
+            && let Some(pos) = response.interact_pointer_pos() {
                 let clamped_x = pos.x.clamp(viewport_rect.left(), viewport_rect.right());
                 self.swipe_position = ((clamped_x - viewport_rect.left()) / viewport_rect.width()).clamp(0.0, 1.0);
             }
-        }
 
         // Transparent Checkerboard Background
         paint_checkerboard(

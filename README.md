@@ -295,6 +295,9 @@ a GitHub release with the files listed under [Installation](#-installation) and 
 - macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized)
 - Linux: `.deb`, `.rpm`, `.pkg.tar.zst` (from `packaging/linux/nfpm.yaml`) and `.AppImage`, per architecture
 
+Every package ships `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the crates
+built into the binary.
+
 Before uploading, each build job installs what it produced and checks it: the Windows installer is
 installed per user and uninstalled, the `.deb` is installed with `apt`, the `.rpm`, pacman package and
 AppImage contents are inspected, and the `.dmg` is mounted. On Windows the release `ctrlgit.exe` is a
@@ -303,8 +306,9 @@ GUI application with the CtrlGit icon embedded (`apps/ctrlgit/build.rs`): it ope
 
 To package locally, run `scripts/package.sh` with no arguments (on Windows,
 `powershell -File scripts/package.ps1`): it builds the release binary and writes this platform's
-packages to `dist/`, named with the version from `Cargo.toml` (Linux needs
-[nFPM](https://nfpm.goreleaser.com) and [appimagetool](https://github.com/AppImage/appimagetool);
+packages to `dist/`, named with the version from `Cargo.toml` (every platform needs
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) for the third-party license notices;
+Linux needs [nFPM](https://nfpm.goreleaser.com) and [appimagetool](https://github.com/AppImage/appimagetool);
 Windows needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)).
 
 The UI suite includes a headless end-to-end conflict-resolution test. It creates an isolated temporary Git repository, drives real pointer events through the egui editor, checks that both merge sides and the output are visible in the viewport, saves the selected result, and verifies the Git index and working tree. Run only this scenario with:

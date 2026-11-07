@@ -2,15 +2,11 @@ use crate::theme::*;
 use egui::{Window, vec2};
 use ctrlgit_core::config::{CtrlGitConfig, save_config};
 
+#[derive(Default)]
 pub struct PreferencesModalState {
     pub is_open: bool,
 }
 
-impl Default for PreferencesModalState {
-    fn default() -> Self {
-        Self { is_open: false }
-    }
-}
 
 pub fn render_preferences_modal(
     ctx: &egui::Context,

@@ -926,10 +926,12 @@ mod tests {
 
     #[test]
     fn heat_map_follows_the_age_settings() {
-        let mut config = CtrlGitConfig::default();
-        config.file_blame_age_recent_color = "#ff0000".into();
-        config.file_blame_age_old_color = "0000ff".into();
-        config.file_blame_age_old_after_days = 10;
+        let mut config = CtrlGitConfig {
+            file_blame_age_recent_color: "#ff0000".into(),
+            file_blame_age_old_color: "0000ff".into(),
+            file_blame_age_old_after_days: 10,
+            ..CtrlGitConfig::default()
+        };
         let mut heat = BlameHeat::from_config(&config).expect("on by default");
         heat.now = 100 * 86_400;
         assert_eq!(heat.color(&line(heat.now, true)), Color32::from_rgb(255, 0, 0));

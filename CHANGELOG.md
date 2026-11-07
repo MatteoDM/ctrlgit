@@ -12,6 +12,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- Every package (deb, rpm, pacman, AppImage, dmg, Windows installer and zip) ships
+  `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the libraries built into
+  CtrlGit.
+
+### Fixed
+- Shift+click in the **Staged** list shown as a flat list (not as a tree) selects the files in
+  between, as it does in the Unstaged list; it used to keep only the first file selected.
+
 ## [0.14.0] - 2026-11-06
 
 ### Added
