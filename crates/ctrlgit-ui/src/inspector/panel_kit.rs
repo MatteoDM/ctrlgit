@@ -110,6 +110,10 @@ pub fn skip_offscreen_row(ui: &mut Ui, height: f32) -> bool {
 /// view, and takes the place of the others in one step before them and one after: a list of
 /// 50 000 files costs what its visible rows cost, where `skip_offscreen_row` still takes a step
 /// per row. `keep` is a row drawn wherever it is, the one being brought into view.
+///
+/// A row can move the cursor less than its height and the spacing (buttons allocated inside
+/// it end higher): the rows out of view take the step the rows drawn last frame took, so the
+/// list looks as when every row was drawn.
 pub fn rows_in_view(
     ui: &mut Ui,
     count: usize,
@@ -118,15 +122,21 @@ pub fn rows_in_view(
     mut row: impl FnMut(&mut Ui, usize),
 ) {
     let spacing = ui.spacing().item_spacing.y;
-    let pitch = height + spacing;
+    let pitch_id = ui.scope_id().with(("rows_in_view_pitch", height.to_bits()));
+    let pitch = ui
+        .data(|d| d.get_temp::<f32>(pitch_id))
+        .unwrap_or(height + spacing);
     let top = ui.cursor().min.y;
     let clip = ui.clip_rect();
     let first = (((clip.top() - top) / pitch).floor().max(0.0) as usize).min(count);
     let end = (((clip.bottom() - top) / pitch).ceil().max(0.0) as usize).clamp(first, count);
     let mut next = 0;
+    let mut measured = None;
     let mut draw = |ui: &mut Ui, index: usize| {
         skip_rows(ui, index - next, pitch, spacing);
+        let row_top = ui.cursor().min.y;
         row(ui, index);
+        measured.get_or_insert(ui.cursor().min.y - row_top);
         next = index + 1;
     };
     let keep = keep.filter(|&index| index < count && !(first..end).contains(&index));
@@ -140,6 +150,10 @@ pub fn rows_in_view(
         draw(ui, index);
     }
     skip_rows(ui, count - next, pitch, spacing);
+    if let Some(step) = measured.filter(|step| *step > 0.0 && (step - pitch).abs() > 0.01) {
+        ui.data_mut(|d| d.insert_temp(pitch_id, step));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Takes the place of `rows` rows, as drawing them would: each row's height and the spacing
@@ -206,6 +220,51 @@ mod tests {
 
         let (drawn, _) = frame(20_000.0 * (20.0 + spacing), Some(3));
         assert_eq!(drawn.first(), Some(&3));
+    }
+
+    /// The working changes' rows end with buttons allocated inside them, so each moves the
+    /// cursor less than its height and the spacing: the rows out of view take the step the rows
+    /// drawn take, and the rows still fill the view after a long scroll (they stopped short).
+    #[test]
+    fn rows_that_step_less_than_their_height_still_fill_the_view() {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(300.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut drawn = Vec::new();
+        let mut bottom = 0.0;
+        let mut view = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            drawn.clear();
+            let mut output = ctx.run_ui(input(), |ui| {
+                let out = egui::ScrollArea::vertical()
+                    .vertical_scroll_offset(100_000.0)
+                    .show(ui, |ui| {
+                        rows_in_view(ui, 50_000, 20.0, None, |ui, index| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(100.0, 20.0), egui::Sense::hover());
+                            // A button in the row, ending above the row's bottom.
+                            let button =
+                                egui::Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
+                            ui.allocate_rect(button, egui::Sense::click());
+                            bottom = rect.bottom();
+                            drawn.push(index);
+                        });
+                    });
+                view = out.inner_rect;
+            });
+            output.textures_delta.clear();
+        }
+        assert!(drawn.len() > 10, "{} rows drawn", drawn.len());
+        assert!(
+            bottom >= view.bottom(),
+            "the last row drawn ({bottom}) reaches the bottom of the view ({})",
+            view.bottom()
+        );
     }
 
     #[test]
