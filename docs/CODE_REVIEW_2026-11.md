@@ -70,6 +70,17 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | **Corretto** |
 | 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | **Corretto in parte** (la ricerca resta) |
 | 6.6 | Basso | Verificato sul codice | Toolbar e barra di stato guardano il disco a ogni frame con un editor impostato | **Corretto** |
+| 7.1 | Medio | Verificato sul codice | Windows: con Git for Windows Git LFS risulta "non installato" e le funzioni LFS restano spente | Da correggere |
+| 7.2 | Medio | Dedotto | macOS: aperta dal Dock, l'app non trova i programmi di Homebrew (git-lfs, node degli hook) | Da correggere |
+| 7.3 | Medio | Riprodotto | Un editor con spazi nel path e degli argomenti, o tra virgolette, non parte | Da correggere |
+| 7.4 | Basso | Verificato sul codice | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta | Da correggere |
+| 7.5 | Basso | Verificato sul codice | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta | Da correggere |
+| 7.6 | Basso | Verificato sul codice | README: per macOS 15+ l'istruzione per aprire l'app la prima volta non vale più | Da correggere |
+| 7.7 | Basso | Riprodotto | Clone da un path Windows (`C:\work\proj`): il nome della cartella è sbagliato | Da correggere |
+| 7.8 | Basso | Riprodotto | Worktree di un branch `nul` o `fix\|bug`: su Windows la cartella proposta non si può creare | Da correggere |
+| 7.9 | Basso | Riprodotto | Fiducia: ogni file della cartella degli hook conta come hook (su Windows sempre) | Da correggere |
+| 7.10 | Basso | Verificato sul codice | Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 | Da correggere |
+| 7.11 | Basso | Dedotto | macOS: aperta dal Dock, il terminale integrato parte senza `LANG` | Da correggere |
 
 ---
 
@@ -2003,3 +2014,323 @@ saltate avanzavano 28, quelle disegnate 23,5), che lì non si vedeva.
   di righe senza buchi e il clic su `w07667.txt` apre quel file; la scheda Files con tutte le
   cartelle aperte scorre dentro `src/m15`. Nessuna prova su Windows o macOS.
 
+## Fase 7 — Piattaforme
+
+Review sul commit `d1174b7`; le correzioni sono in fondo alla sezione. Questa macchina è Linux
+(git 2.56.0) e non ha il target Windows di Rust (Rust di Arch, senza rustup): il codice sotto
+`cfg(windows)` e `cfg(target_os = "macos")` è stato letto, non compilato né eseguito. Le
+riproduzioni sono un test temporaneo contro `ctrlgit-core`, cancellato dopo l'uso. Dove il
+comportamento dipende da Windows o macOS lo stato è "Verificato sul codice" o "Dedotto", e il
+punto dice su che cosa si basa.
+
+### Censimento
+
+- **Blocchi per piattaforma**: 103 punti con `cfg(windows)`, `cfg(unix)`, `target_os` o
+  `cfg!(…)` in 24 file (test compresi), quasi tutti in `ops.rs` (terminale, editor, link dei worktree),
+  `git/exec.rs` (console nascosta, arresto dei processi), `askpass.rs` (socket o porta locale),
+  `mergetool.rs`, `trust.rs`, `gitdir.rs` (stampi dei file su Windows), `ai.rs`.
+- **Console nascosta** (`hide_console_window`, `CREATE_NO_WINDOW`): c'è per git, curl, gh, glab,
+  le CLI dell'AI, `taskkill` e l'editor avviato da `.cmd`. Mancano il merge tool esterno e il
+  `cmd.exe` che apre il terminale (7.4).
+- **Path e separatori**: la radice del repository passa da `canonical_path`, che toglie `\\?\`
+  quando si può (`simplify_verbatim_path`, con test); i path relativi di git (`a/b.txt`) si
+  uniscono con `Path::join`, che su Windows accetta i due separatori. La fiducia confronta i path
+  senza maiuscole su Windows e macOS. Restano due nomi di cartella costruiti da testo (7.7, 7.8).
+- **CRLF**: già coperto dagli audit precedenti e dai test: editor dei file e dei conflitti
+  riscrivono `\r\n`, lo stage di righe conserva `\r` (`patch must preserve CRLF`), i marker si
+  riconoscono con `\r\n`. Nessun punto nuovo.
+- **Askpass**: su Windows una porta locale con un token; il credential helper è un comando `!`
+  con il path tra apici e con `/`, come lo vuole la shell di Git for Windows. Su macOS il socket
+  sta in una cartella corta (limite di 104 byte). Nessun punto nuovo.
+- **Antivirus**: gli stampi dei file e dei ref letti dall'elenco della cartella su Windows
+  (`file_stamps`, `hash_tree`), `which` di git una volta per processo, `is_editor_available` in
+  cache: a posto. Un `Cancel` su Windows ferma git con `taskkill /F`, che non lascia a git il
+  tempo di togliere `index.lock`: il lock vecchio è già proposto da rimuovere (2.2).
+- **Programmi esterni trovati sul PATH**: `git-lfs` (7.1), editor (7.3), merge tool, terminale,
+  le CLI. Su macOS il PATH di un'app aperta dal Dock è quello minimo del sistema (7.2).
+- **Apertura di file, cartelle e link**: tutto passa da `open::that_detached`. Su Windows la
+  crate `open` 5.4 avvia `powershell.exe` per ogni apertura (7.5).
+- **Packaging**: `scripts/package.sh`, `scripts/package.ps1`, `packaging/`, job `build` di
+  `release.yml`. I pacchetti si installano e si controllano nei smoke test; il README dà per
+  macOS un'istruzione che non vale più da macOS 15 (7.6).
+- **Versione di git**: rimandata qui dalla fase 3 (7.10).
+- **Test solo su Windows/macOS**: le fixture fissano `core.autocrlf false`, i test con hook o
+  permessi sono sotto `cfg(unix)`, i test dell'app scrivono la configurazione in un'area
+  temporanea anche su Windows (`CTRLGIT_CONFIG_DIR`, perché lì `directories` non legge le
+  variabili d'ambiente). Ma vedi le Note: il codice delle fasi 0–6 non è mai passato dalla CI di
+  Windows e macOS.
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 7.1 | Medio | Verificato sul codice | Windows: con Git for Windows Git LFS risulta "non installato", e le funzioni LFS restano spente |
+| 7.2 | Medio | Dedotto | macOS: aperta dal Dock o dal Finder, l'app non trova i programmi di Homebrew (git-lfs, node degli hook) |
+| 7.3 | Medio | Riprodotto | Un editor con spazi nel path e degli argomenti, o tra virgolette, non parte |
+| 7.4 | Basso | Verificato sul codice | Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta |
+| 7.5 | Basso | Verificato sul codice | Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta |
+| 7.6 | Basso | Verificato sul codice | README: per macOS 15 e successivi l'istruzione per aprire l'app la prima volta non vale più |
+| 7.7 | Basso | Riprodotto | Clone da un path Windows (`C:\work\proj`, `\\server\share\repo`): il nome della cartella è sbagliato |
+| 7.8 | Basso | Riprodotto | Worktree di un branch `nul`, `aux.txt` o `fix\|bug`: su Windows la cartella proposta non si può creare |
+| 7.9 | Basso | Riprodotto | Fiducia: ogni file della cartella degli hook conta come hook (su Windows sempre) |
+| 7.10 | Basso | Verificato sul codice | Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 (Ubuntu 22.04 ha 2.34) |
+| 7.11 | Basso | Dedotto | macOS: aperta dal Dock, il terminale integrato parte senza `LANG` (locale C) |
+
+### 7.1 — Windows: con Git for Windows Git LFS risulta "non installato" · Medio
+
+**Dove**: `ops.rs:7680` (`is_lfs_installed`: `which::which("git-lfs")`), usata da
+`get_lfs_state` (`ops.rs:7803`), *Settings → Git LFS* (`settings.rs:3109`), la scheda Files
+(`sidebar/mod.rs:1644`) e l'auto-prune (`app.rs:2173`).
+
+**Cosa succede**: Git for Windows installa `git-lfs.exe` in `C:\Program Files\Git\mingw64\bin`, e
+quella cartella non è nel PATH: nel PATH c'è solo `Git\cmd` (problema noto,
+[git-for-windows/git#1503](https://github.com/git-for-windows/git/issues/1503)). `git lfs …`
+funziona, perché git aggiunge le sue cartelle al PATH dei suoi comandi, ma CtrlGit cerca
+`git-lfs` da solo e non lo trova. Con un'installazione normale di Git for Windows, senza
+l'installer a parte di Git LFS: *Settings* dice "git-lfs binary was not found on PATH. Install Git
+LFS", lo stato LFS resta vuoto (niente file, niente lock, niente avviso dei file non scaricati),
+le icone LFS nella scheda Files e l'auto-prune sono spenti. I test LFS della suite, che si saltano
+quando `is_lfs_installed` è falso, su Windows probabilmente non girano.
+
+**Riproduzione**: non qui (Linux). Verificato sul codice e sulla struttura di Git for Windows
+descritta nell'issue.
+
+**Correzione proposta**: dopo il PATH, cercare `git-lfs` accanto al git in uso: nella sua
+cartella e, per Git for Windows (`<Git>\cmd\git.exe`, `<Git>\bin\git.exe` o
+`<Git>\mingw64\bin\git.exe`), in `<Git>\mingw64\bin` e `<Git>\clangarm64\bin`. Solo controlli sul
+disco, una volta per processo, nessun processo in più.
+
+**Test**: una funzione pura che riceve il path di git e trova `git-lfs` in una finta
+installazione di Git for Windows creata in una cartella temporanea (gira su tutte e tre le
+piattaforme, con `EXE_SUFFIX`).
+
+### 7.2 — macOS: aperta dal Dock, l'app non trova i programmi di Homebrew · Medio
+
+**Dove**: `apps/ctrlgit/src/main.rs` (nessuna correzione del PATH all'avvio); `find_git`,
+`is_lfs_installed` e i processi figli ereditano il PATH dell'app.
+
+**Cosa succede**: un'app aperta dal Finder, dal Dock o da Spotlight riceve da launchd il PATH
+minimo `/usr/bin:/bin:/usr/sbin:/sbin`, non quello della shell. CtrlGit usa il git di Apple
+(`/usr/bin/git`, va bene), ma nessun processo trova quello che Homebrew mette in
+`/opt/homebrew/bin` (Apple Silicon) o `/usr/local/bin` (Intel): in un repository LFS il checkout e
+il pull falliscono, perché il filtro `git-lfs` è obbligatorio (`filter.lfs.required`) e git non
+lo trova; gli hook che chiamano `node`, `npx` o `python3` di Homebrew (husky, pre-commit)
+falliscono con "command not found" e il commit è rifiutato; *Settings* dice che Git LFS non è
+installato. Da un terminale (`open -a` o il binario) tutto funziona, e il problema non si vede.
+VS Code, GitHub Desktop e Tower leggono l'ambiente della shell di login per questo motivo.
+
+**Riproduzione**: non qui. Dedotto dal comportamento di launchd e verificato sul codice: nessun
+punto aggiunge cartelle al PATH (`find_cli_binary` lo fa solo per gh, glab e le CLI dell'AI).
+
+**Correzione proposta**: all'avvio, su macOS e prima di ogni thread, aggiungere **in coda** al
+PATH le cartelle che `path_helper` leggerebbe (`/etc/paths`, `/etc/paths.d/*`) e quelle di
+Homebrew, se esistono e mancano. In coda: chi apre l'app da un terminale tiene il suo ordine. La
+versione completa (l'ambiente della shell di login dell'utente, con nvm, mise, asdf) costa un
+avvio della shell con timeout: resta come limite.
+
+**Test**: unit test della funzione che compone il PATH (cartelle aggiunte una volta sola, in
+coda, quelle mancanti sul disco saltate), su tutte le piattaforme.
+
+### 7.3 — Un editor con spazi nel path e degli argomenti non parte · Medio
+
+**Dove**: `ops.rs:5818` (`open_in_editor`), `ops.rs:5705` (`get_editor_detected_path`),
+`ops.rs:5802` (`editor_name_of`): il comando si divide con `split_whitespace`, a meno che tutto
+il testo sia un file.
+
+**Cosa succede**: *Settings → Editor executable command* accetta "un nome nel PATH o il path
+completo". Un path completo da solo funziona, ma con un argomento no: su Windows quasi ogni path
+ha uno spazio (`C:\Program Files\Sublime Text\subl.exe -n`), su macOS i path dentro le app
+(`/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code --wait`). Il comando
+diventa `C:\Program` con argomenti `Files\…`: *Open in Editor* fallisce, Settings dice "not
+detected", la toolbar chiama l'editor "Program". Le virgolette, il modo di scriverlo in ogni
+shell, restano nel nome del programma. Il merge tool divide lo stesso tipo di comando con
+`mergetool::split_command`, che le rispetta.
+
+**Riproduzione** (test temporaneo, su Linux): un editor in `/tmp/…/My Editor/edit`. Il path da
+solo lo apre; `…/My Editor/edit -n` → "Failed to launch '/tmp/…/My'", nome "My", non rilevato;
+`"…/My Editor/edit" -n` → "Failed to launch '\"/tmp/…/My'".
+
+**Correzione proposta**: una sola funzione che divide il comando: il testo intero se è un file,
+altrimenti `split_command` (virgolette singole e doppie, `\` lasciato com'è per i path di
+Windows); la usano apertura, rilevamento e nome.
+
+**Test**: unit test della divisione (path con spazi tra virgolette con argomenti, path di
+Windows con `\`, nome semplice con argomenti); il test temporaneo sopra come test vero, su Unix.
+
+### 7.4 — Windows: il merge tool avviato da un `.cmd` apre una console che resta aperta · Basso
+
+**Dove**: `mergetool.rs:411` (`run_merge_tool`), `ops.rs:5532` (`open_terminal`, il
+`cmd.exe /c start`).
+
+**Cosa succede**: in un'app senza console (le build di release su Windows), un programma da
+console avviato senza `CREATE_NO_WINDOW` apre una finestra di console sua. Il merge tool
+preimpostato *VS Code* è `code --wait …`, cioè `code.cmd`, che Windows esegue con `cmd.exe`: per
+tutto il tempo della risoluzione resta aperta una console nera vuota accanto a VS Code. L'editor
+(`open_in_editor`) nasconde già la console dei `.cmd`; il merge tool no. Allo stesso modo il
+`cmd.exe /c start cmd.exe` che apre il terminale, quando Windows Terminal non c'è, fa
+lampeggiare una console in più prima di quella vera.
+
+**Riproduzione**: non qui. Verificato sul codice.
+
+**Correzione proposta**: una funzione `runs_through_cmd(program)` (estensione `.cmd` o `.bat`,
+senza maiuscole) usata da editor e merge tool per nascondere la console; `CREATE_NO_WINDOW` sul
+`cmd.exe` esterno del terminale (`start` apre comunque la console nuova).
+
+**Test**: unit test di `runs_through_cmd` (gira ovunque); la console si può vedere solo su
+Windows.
+
+### 7.5 — Windows: aprire una cartella, un file o un link avvia PowerShell ogni volta · Basso
+
+**Dove**: tutte le chiamate a `open::that_detached` (*Open Folder* `app.rs:3675`, *Reveal*
+`app.rs:5607`, link delle PR e dei token, la cartella del config); la crate `open` 5.4.4
+(`windows.rs`): senza la feature `shellexecute-on-windows` prova prima
+`powershell.exe -NoProfile -NonInteractive -Command …`, poi `explorer.exe`.
+
+**Cosa succede**: PowerShell ci mette da mezzo secondo a qualche secondo a partire, di più sotto
+un antivirus: la cartella o il browser si aprono in ritardo. `that_detached` dice "aperto" appena
+PowerShell è partito: se poi PowerShell fallisce (criteri aziendali che lo limitano), non si apre
+niente e nessun errore lo dice. La feature `shellexecute-on-windows` usa `ShellExecuteExW`
+direttamente.
+
+**Riproduzione**: non qui. Verificato sul codice della crate.
+
+**Correzione proposta**: la feature `shellexecute-on-windows`. Ma per una cartella la crate usa
+`SHOpenFolderAndSelectItems`, e dal codice non è chiaro se *Open Folder* aprirebbe la cartella o
+la sua cartella madre con la cartella selezionata: va provata su una macchina Windows prima di
+cambiarla.
+
+**Test**: solo a mano, su Windows.
+
+### 7.6 — README: per macOS 15 e successivi l'istruzione per aprire l'app non vale più · Basso
+
+**Dove**: `README.md:240`.
+
+**Cosa succede**: il README dice di aprire la prima volta con clic destro → *Apri*. Da macOS 15
+Sequoia quel passaggio non scavalca più Gatekeeper per un'app non notarizzata: il sistema dice
+che l'app "non è stata aperta" e offre solo *Fine* e *Sposta nel Cestino*. Si apre da
+*Impostazioni di Sistema → Privacy e sicurezza → Apri comunque*, dopo un primo tentativo. Chi
+segue il README su un Mac recente non riesce ad aprire l'app.
+
+**Riproduzione**: non qui; comportamento documentato da Apple e dalla stampa specializzata dalla
+versione 15 (agosto 2024).
+
+**Correzione proposta**: nel README tutte e due le strade: clic destro → *Apri* fino a macOS 14,
+*Privacy e sicurezza → Apri comunque* da macOS 15; in alternativa `xattr -dr
+com.apple.quarantine /Applications/CtrlGit.app`.
+
+**Test**: nessuno (documentazione).
+
+### 7.7 — Clone da un path Windows: il nome della cartella è sbagliato · Basso
+
+**Dove**: `ops.rs:5934` (`extract_repo_name_from_url`), usata dal dialogo Clone
+(`modals/clone_repo.rs:289`).
+
+**Cosa succede**: il nome della cartella si prende dopo l'ultimo `/`, o dopo l'ultimo `:`. Un
+repository locale o su una cartella di rete scritto come lo scrive Windows non ha `/`:
+`C:\work\proj.git` dà `\work\proj` (dopo il `:` del disco) e `\\server\share\repo.git` dà tutto il
+path. Su Windows `parent.join("\work\proj")` è `C:\work\proj`, la radice del disco: con
+`C:\work\proj` come sorgente la destinazione proposta è la sorgente stessa. Il dialogo mostra
+"Will be cloned to …" e git si rifiuta di clonare in una cartella non vuota: niente si perde, ma il
+nome va corretto a mano.
+
+**Riproduzione** (test temporaneo): `C:\work\proj.git` → `\work\proj`; `C:\work\proj` →
+`\work\proj`; `\\server\share\repo.git` → `\\server\share\repo`; `C:/work/proj` → `proj`.
+
+**Correzione proposta**: considerare anche `\` come separatore.
+
+**Test**: unit test con i quattro casi.
+
+### 7.8 — Worktree di un branch `nul` o `fix|bug`: su Windows la cartella non si può creare · Basso
+
+**Dove**: `ops.rs:5034` (`worktree_folder_name`), usata da `default_worktree_path`.
+
+**Cosa succede**: git accetta nei nomi dei branch `<`, `>`, `|`, `"` e nomi come `nul`, `con`,
+`aux.txt` (verificato con `git check-ref-format --branch`); Windows non accetta quei caratteri nei
+nomi dei file, e quei nomi sono dispositivi (`nul` è il nulla, anche con un'estensione). La
+cartella proposta per il worktree (`app.worktrees\fix|bug`, `app.worktrees\nul`) non si crea, o
+peggio va a finire sul dispositivo. Raro, ma il nome lo sceglie CtrlGit.
+
+**Riproduzione** (test temporaneo): `default_worktree_path("/w/app", "", "fix|bug")` →
+`/w/app.worktrees/fix|bug`; `nul` → `/w/app.worktrees/nul`.
+
+**Correzione proposta**: in `worktree_folder_name` sostituire con `-` anche `<>:"|?*`, e
+aggiungere `-` ai nomi riservati di Windows. Su tutte le piattaforme: il nome resta leggibile e
+la cartella si può aprire anche da Windows (un disco condiviso, WSL).
+
+**Test**: unit test con i nomi sopra.
+
+### 7.9 — Fiducia: ogni file della cartella degli hook conta come hook · Basso
+
+**Dove**: `trust.rs:187` (`hooks_in`), `trust.rs:233` (`is_executable` vale sempre `true` fuori
+da Unix).
+
+**Cosa succede**: git esegue solo i file con il nome di un hook (`pre-commit`, `post-checkout`,
+…). `hooks_in` conta ogni file che non finisce con `.sample`: un `pre-commit.bak`, un `README`, lo
+script di supporto `husky.sh` di husky 4. Su Linux e macOS solo se il file è eseguibile, su Windows
+sempre. Il repository viene presentato come uno che "esegue comandi" e chiede fiducia anche quando
+git non eseguirebbe niente: un avviso a vuoto insegna a dire sì senza leggere.
+
+**Riproduzione** (test temporaneo, Linux): `husky.sh` e `pre-commit.bak` eseguibili in
+`.git/hooks` → `commands_run_by` li elenca tutti e due come hook.
+
+**Correzione proposta**: contare solo i nomi degli hook di git (la lista di githooks(5)).
+
+**Test**: in `tests/repo_trust.rs`, un file con un nome che non è un hook (eseguibile) non è
+elencato, `pre-commit` sì.
+
+### 7.10 — Il README chiede Git 2.30, ma *Stash staged* vuole 2.35 · Basso
+
+**Dove**: `README.md:250`; `ops.rs:1253` (`git stash push --staged`, da git 2.35);
+`askpass.rs` (`GIT_CONFIG_COUNT`, da git 2.31).
+
+**Cosa succede**: rimandato dalla fase 3. Quasi tutte le letture sono in process (gix), e i
+comandi che CtrlGit avvia esistono da prima di 2.30, con due eccezioni: *Stash staged* passa
+`--staged`, che git conosce da 2.35 (Ubuntu 22.04 LTS ha 2.34.1: "error: unknown option
+`staged'"); il credential helper della sessione passa da `GIT_CONFIG_COUNT`, che git legge da 2.31
+(con un git più vecchio la password si chiede di nuovo a ogni comando, senza errori). L'app non
+controlla la versione.
+
+**Riproduzione**: non qui (git 2.56). Verificato sul codice e sulle note di rilascio di git.
+
+**Correzione proposta**: README "Git 2.35+"; il rifiuto di `--staged` da un git vecchio diventa
+una frase che dice quale versione serve. Un controllo della versione all'avvio costerebbe un
+processo in più per poco.
+
+**Test**: unit test della frase costruita dall'errore di git.
+
+### 7.11 — macOS: aperta dal Dock, il terminale integrato parte senza `LANG` · Basso
+
+**Dove**: `terminal.rs:239` (`CommandBuilder::new_default_prog`, con l'ambiente dell'app).
+
+**Cosa succede**: launchd non dà `LANG` alle app; Terminal.app e iTerm lo impostano da soli. La
+shell del terminale integrato parte quindi nel locale C: zsh mostra le lettere accentate come
+`<0300>` mentre si scrive, `ls` e `git log` mostrano `?` o codici al posto dei caratteri non
+ASCII. Da un terminale `LANG` c'è già e non si vede.
+
+**Riproduzione**: non qui. Dedotto dal comportamento di launchd e di zsh.
+
+**Correzione proposta**: con la correzione del PATH (7.2), all'avvio su macOS impostare
+`LANG=en_US.UTF-8` quando né `LANG` né `LC_ALL` né `LC_CTYPE` ci sono. A git non cambia niente:
+i messaggi restano in inglese (`english_messages`).
+
+**Test**: unit test della funzione che decide (nessuna delle tre → `LANG`; una qualunque → niente).
+
+### Note
+
+- **Il codice delle fasi 0–6 non è mai stato compilato su Windows e macOS.** L'ultima CI completa
+  sulle tre piattaforme è quella del tag `v0.14.0` (commit `11e4652`). Da allora 37 commit, circa
+  35.000 righe in 102 file Rust, compresi blocchi nuovi sotto `cfg(windows)` (`make_link`,
+  `stop_process_tree`) e decine di test nuovi. La CI parte solo con un push su `main` o una pull
+  request, e il ramo `code-review-fase-4` non ne fa partire. Letti con cura i blocchi Windows
+  nuovi, non ho trovato errori di compilazione, ma solo la CI può dirlo: un *Run workflow* manuale
+  su `code-review-fase-4` (test sulle tre piattaforme più i build, senza pubblicare) è il modo più
+  economico per saperlo prima della prossima release.
+- **Su Windows `ctrlgit --version` non stampa niente in una console**: la build di release è
+  un'app grafica (`windows_subsystem = "windows"`) e non ha console. Funziona solo con l'output
+  rediretto. Accettato.
+- **I smoke test dei pacchetti non avviano il binario**: controllano file, firme e voci di
+  registro, non che `ctrlgit --version` parta (una libreria mancante passerebbe). Per la fase 8.
+- **Il terminale esterno su macOS è sempre Terminal.app** (`open -a Terminal`), anche per chi usa
+  iTerm o Ghostty; su Linux c'è `$TERMINAL`. Una scelta, non un errore.
+- ***Reveal in folder* apre la cartella del file senza selezionarlo** (VS Code lo seleziona:
+  `explorer /select,`, `open -R`). Una proposta di interfaccia, non di piattaforma.
+- `open_in_editor` su Windows ripete l'avvio se l'errore è 26: è `ETXTBSY` di Linux copiato, su
+  Windows è un altro errore (`ERROR_NOT_DOS_DISK`). Innocuo.
