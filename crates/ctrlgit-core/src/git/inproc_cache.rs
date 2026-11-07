@@ -121,7 +121,10 @@ fn with_repo<T>(
 ) -> Option<T> {
     let mode = mode.unwrap_or_else(read_mode);
     let stamp = crate::git::inproc::config_stamp(Path::new(root));
-    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = (PathBuf::from(root), mode);
     let stale = cache
         .repos
@@ -445,15 +448,34 @@ pub fn compare_file_diff(root: &str, from: &str, to: &str, path: &str) -> Option
     }
 }
 
+/// Drops every read kept for the repository at `root`, in every mode.
+pub fn forget_repository(root: &str) {
+    let Some(cache) = CACHE.get() else {
+        return;
+    };
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shelves: Vec<Shelf> = cache
+        .repos
+        .keys()
+        .filter(|(path, _)| path == Path::new(root))
+        .cloned()
+        .collect();
+    for shelf in shelves {
+        cache.forget(&shelf);
+    }
+}
+
 /// Drops the Compare tab's diffs of every repository: the tab keeps its own copy of what it
 /// shows, so once it is closed these only hold memory.
 pub fn forget_compare_diffs() {
     let Some(cache) = CACHE.get() else {
         return;
     };
-    let Ok(mut cache) = cache.lock() else {
-        return;
-    };
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = &mut *cache;
     let mut freed = 0;
     for repo in cache.repos.values_mut() {

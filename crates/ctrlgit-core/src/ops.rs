@@ -1844,8 +1844,10 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
     }
 }
 
-/// How old a lock file must be before it counts as left by an interrupted Git command: git holds
-/// one for the moment it writes the index or HEAD, never for this long.
+/// How old a lock file must be before CtrlGit offers to remove it. Age alone doesn't make a lock
+/// stale: git holds `index.lock` for the whole of a checkout, merge or `commit -a` with its hooks
+/// (an LFS download, a test suite in `pre-commit`), so the offer also waits for every git CtrlGit
+/// runs in the repository, and says that another program may still be at work.
 pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A lock file in the worktree's Git directory (`index.lock`, `HEAD.lock`) left by a Git command
@@ -5427,9 +5429,10 @@ pub fn is_editor_available(command: &str) -> bool {
     static KNOWN: OnceLock<Arc<Mutex<HashMap<String, Known>>>> = OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
 
-    let Ok(mut map) = known.lock() else {
-        return get_editor_detected_path(command).is_some();
-    };
+    // Never the PATH lookup on each frame: a poisoned map is still a map.
+    let mut map = known
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match map.get_mut(command) {
         Some(entry) => {
             if !entry.rechecking && entry.checked.elapsed() >= EDITOR_RECHECK {
@@ -5439,8 +5442,10 @@ pub fn is_editor_available(command: &str) -> bool {
                     .name("ctrlgit-editor-lookup".into())
                     .spawn(move || {
                         let available = get_editor_detected_path(&command).is_some();
-                        if let Ok(mut map) = known.lock() {
-                            map.insert(
+                        known
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(
                                 command,
                                 Known {
                                     available,
@@ -5448,7 +5453,6 @@ pub fn is_editor_available(command: &str) -> bool {
                                     rechecking: false,
                                 },
                             );
-                        }
                     });
                 if spawned.is_err() {
                     entry.rechecking = false;
@@ -5460,8 +5464,10 @@ pub fn is_editor_available(command: &str) -> bool {
         None => {
             drop(map);
             let available = get_editor_detected_path(command).is_some();
-            if let Ok(mut map) = known.lock() {
-                map.insert(
+            known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
                     command.to_string(),
                     Known {
                         available,
@@ -5469,7 +5475,6 @@ pub fn is_editor_available(command: &str) -> bool {
                         rechecking: false,
                     },
                 );
-            }
             available
         }
     }

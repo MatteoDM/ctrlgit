@@ -96,9 +96,18 @@ pub(super) struct DiffQueue {
     state: Arc<Mutex<QueueState>>,
     tx: Sender<CompareMessage>,
     repaint: egui::Context,
-    /// What a worker does with a path, and how many work at once.
-    read: fn(&DiffJob, &str) -> CompareMessage,
+    /// What a worker does with a path, what it answers if that panics, and how many work at
+    /// once.
+    read: Reader,
     workers: usize,
+}
+
+/// What a worker does with a path, and what it answers when that panics (as a read that failed:
+/// a worker that died without answering would leave the file waiting and its place taken).
+#[derive(Clone, Copy)]
+struct Reader {
+    read: fn(&DiffJob, &str) -> CompareMessage,
+    failed: fn(&DiffJob, &str) -> CompareMessage,
 }
 
 impl DiffQueue {
@@ -108,7 +117,10 @@ impl DiffQueue {
             state: Arc::default(),
             tx,
             repaint,
-            read: read_diff,
+            read: Reader {
+                read: read_diff,
+                failed: no_diff,
+            },
             workers: DIFF_WORKERS,
         }
     }
@@ -119,7 +131,10 @@ impl DiffQueue {
             state: Arc::default(),
             tx,
             repaint,
-            read: read_preview,
+            read: Reader {
+                read: read_preview,
+                failed: no_preview,
+            },
             workers: PREVIEW_WORKERS,
         }
     }
@@ -128,9 +143,10 @@ impl DiffQueue {
     /// what waited and is no longer wanted is dropped. Returns every path waiting or being
     /// read now.
     fn replace(&self, job: DiffJob, wanted: Vec<String>) -> HashSet<String> {
-        let Ok(mut state) = self.state.lock() else {
-            return HashSet::new();
-        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = &mut *state;
         if !state
             .job
@@ -176,11 +192,13 @@ impl DiffQueue {
 
     /// Forgets every diff still waiting; the ones being read finish and are ignored.
     fn clear(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.waiting.clear();
-            state.reading.clear();
-            state.job = None;
-        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.waiting.clear();
+        state.reading.clear();
+        state.job = None;
     }
 }
 
@@ -203,6 +221,28 @@ fn read_diff(job: &DiffJob, path: &str) -> CompareMessage {
         path: path.to_string(),
         diff,
         whitespace_only,
+    }
+}
+
+/// What a diff that could not be read shows: nothing, as when git fails.
+fn no_diff(job: &DiffJob, path: &str) -> CompareMessage {
+    CompareMessage::Diff {
+        epoch: job.epoch,
+        root: job.root.clone(),
+        path: path.to_string(),
+        diff: String::new(),
+        whitespace_only: false,
+    }
+}
+
+/// What an image that could not be read shows: neither version.
+fn no_preview(job: &DiffJob, path: &str) -> CompareMessage {
+    CompareMessage::Preview {
+        epoch: job.epoch,
+        root: job.root.clone(),
+        path: path.to_string(),
+        old: None,
+        new: None,
     }
 }
 
@@ -230,13 +270,13 @@ fn read_queue(
     state: &Mutex<QueueState>,
     tx: &Sender<CompareMessage>,
     repaint: &egui::Context,
-    read: fn(&DiffJob, &str) -> CompareMessage,
+    read: Reader,
 ) {
     loop {
         let next = {
-            let Ok(mut state) = state.lock() else {
-                return;
-            };
+            let mut state = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match (state.job.clone(), state.waiting.pop_front()) {
                 (Some(job), Some(path)) => {
                     state.reading.insert(path.clone());
@@ -251,8 +291,13 @@ fn read_queue(
         let Some((job, path)) = next else {
             return;
         };
-        let sent = tx.send(read(&job, &path)).is_ok();
-        if let Ok(mut state) = state.lock() {
+        let message = super::repo_work::run_caught(|| (read.read)(&job, &path))
+            .unwrap_or_else(|_| (read.failed)(&job, &path));
+        let sent = tx.send(message).is_ok();
+        {
+            let mut state = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.reading.remove(&path);
             if !sent {
                 state.workers -= 1;
@@ -955,9 +1000,30 @@ impl CtrlGitApp {
         self.compare_list_reveal = true;
     }
 
+    /// Why `path` can't be edited in the working tree (Compare's edit mode).
+    fn compare_edit_problem(&self, path: &str, target: &str) -> String {
+        let on_disk = std::path::Path::new(&self.repo_root).join(path).exists();
+        if on_disk {
+            CodeEditor::open(&self.repo_root, path)
+                .err()
+                .unwrap_or_default()
+        } else {
+            let head = self
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.branch.clone().or_else(|| r.head.clone()))
+                .unwrap_or_default();
+            format!(
+                "It is not in the working tree: the edit mode edits the files on disk, \
+                 and '{head}' is checked out. Check out '{target}' to edit its files."
+            )
+        }
+    }
+
     /// Edits `path` in the working tree in place of the stream (the edit mode), at its first
     /// change when its diff has been read.
     pub(crate) fn compare_edit(&mut self, path: String) {
+        self.compare_edit_error = None;
         if is_raster_image_path(&path) {
             // No text to edit.
             return self.compare_open_image(path);
@@ -2186,24 +2252,18 @@ impl CtrlGitApp {
                 }
             }
             None => {
+                // Why it can't be edited, found once (it reads the file) and kept until the next
+                // click or refresh: not on every frame.
+                let why = match &self.compare_edit_error {
+                    Some((known, why)) if known == path => why.clone(),
+                    _ => {
+                        let why = self.compare_edit_problem(path, &target);
+                        self.compare_edit_error = Some((path.to_string(), why.clone()));
+                        why
+                    }
+                };
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    let on_disk = std::path::Path::new(&self.repo_root).join(path).exists();
-                    let why = if on_disk {
-                        CodeEditor::open(&self.repo_root, path)
-                            .err()
-                            .unwrap_or_default()
-                    } else {
-                        let head = self
-                            .repo_state
-                            .as_ref()
-                            .and_then(|r| r.branch.clone().or_else(|| r.head.clone()))
-                            .unwrap_or_default();
-                        format!(
-                            "It is not in the working tree: the edit mode edits the files on disk, \
-                             and '{head}' is checked out. Check out '{target}' to edit its files."
-                        )
-                    };
                     ui.label(
                         egui::RichText::new(format!("'{}' can't be edited here.", path))
                             .font(font_heading())

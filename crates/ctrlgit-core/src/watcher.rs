@@ -7,24 +7,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+/// Watches a repository while it lives: dropping it stops the watcher, and its thread ends.
 pub struct WatcherHandle {
-    shutdown: Arc<AtomicBool>,
+    /// Dropped with the handle: its callback holds the thread's channel, which then closes.
+    _watcher: RecommendedWatcher,
+    /// Set by the thread when it ends.
+    ended: Arc<AtomicBool>,
 }
 
-impl Drop for WatcherHandle {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+impl WatcherHandle {
+    /// Whether the watcher's thread has ended (for tests).
+    #[doc(hidden)]
+    pub fn ended_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ended)
     }
 }
+
+/// Wait after the last change before saying so: a checkout or a fetch changes many files.
+const DEBOUNCE: Duration = Duration::from_millis(500);
+/// Never say so more often than this.
+const MIN_EMIT_INTERVAL: Duration = Duration::from_millis(1500);
 
 pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<WatcherHandle> {
     let repo_path = PathBuf::from(root);
     if !repo_path.exists() {
         return Err(AppError::General(format!("Path does not exist: {}", root)));
     }
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_thread = Arc::clone(&shutdown);
 
     let (event_tx, event_rx) = channel::<notify::Result<Event>>();
 
@@ -50,52 +58,61 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
     }
 
     let root_str = root.to_string();
+    let ended = Arc::new(AtomicBool::new(false));
+    let ended_thread = Arc::clone(&ended);
 
     std::thread::Builder::new()
         .name("ctrlgit-watcher".into())
         .spawn(move || {
-            let _watcher = watcher; // Keep alive in this thread
-            let mut debounce_timer: Option<Instant> = None;
-            let debounce_duration = Duration::from_millis(500);
-            let mut last_emitted = Instant::now() - Duration::from_secs(10);
-            let min_emit_interval = Duration::from_millis(1500);
-
-            while !shutdown_thread.load(Ordering::Relaxed) {
-                let mut had_events = false;
-                while let Ok(res) = event_rx.try_recv() {
-                    if let Ok(event) = res {
-                        // Completely ignore read/access events so inspecting HEAD doesn't trigger loop
-                        match event.kind {
-                            notify::EventKind::Access(_) => continue,
-                            notify::EventKind::Other => continue,
-                            _ => {}
+            // Asleep until an event comes or the debounce ends: no wake-ups while nothing
+            // changes. When the handle is dropped, the watcher and its sender go with it.
+            let mut emit_at: Option<Instant> = None;
+            let mut last_emitted: Option<Instant> = None;
+            loop {
+                let event = match emit_at {
+                    Some(at) => event_rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+                    None => event_rx
+                        .recv()
+                        .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+                };
+                match event {
+                    Ok(Ok(event)) => {
+                        // Read/access events are ignored, so inspecting HEAD doesn't loop.
+                        if matches!(
+                            event.kind,
+                            notify::EventKind::Access(_) | notify::EventKind::Other
+                        ) || !event.paths.iter().any(|p| is_history_path(p))
+                        {
+                            continue;
                         }
-                        let is_relevant = event.paths.iter().any(|p| is_history_path(p));
-                        if is_relevant {
-                            had_events = true;
+                        let now = Instant::now();
+                        let mut at = now + DEBOUNCE;
+                        if let Some(last) = last_emitted {
+                            at = at.max(last + MIN_EMIT_INTERVAL);
+                        }
+                        emit_at = Some(at);
+                    }
+                    Ok(Err(_)) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if emit_at.is_some_and(|at| Instant::now() >= at) {
+                            emit_at = None;
+                            last_emitted = Some(Instant::now());
+                            if changed_tx.send(root_str.clone()).is_err() {
+                                break;
+                            }
                         }
                     }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-
-                if had_events {
-                    debounce_timer = Some(Instant::now() + debounce_duration);
-                }
-
-                if let Some(target) = debounce_timer {
-                    let now = Instant::now();
-                    if now >= target && now.duration_since(last_emitted) >= min_emit_interval {
-                        debounce_timer = None;
-                        last_emitted = now;
-                        let _ = changed_tx.send(root_str.clone());
-                    }
-                }
-
-                std::thread::sleep(Duration::from_millis(100));
             }
+            ended_thread.store(true, Ordering::Relaxed);
         })
         .map_err(|e| AppError::General(format!("Failed to spawn watcher thread: {}", e)))?;
 
-    Ok(WatcherHandle { shutdown })
+    Ok(WatcherHandle {
+        _watcher: watcher,
+        ended,
+    })
 }
 
 /// Files whose change means history, refs or an in-progress operation changed. `FETCH_HEAD`,
@@ -118,8 +135,37 @@ fn is_history_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_history_path;
+    use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_change_is_said_once_and_the_thread_ends_with_its_handle() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_watcher_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec::git_exec(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = start_watcher(&root, tx).unwrap();
+        std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(root.clone()));
+        assert!(
+            rx.recv_timeout(Duration::from_millis(800)).is_err(),
+            "one change, said once"
+        );
+
+        let ended = handle.ended_flag();
+        drop(handle);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ended.load(Ordering::Relaxed) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            ended.load(Ordering::Relaxed),
+            "the thread ends with its handle"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_history_files_trigger_a_refresh() {

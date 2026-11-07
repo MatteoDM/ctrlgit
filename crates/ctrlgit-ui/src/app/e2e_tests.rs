@@ -1769,7 +1769,7 @@ fn e2e_cherry_pick_without_prompt_applies_right_away() {
                 "no editor when the prompt is off"
             );
             d.run_until("the cherry-pick", |app| {
-                !app.git_action_running && app.local_jobs_pending == 0
+                !app.git_action_running() && app.local_jobs_pending == 0
             });
             assert_eq!(
                 fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
@@ -2479,7 +2479,7 @@ fn e2e_sidebar_merges_a_branch_into_the_current_one() {
         // The graph lists every branch, so the feature commit is visible before the merge runs;
         // wait for HEAD itself to reach it instead.
         d.run_until("the merge to land on main", |app| {
-            !app.git_action_running
+            !app.git_action_running()
                 && app
                     .repo_state
                     .as_ref()
@@ -3680,7 +3680,7 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
             d.key(Key::Escape, Modifiers::NONE);
             d.context_click_label("Stash stash@{0}");
             d.click_label("📥 Apply Stash (keep in list)");
-            d.run_until("the stash to be applied", |app| !app.git_action_running);
+            d.run_until("the stash to be applied", |app| !app.git_action_running());
             assert_eq!(
                 fs::read_to_string(repo.join("notes.txt")).expect("restored untracked file"),
                 "hello untracked\n"
@@ -5248,7 +5248,7 @@ fn e2e_fetch_button_arrow_chooses_the_default_operation() {
             // The fixture has no remote, so the pull fails, but it is the chosen variant that ran.
             d.click_label("Pull");
             d.run_until("the pull to finish", |app| {
-                !app.git_action_running && !app.is_refreshing
+                !app.git_action_running() && !app.is_refreshing
             });
             let status = d
                 .app
@@ -5476,7 +5476,7 @@ fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
             d.app.inspector_state.operation_description = "B's line was kept.".into();
             d.click_label("Commit and Merge");
             d.run_until("the merge commit", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && app
                         .repo_state
                         .as_ref()
@@ -6688,20 +6688,31 @@ fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
 
             d.context_click_label("base");
             d.click_label("✏ Edit commit message...");
+            // What the rewrite involves is read in the background; the button waits for it.
+            d.run_until("what the rewrite involves", |app| {
+                !matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::RewordCommit {
+                        impact: RewordScope::Reading,
+                        ..
+                    })
+                )
+            });
             match d.app.prompt_modal.as_mut() {
                 Some(PromptModal::RewordCommit {
                     message, impact, ..
                 }) => {
                     assert_eq!(message, "base", "the full message is loaded");
-                    assert_eq!(
-                        impact.map(|i| i.commits_after),
-                        Some(1),
-                        "one commit is replayed"
-                    );
+                    let RewordScope::Older(Some(found)) = impact else {
+                        panic!("an older commit: {impact:?}");
+                    };
+                    assert_eq!(found.commits_after, 1, "one commit is replayed");
                     *message = "base, reworded".into();
                 }
                 other => panic!("expected the reword dialog, got {}", other.is_some()),
             }
+            // The dialog grows by the lines that took the spinner's place, a frame later.
+            d.settle();
             assert!(d.has("Rewrite Commit"));
             d.click_label("Rewrite Commit");
             d.run_until("the history to be rewritten", |app| {
@@ -6785,7 +6796,7 @@ fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
             d.app.inspector_state.operation_summary = "feature change, rebased on main".into();
             d.click_label("Continue Rebase");
             d.run_until("the rebase to finish", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && app
                         .repo_state
                         .as_ref()
@@ -7105,7 +7116,7 @@ fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
             );
             d.click_label("Continue Rebase…");
             d.run_until("the rebase to finish from the banner button", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && !app.is_refreshing
                     && app
                         .repo_state
@@ -7159,7 +7170,7 @@ fn e2e_a_rebase_stopped_by_a_hook_continues_without_hooks() {
             assert!(d.has("Continue without hooks"), "{:?}", d.visible_labels());
             d.click_label("Continue without hooks");
             d.run_until("the rebase to finish", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && !app.is_refreshing
                     && app
                         .repo_state
@@ -7508,7 +7519,7 @@ fn e2e_rebase_editor_rewords_several_selected_commits() {
             d.click_label("Start Rebase");
             d.run_until("the rebase to finish", |app| {
                 app.rebase_editor.is_none()
-                    && !app.git_action_running
+                    && !app.git_action_running()
                     && app.local_jobs_pending == 0
             });
 
@@ -7598,7 +7609,7 @@ fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
             d.click_label("Start Cherry-Pick");
             d.run_until("the cherry-pick to finish", |app| {
                 app.rebase_editor.is_none()
-                    && !app.git_action_running
+                    && !app.git_action_running()
                     && app.local_jobs_pending == 0
             });
 
@@ -9488,8 +9499,9 @@ fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
             assert!(!d.app.quit_confirmed);
 
             // A Git command still running: quitting can wait for it.
-            d.app.git_action_running = true;
-            d.app.git_action_label = Some("Interactive rebase".into());
+            d.app
+                .git_actions
+                .insert(d.app.repo_root.clone(), "Interactive rebase".into());
             d.app.handle_close_request(&d.ctx.clone(), true);
             assert!(matches!(
                 d.app.prompt_modal,
@@ -9501,8 +9513,7 @@ fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
             assert!(d.app.quit_when_idle && !d.app.quit_confirmed);
             d.settle();
             assert!(!d.app.quit_confirmed, "still running");
-            d.app.git_action_running = false;
-            d.app.git_action_label = None;
+            d.app.git_actions.clear();
             d.settle();
             assert!(d.app.quit_confirmed, "quits once the command is done");
         },
@@ -9517,7 +9528,9 @@ fn e2e_a_result_from_a_repository_left_meanwhile_stays_there() {
             let repo = fixture_repo(area);
             let elsewhere = area.join("elsewhere");
             let mut d = Driver::open(&repo);
-            d.app.git_action_running = true;
+            d.app
+                .git_actions
+                .insert(elsewhere.to_string_lossy().into_owned(), "Push".into());
             d.app
                 .git_action_tx
                 .send((
@@ -9531,7 +9544,7 @@ fn e2e_a_result_from_a_repository_left_meanwhile_stays_there() {
                 d.app.prompt_modal.is_none(),
                 "no force push offered for this repository"
             );
-            assert!(!d.app.git_action_running);
+            assert!(d.app.git_actions.is_empty());
             let status = status_text(&d.app);
             assert!(status.contains("Push failed in elsewhere"), "{status}");
         },
@@ -9639,7 +9652,7 @@ fn e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped() {
             d.settle();
             d.click_label("Continue Cherry-pick");
             d.run_until("continue to fail", |app| {
-                !app.git_action_running && !app.is_refreshing
+                !app.git_action_running() && !app.is_refreshing
             });
             assert!(
                 status_text(&d.app).contains("skip this commit"),
@@ -9904,7 +9917,7 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
             d.settle();
             d.click_label("Continue Rebase…");
             d.run_until("rebase advances to commit 2", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && !app.is_refreshing
                     && app
                         .repo_state
@@ -11067,7 +11080,7 @@ fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
         d.click_label("Revert (parent 1)");
         // A local job: it is queued, not a git action.
         d.run_until("the revert", |app| {
-            app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.git_action_running
+            app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.git_action_running()
         });
 
         assert!(
@@ -13920,7 +13933,7 @@ fn e2e_export_import_patch_and_archive() {
         // Click Apply Patch
         d.click_label("Apply Patch");
         d.run_until("patch to be applied", |app| {
-            !app.git_action_running && !app.is_refreshing && repo.join("file2.txt").exists()
+            !app.git_action_running() && !app.is_refreshing && repo.join("file2.txt").exists()
         });
         d.settle();
 
@@ -14156,7 +14169,7 @@ fn e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly() {
             ));
             d.click_label("Abort patch");
             d.run_until("the am patch operation to abort", |app| {
-                !app.git_action_running
+                !app.git_action_running()
                     && !app.is_refreshing
                     && app
                         .repo_state
@@ -17009,7 +17022,9 @@ fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
             .expect("write");
             let mut d = Driver::open(&repo);
             d.run_until("the repository to load", |app| !app.is_refreshing);
-            d.app.git_action_running = true;
+            d.app
+                .git_actions
+                .insert(d.app.repo_root.clone(), "Merge".into());
             let merge = git_output_ok(&repo, &["merge", "incoming"]);
             assert!(!merge, "the merge stops at a conflict");
             d.app
@@ -17158,6 +17173,248 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
                 Some("b.txt")
             );
             assert!(d.has("file 2 of 2"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+/// Whether `path` is staged in `repo`.
+fn is_staged(repo: &Path, path: &str) -> bool {
+    git_stdout(repo, &["diff", "--cached", "--name-only"])
+        .lines()
+        .any(|line| line == path)
+}
+
+/// A local job waits for the Git action running in its repository instead of running beside
+/// it: two git commands that write would collide on `index.lock`.
+#[test]
+fn e2e_a_local_job_waits_for_the_write_running_in_its_repository() {
+    run_isolated(
+        "e2e_a_local_job_waits_for_the_write_running_in_its_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            // A write of CtrlGit's in progress (a pull, a push): it holds the repository.
+            let lock = d.app.repo_work.locks.of(&d.app.repo_root);
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                let _writing = repo_work::hold(&lock);
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            let file = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.unstaged.iter().find(|f| f.path == "dir/b.txt"))
+                .cloned()
+                .expect("dir/b.txt changed");
+            d.app.queue_local_job("Staging", None, move |root| {
+                ctrlgit_core::ops::stage_files(root, std::slice::from_ref(&file.path))
+                    .map(|_| "Staged".to_string())
+                    .map_err(|e| e.to_string())
+            });
+            for _ in 0..20 {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!is_staged(&repo, "dir/b.txt"), "the job waits");
+            assert_eq!(d.app.local_jobs_pending, 1);
+            assert!(
+                !d.app.offer_stale_lock_removal(),
+                "no lock is offered for removal while CtrlGit writes"
+            );
+
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
+            d.run_until("the job to run", |app| app.local_jobs_pending == 0);
+            assert!(is_staged(&repo, "dir/b.txt"));
+        },
+    );
+}
+
+/// Cancel stops the Git action running in the repository, with what it started, at once.
+#[test]
+fn e2e_cancel_stops_the_git_action_running() {
+    run_isolated("e2e_cancel_stops_the_git_action_running", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let started = std::time::Instant::now();
+        d.app.run_git_action_async("Fetch", |root| {
+            ctrlgit_core::git_exec(&root, &["-c", "alias.wait=!sleep 30", "wait"])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        d.settle();
+        assert!(d.has("Fetch…"), "{:?}", d.visible_labels());
+        // Not again while it runs: one action at a time per repository.
+        d.app.run_git_action_async("Push", |_| Ok(()));
+        assert_eq!(status_text(&d.app), "A Git operation is already running");
+        d.click_label("Cancel");
+        d.run_until("the action to stop", |app| !app.git_action_running());
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "stopped, not waited for: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(status_text(&d.app), "Fetch cancelled");
+
+        // What runs after it is not cancelled.
+        d.app.run_git_action_async("Fetch", |root| {
+            ctrlgit_core::git_exec(&root, &["status"])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        d.run_until("the next action", |app| {
+            !app.git_action_running() && !app.is_refreshing
+        });
+        assert!(
+            status_text(&d.app).contains("Fetch completed"),
+            "{}",
+            status_text(&d.app)
+        );
+    });
+}
+
+/// A panic in a background job still ends it, as an error: the app doesn't wait for it forever,
+/// and the next action and job run.
+#[test]
+fn e2e_a_panic_in_a_background_job_is_reported_and_work_goes_on() {
+    run_isolated(
+        "e2e_a_panic_in_a_background_job_is_reported_and_work_goes_on",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app
+                .run_git_action_async("Push", |_| panic!("a bug in the push"));
+            // The outcome shows once the refresh after the action lands.
+            d.run_until("the action to end", |app| {
+                !app.git_action_running() && !app.is_refreshing
+            });
+            let status = status_text(&d.app);
+            assert!(status.contains("internal error"), "{status}");
+            assert!(status.contains("a bug in the push"), "{status}");
+
+            d.app
+                .queue_local_job("Staging", None, |_| panic!("a bug in the job"));
+            d.app
+                .queue_local_job("Staging", None, |_| Ok("the next job ran".into()));
+            d.run_until("both jobs", |app| app.local_jobs_pending == 0);
+            assert!(
+                status_text(&d.app).contains("the next job ran"),
+                "{}",
+                status_text(&d.app)
+            );
+        },
+    );
+}
+
+/// A refresh that started while a local job ran read the repository before it finished: its
+/// answer is dropped, and a new refresh reads the result.
+#[test]
+fn e2e_a_refresh_started_before_a_local_job_finished_is_not_shown() {
+    run_isolated(
+        "e2e_a_refresh_started_before_a_local_job_finished_is_not_shown",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            d.app.refresh_incremental();
+            let stale = d.app.refresh_epoch;
+            assert!(d.app.is_refreshing);
+            d.app.queue_local_job("Staging", None, |root| {
+                ctrlgit_core::ops::stage_files(root, &["dir/b.txt".to_string()])
+                    .map(|_| "Staged".to_string())
+                    .map_err(|e| e.to_string())
+            });
+            d.run_until("the job", |app| app.local_jobs_pending == 0);
+            assert_ne!(
+                d.app.refresh_epoch, stale,
+                "the refresh in flight is dropped"
+            );
+            d.run_until("the new refresh", |app| !app.is_refreshing);
+            assert!(
+                d.app.repo_state.as_ref().is_some_and(|r| r
+                    .working
+                    .staged
+                    .iter()
+                    .any(|f| f.path == "dir/b.txt")),
+                "the state shown is the one after the job"
+            );
+        },
+    );
+}
+
+/// The edit mode of Compare says why a file can't be edited without reading it again on every
+/// frame: what it says changes after a refresh, not with the file alone.
+#[test]
+fn e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once() {
+    run_isolated(
+        "e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            open_compare(&mut d);
+            d.click_label("a.txt");
+            fs::write(repo.join("a.txt"), b"\xff\xfe not utf-8\n").unwrap();
+            d.click_label("Edit File (Ctrl+S saves)");
+            assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
+            let says = |d: &Driver, what: &str| d.visible_labels().iter().any(|l| l.contains(what));
+            assert!(says(&d, "is not UTF-8 text"), "{:?}", d.visible_labels());
+
+            // Only the file on disk changes: the frames don't read it again.
+            fs::write(repo.join("a.txt"), vec![b'x'; 3 << 20]).unwrap();
+            for _ in 0..3 {
+                d.step(Vec::new());
+            }
+            assert!(says(&d, "is not UTF-8 text"), "{:?}", d.visible_labels());
+
+            // A refresh looks again.
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            d.settle();
+            assert!(
+                says(&d, "too large to edit here"),
+                "{:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+/// Holding ↓ through the graph reads the details of the commit it stops at, without a read
+/// per commit passed running at the same time.
+#[test]
+fn e2e_holding_an_arrow_key_reads_one_commit_at_a_time() {
+    run_isolated(
+        "e2e_holding_an_arrow_key_reads_one_commit_at_a_time",
+        |area| {
+            let repo = fixture_repo(area);
+            for n in 0..60 {
+                git(
+                    &repo,
+                    &["commit", "-q", "--allow-empty", "-m", &format!("step {n}")],
+                );
+            }
+            let mut d = Driver::open(&repo);
+            d.click_label("step 59");
+            for _ in 0..50 {
+                d.key(Key::ArrowDown, Modifiers::NONE);
+                assert!(
+                    d.app.detail_reader.busy() <= 2,
+                    "one read and one waiting at most"
+                );
+            }
+            let last = d.app.selected_hashes.iter().next().cloned().unwrap();
+            d.run_until("the details of the commit it stopped at", move |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == last)
+            });
+            assert_eq!(
+                d.app.commit_detail.as_ref().map(|c| c.subject.as_str()),
+                Some("step 9")
+            );
         },
     );
 }

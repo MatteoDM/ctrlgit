@@ -360,7 +360,10 @@ impl AskpassServer {
                     }
                 })?;
         }
-        if let Ok(mut active) = ACTIVE.write() {
+        {
+            let mut active = ACTIVE
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *active = Some(Active {
                 program,
                 endpoint: endpoint.clone(),
@@ -381,10 +384,11 @@ impl AskpassServer {
 
     /// Makes git and ssh run `program` to ask from now on.
     pub fn set_program(&self, program: Option<PathBuf>) {
-        if let Ok(mut active) = ACTIVE.write()
-            && let Some(active) = active
-                .as_mut()
-                .filter(|active| active.endpoint.address == self.endpoint.address)
+        if let Some(active) = ACTIVE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .filter(|active| active.endpoint.address == self.endpoint.address)
         {
             active.program = program;
         }
@@ -406,10 +410,10 @@ impl AskpassServer {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-forget-credentials".into())
             .spawn(move || {
-                let result = match credentials.lock() {
-                    Ok(mut cache) => cache.forget_all(&SystemKeychain),
-                    Err(_) => Err("the credentials are unavailable".to_string()),
-                };
+                let result = credentials
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .forget_all(&SystemKeychain);
                 done(result);
             });
         if let Err(error) = spawned {
@@ -430,13 +434,16 @@ impl AskpassServer {
 impl Drop for AskpassServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut active) = ACTIVE.write()
-            && active
-                .as_ref()
-                .is_some_and(|active| active.endpoint.address == self.endpoint.address)
+        let mut active = ACTIVE
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active
+            .as_ref()
+            .is_some_and(|active| active.endpoint.address == self.endpoint.address)
         {
             *active = None;
         }
+        drop(active);
         // Wakes the accept loop so it sees `stop`.
         let _ = connect(&self.endpoint.address);
         #[cfg(unix)]
@@ -495,8 +502,8 @@ fn serve(
         }
         let answer = credentials
             .lock()
-            .ok()
-            .and_then(|mut cache| cache.handle(&exchange.action, &exchange.input, keychain()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .handle(&exchange.action, &exchange.input, keychain());
         wipe(exchange.input);
         answer
     } else {
@@ -690,7 +697,9 @@ pub fn wipe(secret: String) {
 /// (passphrases, unknown hosts), even when CtrlGit was started from a terminal. Without a
 /// server, or on the thread that answers, git is left as it was / forbidden to ask.
 pub fn let_git_ask(cmd: &mut Command) {
-    let Ok(guard) = ACTIVE.read() else { return };
+    let guard = ACTIVE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(active) = guard.as_ref() else { return };
     if active.answering == std::thread::current().id() {
         // Nobody would show the question while this thread waits for git.
@@ -752,8 +761,10 @@ pub fn forbid_prompts(cmd: &mut Command) {
         .env_remove(SOCKET_ENV)
         .env_remove(TOKEN_ENV);
     // The credentials of this session ask nothing: a background fetch uses them too.
-    if let Ok(active) = ACTIVE.read()
-        && let Some(active) = active.as_ref()
+    if let Some(active) = ACTIVE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
     {
         use_session_credentials(cmd, active);
     }

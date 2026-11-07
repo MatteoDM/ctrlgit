@@ -24,6 +24,18 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 1.5 | Basso | Verificato sul codice | Gli URL delle PR dati dal server si aprono senza controllare lo schema | **Corretto** |
 | 1.6 | Basso | Verificato sul codice | Le tre versioni di un conflitto vanno in `/tmp` leggibili da tutti | **Corretto** |
 | 1.7 | Basso | Verificato sul codice | curl legge `~/.curlrc`; il proxy degli avatar va sulla riga di comando | **Corretto** |
+| 2.1 | Alto | Riprodotto | Un comando git con molto stdin si blocca: il reword di un commit con ~2.000 discendenti blocca la coda locale per sempre | **Corretto** |
+| 2.2 | Medio | Riprodotto | Lavori locali e azioni git girano insieme; un `index.lock` vivo viene proposto come da rimuovere | **Corretto** |
+| 2.3 | Medio | Riprodotto | Modalità modifica di Compare: un file non modificabile viene riletto per intero a ogni frame | **Corretto** |
+| 2.4 | Medio | Verificato sul codice | Un panic in un thread in background lascia l'app ferma su "in corso" | **Corretto** |
+| 2.5 | Medio | Verificato sul codice | Il pool dei repository gix non ha un proprietario: i repository chiusi tengono handle e cache | **Corretto** |
+| 2.6 | Medio | Verificato sul codice | Fetch, push, pull e LFS non si annullano; un'azione blocca tutte le tab | **Corretto** |
+| 2.7 | Medio | Verificato sul codice | Un thread per ogni diff e dettaglio richiesto: con i tasti freccia si accumulano | **Corretto** |
+| 2.8 | Basso | Verificato sul codice | Comandi git e accessi al disco sul thread UI nei gestori dei clic | **Corretto in parte** (vedi sotto) |
+| 2.9 | Basso | Verificato sul codice | Il dialogo Clone controlla la cartella di destinazione a ogni frame | **Corretto** |
+| 2.10 | Basso | Verificato sul codice | Un refresh partito prima di un lavoro locale viene mostrato dopo | **Corretto** |
+| 2.11 | Basso | Verificato sul codice | Lock avvelenati: alcune funzioni si spengono in silenzio per la sessione | **Corretto** (i lock del core e di Compare) |
+| 2.12 | Basso | Verificato sul codice | Il watcher si sveglia ogni 100 ms per sempre | **Corretto** |
 
 ---
 
@@ -450,3 +462,381 @@ avatar nel config su stdin come per forge.
 | 1.5 | `forge::is_web_url`: si aprono solo `https://` e `http://`; altrimenti un messaggio, e il bottone *Web* non compare. | `only_web_addresses_from_a_server_are_opened` |
 | 1.6 | `mergetool::private_temp_dir`: nome con byte casuali, `0700`, `create` (rifiuta una cartella esistente). | `the_versions_in_conflict_go_to_a_new_folder_only_the_user_opens` |
 | 1.7 | `-q` come primo argomento di curl in forge e avatar; il proxy degli avatar in `https_proxy`/`HTTPS_PROXY` nell'ambiente del processo. | — (verificato sul codice) |
+
+---
+
+## Fase 2 — Concorrenza e ciclo di vita
+
+Review sul commit `2908fb2`, solo lettura: nessuna correzione. Checklist: skill `performance`
+(regole 1, 5 e 6). Le riproduzioni sono test temporanei (`crates/ctrlgit-core/tests/` e un e2e in
+`app/e2e_tests.rs`), cancellati dopo l'uso.
+
+### Censimento
+
+- **Thread**: una cinquantina di punti che ne avviano (`thread::spawn`, `Builder::spawn`,
+  `thread::scope`). Quelli fissi sono pochi e hanno un proprietario: la coda dei lavori locali
+  (`ctrlgit-local-git`), il prefetch, il watcher, gli avatar, l'askpass, i segreti, la sintassi,
+  l'allineamento dei diff, i lettori di Compare (al massimo `DIFF_WORKERS` / `PREVIEW_WORKERS`).
+  Gli altri sono un thread per richiesta: refresh, diff, dettagli dei commit, azioni git, fetch
+  automatico, firme, PR, AI, clone, blame, storia, bisect.
+- **Lock**: 34 fra `Mutex`, `RwLock` e `OnceLock` con dentro un lock. Nessun `lock().unwrap()`
+  fuori dai test: ognuno usa `unwrap_or_else(|e| e.into_inner())` oppure `if let Ok` / `.ok()?`
+  (vedi 2.11). Dove due lock si prendono uno dentro l'altro l'ordine è sempre lo stesso
+  (`ALIGN_QUEUE` → `ALIGNED` in `diff_view.rs`, `QUEUE` → store in `syntax.rs`, mai il contrario):
+  **nessun deadlock fra lock**.
+- **Canali legati al repository**: l'app ha un solo repository aperto alla volta (le tab sono
+  un elenco di path; cambiare tab chiama `open_repository_now`). Tutti i canali dei risultati
+  controllano il repository (`root != self.repo_root`) e, dove serve, un'epoca o un id di
+  richiesta: refresh (`refresh_epoch`), pagine del grafo (`graph_rows_epoch`), Compare
+  (`compare_epoch`), diff, dettagli, blame, bisect, storia (id di richiesta). I risultati di un
+  lavoro partito in un altro repository vengono riportati nella barra di stato con il nome del
+  repository (azioni git, coda locale, merge tool) o tenuti per il ritorno (messaggio AI). **Non ho
+  trovato risultati scritti nel repository sbagliato.**
+- **Cache**: `inproc_cache` (256 MB, per uso), layout dei diff e dei file (`code_view::cached`,
+  16 voci e 64 MB per slot), sintassi (12 documenti), allineamenti (16), diff di Compare
+  (`DIFF_MEMORY_BUDGET`), texture degli avatar (512). Tutte con un limite; quelle delle viste sono
+  liberate alla chiusura (`release_compare_memory`, `release_diff_layouts`...). Fa eccezione il
+  pool dei repository gix (2.5).
+- **Annullamento**: clone (`cancel`, e `on_exit` lo ferma), storia di un file, risoluzione AI dei
+  conflitti, richieste forge e AI (`run_stoppable` con timeout) si possono fermare. Fetch, push,
+  pull e i comandi LFS no (2.6).
+
+### 2.1 — Un comando git con molto stdin si blocca per sempre: il reword di un commit vecchio blocca la coda · Alto
+
+**Dove**: `git/exec.rs:611` (`git_exec_raw` scrive tutto lo stdin, poi `wait_with_output` alla riga
+614 legge stdout). Chiamanti a rischio: `ops.rs:4511` (`read_commit_objects`, `git cat-file
+--batch` con un id per riga), `ops.rs:4627` (`hash-object --stdin-paths`), `mergetool.rs:368`
+(`check-attr -z --stdin`). Il reword gira sulla coda dei lavori locali (`app.rs:13204`).
+
+**Cosa succede**: un comando che risponde riga per riga mentre legge lo stdin riempie la pipe di
+stdout (64 KB su Linux) prima che CtrlGit abbia finito di scrivere lo stdin. Git aspetta che
+qualcuno legga stdout, CtrlGit aspetta che git legga stdin: nessuno dei due va avanti. Il reword
+di un commit con circa 2.000 commit dopo di lui si ferma in `cat-file --batch`; il thread
+`ctrlgit-local-git` resta bloccato, e con lui ogni lavoro accodato dopo (stage, commit, discard,
+checkout...). La barra di stato mostra "Rewording commit…" per sempre, chiudere l'app chiede
+conferma perché "A Git command is still running". Non si perdono dati: il blocco arriva prima di
+scrivere oggetti o ref. `run_stoppable` (AI, forge) non ha il problema perché scrive lo stdin in
+un thread a parte.
+
+**Riproduzione** (test temporaneo): un repository creato con `git fast-import` con N commit
+lineari, `ops::reword_commit` sul primo, in un thread con timeout. 200, 500, 1.000 e 1.500
+commit: finisce. **2.000, 3.000 e 4.000: bloccato** (fermo dopo 15 s e 60 s, ultimo comando
+nel log `git cat-file --batch`).
+
+**Correzione proposta**: in `git_exec_raw` scrivere lo stdin in un thread (o `thread::scope`) e
+leggere stdout e stderr insieme, come fa già `run_stoppable`. Così si correggono tutti i chiamanti
+in un punto.
+
+**Test**: `reword_commit` su un commit con 3.000 discendenti finisce e il messaggio cambia; un
+unit test in `exec.rs` con `cat-file --batch` di 5.000 id.
+
+### 2.2 — Lavori locali e azioni git girano insieme; un `index.lock` vivo viene proposto come da rimuovere · Medio
+
+**Dove**: `app.rs:4941` (`queue_local_job` non guarda `git_action_running`), `app.rs:4861` (le
+azioni git guardano solo sé stesse), `app.rs:8081` e `8513` (un errore di lock propone
+`offer_stale_lock_removal`), `ops.rs:1849` (`STALE_LOCK_AGE` = 30 s, con il commento "git holds
+one for the moment it writes the index or HEAD, never for this long").
+
+**Cosa succede**: le operazioni passano da due code indipendenti: le azioni git (pull, push,
+fetch, apply/pop stash, continue) un thread alla volta, i lavori locali (stage, commit, discard,
+checkout, reword...) sul thread `ctrlgit-local-git`. Durante un pull si può cliccare *Stage* e i
+due git girano insieme sullo stesso repository. Anche alcune scritture partono dal thread UI
+(2.8). Git tiene `index.lock` per **tutta** la durata di checkout, merge, reset e di `commit -a`
+con i suoi hook, compreso lo smudge LFS durante il checkout: con un pull LFS di qualche GB, o un
+hook `pre-commit` che lancia i test, il lock vive minuti. Il secondo comando fallisce con
+"Unable to create '.git/index.lock': File exists", l'app vede un errore di lock e, se il lock ha
+più di 30 secondi, apre **Remove Git Lock File** dicendo "A Git command was stopped midway". Se
+l'utente conferma, il lock del git ancora vivo viene cancellato: quel git non riesce più a
+scrivere l'indice ("unable to write new index file") e lascia working tree e indice disallineati,
+o un terzo comando prende il lock nel frattempo. L'app sa che un suo comando sta girando, ma non
+lo usa.
+
+**Riproduzione** (test temporaneo): `git commit -qam slow` con un hook `pre-commit` che dorme 40 s,
+avviato fuori dall'app; dopo 32 s, con git ancora vivo, `ops::stale_lock_file` restituisce
+`Some(".git/index.lock", 32s)` e `ops::stage_files` fallisce con "Unable to create
+'…/index.lock': File exists. Another git process seems to be running".
+
+**Correzione proposta**:
+1. una sola coda per le scritture: i lavori locali aspettano la fine dell'azione git (o
+   vengono rifiutati con "A Git operation is already running"), e viceversa; le scritture del
+   thread UI passano dalla coda (2.8);
+2. non proporre la rimozione del lock mentre un comando avviato da CtrlGit è in corso
+   (`git_action_running`, `local_jobs_pending > 0`, fetch automatico);
+3. il testo del dialogo non afferma che il comando è stato interrotto: "Un altro programma Git
+   potrebbe essere ancora al lavoro"; il commento di `STALE_LOCK_AGE` va corretto.
+
+**Test**: e2e con un'azione git lunga (un hook o un `uploadpack` che dorme, repository fidato):
+*Stage* durante l'azione non avvia `git add` finché l'azione non finisce; con un lock di 40 s e
+un'azione in corso il dialogo non compare.
+
+### 2.3 — Nella modalità modifica di Compare un file non modificabile viene riletto per intero a ogni frame · Medio
+
+**Dove**: `app/compare_view.rs:2191` (ramo `None` dell'editor) e
+`inspector/code_editor.rs:66` (`CodeEditor::open`).
+
+**Cosa succede**: quando il file scelto con *Edit File* non si può aprire (non UTF-8, binario,
+più di 1 MB), il pannello, per spiegare il motivo, chiama `Path::exists` e `CodeEditor::open` a
+**ogni frame**. `open` legge tutto il file con `fs::read` prima di controllare la dimensione:
+un file di 200 MB viene letto 60 volte al secondo finché il pannello resta aperto (egui ridisegna
+a ogni movimento del mouse). Viola la regola 1 della skill `performance`; su Windows ogni
+apertura passa dall'antivirus. Anche fuori dal frame, aprire un file enorme per poi rifiutarlo lo
+legge tutto in memoria.
+
+**Riproduzione** (e2e temporaneo): fixture, *Compare*, clic su `a.txt`, il file su disco diventa
+`\xff\xfe…` (non UTF-8), *Edit File*: compare "'a.txt' is not UTF-8 text". Poi, senza nessun
+evento, il file diventa 3 MB di testo e si esegue un frame: il messaggio diventa "too large to
+edit here", quindi il frame ha riletto il file (1,5 ms in debug su Linux con il file in cache,
+lineare con la dimensione).
+
+**Correzione proposta**: tenere l'errore di apertura insieme alla modalità modifica (calcolato
+una volta in `compare_edit`, ricalcolato al refresh o al clic); in `CodeEditor::open` controllare
+`metadata().len()` prima di leggere.
+
+**Test**: l'e2e della riproduzione, rovesciato: dopo il cambio del file il messaggio resta quello
+di prima finché non c'è un refresh; un unit test che `open` di un file oltre il limite non lo
+legge (file sparso da 2 GB, istantaneo).
+
+### 2.4 — Un panic in un thread in background lascia l'app ferma su "in corso" · Medio
+
+**Dove**: `app.rs:5762` (refresh: `is_refreshing` torna `false` solo quando arriva il risultato),
+`app.rs:4872` (azione git: `git_action_running`), `app.rs:1195` (coda locale:
+`local_jobs_pending`), `app/compare_view.rs:229` (`read_queue`: `workers` e `reading`);
+`apps/ctrlgit/src/main.rs:39` (l'hook dei panic scrive il crash log e lascia continuare).
+
+**Cosa succede**: il panic di un thread non ferma l'app, ma il messaggio che chiudeva il lavoro
+non arriva mai:
+- refresh: `is_refreshing` resta vero; `start_refresh` e il refresh periodico non partono più.
+  L'app smette di aggiornarsi senza dirlo, finché un'azione git o un cambio di tab non azzera il
+  flag;
+- azione git: ogni azione successiva risponde "A Git operation is already running" fino al
+  riavvio;
+- coda locale: il thread muore, i lavori successivi rispondono "Could not start…",
+  `local_jobs_pending` non torna a zero (ridisegno ogni 100 ms per sempre, conferma all'uscita);
+- lettore di Compare: `workers` non scende e il file resta in `reading`; dopo
+  `DIFF_WORKERS` panic Compare non legge più diff, e quel file non viene più richiesto.
+
+L'unico segno è `ctrlgit_crash.log` nella cartella temporanea, sovrascritto al panic seguente.
+Quanto sia probabile dipende dagli `unwrap` della fase 3 (131 in `ops.rs`).
+
+**Correzione proposta**: un piccolo helper `spawn_reporting(name, job, on_panic)` che esegue il
+lavoro dentro `catch_unwind` (o una guardia con `Drop`) e manda comunque il messaggio di fine,
+con un errore "internal error, see the crash log"; usarlo per refresh, azioni git, coda locale e
+lettori. La coda locale continua con il lavoro seguente.
+
+**Test**: unit test dell'helper (un job che va in panic manda l'errore); e2e con un'azione git
+che va in panic: la barra di stato mostra l'errore e un'altra azione parte.
+
+### 2.5 — Il pool dei repository gix non ha un proprietario: i repository chiusi tengono handle e cache · Medio
+
+**Dove**: `git/inproc.rs:75` (`REPOS`), `inproc.rs:123` (`open`), `inproc.rs:185`
+(`release_idle_handles`, chiamata solo da `release_compare_memory`,
+`app/compare_view.rs:737`).
+
+**Cosa succede**:
+- ogni repository letto in process resta in `REPOS` fino all'uscita, con il suo
+  `ThreadSafeRepository` e fino a `IDLE_HANDLES` (3) handle, ognuno con fino a 96 MB di cache
+  (`PACK_CACHE_BYTES + OBJECT_CACHE_BYTES`). Chiudere una tab o cambiarla non libera niente;
+  `release_idle_handles` ne lascia comunque uno per repository. Dopo una giornata passata fra
+  dieci repository grandi la memoria può arrivare a qualche GB per repository che nessuno mostra
+  (regola 6: "Memory a closed view keeps ~0");
+- `open` tiene il lock globale di `REPOS` mentre apre un repository nuovo
+  (`ThreadSafeRepository::open` legge tutta la configurazione, `system_config_files`): la prima
+  lettura di un repository lento (disco di rete) ferma tutte le letture in process di tutti i
+  repository, prefetch e refresh compresi.
+
+**Correzione proposta**: `inproc::forget_repository(root)` (toglie la voce da `REPOS` e le voci di
+`inproc_cache` di quel root), chiamata quando si lascia un repository (`open_repository_now` sul
+precedente, `close_repo_tab_confirmed`); `release_idle_handles` anche quando la finestra perde il
+focus a lungo. In `open`, aprire fuori dal lock e inserire dopo (se due thread aprono insieme,
+vince il primo).
+
+**Test**: un test del core che apre tre repository, chiama `forget_repository` su due e controlla
+(con un contatore `pub(crate)` per i test) che ne resti uno; il benchmark `live_mb` dopo aver
+cambiato tab.
+
+### 2.6 — Fetch, push, pull e LFS non si possono annullare, e un'azione blocca tutte le tab · Medio
+
+**Dove**: `app.rs:4857` (`run_git_action_async`: nessun `cancel`), `git/exec.rs:614`
+(`wait_with_output` senza timeout), `app.rs:6301` (`running_work`); `git_action_running` non
+viene azzerato da `open_repository_now`.
+
+**Cosa succede**: un push verso un server lento, un pull LFS di molti GB o un ssh che aspetta una
+rete che non risponde non hanno un bottone *Cancel*. Finché non finiscono, ogni altra azione git
+risponde "A Git operation is already running" **in ogni tab**, anche in un altro repository. Il
+solo modo di fermarli è chiudere l'app, che avvisa che "Quitting now stops Git midway". Il clone,
+invece, si annulla (`clone_repository_with_progress` con `cancel`). GitHub Desktop, Fork e
+GitKraken permettono di annullare fetch e push.
+
+**Correzione proposta**: le azioni di rete (fetch, pull, push, comandi LFS) con `git_exec_stream`
+o un `run_stoppable` senza timeout e un `cancel` legato a un bottone *Cancel* accanto alla barra
+di avanzamento (`render_git_action_toolbar`); fermare l'albero dei processi (git, ssh,
+git-lfs) come fa `stop_process_tree`. Il flag "azione in corso" per repository, così un push in A
+non blocca un fetch in B (insieme a 2.2: la coda delle scritture è per repository).
+
+**Test**: e2e con un remote `file://` il cui `uploadpack` dorme 30 s: *Cancel* ferma il fetch in
+meno di un secondo, nessun processo resta vivo, la barra di stato dice "Fetch cancelled"; un
+fetch in un'altra tab parte mentre il primo gira.
+
+### 2.7 — Un thread per ogni diff e dettaglio richiesto: con i tasti freccia si accumulano · Medio
+
+**Dove**: `app.rs:4913` (`request_file_diff`), `app.rs:5119` (`request_commit_detail`).
+
+**Cosa succede**: ogni file o commit selezionato avvia un thread nuovo, e le letture precedenti
+non vengono fermate: il risultato vecchio viene solo scartato all'arrivo (`diff_request_id`,
+`commit_detail_request_id`). Tenendo premuta la freccia giù su un grafo di 30.000 commit (30
+ripetizioni al secondo) o su una lista di file con diff grandi, decine di letture girano insieme,
+ognuna con il suo handle gix e le sue cache (fino a 96 MB), e rallentano proprio la lettura
+dell'ultima selezione, l'unica che serve. La regola 5 della skill chiede una coda riscritta dalla
+vista e pochi lettori fissi, come `compare_view::DiffQueue`. Le cache del core e il prefetch
+evitano il costo per i file già letti, non per quelli nuovi.
+
+**Correzione proposta**: un lettore fisso (o due) per diff e dettagli, con una coda che tiene solo
+l'ultima richiesta (come `prefetch`, con una generazione che fa saltare le letture superate);
+riusare `DiffQueue` con capacità 1.
+
+**Test**: e2e che preme 50 volte la freccia giù sulla lista dei file e controlla che i processi git
+e i thread `ctrlgit-diff` vivi non superino 2, e che il diff mostrato sia quello dell'ultimo file.
+
+### 2.8 — Comandi git e accessi al disco sul thread UI nei gestori dei clic · Basso
+
+**Dove** (non a ogni frame, ma bloccanti al clic):
+- `app.rs:4234`, `4366`, `5017` → `reword_impact` (`ops.rs:4401`): `git rev-list --count` più
+  `git branch -r --contains <hash>`, che su un repository grande con molti branch remoti costa
+  secondi, all'apertura del dialogo *Reword* e della pianificazione di uno squash;
+- `app.rs:6405` → `trust::commands_run_by`: `git config --list --includes` e l'elenco degli hook
+  alla prima apertura di ogni repository nella sessione; `app.rs:6533`
+  (`is_commit_gpgsign_enabled`) e `save_config` a ogni cambio di tab;
+- scritture: `app.rs:3681` (`mark_conflicts_resolved`), `3748` (`restart_conflict_resolution`),
+  `4046` (`rerere_set_enabled`), `4179` e `4146` (`mark_conflict_resolved`, anche per un altro
+  repository), `10592`–`10597` (`resolve_conflict_with_side/base`): girano mentre la coda locale
+  può scrivere nello stesso repository (2.2);
+- letture: `app.rs:1842` (`file_at_revision`), `5223` (`get_file_bytes`), `4222`/`4284`
+  (`commit_message`), `4248`, `4260`, `4309`, `4340` (piani di cherry-pick, rebase, merge),
+  `app/reflog_view.rs:106` (`read_reflog` di 1.000 voci), e
+  `get_unresolved_conflict_paths` in vari punti.
+
+**Cosa succede**: 40 ms per processo qui, 100 ms–1 s sotto un antivirus aziendale: il clic
+blocca la finestra (la regola 5 dice "Never block the UI thread on git or disk").
+
+**Correzione proposta**: per le scritture, la coda locale (`queue_local_job`); per le letture
+che aprono un dialogo, aprirlo subito con "…" e completare il dato con un thread
+(`reword_impact` in particolare). Le letture già in process (in-process attivo) possono restare.
+
+**Test**: per ciascun gestore spostato, l'e2e esistente più un controllo che il frame del clic
+non avvia processi git (`git_commands_since` contato prima e dopo il solo frame del clic).
+
+### 2.9 — Il dialogo Clone controlla la cartella di destinazione a ogni frame · Basso
+
+**Dove**: `modals/clone_repo.rs:322` → `destination_problem` (`clone_repo.rs:145`).
+
+**Cosa succede**: finché il dialogo è aperto, e anche durante il clone, ogni frame fa fino a
+quattro accessi al disco (`is_dir` del padre, `is_file` e `is_dir` della destinazione,
+`read_dir`). Durante il clone la cartella cresce e `read_dir` la riapre a ogni ridisegno della
+barra di avanzamento. Con un percorso di rete che non risponde (`\\server\share` su Windows,
+NFS staccato) ogni frame aspetta il timeout del sistema: la finestra si blocca mentre si scrive
+il percorso. (Il caso di rete è dedotto; gli accessi per frame sono verificati sul codice.)
+
+**Correzione proposta**: calcolare `destination_problem` solo quando cambiano i due campi (come
+fa `settings.rs:1808` per il path di git, "One file system probe per edit, not per frame"), su un
+thread se il percorso è di rete, e non durante il clone.
+
+**Test**: unit test del modal: dieci render senza modifiche fanno un solo controllo (con un
+contatore o una funzione di controllo iniettata).
+
+### 2.10 — Un refresh partito prima di un lavoro locale viene mostrato dopo · Basso
+
+**Dove**: `app.rs:8093` (alla fine della coda locale `refresh_state()`, senza
+`drop_refresh_in_flight`), `app.rs:5738` (`start_refresh` con un refresh in corso segna solo
+`pending_full_refresh`), `app.rs:8334` (il risultato in arrivo ha ancora l'epoca giusta).
+
+**Cosa succede**: le azioni git scartano il refresh in corso (`refresh_after_git_action` →
+`drop_refresh_in_flight`), la coda locale no. Se un refresh periodico o del watcher legge lo
+stato mentre `git add` o `git commit` lavorano, il suo risultato arriva dopo la fine del lavoro e
+viene applicato: per la durata di un refresh l'app mostra il file ancora non in stage o il
+commit non ancora fatto, e richiede il diff del lato sbagliato
+(`refresh_selected_working_diff`). Poi il refresh in attesa corregge. È uno sfarfallio, ma un clic
+in quel momento agisce su uno stato vecchio.
+
+**Correzione proposta**: alla fine della coda locale lo stesso trattamento delle azioni git:
+`drop_refresh_in_flight()` prima di `refresh_state()`.
+
+**Test**: e2e che avvia un refresh, completa uno stage prima che arrivi e controlla che lo stato
+applicato sia quello dopo lo stage (il risultato del vecchio refresh viene scartato per epoca).
+
+### 2.11 — Lock avvelenati: niente panic, ma alcune funzioni si spengono in silenzio · Basso
+
+**Dove**: `git/inproc.rs:128` (`REPOS.lock().map_err(err)?`), `inproc.rs:431` (`ASKED`),
+`git/inproc_cache.rs:124` (`.lock().ok()?`), `app/compare_view.rs:131` e `237`
+(`DiffQueue`), `askpass.rs:384`, `433` e `693` (`ACTIVE`), `ops.rs:5430`.
+
+**Cosa succede**: nessun lock fa `unwrap`, quindi un lock avvelenato non fa crollare l'app. Ma
+dove il codice risponde con `if let Ok … else return` o `.ok()?`, dopo un panic con quel lock
+preso la funzione resta spenta per tutta la sessione, senza messaggi: tutte le letture in process
+ripiegano su git (più lente), la cache non salva più niente, Compare non legge più diff,
+l'askpass non riceve più le domande di git (i push con password falliscono). Il rischio concreto
+è basso: l'unico lock preso durante lavoro che può andare in panic è `REPOS` mentre gix apre un
+repository (2.5).
+
+**Correzione proposta**: lo stesso schema ovunque, `lock().unwrap_or_else(PoisonError::into_inner)`
+(lo stato protetto resta coerente in tutti questi casi: mappe e code), e niente lavoro pesante
+sotto lock (2.5).
+
+**Test**: unit test per `inproc` e `DiffQueue`: avvelenare il lock in un thread che va in panic,
+poi la lettura successiva funziona.
+
+### 2.12 — Il watcher si sveglia ogni 100 ms per sempre · Basso
+
+**Dove**: `watcher.rs:56` (ciclo con `try_recv` e `sleep(100 ms)`); `app.rs:7982` ignora il root
+del messaggio.
+
+**Cosa succede**: il thread del watcher fa 10 risvegli al secondo anche quando non succede niente,
+per tutta la vita dell'app (su un portatile a batteria conta). Quando si cambia repository il
+vecchio thread vede `shutdown` entro 100 ms, e un evento del vecchio repository mandato in
+quella finestra fa partire un refresh del nuovo: innocuo (un refresh in più).
+
+**Correzione proposta**: `event_rx.recv_timeout(...)` con il tempo che manca alla fine del debounce
+(o bloccante quando non ce n'è uno), uscendo quando il canale si chiude: con il `watcher` dentro il
+thread, far cadere `WatcherHandle` può chiudere direttamente il canale. In `logic()` scartare i
+messaggi con un root diverso da quello aperto.
+
+**Test**: un unit test che il thread finisce entro poco dopo il drop dell'handle; l'esistente
+`only_history_files_trigger_a_refresh`.
+
+### Note
+
+- **Prefetch e refresh contro le operazioni**: il prefetch legge solo in process (nessun
+  `index.lock`); il refresh con git usa `GIT_OPTIONAL_LOCKS=0` per i comandi di sola lettura
+  (`exec.rs:469`), quindi non prende il lock dell'indice mentre l'utente fa stage o commit.
+- **Fetch automatico**: non parte durante un'azione git (`app.rs:5886`), ma un *Pull* cliccato
+  durante un fetch automatico parte comunque: due `git fetch` sullo stesso repository possono
+  fallire con "cannot lock ref". Rientra nella coda unica di 2.2.
+- **Thread del grafo, firme, PR, AI**: legati al repository e scartati se non corrisponde; la
+  generazione del messaggio AI non si annulla, ma ha i timeout di `run_stoppable` e un cambio di
+  tab conserva il risultato per il ritorno.
+
+### Correzioni applicate (fase 2)
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 2.1 | `git_exec_raw` passa da `wait_for_output`: lo stdin è scritto da un thread mentre altri due leggono stdout e stderr, così git e CtrlGit non si aspettano più a vicenda. | `reword_long_history.rs` (reword di un commit con 2.999 commit dopo: finisce, il messaggio cambia, i commit sono 3.000); `a_command_answering_while_it_reads_gets_all_its_input_and_gives_all_its_output` (`cat-file --batch` con 5.000 id) |
+| 2.2 | Nuovo `app/repo_work.rs`: un worker dei lavori locali **per repository** e un lock di scrittura per repository (`WriteLocks`), preso da lavori locali, azioni git e fetch automatico. Le scritture brevi rimaste sul thread UI (Mark resolved, *Use this version*, Restart conflicts, rerere, merge tool) lo prendono con `try_lock` e, se il repository è occupato, rinunciano con un messaggio. `offer_stale_lock_removal` non propone niente mentre CtrlGit scrive nel repository; il testo del dialogo dice che un altro programma Git potrebbe essere ancora al lavoro; corretto il commento di `STALE_LOCK_AGE`. | e2e `e2e_a_local_job_waits_for_the_write_running_in_its_repository` (con il lock preso, lo stage aspetta e il lock non viene proposto; poi lo stage avviene) |
+| 2.3 | L'errore della modalità modifica di Compare è calcolato una volta (`compare_edit_error`, azzerato al clic e a ogni refresh); `CodeEditor::open` guarda la dimensione con `metadata` prima di leggere. | e2e `e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once`; `a_file_too_large_to_edit_is_not_read` (file sparso da 2 GB, meno di 500 ms) |
+| 2.4 | `repo_work::run_caught` (`catch_unwind`): refresh, azioni git, lavori locali, lettori di Compare (con una risposta "vuota" come per un errore di git) e lettori di diff e dettagli rispondono anche dopo un panic, con "CtrlGit hit an internal error (…); details are in ctrlgit_crash.log". La coda locale continua con il lavoro seguente. | `a_panic_becomes_an_error_naming_it`, `a_job_after_a_panicking_one_still_runs_and_cancel_fails_the_queued_ones`, e2e `e2e_a_panic_in_a_background_job_is_reported_and_work_goes_on`, `a_panicking_read_lets_the_next_one_run` |
+| 2.5 | `inproc::forget_repository` (voce di `REPOS` e letture di `inproc_cache` di quel repository), chiamata quando si lascia un repository o si chiude la sua tab. `inproc::open` apre un repository nuovo fuori dal lock globale e lo inserisce dopo (vince il primo). | `tests/inproc_pool.rs` (tre repository, due dimenticati, riletti dopo) |
+| 2.6 | `exec::cancellable(flag, f)`: ogni comando git avviato da `f` sul suo thread si ferma quando il flag è impostato (gruppo di processi proprio, `SIGTERM` e dopo 2 s `SIGKILL`; su Windows `taskkill /T /F`) e i successivi falliscono subito con `GIT_CANCELLED`. Ogni scrittura gira con il flag del suo repository; **Cancel** nella barra delle azioni git (con spinner e nome del comando) lo imposta. `git_action_running` è diventato `git_actions` per repository: un push in A non blocca più un fetch in B. | `a_cancellable_command_stops_with_what_it_started_and_the_next_ones_never_start`; e2e `e2e_cancel_stops_the_git_action_running` (Cancel ferma un'azione che dorme 30 s, "Fetch cancelled", l'azione dopo funziona) |
+| 2.7 | `app/latest.rs`: `LatestReader`, un thread e al massimo una richiesta in attesa, che una richiesta nuova sostituisce; usato per i diff (`request_file_diff`) e i dettagli dei commit (`request_commit_detail`). | `only_the_newest_request_waiting_is_read`; e2e `e2e_holding_an_arrow_key_reads_one_commit_at_a_time` (50 frecce: mai più di una lettura e una in attesa, mostrato l'ultimo commit) |
+| 2.8 | `reword_impact` del dialogo *Reword* in un thread (`RewordScope::Reading`: spinner, *Rewrite Commit* disattivato finché non si sa se i commit sono pubblicati); le scritture brevi del thread UI prendono il lock (2.2). | e2e `e2e_graph_rewords_an_older_commit_through_a_rebase` (aspetta la risposta) |
+| 2.9 | `checked_destination_problem`: il disco si guarda quando cambiano cartella o nome, quando il dialogo si apre e dopo un clone fallito; mai durante il clone. | `the_destination_is_looked_at_when_it_changes_not_every_frame` |
+| 2.10 | Alla fine della coda di un repository `drop_refresh_in_flight()` prima di `refresh_state()`. | e2e `e2e_a_refresh_started_before_a_local_job_finished_is_not_shown` |
+| 2.11 | `unwrap_or_else(PoisonError::into_inner)` per i lock di `inproc` (pool, configurazione di sistema, git scelto), `inproc_cache`, `exec` (log dei comandi, git scelto), `askpass`, `mergetool`, la disponibilità dell'editor (`ops`, che da avvelenata cercava nel PATH a ogni frame) e `DiffQueue`. | `the_pool_still_serves_after_a_panic_poisoned_its_lock` |
+| 2.12 | Il thread del watcher dorme fino al prossimo evento o alla fine del debounce (`recv_timeout`); `WatcherHandle` possiede il watcher `notify`, quindi lasciarlo chiude il canale e il thread finisce. `logic()` ignora i messaggi di un altro repository. | `a_change_is_said_once_and_the_thread_ends_with_its_handle` |
+
+**Restano** (2.8, accettati): sul thread UI restano il controllo di fiducia all'apertura di un
+repository (una volta per sessione, prima di leggere qualunque cosa: è il suo scopo), il salvataggio
+di un conflitto e il *Mark resolved* del risolutore con editor esterno (un `git add`, senza lock:
+lo stato preso in prestito dal dialogo non permette `try_lock` lì), le letture al clic
+(`file_at_revision`, `commit_message`, i piani di cherry-pick e rebase, il reflog) e
+`reword_impact` per lo squash e la spunta *Amend*. Su Windows l'annullamento resta forzato
+(`taskkill /F`): un git fermato lì può lasciare un lock, che l'app poi propone di rimuovere. Gli
+altri lock dell'interfaccia (avatar, layout, avanzamento del clone) ignorano ancora un
+avvelenamento, senza conseguenze oltre la funzione stessa.

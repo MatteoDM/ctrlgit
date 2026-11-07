@@ -97,9 +97,9 @@ impl Drop for Repo {
         let Some(repos) = REPOS.get() else {
             return;
         };
-        let Ok(mut repos) = repos.lock() else {
-            return;
-        };
+        let mut repos = repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(pooled) = repos.get_mut(&self.key)
             && pooled.stamp == self.stamp
             && pooled.idle.len() < IDLE_HANDLES
@@ -125,18 +125,28 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     let key = PathBuf::from(root);
     let mut stamp = config_stamp(&key);
     let chosen_git_files = chosen_git_system_files()?;
-    let mut repos = REPOS.get_or_init(Default::default).lock().map_err(err)?;
-    let pooled = match repos.get_mut(&key) {
-        Some(pooled) if pooled.stamp == stamp => pooled,
-        _ => {
-            let shared = match &chosen_git_files {
-                Some(files) => open_with_system_files(&key, files)?,
-                None => gix::ThreadSafeRepository::open(&key).map_err(err)?,
-            };
-            let (paths, system_files) = system_config_files(&shared.to_thread_local());
-            if learn_system_config_paths(paths) {
-                stamp = fresh_config_stamp(&key);
-            }
+    let repos = REPOS.get_or_init(Default::default);
+    let known = repos
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .is_some_and(|pooled| pooled.stamp == stamp);
+    if !known {
+        // Opened outside the lock: it reads every configuration file, which on a network drive
+        // would stop the reads of every other repository meanwhile.
+        let shared = match &chosen_git_files {
+            Some(files) => open_with_system_files(&key, files)?,
+            None => gix::ThreadSafeRepository::open(&key).map_err(err)?,
+        };
+        let (paths, system_files) = system_config_files(&shared.to_thread_local());
+        if learn_system_config_paths(paths) {
+            stamp = fresh_config_stamp(&key);
+        }
+        let mut repos = repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Another read may have opened it meanwhile: the first one stays.
+        if !repos.get(&key).is_some_and(|pooled| pooled.stamp == stamp) {
             repos.insert(
                 key.clone(),
                 Pooled {
@@ -146,8 +156,14 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
                     system_files,
                 },
             );
-            repos.get_mut(&key).expect("just inserted")
         }
+    }
+    let mut repos = repos
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(pooled) = repos.get_mut(&key).filter(|pooled| pooled.stamp == stamp) else {
+        // Its configuration changed again while it was opened: git answers this time.
+        return Err("the repository's configuration changed while it was opened".into());
     };
     if chosen_git_files.is_some_and(|files| {
         files
@@ -179,6 +195,32 @@ pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     })
 }
 
+/// Lets go of everything kept for the repository at `root`: its pooled handles with the objects
+/// and delta bases they hold, and the reads of it [`inproc_cache`](crate::git::inproc_cache)
+/// keeps. Call it when the repository is no longer shown; the next read opens it again.
+pub fn forget_repository(root: &str) {
+    if let Some(repos) = REPOS.get() {
+        repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(std::path::Path::new(root));
+    }
+    crate::git::inproc_cache::forget_repository(root);
+}
+
+/// How many repositories the pool keeps open (for tests).
+#[doc(hidden)]
+pub fn pooled_repositories() -> Vec<PathBuf> {
+    REPOS.get().map_or_else(Vec::new, |repos| {
+        repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    })
+}
+
 /// Lets go of the idle repository handles of every repository but one each, with the objects
 /// and delta bases they hold (up to [`PACK_CACHE_BYTES`] + [`OBJECT_CACHE_BYTES`] apiece). Call
 /// it when a view that read a lot in parallel closes; the next reads start from a cold cache.
@@ -186,9 +228,9 @@ pub fn release_idle_handles() {
     let Some(repos) = REPOS.get() else {
         return;
     };
-    let Ok(mut repos) = repos.lock() else {
-        return;
-    };
+    let mut repos = repos
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for pooled in repos.values_mut() {
         pooled.idle.truncate(1);
     }
@@ -332,9 +374,13 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
             std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
         files.push(xdg.join("git").join("config"));
     }
-    if let Ok(paths) = SYSTEM_CONFIG_PATHS.lock() {
-        files.extend(paths.iter().cloned());
-    }
+    files.extend(
+        SYSTEM_CONFIG_PATHS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned(),
+    );
     ConfigStamp {
         files: files
             .iter()
@@ -354,9 +400,9 @@ static SYSTEM_CONFIG_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Adds `paths` to [`SYSTEM_CONFIG_PATHS`]; whether any was new.
 fn learn_system_config_paths(paths: Vec<PathBuf>) -> bool {
-    let Ok(mut known) = SYSTEM_CONFIG_PATHS.lock() else {
-        return false;
-    };
+    let mut known = SYSTEM_CONFIG_PATHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = known.len();
     for path in paths {
         if !known.contains(&path) {
@@ -428,7 +474,9 @@ fn chosen_git_system_files() -> InprocResult<Option<Vec<PathBuf>>> {
     let Some(git) = crate::git::exec::custom_git_executable() else {
         return Ok(None);
     };
-    let mut asked = ASKED.lock().map_err(err)?;
+    let mut asked = ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((asked_git, answer)) = asked.as_ref()
         && *asked_git == git
     {
@@ -1689,4 +1737,33 @@ pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::Local
     // In the order the `git ls-files -v` fallback gives them.
     result.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic while the pool was held (gix opening a repository) leaves its lock poisoned: the
+    /// reads after it still use the pool, instead of every one falling back to git for the rest
+    /// of the session.
+    #[test]
+    fn the_pool_still_serves_after_a_panic_poisoned_its_lock() {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_inproc_poison_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::git::exec::git_exec(&dir, &["init", "-q"]).unwrap();
+        let _ = std::thread::spawn(|| {
+            let _held = REPOS.get_or_init(Default::default).lock();
+            panic!("a panic while the pool is held");
+        })
+        .join();
+        assert!(REPOS.get().unwrap().is_poisoned());
+        set_enabled(true);
+        let root = dir.to_string_lossy().to_string();
+        assert!(open(&root).is_ok());
+        assert!(pooled_repositories().contains(&dir));
+        forget_repository(&root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

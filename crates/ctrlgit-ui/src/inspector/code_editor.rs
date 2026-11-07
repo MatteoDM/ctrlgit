@@ -63,6 +63,16 @@ impl CodeEditor {
     /// Reads `path` (relative to `root`) for editing.
     pub fn open(root: &str, path: &str) -> Result<Self, String> {
         let full = Path::new(root).join(path);
+        // Its size first: a file too large to edit is not read at all.
+        let size = std::fs::metadata(&full)
+            .map_err(|e| format!("Could not read '{path}': {e}"))?
+            .len();
+        if size > MAX_EDITABLE_BYTES as u64 {
+            return Err(format!(
+                "'{path}' is too large to edit here ({} KB).",
+                size / 1024
+            ));
+        }
         let bytes = std::fs::read(&full).map_err(|e| format!("Could not read '{path}': {e}"))?;
         if bytes.len() > MAX_EDITABLE_BYTES {
             return Err(format!(
@@ -570,6 +580,23 @@ pub fn render_code_editor(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_file_too_large_to_edit_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_editor_large_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 2 GB, sparse: reading it would take seconds and the memory; its size alone, nothing.
+        let file = std::fs::File::create(dir.join("huge.bin")).unwrap();
+        file.set_len(2 << 30).unwrap();
+        drop(file);
+        let started = std::time::Instant::now();
+        let error = CodeEditor::open(dir.to_str().unwrap(), "huge.bin")
+            .err()
+            .unwrap();
+        assert!(error.contains("too large to edit"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use super::*;
 
     fn at(text: &str, caret: usize, event: Event) -> Option<(String, usize)> {

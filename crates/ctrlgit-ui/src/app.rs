@@ -228,8 +228,8 @@ pub enum PromptModal {
     RewordCommit {
         hash: String,
         message: String,
-        /// For a commit older than HEAD: what the rewrite involves.
-        impact: Option<RewordImpact>,
+        /// HEAD, or an older commit and what rewriting it involves.
+        impact: RewordScope,
     },
     AddWorktree(Box<AddWorktreeForm>),
     LockWorktree {
@@ -592,6 +592,21 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
 }
 
 /// (repository root, job result, follow-up) from the local Git worker.
+/// What rewording a commit involves, as the reword dialog shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewordScope {
+    /// The last commit: only its message changes.
+    Head,
+    /// An older commit; what the rewrite involves is being read (`git branch -r --contains` can
+    /// take seconds on a large repository: off the UI thread).
+    Reading,
+    /// An older commit, and what the rewrite involves when it could be read.
+    Older(Option<RewordImpact>),
+}
+
+/// (repository root, commit, what rewording it involves) from the thread that reads it.
+type RewordImpactAnswer = (String, String, Option<RewordImpact>);
+
 type TagDetailAnswer = (
     String,
     String,
@@ -849,6 +864,8 @@ pub struct CtrlGitApp {
     compare_list_reveal: bool,
     /// The working-tree file edited in place of the stream (the Compare tab's edit mode).
     pub compare_editing: Option<String>,
+    /// Why the file of the edit mode can't be edited, by path: found once, not every frame.
+    compare_edit_error: Option<(String, String)>,
 
     // Editor & Blame State
     pub editor_file_path: Option<String>,
@@ -980,15 +997,20 @@ pub struct CtrlGitApp {
     pub hex_diff_override: Option<bool>,
     pub active_diff_source: Option<DiffSource>,
 
-    /// Serial worker for local Git jobs: one at a time, in click order, so a commit never runs
-    /// before the staging clicked just before it.
-    pub local_job_tx: crossbeam_channel::Sender<(String, LocalJob, Option<JobFollowUp>)>,
+    /// Local Git jobs, one worker per repository: one at a time, in click order, so a commit
+    /// never runs before the staging clicked just before it; and every write to a repository
+    /// (the Git actions too) one at a time (`repo_work`).
+    repo_work: repo_work::RepoWork,
     pub local_result_rx: crossbeam_channel::Receiver<LocalJobResult>,
     pub local_jobs_pending: usize,
 
     pub commit_detail_tx: crossbeam_channel::Sender<CommitDetailMessage>,
     pub commit_detail_rx: crossbeam_channel::Receiver<CommitDetailMessage>,
     pub commit_detail_request_id: u64,
+    /// Reads the details of the commit selected, the newest request only (`latest`).
+    detail_reader: latest::LatestReader,
+    /// Reads the diff of the file selected, the newest request only.
+    diff_reader: latest::LatestReader,
     /// The commit whose details are being loaded; the inspector shows a spinner meanwhile.
     pub commit_detail_loading: Option<String>,
     /// Open the first changed file once the loading commit details arrive (double click).
@@ -1021,9 +1043,9 @@ pub struct CtrlGitApp {
     /// Results of `run_git_action_async`: the repository it ran in, its label and outcome.
     pub git_action_tx: crossbeam_channel::Sender<(String, String, Result<(), String>)>,
     pub git_action_rx: crossbeam_channel::Receiver<(String, String, Result<(), String>)>,
-    pub git_action_running: bool,
-    /// The label of the running `run_git_action_async` action.
-    git_action_label: Option<String>,
+    /// The `run_git_action_async` actions running: the repository's root and the action's label.
+    /// One at a time per repository.
+    pub git_actions: HashMap<String, String>,
     /// Quitting was confirmed: the next close request goes through.
     quit_confirmed: bool,
     /// Quit as soon as no Git command is running any more.
@@ -1105,6 +1127,8 @@ pub struct CtrlGitApp {
     /// which may ask a keyserver): the repository, the tag and what was read.
     tag_detail_tx: crossbeam_channel::Sender<TagDetailAnswer>,
     tag_detail_rx: crossbeam_channel::Receiver<TagDetailAnswer>,
+    reword_impact_tx: crossbeam_channel::Sender<RewordImpactAnswer>,
+    reword_impact_rx: crossbeam_channel::Receiver<RewordImpactAnswer>,
 }
 
 type SignatureAnswer = (
@@ -1189,20 +1213,7 @@ impl CtrlGitApp {
         let (multi_files_tx, multi_files_rx) = unbounded();
         let (compare_tx, compare_rx) = unbounded();
         let (commit_detail_tx, commit_detail_rx) = unbounded();
-        let (local_job_tx, local_job_rx) = unbounded::<(String, LocalJob, Option<JobFollowUp>)>();
         let (local_result_tx, local_result_rx) = unbounded::<LocalJobResult>();
-        let worker_ctx = ctx.clone();
-        let _ = std::thread::Builder::new()
-            .name("ctrlgit-local-git".into())
-            .spawn(move || {
-                for (root, job, follow_up) in local_job_rx {
-                    let result = job(&root);
-                    if local_result_tx.send((root, result, follow_up)).is_err() {
-                        break;
-                    }
-                    worker_ctx.request_repaint();
-                }
-            });
         let (git_action_tx, git_action_rx) = unbounded();
         let (folder_pick_tx, folder_pick_rx) = unbounded();
         let (clone_dest_pick_tx, clone_dest_pick_rx) = unbounded();
@@ -1218,6 +1229,7 @@ impl CtrlGitApp {
         let (signature_tx, signature_rx) = unbounded();
         let (lfs_locks_tx, lfs_locks_rx) = unbounded();
         let (tag_detail_tx, tag_detail_rx) = unbounded();
+        let (reword_impact_tx, reword_impact_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1321,6 +1333,7 @@ impl CtrlGitApp {
             compare_list_view: (0.0, 0.0),
             compare_list_reveal: false,
             compare_editing: None,
+            compare_edit_error: None,
 
             editor_file_path: None,
             editor_file_content: None,
@@ -1404,12 +1417,14 @@ impl CtrlGitApp {
             hex_diff_state: HexDiffUiState::default(),
             hex_diff_override: None,
             active_diff_source: None,
-            local_job_tx,
+            repo_work: repo_work::RepoWork::new(local_result_tx, ctx.clone()),
             local_result_rx,
             local_jobs_pending: 0,
             commit_detail_tx,
             commit_detail_rx,
             commit_detail_request_id: 0,
+            detail_reader: latest::LatestReader::new("ctrlgit-commit-detail"),
+            diff_reader: latest::LatestReader::new("ctrlgit-diff"),
             commit_detail_loading: None,
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
@@ -1425,8 +1440,7 @@ impl CtrlGitApp {
             auto_fetch_failing: false,
             git_action_tx,
             git_action_rx,
-            git_action_running: false,
-            git_action_label: None,
+            git_actions: HashMap::new(),
             quit_confirmed: false,
             quit_when_idle: false,
             operation_messages: HashMap::new(),
@@ -1472,6 +1486,8 @@ impl CtrlGitApp {
             lfs_locks_rx,
             tag_detail_tx,
             tag_detail_rx,
+            reword_impact_tx,
+            reword_impact_rx,
         };
 
         // A repository that runs commands of its own opens once the user trusts it.
@@ -3634,6 +3650,27 @@ impl CtrlGitApp {
                         self.active_tab = AppTab::Graph;
                     }
                 }
+
+                // What runs here, with a way to stop it (a push to a server that doesn't answer,
+                // a pull of large LFS files).
+                if let Some(running) = self.running_here() {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!("{running}…"))
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
+                    if ui
+                        .button("Cancel")
+                        .on_hover_text(
+                            "Stop the Git command running in this repository, and the ones waiting to run after it",
+                        )
+                        .clicked()
+                    {
+                        self.cancel_repo_work();
+                    }
+                }
             });
         });
     }
@@ -3677,6 +3714,41 @@ impl CtrlGitApp {
     /// Files that still look conflicted are not staged; they are listed in a dialog that can
     /// stage them anyway (`with_markers`), as `git add` would.
     fn mark_conflicts_resolved(&mut self, paths: Vec<String>, with_markers: bool) {
+        let root = self.repo_root.clone();
+        self.while_no_write(&root, "Mark resolved", |app| {
+            app.mark_conflicts_resolved_now(paths, with_markers)
+        });
+    }
+
+    /// Runs `f`, a short write to the repository at `root` that the window waits for (a
+    /// `git add` of a resolved conflict), holding the repository's write lock; when CtrlGit is
+    /// writing there already (a pull, a queued job), `f` doesn't run and the status bar says to
+    /// wait: the two would otherwise collide on `index.lock`.
+    fn while_no_write<T>(
+        &mut self,
+        root: &str,
+        what: &str,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let lock = self.repo_work.locks.of(root);
+        let _writing = match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let running = self
+                    .running_here()
+                    .unwrap_or_else(|| "A Git command".into());
+                self.set_status(format!(
+                    "{what}: wait until '{running}' finishes in {}",
+                    repo_display_name(root)
+                ));
+                return None;
+            }
+        };
+        Some(f(self))
+    }
+
+    fn mark_conflicts_resolved_now(&mut self, paths: Vec<String>, with_markers: bool) {
         let failed = if with_markers {
             ctrlgit_core::mark_conflicts_resolved_with_markers(&self.repo_root, &paths)
         } else {
@@ -3744,6 +3816,13 @@ impl CtrlGitApp {
     /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
     /// state and reopens the conflict merge editor.
     fn restart_conflicts(&mut self, paths: Option<Vec<String>>) {
+        let root = self.repo_root.clone();
+        self.while_no_write(&root, "Restart conflict resolution", |app| {
+            app.restart_conflicts_now(paths)
+        });
+    }
+
+    fn restart_conflicts_now(&mut self, paths: Option<Vec<String>>) {
         let restart_all = paths.is_none();
         match restart_conflict_resolution(&self.repo_root, paths.as_deref()) {
             Ok(count) => {
@@ -4043,7 +4122,13 @@ impl CtrlGitApp {
             PaletteCommand::RerereToggle => {
                 let curr = ctrlgit_core::ops::get_rerere_info(&self.repo_root).enabled;
                 let next = !curr;
-                if let Err(e) = ctrlgit_core::ops::rerere_set_enabled(&self.repo_root, next) {
+                let root = self.repo_root.clone();
+                let Some(result) = self.while_no_write(&root, "Toggle rerere", |_| {
+                    ctrlgit_core::ops::rerere_set_enabled(&root, next)
+                }) else {
+                    return;
+                };
+                if let Err(e) = result {
                     self.set_status(format!("Failed to toggle rerere: {e}"));
                 } else {
                     self.set_status(format!(
@@ -4143,7 +4228,15 @@ impl CtrlGitApp {
             let name = repo_display_name(&root);
             let message = match result {
                 Ok(outcome) if !outcome.markers_remain => {
-                    match mark_conflict_resolved(&root, &path) {
+                    match self
+                        .while_no_write(&root, "Mark resolved", |_| {
+                            mark_conflict_resolved(&root, &path)
+                        })
+                        .unwrap_or_else(|| {
+                            Err(ctrlgit_core::AppError::General(
+                                "the repository was busy".into(),
+                            ))
+                        }) {
                         Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
                         Err(error) => {
                             format!("Could not mark '{path}' as resolved in {name}: {error}")
@@ -4176,7 +4269,13 @@ impl CtrlGitApp {
             }
         };
         if !outcome.markers_remain {
-            match mark_conflict_resolved(&self.repo_root, &path) {
+            let root = self.repo_root.clone();
+            let Some(marked) = self.while_no_write(&root, "Mark resolved", |_| {
+                mark_conflict_resolved(&root, &path)
+            }) else {
+                return;
+            };
+            match marked {
                 Ok(()) => {
                     // Shown once the refresh lands, instead of "Repository refreshed".
                     self.status_after_refresh =
@@ -4229,9 +4328,22 @@ impl CtrlGitApp {
         let is_head =
             self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
         let impact = if is_head {
-            None
+            RewordScope::Head
         } else {
-            reword_impact(&self.repo_root, &hash).ok()
+            let (tx, repaint) = (self.reword_impact_tx.clone(), self.repaint.clone());
+            let (root, asked) = (self.repo_root.clone(), hash.clone());
+            let spawned = std::thread::Builder::new()
+                .name("ctrlgit-reword-impact".into())
+                .spawn(move || {
+                    let impact = reword_impact(&root, &asked).ok();
+                    let _ = tx.send((root, asked, impact));
+                    repaint.request_repaint();
+                });
+            if spawned.is_ok() {
+                RewordScope::Reading
+            } else {
+                RewordScope::Older(None)
+            }
         };
         self.prompt_modal = Some(PromptModal::RewordCommit {
             hash,
@@ -4854,30 +4966,75 @@ impl CtrlGitApp {
         self.askpass_dialog = Some(crate::askpass_dialog::AskpassDialog::new(request));
     }
 
+    /// Whether a Git action runs in the repository shown.
+    pub fn git_action_running(&self) -> bool {
+        self.git_actions.contains_key(&self.repo_root)
+    }
+
+    /// Whether CtrlGit is writing to the repository at `root`, or will: a Git action, a local
+    /// job queued or running, the background fetch.
+    fn repo_busy(&self, root: &str) -> bool {
+        self.git_actions.contains_key(root)
+            || self.repo_work.pending_in(root) > 0
+            || (self.auto_fetch_running && root == self.repo_root)
+    }
+
+    /// What runs in the repository shown, for the toolbar: the action's or local job's label.
+    fn running_here(&self) -> Option<String> {
+        self.git_actions
+            .get(&self.repo_root)
+            .cloned()
+            .or_else(|| {
+                self.repo_work
+                    .running_in(&self.repo_root)
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                self.auto_fetch_running
+                    .then(|| "Background fetch".to_string())
+            })
+    }
+
+    /// Stops the git commands running in the repository shown, and what waits to run there.
+    pub fn cancel_repo_work(&mut self) {
+        let root = self.repo_root.clone();
+        self.repo_work.cancel(&root);
+        self.set_status("Cancelling…");
+    }
+
     fn run_git_action_async<F>(&mut self, label: &'static str, action: F)
     where
         F: FnOnce(String) -> Result<(), String> + Send + 'static,
     {
-        if self.git_action_running {
+        if self.git_action_running() {
             self.set_status("A Git operation is already running");
             return;
         }
         self.redo_available = false;
 
-        self.git_action_running = true;
-        self.git_action_label = Some(label.to_string());
+        let root = self.repo_root.clone();
+        self.git_actions.insert(root.clone(), label.to_string());
         self.set_status(format!("{}…", label));
         let tx = self.git_action_tx.clone();
-        let root = self.repo_root.clone();
+        let lock = self.repo_work.locks.of(&root);
+        let cancel = self.repo_work.cancel_flag(&root);
+        let repaint = self.repaint.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("ctrlgit-git-action".into())
             .spawn(move || {
-                let result = action(root.clone()).map_err(|error| error.to_string());
+                // After the writes queued before it in this repository.
+                let result = {
+                    let _writing = repo_work::hold(&lock);
+                    repo_work::run_caught(|| {
+                        ctrlgit_core::git::exec::cancellable(cancel, || action(root.clone()))
+                    })
+                    .and_then(|result| result)
+                };
                 let _ = tx.send((root, label.to_string(), result));
+                repaint.request_repaint();
             })
         {
-            self.git_action_running = false;
-            self.git_action_label = None;
+            self.git_actions.remove(&self.repo_root);
             self.set_status(format!("Could not start {}: {}", label, error));
         }
     }
@@ -4910,27 +5067,26 @@ impl CtrlGitApp {
         let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
         let file = file.clone();
-        let spawned = std::thread::Builder::new()
-            .name("ctrlgit-diff".into())
-            .spawn(move || {
-                let (result, read_in) = match encoding {
-                    Some(encoding) => {
-                        match ctrlgit_core::ops::get_change_diff_in_encoding(
-                            &root, &source, &file, &encoding,
-                        ) {
-                            Ok((diff, name)) => (Ok(diff), Some(name)),
-                            Err(e) => (Err(e.to_string()), None),
-                        }
+        // On the diff reader: a newer click replaces this one if it hasn't started yet.
+        let spawned = self.diff_reader.submit(move || {
+            let (result, read_in) = match encoding {
+                Some(encoding) => {
+                    match ctrlgit_core::ops::get_change_diff_in_encoding(
+                        &root, &source, &file, &encoding,
+                    ) {
+                        Ok((diff, name)) => (Ok(diff), Some(name)),
+                        Err(e) => (Err(e.to_string()), None),
                     }
-                    None => (
-                        get_change_diff(&root, &source, &file).map_err(|e| e.to_string()),
-                        None,
-                    ),
-                };
-                let _ = tx.send((id, root, file.path, result, read_in));
-                repaint.request_repaint();
-            });
-        if spawned.is_err() {
+                }
+                None => (
+                    get_change_diff(&root, &source, &file).map_err(|e| e.to_string()),
+                    None,
+                ),
+            };
+            let _ = tx.send((id, root, file.path, result, read_in));
+            repaint.request_repaint();
+        });
+        if !spawned {
             self.diff_loading = false;
         }
     }
@@ -4942,18 +5098,14 @@ impl CtrlGitApp {
     where
         F: FnOnce(&str) -> Result<String, String> + Send + 'static,
     {
-        self.local_jobs_pending += 1;
         self.redo_available = false;
-        self.set_status(format!("{label}…"));
-        if self
-            .local_job_tx
-            .send((self.repo_root.clone(), Box::new(job), follow_up))
-            .is_err()
-        {
-            self.local_jobs_pending -= 1;
+        let root = self.repo_root.clone();
+        if !self.repo_work.queue(&root, label, Box::new(job), follow_up) {
             self.set_status(format!("Could not start {label}"));
             return false;
         }
+        self.local_jobs_pending += 1;
+        self.set_status(format!("{label}…"));
         true
     }
 
@@ -5116,14 +5268,13 @@ impl CtrlGitApp {
         let repaint = self.repaint.clone();
         let root = self.repo_root.clone();
         let hash = hash.to_string();
-        let spawned = std::thread::Builder::new()
-            .name("ctrlgit-commit-detail".into())
-            .spawn(move || {
-                let result = get_commit_detail(&root, &hash).map_err(|e| e.to_string());
-                let _ = tx.send((id, root, hash, result));
-                repaint.request_repaint();
-            });
-        if spawned.is_err() {
+        // On the details reader: a newer selection replaces this one if it hasn't started yet.
+        let spawned = self.detail_reader.submit(move || {
+            let result = get_commit_detail(&root, &hash).map_err(|e| e.to_string());
+            let _ = tx.send((id, root, hash, result));
+            repaint.request_repaint();
+        });
+        if !spawned {
             self.commit_detail_loading = None;
         }
     }
@@ -5762,15 +5913,22 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
-                let res = refresh_repo_state(
-                    &root,
-                    limit,
-                    filter.as_ref(),
-                    scope.as_ref(),
-                    &config,
-                    cursor.as_ref(),
-                );
-                let _ = tx.send((epoch, root, res.ok(), announce));
+                // A panic still answers (as a failed refresh): otherwise `is_refreshing` would
+                // stay set and the app would never refresh again.
+                let res = repo_work::run_caught(|| {
+                    refresh_repo_state(
+                        &root,
+                        limit,
+                        filter.as_ref(),
+                        scope.as_ref(),
+                        &config,
+                        cursor.as_ref(),
+                    )
+                    .ok()
+                })
+                .ok()
+                .flatten();
+                let _ = tx.send((epoch, root, res, announce));
             })
             .ok();
     }
@@ -5883,7 +6041,7 @@ impl CtrlGitApp {
         let minutes = self.config.auto_fetch_interval_minutes;
         if minutes == 0
             || self.auto_fetch_running
-            || self.git_action_running
+            || self.git_action_running()
             || Instant::now() < self.next_auto_fetch
             || !self
                 .repo_state
@@ -5899,10 +6057,22 @@ impl CtrlGitApp {
         let prune = self.config.fetch_auto_prune;
         let tx = self.auto_fetch_tx.clone();
         let ctx = ctx.clone();
+        let lock = self.repo_work.locks.of(&root);
+        let cancel = self.repo_work.cancel_flag(&root);
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-auto-fetch".into())
             .spawn(move || {
-                let result = fetch_in_background(&root, prune).map_err(|error| error.to_string());
+                // A fetch writes refs: after the writes queued in this repository, and never
+                // beside a pull or push the user starts meanwhile.
+                let result = {
+                    let _writing = repo_work::hold(&lock);
+                    repo_work::run_caught(|| {
+                        ctrlgit_core::git::exec::cancellable(cancel, || {
+                            fetch_in_background(&root, prune).map_err(|error| error.to_string())
+                        })
+                    })
+                    .and_then(|result| result)
+                };
                 let _ = tx.send((root, result));
                 ctx.request_repaint();
             });
@@ -6024,6 +6194,8 @@ impl CtrlGitApp {
         }
         let removed = self.open_repo_tabs.remove(index);
         self.repo_cache.retain(|c| c.root != removed);
+        self.repo_work.forget(&removed);
+        ctrlgit_core::git::inproc::forget_repository(&removed);
         self.repo_views.remove(&removed);
         if is_active {
             let next_index = if index >= self.open_repo_tabs.len() {
@@ -6299,7 +6471,7 @@ impl CtrlGitApp {
 
     /// The Git command still running, as a sentence, if any: quitting would stop it midway.
     fn running_work(&self) -> Option<String> {
-        let what = match (&self.git_action_label, self.local_jobs_pending) {
+        let what = match (self.git_actions.values().next(), self.local_jobs_pending) {
             (Some(label), _) => format!("{label} is still running"),
             (None, 0) => return None,
             (None, 1) => "A Git command is still running".to_string(),
@@ -6357,6 +6529,11 @@ impl CtrlGitApp {
     /// Asks to remove a lock file an interrupted Git command left in the repository, if there is
     /// one. Returns whether it asked.
     fn offer_stale_lock_removal(&mut self) -> bool {
+        // A lock of a git CtrlGit runs is alive, however old (a long checkout, an LFS download):
+        // the next write waits for it, nothing is to be removed.
+        if self.repo_busy(&self.repo_root) {
+            return false;
+        }
         let Some((path, age)) = stale_lock_file(&self.repo_root) else {
             return false;
         };
@@ -6518,6 +6695,11 @@ impl CtrlGitApp {
         }
         if path != self.repo_root {
             self.swap_repo_view(&path);
+            // What the in-process reads keep of the repository left (open handles with up to
+            // 96 MB of caches each, cached diffs): nothing shows it any more.
+            if !self.repo_root.is_empty() {
+                ctrlgit_core::git::inproc::forget_repository(&self.repo_root);
+            }
         }
         self.repo_root = path.clone();
         self.rebase_editor = None;
@@ -6627,15 +6809,20 @@ impl CtrlGitApp {
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = refresh_repo_state(
-                        &root,
-                        limit,
-                        filter.as_ref(),
-                        scope.as_ref(),
-                        &config,
-                        None,
-                    );
-                    let _ = refresh_tx.send((epoch, root, res.ok(), true));
+                    let res = repo_work::run_caught(|| {
+                        refresh_repo_state(
+                            &root,
+                            limit,
+                            filter.as_ref(),
+                            scope.as_ref(),
+                            &config,
+                            None,
+                        )
+                        .ok()
+                    })
+                    .ok()
+                    .flatten();
+                    let _ = refresh_tx.send((epoch, root, res, true));
                 })
                 .ok();
         }
@@ -7979,8 +8166,9 @@ impl eframe::App for CtrlGitApp {
         ctx.request_repaint_after(until_next_refresh);
 
         let mut should_refresh = false;
-        while let Ok(_changed_path) = self.watcher_rx.try_recv() {
-            should_refresh = true;
+        while let Ok(changed) = self.watcher_rx.try_recv() {
+            // The watcher of the repository left may still have said something.
+            should_refresh |= changed == self.repo_root;
         }
         if should_refresh {
             self.refresh_incremental();
@@ -8038,6 +8226,8 @@ impl eframe::App for CtrlGitApp {
 
         while let Ok((root, result, follow_up)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
+            self.repo_work.answered(&root);
+            let result = result.map_err(cancelled_message);
             if root != self.repo_root {
                 // A job queued before switching repository: a failure there is still reported.
                 if let Some(JobFollowUp::LfsSettings(action)) = &follow_up {
@@ -8090,9 +8280,11 @@ impl eframe::App for CtrlGitApp {
                     self.set_status(message)
                 }
             }
-            // One refresh once the queue drains, not one per queued click.
-            if self.local_jobs_pending == 0 {
+            // One refresh once the queue drains, not one per queued click; a refresh that
+            // started while the jobs ran read the repository before they finished.
+            if self.repo_work.pending_in(&root) == 0 {
                 self.status_after_refresh = self.status_message.as_ref().map(|(m, _)| m.clone());
+                self.drop_refresh_in_flight();
                 self.refresh_state();
             }
             ctx.request_repaint();
@@ -8251,6 +8443,16 @@ impl eframe::App for CtrlGitApp {
             }
         }
 
+        while let Ok((root, asked, found)) = self.reword_impact_rx.try_recv() {
+            if let Some(PromptModal::RewordCommit { hash, impact, .. }) = self.prompt_modal.as_mut()
+                && root == self.repo_root
+                && *hash == asked
+                && *impact == RewordScope::Reading
+            {
+                *impact = RewordScope::Older(found);
+            }
+        }
+
         while let Ok((root, name, res)) = self.tag_detail_rx.try_recv() {
             if root != self.repo_root {
                 continue;
@@ -8335,6 +8537,8 @@ impl eframe::App for CtrlGitApp {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
+            // The files on disk may have changed: found again when next drawn.
+            self.compare_edit_error = None;
             self.is_refreshing = false;
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))
@@ -8447,8 +8651,24 @@ impl eframe::App for CtrlGitApp {
         }
 
         while let Ok((root, label, result)) = self.git_action_rx.try_recv() {
-            self.git_action_running = false;
-            self.git_action_label = None;
+            self.git_actions.remove(&root);
+            if let Err(error) = &result
+                && ctrlgit_core::git::exec::is_cancelled(error)
+            {
+                let name = repo_display_name(&root);
+                self.set_status(if root == self.repo_root {
+                    format!("{label} cancelled")
+                } else {
+                    format!("{label} cancelled in {name}")
+                });
+                if root == self.repo_root {
+                    self.refresh_after_git_action();
+                } else {
+                    self.repo_cache.retain(|cached| cached.root != root);
+                }
+                ctx.request_repaint();
+                continue;
+            }
             // Started in a repository no longer shown: say how it went, naming it, and leave
             // this one alone (no force-push prompt, no conflict hint for the wrong repository).
             if root != self.repo_root {
@@ -8671,7 +8891,7 @@ impl eframe::App for CtrlGitApp {
             self.refresh_state_with_status(false);
         }
 
-        if self.git_action_running
+        if !self.git_actions.is_empty()
             || self.is_refreshing
             || self.more_commits_epoch.is_some()
             || self.auto_fetch_running
@@ -10525,7 +10745,7 @@ impl eframe::App for CtrlGitApp {
                     self.render_path_filter_banner(ui);
                     ui.add_space(6.0);
                     if self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
-                        let busy = self.local_jobs_pending > 0 || self.git_action_running;
+                        let busy = self.repo_busy(&self.repo_root);
                         let selected = (self.selected_hashes.len() == 1)
                             .then(|| self.selected_hashes.iter().next().cloned())
                             .flatten();
@@ -10587,15 +10807,18 @@ impl eframe::App for CtrlGitApp {
                                 self.prompt_modal = Some(PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                             }
                             Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
-                                let (result, version) = match chosen {
+                                let root = self.repo_root.clone();
+                                let resolved = self.while_no_write(&root, "Use this version", |_| match chosen {
                                     ConflictMergeAction::UseSide(Side::Current) => {
-                                        (resolve_conflict_with_side(&self.repo_root, &file.path, true), "current")
+                                        (resolve_conflict_with_side(&root, &file.path, true), "current")
                                     }
                                     ConflictMergeAction::UseSide(Side::Incoming) => {
-                                        (resolve_conflict_with_side(&self.repo_root, &file.path, false), "incoming")
+                                        (resolve_conflict_with_side(&root, &file.path, false), "incoming")
                                     }
-                                    _ => (resolve_conflict_with_base(&self.repo_root, &file.path), "base"),
-                                };
+                                    _ => (resolve_conflict_with_base(&root, &file.path), "base"),
+                                });
+                                // None: the repository was busy, and the status bar says so.
+                                if let Some((result, version)) = resolved {
                                 match result {
                                     Ok(()) => {
                                         self.refresh_state();
@@ -10624,6 +10847,7 @@ impl eframe::App for CtrlGitApp {
                                         "Could not use selected conflict version: {}",
                                         error
                                     )),
+                                }
                                 }
                             }
                             Some(ConflictMergeAction::Save) => {
@@ -11931,6 +12155,21 @@ impl eframe::App for CtrlGitApp {
     }
 }
 
+/// A job's error when it was cancelled, as news: "Reword cancelled" rather than "Reword failed:
+/// Git error: Cancelled before it finished".
+fn cancelled_message(message: String) -> String {
+    if !ctrlgit_core::git::exec::is_cancelled(&message) {
+        return message;
+    }
+    let what = message.split(": ").next().unwrap_or_default().trim();
+    let what = what.strip_suffix(" failed").unwrap_or(what);
+    if what.is_empty() || what == "Git error" || ctrlgit_core::git::exec::is_cancelled(what) {
+        "Cancelled".to_string()
+    } else {
+        format!("{what} cancelled")
+    }
+}
+
 /// The folder name of the repository at `root`, for messages about a repository not shown.
 fn repo_display_name(root: &str) -> String {
     std::path::Path::new(root)
@@ -12517,7 +12756,7 @@ fn render_prompt_modal(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!(
-                                    "A Git command was stopped midway (CtrlGit or a terminal closed while it ran) and left its lock file behind {}. Until it is removed, every change to this repository fails.",
+                                    "A Git lock file has been in this repository since {}: a Git command stopped midway left it behind (CtrlGit or a terminal closed while it ran), or a Git program outside CtrlGit is still working here. Until it is gone, every change to this repository fails.",
                                     if *minutes == 0 { "less than a minute ago".to_string() } else { format!("{minutes} min ago") }
                                 ))
                                 .color(text_primary()),
@@ -13149,11 +13388,22 @@ Commits on your local branches will not be affected."
                     PromptModal::RewordCommit { hash, message, impact } => {
                         let short_hash = &hash[..7.min(hash.len())];
                         let heading = match impact {
-                            None => format!("Edit the message of the last commit ({short_hash})"),
-                            Some(_) => format!("Edit the message of commit {short_hash}"),
+                            RewordScope::Head => format!("Edit the message of the last commit ({short_hash})"),
+                            _ => format!("Edit the message of commit {short_hash}"),
                         };
                         ui.label(egui::RichText::new(heading).color(text_dim()));
-                        if let Some(impact) = impact {
+                        if *impact == RewordScope::Reading {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    egui::RichText::new("Reading which commits the rewrite changes and whether they are pushed…")
+                                        .font(font_small())
+                                        .color(text_muted()),
+                                );
+                            });
+                        }
+                        if let RewordScope::Older(Some(impact)) = impact {
                             ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(format!(
@@ -13185,19 +13435,20 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !message.trim().is_empty();
-                                let label = if impact.is_some() { "Rewrite Commit" } else { "Save Message" };
+                                // Not before the dialog can say whether the commits are pushed.
+                                let valid = !message.trim().is_empty() && *impact != RewordScope::Reading;
+                                let label = if *impact == RewordScope::Head { "Save Message" } else { "Rewrite Commit" };
                                 if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
                                     let done = match impact {
-                                                Some(impact) if impact.published => format!(
+                                                RewordScope::Older(Some(impact)) if impact.published => format!(
                                                     "Reworded {short_hash} and rewrote the {} commit(s) after it; force push to update the remote",
                                                     impact.commits_after
                                                 ),
-                                                Some(impact) => format!(
+                                                RewordScope::Older(Some(impact)) => format!(
                                                     "Reworded {short_hash} and rewrote the {} commit(s) after it",
                                                     impact.commits_after
                                                 ),
-                                        None => "Reworded commit message".to_string(),
+                                        _ => "Reworded commit message".to_string(),
                                     };
                                     let (hash, message) = (hash.clone(), message.trim().to_string());
                                     *run = DialogRun::job(queue("Rewording commit", None, move |root| {
@@ -16341,8 +16592,10 @@ mod tests {
 }
 
 mod compare_view;
+mod latest;
 pub mod reflog_view;
 mod repo_view;
+mod repo_work;
 pub use reflog_view::ReflogState;
 #[cfg(test)]
 mod e2e_tests;

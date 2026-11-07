@@ -123,27 +123,30 @@ pub fn log_git_command(
         },
     };
 
-    if let Ok(mut lock) = COMMAND_LOG.write() {
-        let queue = lock.get_or_insert_with(VecDeque::new);
-        if queue.len() >= MAX_LOG_ENTRIES {
-            queue.pop_front();
-        }
-        queue.push_back(entry);
+    let mut lock = COMMAND_LOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let queue = lock.get_or_insert_with(VecDeque::new);
+    if queue.len() >= MAX_LOG_ENTRIES {
+        queue.pop_front();
     }
+    queue.push_back(entry);
 }
 
 pub fn get_git_command_log() -> Vec<GitCommandLogEntry> {
-    if let Ok(lock) = COMMAND_LOG.read()
-        && let Some(queue) = lock.as_ref()
-    {
-        return queue.iter().cloned().collect();
-    }
-    Vec::new()
+    let lock = COMMAND_LOG
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    lock.as_ref()
+        .map(|queue| queue.iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 pub fn get_git_command_log_summary() -> (usize, usize) {
-    if let Ok(lock) = COMMAND_LOG.read()
-        && let Some(queue) = lock.as_ref()
+    if let Some(queue) = COMMAND_LOG
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
     {
         let total = queue.len();
         let err_count = queue.iter().filter(|e| e.needs_attention()).count();
@@ -153,8 +156,10 @@ pub fn get_git_command_log_summary() -> (usize, usize) {
 }
 
 pub fn clear_git_command_log() {
-    if let Ok(mut lock) = COMMAND_LOG.write()
-        && let Some(queue) = lock.as_mut()
+    if let Some(queue) = COMMAND_LOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
     {
         queue.clear();
     }
@@ -236,12 +241,22 @@ pub fn run_stoppable(
     })
 }
 
-/// Kills a process started by [`run_stoppable`] and whatever it started: a CLI is often a shim
-/// that hands over to another program.
+/// Stops a process started in a group of its own ([`run_stoppable`], a [`cancellable`] git) and
+/// whatever it started: a CLI is often a shim that hands over to another program, git starts ssh
+/// and git-lfs. On Unix the group first gets `SIGTERM`, which git answers by removing its lock
+/// files (`index.lock`, a ref's lock) before it exits; what is still there after a moment gets
+/// `SIGKILL`.
 fn stop_process_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(group) = i32::try_from(child.id()) {
-        // SAFETY: `kill` only reads its two integers. `process_group(0)` made the group.
+        // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
+        // group.
+        unsafe { libc::kill(-group, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: as above.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     }
     #[cfg(windows)]
@@ -279,18 +294,23 @@ static GIT_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 pub fn set_git_executable(path: Option<&Path>) {
     if GIT_OVERRIDE
         .read()
-        .is_ok_and(|current| current.as_deref() == path)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_deref()
+        == path
     {
         return;
     }
-    if let Ok(mut current) = GIT_OVERRIDE.write() {
-        *current = path.map(Path::to_path_buf);
-    }
+    *GIT_OVERRIDE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = path.map(Path::to_path_buf);
 }
 
 /// The `git` executable chosen in Settings, if one is.
 pub fn custom_git_executable() -> Option<PathBuf> {
-    GIT_OVERRIDE.read().ok().and_then(|current| current.clone())
+    GIT_OVERRIDE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Finds the `git` on PATH using the `which` crate, ignoring the one chosen in Settings.
@@ -308,7 +328,7 @@ pub fn find_system_git() -> AppResult<PathBuf> {
 
 /// The `git` executable to run: the one chosen in Settings, else the one on PATH.
 pub fn find_git() -> AppResult<PathBuf> {
-    if let Some(path) = GIT_OVERRIDE.read().ok().and_then(|current| current.clone()) {
+    if let Some(path) = custom_git_executable() {
         return Ok(path);
     }
     find_system_git()
@@ -569,6 +589,90 @@ pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     }
 }
 
+/// What a git command cancelled with [`cancellable`] fails with.
+pub const GIT_CANCELLED: &str = "Cancelled before it finished";
+
+/// Whether an error, as the operation that ran the git command words it ("Pull failed: Git
+/// error: …"), is the one a [`cancellable`] command stopped with.
+pub fn is_cancelled(error: &str) -> bool {
+    error.trim_end().ends_with(GIT_CANCELLED)
+}
+
+thread_local! {
+    // The flag the git commands this thread runs stop at, inside `cancellable`.
+    static CANCEL: std::cell::RefCell<Option<std::sync::Arc<AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` so that every git command it starts on this thread stops, with what it started,
+/// once `cancel` is set, and every later one fails at once with [`GIT_CANCELLED`]: a fetch,
+/// pull or push can be stopped without each operation taking a flag of its own.
+pub fn cancellable<T>(cancel: std::sync::Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CANCEL.with(|current| *current.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(CANCEL.with(|current| current.borrow_mut().replace(cancel)));
+    f()
+}
+
+fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
+    CANCEL.with(|current| current.borrow().clone())
+}
+
+/// Feeds `input` to `child` and collects everything it writes, all at the same time: a git
+/// that answers line by line while it reads (`cat-file --batch`) would otherwise wait for its
+/// output to be read while CtrlGit waits for its input to be read, both forever. `None` when
+/// `cancel` was set and the process was stopped.
+fn wait_for_output(
+    child: &mut std::process::Child,
+    input: Option<&[u8]>,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<Option<std::process::Output>> {
+    fn read_all(mut pipe: impl Read) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    }
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    std::thread::scope(|scope| {
+        if let (Some(input), Some(mut stdin)) = (input, stdin) {
+            // Dropped once written, so git sees the end of its input.
+            scope.spawn(move || {
+                let _ = stdin.write_all(input);
+            });
+        }
+        let stdout = stdout.map(|pipe| scope.spawn(move || read_all(pipe)));
+        let stderr = stderr.map(|pipe| scope.spawn(move || read_all(pipe)));
+        let status = match cancel {
+            None => child.wait().map(Some),
+            Some(cancel) => loop {
+                if cancel.load(Ordering::Relaxed) {
+                    stop_process_tree(child);
+                    break Ok(None);
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(Some(status)),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(e) => break Err(e),
+                }
+            },
+        };
+        let stdout = stdout.map(|reader| reader.join().unwrap_or_default());
+        let stderr = stderr.map(|reader| reader.join().unwrap_or_default());
+        Ok(status?.map(|status| std::process::Output {
+            status,
+            stdout: stdout.unwrap_or_default(),
+            stderr: stderr.unwrap_or_default(),
+        }))
+    })
+}
+
 /// Runs git. With `prompts`, git and ssh may ask the user through CtrlGit's dialog
 /// (`askpass.rs`); without, they may ask nothing.
 fn git_exec_raw<S: AsRef<str>>(
@@ -590,6 +694,21 @@ fn git_exec_raw<S: AsRef<str>>(
     }
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    let cancel = current_cancel();
+    if cancel
+        .as_ref()
+        .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    {
+        log_git_command(repo_path, &str_args, 0, false, None, "", GIT_CANCELLED);
+        return Err(AppError::GitError(GIT_CANCELLED.to_string()));
+    }
+    // A command that can be cancelled is stopped with everything it started (ssh, git-lfs): in
+    // a process group of its own. Without prompts git already runs in a session of its own.
+    #[cfg(unix)]
+    if cancel.is_some() && prompts {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     let mut child = cmd.spawn().map_err(|e| {
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -605,25 +724,39 @@ fn git_exec_raw<S: AsRef<str>>(
         AppError::GitError(format!("Failed to start git process: {}", e))
     })?;
 
-    if let Some(input) = stdin_data
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let _ = stdin.write_all(input);
-    }
-
-    let output = child.wait_with_output().map_err(|e| {
-        let duration_ms = start_time.elapsed().as_millis() as u64;
-        log_git_command(
-            repo_path,
-            &str_args,
-            duration_ms,
-            false,
-            None,
-            "",
-            &format!("Failed reading git output: {}", e),
-        );
-        AppError::GitError(format!("Failed reading git output: {}", e))
-    })?;
+    let output = wait_for_output(&mut child, stdin_data, cancel.as_deref());
+    let output = match output {
+        Ok(Some(output)) => output,
+        Ok(None) => {
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            log_git_command(
+                repo_path,
+                &str_args,
+                duration_ms,
+                false,
+                None,
+                "",
+                GIT_CANCELLED,
+            );
+            return Err(AppError::GitError(GIT_CANCELLED.to_string()));
+        }
+        Err(e) => {
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            log_git_command(
+                repo_path,
+                &str_args,
+                duration_ms,
+                false,
+                None,
+                "",
+                &format!("Failed reading git output: {}", e),
+            );
+            return Err(AppError::GitError(format!(
+                "Failed reading git output: {}",
+                e
+            )));
+        }
+    };
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -780,6 +913,86 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         cmd
+    }
+
+    /// A repository of its own in the temporary folder, removed when dropped.
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn scratch_repo(name: &str) -> Scratch {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_exec_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        git_exec(&dir, &["init", "-q"]).unwrap();
+        Scratch(dir)
+    }
+
+    #[test]
+    fn a_command_answering_while_it_reads_gets_all_its_input_and_gives_all_its_output() {
+        let repo = scratch_repo("batch");
+        let blob = git_exec_stdin(&repo.0, &["hash-object", "-w", "--stdin"], &"x".repeat(300))
+            .unwrap()
+            .trim()
+            .to_string();
+        // Each id brings back 350 bytes while git still reads: far more than a pipe holds.
+        let input = format!("{blob}\n").repeat(5_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = repo.0.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(git_exec_stdin_bytes(
+                &root,
+                &["cat-file", "--batch"],
+                &input,
+            ));
+        });
+        let output = rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("git and CtrlGit don't wait for each other")
+            .unwrap();
+        assert_eq!(
+            output.len(),
+            5_000 * (blob.len() + " blob 300\n".len() + 300 + 1)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancellable_command_stops_with_what_it_started_and_the_next_ones_never_start() {
+        let repo = scratch_repo("cancel");
+        let marker = repo.0.join("marker");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            set.store(true, Ordering::Relaxed);
+        });
+        let script = format!("!(sleep 2; touch '{}') & sleep 30", marker.display());
+        let started = Instant::now();
+        let (first, second) = cancellable(cancel, || {
+            let alias = format!("alias.wait={script}");
+            let first = git_exec(&repo.0, &["-c", &alias, "wait"]);
+            let second = git_exec(&repo.0, &["status"]);
+            (first, second)
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
+        for result in [first, second] {
+            assert!(
+                matches!(&result, Err(AppError::GitError(e)) if is_cancelled(e)),
+                "{result:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(2300));
+        assert!(!marker.exists(), "what git started was stopped too");
+        assert!(git_exec(&repo.0, &["status"]).is_ok(), "outside, git runs");
     }
 
     #[cfg(unix)]

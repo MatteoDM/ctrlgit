@@ -150,9 +150,9 @@ fn installed_preset() -> Option<&'static str> {
             .map(|preset| preset.command)
     };
 
-    let Ok(mut known) = KNOWN.lock() else {
-        return detect();
-    };
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match known.as_mut() {
         Some(entry) => {
             if !entry.rechecking && entry.checked.elapsed() >= PRESET_RECHECK {
@@ -161,13 +161,13 @@ fn installed_preset() -> Option<&'static str> {
                     .name("ctrlgit-merge-tool-lookup".into())
                     .spawn(move || {
                         let command = detect();
-                        if let Ok(mut known) = KNOWN.lock() {
-                            *known = Some(Known {
-                                command,
-                                checked: Instant::now(),
-                                rechecking: false,
-                            });
-                        }
+                        *KNOWN
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Known {
+                            command,
+                            checked: Instant::now(),
+                            rechecking: false,
+                        });
                     });
                 if spawned.is_err() {
                     entry.rechecking = false;

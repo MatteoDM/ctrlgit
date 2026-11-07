@@ -13,6 +13,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Cancel** in the Git action bar stops the Git command running in the repository shown — a
+  fetch, pull or push that a server doesn't answer, a Git LFS download — with the ssh or Git LFS
+  it started, and the commands waiting after it. A running action no longer blocks the actions of
+  the other repository tabs.
 - Every package (deb, rpm, pacman, AppImage, dmg, Windows installer and zip) ships
   `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the libraries built into
   CtrlGit.
@@ -43,6 +47,26 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- Rewording a commit with about 2 000 or more commits after it no longer hangs forever (and with it
+  every staging, commit or checkout clicked afterwards): Git's answer is read while it is still
+  being fed the commits.
+- A command that changes a repository no longer runs beside another one there: a stage, commit
+  or checkout clicked during a pull or push waits for it, as does the background fetch, instead
+  of failing on `index.lock`. *Remove Git Lock File* is no longer offered while CtrlGit itself is
+  still running Git in the repository, and no longer says the lock was surely left behind.
+- Compare's edit mode reads a file it can't edit (not UTF-8, binary, too large) once, not on every
+  frame; a file too large to edit is no longer read at all to say so.
+- An internal error in a background task is reported in the status bar instead of leaving the
+  app "refreshing" or "running" forever.
+- Leaving a repository frees what the in-process reader kept of it (up to about 100 MB per open
+  handle).
+- Holding an arrow key in the graph or a file list reads only the commit or file it stops at, not
+  every one passed at the same time.
+- The Reword dialog no longer freezes the window while it reads whether the commits are pushed
+  (seconds on a large repository): it says so, and *Rewrite Commit* waits for the answer.
+- The Clone dialog no longer looks at the destination folder on every frame (a network folder
+  that doesn't answer froze the window while typing).
+- The repository watcher no longer wakes up ten times a second while nothing changes.
 - Shift+click in the **Staged** list shown as a flat list (not as a tree) selects the files in
   between, as it does in the Unstaged list; it used to keep only the first file selected.
 

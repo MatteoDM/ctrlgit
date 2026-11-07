@@ -144,7 +144,7 @@ codice che coprono è cambiato.
 | :--- | :--- |
 | 0. Baseline automatica | fatta (2026-11-07): 2 punti medi, 7 bassi, nessun bug |
 | 1. Sicurezza | fatta e corretta (2026-11-07): 4 punti medi, 3 bassi |
-| 2. Concorrenza e ciclo di vita | da fare |
+| 2. Concorrenza e ciclo di vita | fatta e corretta (2026-11-07): 1 punto alto, 6 medi, 5 bassi |
 | 3. Robustezza e panic | da fare |
 | 4. Correttezza del core | da fare |
 | 5. Layer UI | da fare |

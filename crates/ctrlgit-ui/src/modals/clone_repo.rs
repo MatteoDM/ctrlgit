@@ -24,6 +24,10 @@ pub struct CloneRepoModal {
     /// Put the cursor in the URL field the next time the modal is drawn.
     focus_url: bool,
     last_derived_url: String,
+    /// What [`Self::destination_problem`] said, and for which folder and name: the disk is
+    /// looked at when they change, not on every frame (a network folder that doesn't answer
+    /// would freeze the window while typing).
+    destination_checked: Option<((String, String), Option<String>)>,
 }
 
 impl Default for CloneRepoModal {
@@ -50,6 +54,7 @@ impl CloneRepoModal {
             cancel: Arc::new(AtomicBool::new(false)),
             focus_url: false,
             last_derived_url: String::new(),
+            destination_checked: None,
         }
     }
 }
@@ -80,6 +85,7 @@ impl CloneRepoModal {
     /// clone is not forgotten, and a second one cannot start on top of it.
     pub fn open(&mut self, default_dir: Option<PathBuf>) {
         self.is_open = true;
+        self.destination_checked = None;
         if self.is_cloning {
             return;
         }
@@ -132,6 +138,8 @@ impl CloneRepoModal {
 
     /// The clone failed or was cancelled: the form stays as it was, to try again.
     pub fn finish_error(&mut self, error: Option<String>) {
+        // The clone may have left the folder otherwise than it found it.
+        self.destination_checked = None;
         self.is_cloning = false;
         self.error_msg = error;
         self.focus_url = self.is_open;
@@ -139,6 +147,23 @@ impl CloneRepoModal {
 
     pub fn cancel_requested(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::destination_problem`], found again only when the folder or the name changed,
+    /// and not while cloning (git fills the folder meanwhile).
+    fn checked_destination_problem(&mut self) -> Option<String> {
+        let key = (
+            self.parent_dir_input.clone(),
+            self.folder_name_input.clone(),
+        );
+        match &self.destination_checked {
+            Some((checked, problem)) if *checked == key || self.is_cloning => problem.clone(),
+            _ => {
+                let problem = self.destination_problem();
+                self.destination_checked = Some((key, problem.clone()));
+                problem
+            }
+        }
     }
 
     /// Why the clone cannot go into the destination, if it cannot.
@@ -319,7 +344,7 @@ impl CloneRepoModal {
                 ui.add_space(6.0);
 
                 target_path = self.target_directory();
-                problem = self.destination_problem();
+                problem = self.checked_destination_problem();
                 ui.horizontal_top(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     let (icon, color, text) = match &problem {
@@ -703,5 +728,37 @@ mod tests {
         let (_, output) = render(&mut modal, Vec::new());
         assert!(!output.shapes.is_empty());
         assert!(modal.is_open);
+    }
+
+    #[test]
+    fn the_destination_is_looked_at_when_it_changes_not_every_frame() {
+        let root = TestDirectory::new();
+        let mut modal = CloneRepoModal::new(Some(root.0.clone()), true);
+        modal.is_open = true;
+        modal.folder_name_input = "repo".into();
+        render(&mut modal, Vec::new());
+        assert_eq!(
+            modal.destination_checked.as_ref().and_then(|c| c.1.clone()),
+            None
+        );
+
+        // The disk changes, the fields don't: the frames don't look again.
+        std::fs::create_dir(root.0.join("repo")).unwrap();
+        std::fs::write(root.0.join("repo").join("f"), "x").unwrap();
+        for _ in 0..5 {
+            render(&mut modal, Vec::new());
+        }
+        assert_eq!(
+            modal.destination_checked.as_ref().and_then(|c| c.1.clone()),
+            None
+        );
+
+        // Editing the name looks again.
+        modal.folder_name_input = "repo ".into();
+        render(&mut modal, Vec::new());
+        modal.folder_name_input = "repo".into();
+        render(&mut modal, Vec::new());
+        let problem = modal.destination_checked.as_ref().and_then(|c| c.1.clone());
+        assert!(problem.is_some_and(|p| p.contains("not empty")));
     }
 }
