@@ -87,6 +87,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   did not match any files".
 - A `config.json` written by a newer CtrlGit keeps its version number when this one saves it, so
   the newer version doesn't migrate its values a second time.
+- **Force Push** with lease of a branch that has no upstream yet no longer overwrites the remote's
+  branch of the same name whatever it holds: it checks, as for a branch with an upstream, that the
+  commits there were once part of your branch, and refuses when someone else's would be deleted.
 
 ## [0.14.0] - 2026-11-06
 

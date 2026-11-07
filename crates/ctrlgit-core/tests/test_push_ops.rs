@@ -256,6 +256,49 @@ fn force_with_lease_pushes_a_rewritten_branch_nobody_else_touched() {
 }
 
 #[test]
+fn force_with_lease_protects_a_branch_without_an_upstream() {
+    // A branch of mine, no upstream, while a colleague's branch of the same name is on the
+    // remote and a fetch brought it: a bare `--force-with-lease` compares with that fetched
+    // branch and deleted the colleague's commit (docs/CODE_REVIEW_2026-11.md, 4.1).
+    let team = team("lease_no_upstream");
+    git(&team.other, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(team.other.join("theirs.txt"), "theirs\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "colleague feat"]);
+    git(&team.other, &["push", "-q", "origin", "feat"]);
+
+    let me = team.me.to_str().unwrap();
+    git(&team.me, &["checkout", "-q", "-b", "feat"]);
+    std::fs::write(team.me.join("mine.txt"), "mine\n").expect("write");
+    git(&team.me, &["add", "."]);
+    git(&team.me, &["commit", "-qm", "my feat"]);
+    ctrlgit_core::ops::fetch_in_background(me, true).expect("background fetch");
+
+    push(me, None).expect_err("a plain push is rejected");
+    let error = push(me, Some("forceWithLease")).expect_err("the safe force push refuses");
+    assert!(error.to_string().contains("never contained"), "{error}");
+    let feat = || git(&team.origin, &["log", "--format=%s", "feat"]);
+    assert_eq!(feat(), "colleague feat\nbase");
+
+    // Not fetched at all: nothing of the remote's branch is known, so nothing is overwritten.
+    git(&team.me, &["update-ref", "-d", "refs/remotes/origin/feat"]);
+    push(me, Some("forceWithLease")).expect_err("a branch the remote has but nobody fetched");
+    assert_eq!(feat(), "colleague feat\nbase");
+
+    // A branch the remote does not have goes up with the lease, and gets its upstream.
+    git(&team.me, &["checkout", "-q", "-b", "fresh"]);
+    push(me, Some("forceWithLease")).expect("a new branch");
+    assert_eq!(
+        git(&team.origin, &["rev-parse", "fresh"]),
+        git(&team.me, &["rev-parse", "HEAD"])
+    );
+    assert_eq!(
+        git(&team.me, &["rev-parse", "--abbrev-ref", "fresh@{upstream}"]),
+        "origin/fresh"
+    );
+}
+
+#[test]
 fn undoing_a_pushed_commit_says_it_needs_a_force_push() {
     let team = team("undo_pushed");
     let message = ctrlgit_core::ops::undo(team.me.to_str().unwrap()).expect_err("the first commit");

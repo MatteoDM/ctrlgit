@@ -45,8 +45,10 @@ goes back to `HEAD`. Test: `discard_unstaged_keeps_the_staged_part`.
 second, explicit choice (`PromptModal::PushRejected`). "Force with lease" never relies on a bare
 `--force-with-lease`: the background fetch updates `origin/*`, which makes it always pass.
 `ops::push` checks that the remote's known tip was contained by the branch (its tip or reflog,
-what `--force-if-includes` checks) and passes an explicit `--force-with-lease=<ref>:<sha>`.
-Tests: `force_with_lease_refuses_after_a_background_fetch` and its neighbours in
+what `--force-if-includes` checks) and passes an explicit `--force-with-lease=<ref>:<sha>` — for a branch without an upstream too
+(against `refs/remotes/<remote>/<branch>`; with no such ref, `<ref>:`, "must not exist").
+Tests: `force_with_lease_refuses_after_a_background_fetch`,
+`force_with_lease_protects_a_branch_without_an_upstream` and their neighbours in
 `tests/test_push_ops.rs`, `e2e_a_rejected_push_offers_pull_before_force`.
 
 **Rewriting messages.** Changing a message never changes a tree: rewrite with `commit-tree`

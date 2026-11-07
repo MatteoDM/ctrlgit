@@ -351,6 +351,18 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
         AppError::GitError(message.to_string())
     })?;
 
+    // No upstream yet, but the remote may have a branch of that name already, which a fetch
+    // brought as `<remote>/<branch>`: the lease is on that, never a bare one.
+    if with_lease {
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let remote_ref = format!("refs/heads/{branch}");
+        force_args = vec![lease_on_integrated_tip(
+            root,
+            &branch,
+            &tracking,
+            Some(&remote_ref),
+        )?];
+    }
     let mut args = vec!["push"];
     args.extend(force_args.iter().map(String::as_str));
     args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
@@ -421,6 +433,16 @@ fn lease_on_integrated_tip(
     upstream_ref: &str,
     remote_ref: Option<&str>,
 ) -> AppResult<String> {
+    let local = format!("refs/heads/{branch}");
+    let remote_ref = match remote_ref {
+        Some(remote_ref) => remote_ref.to_string(),
+        None => git_exec(
+            root,
+            &["config", "--get", &format!("branch.{branch}.merge")],
+        )
+        .map(|merge| merge.trim().to_string())
+        .unwrap_or_else(|_| local.clone()),
+    };
     let Ok(tip) = git_exec(
         root,
         &[
@@ -430,11 +452,12 @@ fn lease_on_integrated_tip(
             &format!("{upstream_ref}^{{commit}}"),
         ],
     ) else {
-        // No remote-tracking branch yet: there is nothing on the remote to protect.
-        return Ok("--force-with-lease".to_string());
+        // No remote-tracking branch: nothing of the remote's is known here, so the push goes
+        // only where the remote has no such branch (an empty expected value). Never a bare
+        // lease, which would take whatever a fetch brings meanwhile.
+        return Ok(format!("--force-with-lease={remote_ref}:"));
     };
     let tip = tip.trim().to_string();
-    let local = format!("refs/heads/{branch}");
     let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
         .unwrap_or_default()
         .lines()
@@ -464,15 +487,6 @@ fn lease_on_integrated_tip(
              Force (--force) if they must go."
         )));
     }
-    let remote_ref = match remote_ref {
-        Some(remote_ref) => remote_ref.to_string(),
-        None => git_exec(
-            root,
-            &["config", "--get", &format!("branch.{branch}.merge")],
-        )
-        .map(|merge| merge.trim().to_string())
-        .unwrap_or_else(|_| local.clone()),
-    };
     Ok(format!("--force-with-lease={remote_ref}:{tip}"))
 }
 
