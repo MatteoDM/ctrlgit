@@ -47,6 +47,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- A very long diff scrolls smoothly again: every frame read the whole diff up to three times to
+  tell whether it was binary or a Git LFS pointer (10 ms of each frame on a 100 000-line diff,
+  now 1.8 ms in all).
 - More failures show as errors in the status bar (red, 15 seconds, a click opens the Git Console)
   instead of as passing news: a branch pushed by dragging it onto a remote branch and refused
   (now "Push of '<branch>' to <remote>/<branch> failed: …"), branches, tags or stashes handled

@@ -1019,6 +1019,8 @@ pub struct CtrlGitApp {
     pub image_diff_state: ImageDiffState,
     pub hex_diff_state: HexDiffUiState,
     pub hex_diff_override: Option<bool>,
+    /// The diff text last checked for binary content, and the answer (`diff_text_is_binary`).
+    binary_diff_seen: std::cell::RefCell<Option<(std::sync::Weak<str>, bool)>>,
     pub active_diff_source: Option<DiffSource>,
 
     /// Local Git jobs, one worker per repository: one at a time, in click order, so a commit
@@ -1445,6 +1447,7 @@ impl CtrlGitApp {
             image_diff_state: ImageDiffState::default(),
             hex_diff_state: HexDiffUiState::default(),
             hex_diff_override: None,
+            binary_diff_seen: Default::default(),
             active_diff_source: None,
             repo_work: repo_work::RepoWork::new(local_result_tx, ctx.clone()),
             local_result_rx,
@@ -1954,16 +1957,30 @@ impl CtrlGitApp {
     }
 
     /// Returns true if hex diff viewer should be displayed for this file change.
-    pub fn is_hex_diff_active(&self, diff: &str, path: &str) -> bool {
+    pub fn is_hex_diff_active(&self, diff: &std::sync::Arc<str>, path: &str) -> bool {
         if is_image_path(path) {
             return false;
         }
         if let Some(forced) = self.hex_diff_override {
             return forced;
         }
-        ctrlgit_core::is_binary_path(path)
-            || ctrlgit_core::is_binary_diff_text(diff)
-            || ctrlgit_core::is_lfs_pointer_diff(diff)
+        ctrlgit_core::is_binary_path(path) || self.diff_text_is_binary(diff)
+    }
+
+    /// Whether `diff`'s text says a binary file or a Git LFS pointer. Decided once per text:
+    /// the check reads all of it (3.4 ms on a 100 000-line diff) and the diff panel asks up to
+    /// three times a frame. The `Weak` keeps the text's address from going to another text.
+    fn diff_text_is_binary(&self, diff: &std::sync::Arc<str>) -> bool {
+        let mut seen = self.binary_diff_seen.borrow_mut();
+        if let Some((text, binary)) = seen.as_ref()
+            && std::ptr::addr_eq(text.as_ptr(), std::sync::Arc::as_ptr(diff))
+        {
+            return *binary;
+        }
+        let binary =
+            ctrlgit_core::is_binary_diff_text(diff) || ctrlgit_core::is_lfs_pointer_diff(diff);
+        *seen = Some((std::sync::Arc::downgrade(diff), binary));
+        binary
     }
 
     /// Hex dump diffing for binary files (and text files when Hex view is forced).
@@ -8437,6 +8454,8 @@ impl eframe::App for CtrlGitApp {
         );
         if self.views_open.0 && !views_open.0 {
             crate::inspector::diff_view::release_diff_layouts(ctx);
+            // Its `Weak` keeps the closed diff's text allocated.
+            self.binary_diff_seen.take();
         }
         if self.views_open.1 && !views_open.1 {
             crate::inspector::blame_view::release_file_layouts(ctx);
@@ -16575,6 +16594,62 @@ mod tests {
         }
         drop(app);
         fs::remove_dir_all(&repo_path).expect("remove UI render repository");
+    }
+
+    /// The diff panel asks up to three times a frame whether the diff is binary, and each
+    /// answer read the whole text: 10 ms of a frame on a 100 000-line diff. It is read once per
+    /// text now, and the text is let go when the diff closes.
+    #[test]
+    fn a_diff_is_checked_for_binary_content_once_per_text() {
+        let ctx = egui::Context::default();
+        let mut app = CtrlGitApp::from_context(&ctx, None, CtrlGitConfig::default());
+        let mut text = String::from(
+            "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -1,100000 +1,100000 @@\n",
+        );
+        for i in 0..100_000 {
+            text.push_str(&format!("-old line {i}\n+new line {i}\n"));
+        }
+        let diff: std::sync::Arc<str> = text.into();
+        assert!(!app.is_hex_diff_active(&diff, "big.txt"));
+        let started = std::time::Instant::now();
+        for _ in 0..1_000 {
+            assert!(!app.is_hex_diff_active(&diff, "big.txt"));
+        }
+        // Reading 3.6 MB a thousand times takes seconds, even in release.
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(300),
+            "the same text is not read again: {:?}",
+            started.elapsed()
+        );
+
+        let binary: std::sync::Arc<str> =
+            "diff --git a/x.txt b/x.txt\nBinary files a/x.txt and b/x.txt differ\n".into();
+        assert!(
+            app.is_hex_diff_active(&binary, "x.txt"),
+            "another text is read"
+        );
+        assert!(!app.is_hex_diff_active(&diff, "big.txt"));
+        app.hex_diff_override = Some(true);
+        assert!(
+            app.is_hex_diff_active(&diff, "big.txt"),
+            "the Hex toggle still wins"
+        );
+        app.hex_diff_override = None;
+
+        // The diff closes: its text is not kept allocated by the check.
+        app.inspector_state.diff_content = Some(diff.clone());
+        let mut frame = eframe::Frame::_new_kittest();
+        for open in [true, false] {
+            if !open {
+                app.inspector_state.diff_content = None;
+            }
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                eframe::App::logic(&mut app, ui.ctx(), &mut frame);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(app.binary_diff_seen.borrow().is_none());
+        assert_eq!(std::sync::Arc::weak_count(&diff), 0);
     }
 
     #[test]

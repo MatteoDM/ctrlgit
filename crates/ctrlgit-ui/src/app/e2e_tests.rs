@@ -13939,10 +13939,13 @@ fn e2e_hex_and_binary_diff_viewer() {
         // Switch back to text diff mode using the Code toggle button
         d.click_label("Switch to Text Diff");
         d.settle();
-        assert!(!d.app.is_hex_diff_active(
-            d.app.inspector_state.diff_content.as_deref().unwrap_or(""),
-            "test.bin"
-        ));
+        let shown = d
+            .app
+            .inspector_state
+            .diff_content
+            .clone()
+            .unwrap_or_default();
+        assert!(!d.app.is_hex_diff_active(&shown, "test.bin"));
 
         // Switch back to hex diff mode
         d.click_label("Switch to Hex Diff");
