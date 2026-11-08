@@ -1,0 +1,1030 @@
+//! Rebase, reset, revert, cherry-pick, reword, bisect, undo and redo.
+
+use super::*;
+
+#[test]
+fn e2e_cherry_pick_without_prompt_applies_right_away() {
+    run_isolated!(
+        "e2e_cherry_pick_without_prompt_applies_right_away",
+        |area| {
+            let repo = fixture_repo(area);
+            // The working-tree edit comes along; the cherry-pick runs with --autostash.
+            git(&repo, &["switch", "-q", "-c", "side", "HEAD~1"]);
+            let mut d = Driver::open(&repo);
+            let second = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+
+            d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+            assert!(d.app.rebase_editor.is_some(), "prompted by default");
+            d.app.rebase_editor = None;
+
+            d.app.config.cherry_pick_prompt_confirmation = false;
+            d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+            assert!(
+                d.app.rebase_editor.is_none(),
+                "no editor when the prompt is off"
+            );
+            d.run_until("the cherry-pick", |app| {
+                !app.git_action_running() && app.local_jobs_pending == 0
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
+                "one\ntwo\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_amend_starts_from_the_last_message_and_warns_when_pushed() {
+    run_isolated!(
+        "e2e_amend_starts_from_the_last_message_and_warns_when_pushed",
+        |area| {
+            // Amend used to start from an empty box, and whatever was typed replaced the message.
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &["commit", "-q", "--amend", "-m", "second\n\nWhy it changed"],
+            );
+            git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            let warning = "The last commit is already pushed: amending it will need a force push.";
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.click_label("Amend");
+            d.settle();
+            assert_eq!(d.app.inspector_state.commit_message, "second");
+            assert_eq!(d.app.inspector_state.commit_description, "Why it changed");
+            assert!(d.has(warning), "no warning that the commit is pushed");
+
+            d.click_label("Amend");
+            d.settle();
+            assert_eq!(d.app.inspector_state.commit_message, "");
+            assert_eq!(d.app.inspector_state.commit_description, "");
+            assert!(!d.has(warning));
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged() {
+    run_isolated!(
+        "e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("base");
+            d.click_label("Reset current branch to this...");
+            d.click_label("Soft (keep staged changes)");
+            d.run_until("the reset changes to show as staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.len() == 2)
+            });
+            assert_eq!(head_hash(&repo), base);
+            let staged = git_stdout(&repo, &["diff", "--cached", "--name-only"]);
+            assert!(
+                staged.lines().any(|l| l == "a.txt") && staged.lines().any(|l| l == "dir/c.txt")
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
+    run_isolated!("e2e_hard_reset_is_cancelled_and_then_confirmed", |area| {
+        let repo = fixture_repo(area);
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        let second = head_hash(&repo);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("base");
+        d.click_label("Reset current branch to this...");
+        d.click_label("Hard (discard all changes)");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::HardReset { .. }
+            })
+        ));
+        d.click_label("Cancel");
+        assert_eq!(head_hash(&repo), second);
+
+        d.context_click_label("base");
+        d.click_label("Reset current branch to this...");
+        d.click_label("Hard (discard all changes)");
+        d.click_label("Hard reset");
+        d.run_until("the reset to finish", |app| {
+            app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(head_hash(&repo), base);
+        assert_eq!(git_stdout(&repo, &["status", "--porcelain"]).trim(), "");
+    });
+}
+
+#[test]
+fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
+    run_isolated!(
+        "e2e_rebase_local_branch_onto_remote_branch_via_dnd",
+        |area| {
+            let bare = area.join("origin.git");
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "Rebase DND"]);
+            git(
+                &repo,
+                &["config", "user.email", "rebase-dnd@example.invalid"],
+            );
+
+            fs::write(repo.join("base.txt"), "base commit A\n").expect("write base");
+            git(&repo, &["add", "base.txt"]);
+            git(&repo, &["commit", "-qm", "commit A"]);
+
+            let bare_str = bare.to_str().unwrap();
+            git(&repo, &["remote", "add", "origin", bare_str]);
+            git(&repo, &["push", "-u", "origin", "main"]);
+
+            // Create commit B on main and push to origin
+            fs::write(repo.join("b.txt"), "commit B on main\n").expect("write b");
+            git(&repo, &["add", "b.txt"]);
+            git(&repo, &["commit", "-qm", "commit B"]);
+            git(&repo, &["push", "origin", "main"]);
+
+            // Create local branch feature based on commit A (HEAD~1)
+            git(&repo, &["checkout", "-q", "HEAD~1", "-b", "feature"]);
+            fs::write(repo.join("feat.txt"), "feat commit C\n").expect("write feat");
+            git(&repo, &["add", "feat.txt"]);
+            git(&repo, &["commit", "-qm", "commit C"]);
+
+            // Switch to a third branch so feature is NOT active
+            git(&repo, &["checkout", "-qb", "other"]);
+            fs::write(repo.join("wip.txt"), "wip\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("origin remotes are loaded", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_branches.iter().any(|rb| rb.name == "origin/main"))
+            });
+            d.settle();
+
+            // Drag local branch feature onto remote branch origin/main
+            d.drag_label_onto("Local branch feature", "Remote branch origin/main");
+            let menu = d
+                .app
+                .branch_drop_menu
+                .as_ref()
+                .expect("drop menu must open for local onto remote");
+            assert_eq!(
+                (menu.source.as_str(), menu.target.as_str()),
+                ("feature", "origin/main")
+            );
+
+            // Both rebase, merge, push and compare are offered
+            assert!(d.has("Rebase 'feature' onto 'origin/main'"));
+            assert!(d.has("Merge 'origin/main' into 'feature'"));
+            assert!(d.has("🚀 Push 'feature' to 'origin/main'"));
+
+            // Click Rebase
+            d.click_label("Rebase 'feature' onto 'origin/main'");
+            d.run_until("rebase job to complete", |app| {
+                app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+
+            // Verify feature has been rebased onto origin/main
+            let feature_log = git_stdout(&repo, &["log", "--oneline", "feature", "-3"]);
+            assert!(
+                feature_log.contains("commit C"),
+                "feature commit must be kept"
+            );
+            assert!(
+                feature_log.contains("commit B"),
+                "commit B from origin/main must be in feature history"
+            );
+            assert!(
+                feature_log.contains("commit A"),
+                "base commit A must be in feature history"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_toolbar_undo_then_redo_restores_the_commit() {
+    run_isolated!("e2e_toolbar_undo_then_redo_restores_the_commit", |area| {
+        let repo = fixture_repo(area);
+        let second = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        let mut d = Driver::open(&repo);
+        assert!(!d.app.redo_available, "Redo starts disabled");
+        assert!(
+            d.has("Redo") && d.has("Branch") && d.has("Publish"),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(
+            d.widget_matches("Terminal")
+                .iter()
+                .any(|w| w.center.y < TOOLBAR_HEIGHT + 60.0),
+            "Terminal sits in the toolbar"
+        );
+
+        // Both run on the Git worker, off the UI thread.
+        d.click_label("Undo");
+        d.run_until("the undo", |app| app.local_jobs_pending == 0);
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), base);
+        assert!(d.app.redo_available);
+        d.click_label("Redo");
+        d.run_until("the redo", |app| app.local_jobs_pending == 0);
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), second);
+        assert!(!d.app.redo_available);
+    });
+}
+
+#[test]
+fn e2e_ctrl_z_while_typing_does_not_undo_a_commit() {
+    run_isolated!("e2e_ctrl_z_while_typing_does_not_undo_a_commit", |area| {
+        // Ctrl+Z in the commit message undoes the typing, as in every text field. It used to
+        // also run Undo, which reset the branch to before its last commit.
+        let repo = fixture_repo(area);
+        let reflog = git_stdout(&repo, &["reflog", "--format=%H %gs"]);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Fix typo");
+        for (key, modifiers) in [
+            (Key::Z, Modifiers::COMMAND),
+            (Key::Y, Modifiers::COMMAND),
+            (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+        ] {
+            d.key(key, modifiers);
+            d.settle();
+            d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0);
+            assert_eq!(
+                git_stdout(&repo, &["reflog", "--format=%H %gs"]),
+                reflog,
+                "{modifiers:?}+{key:?} in the message box moved HEAD"
+            );
+        }
+    });
+}
+
+#[test]
+fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
+    run_isolated!(
+        "e2e_graph_rewords_an_older_commit_through_a_rebase",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("base");
+            d.click_label("✏ Edit commit message...");
+            // What the rewrite involves is read in the background; the button waits for it.
+            d.run_until("what the rewrite involves", |app| {
+                !matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::RewordCommit {
+                        impact: RewordScope::Reading,
+                        ..
+                    })
+                )
+            });
+            match d.app.prompt_modal.as_mut() {
+                Some(PromptModal::RewordCommit {
+                    message, impact, ..
+                }) => {
+                    assert_eq!(message, "base", "the full message is loaded");
+                    let RewordScope::Older(Some(found)) = impact else {
+                        panic!("an older commit: {impact:?}");
+                    };
+                    assert_eq!(found.commits_after, 1, "one commit is replayed");
+                    *message = "base, reworded".into();
+                }
+                other => panic!("expected the reword dialog, got {}", other.is_some()),
+            }
+            // The dialog grows by the lines that took the spinner's place, a frame later.
+            d.settle();
+            assert!(d.has("Rewrite Commit"));
+            d.click_label("Rewrite Commit");
+            d.run_until("the history to be rewritten", |app| {
+                app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
+                "base, reworded"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "second"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b"),
+                "bee changed\n",
+                "the uncommitted change is kept"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_rebase_stop_lets_the_replayed_commit_message_be_edited() {
+    run_isolated!(
+        "e2e_rebase_stop_lets_the_replayed_commit_message_be_edited",
+        |area| {
+            let repo = area.join("rebase");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f.txt"), "base\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            fs::write(repo.join("f.txt"), "feature\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature change"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f.txt"), "main\n").unwrap();
+            git(&repo, &["commit", "-qam", "main change"]);
+            git(&repo, &["checkout", "-q", "feature"]);
+            let rebase = Command::new("git")
+                .args(["rebase", "main"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!rebase.status.success(), "the rebase stops at a conflict");
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+                })
+            });
+            d.settle();
+            assert!(
+                d.has("Rebase Conflicts") && d.has("Rebasing feature onto main"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Message of commit ")),
+                "the panel names the commit being replayed"
+            );
+            assert_eq!(d.app.inspector_state.operation_summary, "feature change");
+
+            d.click_label("C f.txt");
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.app.inspector_state.operation_summary = "feature change, rebased on main".into();
+            d.click_label("Continue Rebase");
+            d.run_until("the rebase to finish", |app| {
+                !app.git_action_running()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "feature change, rebased on main"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "feature"
+            );
+        },
+    );
+}
+
+/// A whole bisect from the graph: start it on a commit that worked, answer Good / Bad on each
+/// commit it checks out, see the first bad commit, finish and land on it in the graph.
+#[test]
+fn e2e_bisect_finds_the_commit_that_broke_it() {
+    run_isolated!("e2e_bisect_finds_the_commit_that_broke_it", |area| {
+        use ctrlgit_core::bisect::BisectPhase;
+        let repo = area.join("bisect");
+        fs::create_dir_all(&repo).expect("create repository");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        for i in 1..=8 {
+            let state = if i < 6 { "works" } else { "broken" };
+            fs::write(repo.join("state.txt"), format!("{state}\n{i}\n")).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", &format!("step {i}")]);
+        }
+        let culprit = git_stdout(&repo, &["rev-parse", "HEAD~2"])
+            .trim()
+            .to_string(); // step 6
+        // An untracked file: the app opens on a repository with changes, and it does not stop
+        // git from checking out the commits to test.
+        fs::write(repo.join("notes.txt"), "notes\n").unwrap();
+        let repo = canonical_path(&repo).expect("canonicalize");
+
+        let mut d = Driver::open(&repo);
+        d.context_click_label("step 1");
+        d.click_label("Git Bisect");
+        d.click_label("Start Bisect: It Worked Here");
+        d.run_until("the first commit to test", |app| {
+            app.bisect_view
+                .as_ref()
+                .is_some_and(|v| matches!(v.phase, BisectPhase::Testing { .. }))
+        });
+        d.settle();
+        assert!(d.app.bisect_open, "the bisect view replaces the graph");
+        assert!(d.has("TEST THIS COMMIT"), "{:?}", d.visible_labels());
+        assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+
+        let mut answers = 0;
+        loop {
+            let view = d.app.bisect_view.clone().expect("bisect view");
+            if let BisectPhase::Found { hash } = &view.phase {
+                assert_eq!(hash, &culprit);
+                break;
+            }
+            let tested = view.current.expect("a commit to test").hash;
+            let broken = fs::read_to_string(repo.join("state.txt"))
+                .unwrap()
+                .starts_with("broken");
+            d.click_label(if broken { "✗ Bad" } else { "✓ Good" });
+            d.run_until("the next answer to be read", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.bisect_view.as_ref().is_some_and(|v| {
+                        matches!(v.phase, BisectPhase::Found { .. })
+                            || v.current.as_ref().is_some_and(|c| c.hash != tested)
+                    })
+            });
+            d.settle();
+            answers += 1;
+            assert!(answers <= 4, "8 commits take at most 3-4 answers");
+        }
+        assert!(d.has("FIRST BAD COMMIT"), "{:?}", d.visible_labels());
+        assert!(
+            d.app.selected_hashes.contains(&culprit),
+            "the inspector shows the culprit"
+        );
+
+        d.click_label("Finish and Show in Graph");
+        d.run_until("the bisect to end", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
+        });
+        d.settle();
+        assert!(!d.app.bisect_open);
+        assert_eq!(
+            git_stdout(&repo, &["branch", "--show-current"]).trim(),
+            "main"
+        );
+        assert!(
+            d.app.selected_hashes.contains(&culprit),
+            "the culprit is selected in the graph"
+        );
+        assert!(!d.has("Bisect"), "the Bisect tab is gone");
+    });
+}
+
+/// Started on a broken commit, the bisect asks for a good one among its ancestors; Stop ends it
+/// and the graph is back.
+#[test]
+fn e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one() {
+    run_isolated!(
+        "e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one",
+        |area| {
+            use ctrlgit_core::bisect::BisectPhase;
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "--short", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.context_click_label("second");
+            d.click_label("Git Bisect");
+            d.click_label("Start Bisect: It's Broken Here");
+            d.run_until("the bisect to ask for a good commit", |app| {
+                app.bisect_view
+                    .as_ref()
+                    .is_some_and(|v| v.phase == BisectPhase::NeedGood)
+            });
+            d.settle();
+            assert!(
+                d.has("Pick a commit where it still worked"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            d.click_label(&format!("Mark {base} good"));
+            d.run_until("the search to begin", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app
+                        .bisect_view
+                        .as_ref()
+                        .is_some_and(|v| v.phase != BisectPhase::NeedGood)
+            });
+            d.settle();
+            // One commit between: the bad one is the first bad commit.
+            assert!(d.has("FIRST BAD COMMIT"), "{:?}", d.visible_labels());
+
+            d.click_label("Graph");
+            assert!(!d.app.bisect_open);
+            assert!(d.has("Bisect in progress"), "the graph says a bisect runs");
+            d.click_label("Stop");
+            d.run_until("the bisect to end", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "main"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it() {
+    run_isolated!(
+        "e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it",
+        |area| {
+            let repo = area.join("rebase");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f.txt"), "base\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", LONG_BRANCH]);
+            fs::write(repo.join("f.txt"), "feature\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature change"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f.txt"), "main\n").unwrap();
+            git(&repo, &["commit", "-qam", "main change"]);
+            git(&repo, &["checkout", "-q", LONG_BRANCH]);
+            let rebase = Command::new("git")
+                .args(["rebase", "main"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!rebase.status.success(), "the rebase stops at a conflict");
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+                })
+            });
+            d.settle();
+            assert!(d.has("Rebase in progress"), "{:?}", d.visible_labels());
+            // HEAD is detached while rebasing: the top bar names the branch being rebased.
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|t| t.rect.bottom() < 30.0 && t.text.starts_with("fix/GEN-5908")),
+                "the rebased branch, shortened, in the top bar"
+            );
+            assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+
+            d.click_label("Abort");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "rebase"
+            ));
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.prompt_modal.is_none());
+
+            d.click_label("Resolve Conflicts (1)");
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "the next conflict opens"
+            );
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(!d.has("Resolve Conflicts (1)"));
+            assert!(
+                d.has("Continue Rebase"),
+                "the panel with the message and the button that finishes"
+            );
+            d.click_label("Continue Rebase…");
+            d.run_until("the rebase to finish from the banner button", |app| {
+                !app.git_action_running()
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_a_rebase_stopped_by_a_hook_continues_without_hooks() {
+    run_isolated!(
+        "e2e_a_rebase_stopped_by_a_hook_continues_without_hooks",
+        |area| {
+            // Hooks run as with git, so a prepare-commit-msg hook that needs a branch name stops a
+            // rebase (detached HEAD) with no conflict to resolve; the panel offers to go on once
+            // without them.
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "topic", "HEAD~1"]);
+            fs::write(repo.join("t.txt"), "t\n").expect("write t.txt");
+            git(&repo, &["add", "t.txt"]);
+            git(&repo, &["commit", "-qm", "topic work"]);
+            let hook = repo.join(".git/hooks/prepare-commit-msg");
+            fs::write(&hook, "#!/bin/sh\ngit symbolic-ref -q HEAD >/dev/null || { echo 'No branch name' >&2; exit 1; }\n")
+            .expect("write hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
+                    .expect("make hook executable");
+            }
+            assert!(
+                !Command::new("git")
+                    .args(["rebase", "main"])
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+
+            let mut d = Driver::open_trusted(&repo);
+            d.run_until("the rebase to be detected", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            });
+            d.settle();
+            assert!(d.has("Continue without hooks"), "{:?}", d.visible_labels());
+            d.click_label("Continue without hooks");
+            d.run_until("the rebase to finish", |app| {
+                !app.git_action_running()
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "topic work"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD~1"]).trim(),
+                "second"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_plan_made_before_the_branch_changed_is_not_applied() {
+    run_isolated!(
+        "e2e_a_plan_made_before_the_branch_changed_is_not_applied",
+        |area| {
+            // The todo is the plan: a commit made after it was read would be dropped by git, and
+            // the status bar said "completed" (docs/CODE_REVIEW_2026-11.md, 5.1).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            d.app.selected_hashes = [head.clone()].into_iter().collect();
+            d.context_click_label("second");
+            d.click_label("Interactive rebase from here...");
+            d.target("Start Rebase").expect("the editor is shown");
+            fs::write(repo.join("late.txt"), "late\n").expect("write late.txt");
+            git(&repo, &["add", "late.txt"]);
+            git(&repo, &["commit", "-qm", "late commit"]);
+            d.app.refresh_state();
+            d.settle_until_still();
+            d.click_label("Start Rebase");
+            d.run_until("the rebase to be refused", |app| {
+                app.rebase_editor.is_none() && app.local_jobs_pending == 0
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s"]),
+                "late commit\nsecond\nbase\n"
+            );
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(status.contains("not in the plan"), "{status}");
+            assert!(is_failure_status(&status), "{status}");
+
+            // An interactive cherry-pick goes where the editor says, or nowhere.
+            d.app.selected_hashes = [head].into_iter().collect();
+            d.context_click_label("second");
+            d.click_label("Cherry-Pick 1 commit(s)...");
+            d.target("Start Cherry-Pick")
+                .expect("the cherry-pick editor is shown");
+            git(&repo, &["checkout", "-q", "-b", "elsewhere", "HEAD~2"]);
+            d.app.refresh_state();
+            d.run_until("the checkout to show", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branch.as_deref() == Some("elsewhere"))
+            });
+            d.click_label("Start Cherry-Pick");
+            d.settle();
+            assert!(d.app.rebase_editor.is_none());
+            assert_eq!(git_stdout(&repo, &["log", "--format=%s"]), "base\n");
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(status.starts_with("Cannot cherry-pick"), "{status}");
+        },
+    );
+}
+
+#[test]
+fn e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped() {
+    run_isolated!(
+        "e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped",
+        |area| {
+            let repo = cherry_pick_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the cherry-pick to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("cherry-pick") && r.operation_detail.is_some()
+                })
+            });
+            // Resolved by keeping the current side: nothing is left of the picked commit.
+            fs::write(repo.join("f.txt"), "main\n").expect("keep main's line");
+            git(&repo, &["add", "f.txt"]);
+            d.app.refresh_state();
+            d.run_until("the conflict to be resolved", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.click_label("Continue Cherry-pick");
+            d.run_until("continue to fail", |app| {
+                !app.git_action_running() && !app.is_refreshing
+            });
+            assert!(
+                status_text(&d.app).contains("skip this commit"),
+                "{}",
+                status_text(&d.app)
+            );
+
+            let commit = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.operation_detail.as_ref())
+                .and_then(|o| o.commit.clone());
+            let label = format!("Skip commit {}", commit.expect("the stopped commit"));
+            d.settle();
+            d.click_label(&label);
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::SkipCommitConfirm { .. })
+            ));
+            d.settle();
+            d.click_label("Skip commit");
+            d.run_until("the cherry-pick to finish", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-2", "--format=%s"]).trim(),
+                "add g\nmain change"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("f.txt")).expect("read f"),
+                "main\n"
+            );
+        },
+    );
+}
+
+/// Started on a commit that worked, the bisect asks for a bad one: the pick button says so,
+/// in red, and marks the commit bad.
+#[test]
+fn e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one() {
+    run_isolated!(
+        "e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one",
+        |area| {
+            use ctrlgit_core::bisect::BisectPhase;
+            let repo = fixture_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "--short", "HEAD"])
+                .trim()
+                .to_string();
+            // Only a good commit marked, as `git bisect start; git bisect good` in a terminal leaves it.
+            git(&repo, &["bisect", "start"]);
+            git(&repo, &["bisect", "good", "HEAD~1"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the bisect", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.bisect.is_some())
+            });
+            d.settle();
+            d.click_label("Bisect");
+            d.run_until("the bisect to ask for a bad commit", |app| {
+                app.bisect_view
+                    .as_ref()
+                    .is_some_and(|v| v.phase == BisectPhase::NeedBad)
+            });
+            d.settle();
+            assert!(d.has("Mark Bad"), "{:?}", d.visible_labels());
+            assert!(!d.has("Mark Good"), "the pick marks the missing bad commit");
+
+            d.click_label(&format!("Mark {head} bad"));
+            d.run_until("the first bad commit", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app
+                        .bisect_view
+                        .as_ref()
+                        .is_some_and(|v| matches!(v.phase, BisectPhase::Found { .. }))
+            });
+            let bad = git_stdout(&repo, &["rev-parse", "refs/bisect/bad"])
+                .trim()
+                .to_string();
+            assert_eq!(bad, head_hash(&repo), "the picked commit is the bad one");
+        },
+    );
+}
+
+#[test]
+fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 15: git refuses to revert a merge without `-m`.
+    run_isolated!("e2e_reverting_a_merge_asks_which_parent_to_keep", |area| {
+        // The uncommitted change to dir/b.txt comes along: no commit here touches it.
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+        fs::write(repo.join("topic.txt"), "topic\n").unwrap();
+        git(&repo, &["add", "topic.txt"]);
+        git(&repo, &["commit", "-qm", "topic work"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"],
+        );
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("Merge topic");
+        d.click_label("Revert 1 commit(s)...");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::ReplayMerge {
+                revert: true,
+                mainline: 1,
+                ..
+            })
+        ));
+        d.settle();
+        assert!(
+            d.visible_labels()
+                .iter()
+                .any(|label| label.starts_with("Parent 1:")
+                    && label.contains("second")
+                    && label.ends_with("the branch it was merged into")),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(
+            d.visible_labels()
+                .iter()
+                .any(|label| label.starts_with("Parent 2:") && label.contains("topic"))
+        );
+        d.click_label("Revert (parent 1)");
+        // A local job: it is queued, not a git action.
+        d.run_until("the revert", |app| {
+            app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.git_action_running()
+        });
+
+        assert!(
+            !repo.join("topic.txt").exists(),
+            "what the merge brought is gone"
+        );
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+            "Revert \"Merge topic\""
+        );
+    });
+}
+
+#[test]
+fn e2e_instant_squash_and_autosquash() {
+    run_isolated!("e2e_instant_squash_and_autosquash", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Squash E2E"]);
+        git(
+            &repo,
+            &["config", "user.email", "squash-e2e@example.invalid"],
+        );
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+
+        fs::write(repo.join("file1.txt"), "line 1\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-m", "feat: initial commit"]);
+
+        fs::write(repo.join("file2.txt"), "line 2\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-m", "feat: base feature"]);
+
+        fs::write(repo.join("file3.txt"), "line 3\n").unwrap();
+        git(&repo, &["add", "file3.txt"]);
+        git(&repo, &["commit", "-m", "feat: added secondary part"]);
+
+        let log = Command::new("git")
+            .args(["log", "--format=%H %s"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let log_str = String::from_utf8_lossy(&log.stdout);
+        let lines: Vec<&str> = log_str.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        let hash_top = lines[0].split_whitespace().next().unwrap();
+        let hash_mid = lines[1].split_whitespace().next().unwrap();
+
+        // 1. Instant squash top into mid
+        let repo_str = repo.to_str().unwrap();
+        let outcome = ctrlgit_core::interactive_rebase::instant_squash_or_fixup(
+            repo_str, hash_top, hash_mid, false,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            ctrlgit_core::interactive_rebase::RebaseOutcome::Finished
+        );
+
+        let log_after = Command::new("git")
+            .args(["log", "--format=%s"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let log_after_str = String::from_utf8_lossy(&log_after.stdout);
+        let subjects: Vec<&str> = log_after_str.lines().collect();
+        assert_eq!(subjects.len(), 2);
+        assert!(subjects[0].contains("base feature"));
+
+        // 2. Create fixup commit
+        fs::write(repo.join("file2.txt"), "line 2 modified\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        let new_head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let new_head_str = String::from_utf8_lossy(&new_head.stdout).trim().to_string();
+
+        let fixup_res = ctrlgit_core::ops::create_fixup_commit(repo_str, &new_head_str).unwrap();
+        assert!(!fixup_res.contains("error"));
+
+        let log_fixup = Command::new("git")
+            .args(["log", "-n", "1", "--format=%s"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let log_fixup_str = String::from_utf8_lossy(&log_fixup.stdout);
+        assert!(log_fixup_str.starts_with("fixup!"));
+    });
+}

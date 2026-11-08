@@ -1,0 +1,1126 @@
+//! Push, pull, fetch, clone, and the questions git and ssh ask (credentials).
+
+use super::*;
+
+#[test]
+fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
+    run_isolated!("e2e_clone_modal_opens_from_shortcut_and_cancels", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+
+        d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+        assert!(d.app.clone_repo_modal.is_open);
+
+        d.click_label("Cancel");
+        assert!(!d.app.clone_repo_modal.is_open);
+    });
+}
+
+#[test]
+fn e2e_a_rejected_push_offers_pull_before_force() {
+    run_isolated!("e2e_a_rejected_push_offers_pull_before_force", |area| {
+        // A colleague pushed first. The rejected push used to open the force push dialog
+        // straight away; the way forward is a pull (docs/GIT_SEMANTICS_AUDIT.md, 3).
+        let origin = area.join("origin.git");
+        git(
+            area,
+            &[
+                "init",
+                "--bare",
+                "-q",
+                "-b",
+                "main",
+                origin.to_str().expect("UTF-8"),
+            ],
+        );
+        let clone = |name: &str| {
+            let dir = area.join(name);
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    "-c",
+                    "core.autocrlf=false",
+                    origin.to_str().expect("UTF-8"),
+                    dir.to_str().expect("UTF-8"),
+                ],
+            );
+            git(&dir, &["config", "user.name", name]);
+            git(&dir, &["config", "user.email", "e2e@example.invalid"]);
+            dir
+        };
+        let me = clone("me");
+        fs::write(me.join("a.txt"), "base\n").expect("write");
+        git(&me, &["add", "."]);
+        git(&me, &["commit", "-qm", "base"]);
+        git(&me, &["push", "-q", "-u", "origin", "main"]);
+        let other = clone("other");
+        fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-qm", "colleague work"]);
+        git(&other, &["push", "-q"]);
+        fs::write(me.join("mine.txt"), "mine\n").expect("write");
+        git(&me, &["add", "."]);
+        git(&me, &["commit", "-qm", "my work"]);
+        fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+        let me = canonical_path(&me).expect("canonical");
+
+        let mut d = Driver::open(&me);
+        d.click_label("Push ↑1");
+        d.run_until("the push to be rejected", |app| {
+            matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+        });
+        d.settle();
+        assert!(
+            d.has("Pull") && d.has("Force Push…"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // Force is a second step, with its own confirmation.
+        d.click_label("Force Push…");
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::ForcePushConfirm { .. })
+        ));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+        assert_eq!(
+            git_stdout(&origin, &["log", "--format=%s", "main"]),
+            "colleague work\nbase\n"
+        );
+
+        d.click_label("Push ↑1");
+        d.run_until("the push to be rejected again", |app| {
+            matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+        });
+        d.settle();
+        d.click_label("Pull");
+        d.run_until("the pull", |app| {
+            app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+        });
+        assert!(git_stdout(&me, &["log", "--format=%s"]).contains("colleague work"));
+        assert_eq!(
+            git_stdout(&origin, &["log", "--format=%s", "main"]),
+            "colleague work\nbase\n"
+        );
+    });
+}
+
+#[test]
+fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
+    run_isolated!(
+        "e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push",
+        |area| {
+            // A branch created from origin/main tracks it: `git push` refuses with
+            // push.default=simple, and used to end in an error (docs/GIT_SEMANTICS_AUDIT.md, 26).
+            let origin = area.join("origin.git");
+            git(
+                area,
+                &[
+                    "init",
+                    "--bare",
+                    "-q",
+                    "-b",
+                    "main",
+                    origin.to_str().expect("UTF-8"),
+                ],
+            );
+            let me = area.join("me");
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    "-c",
+                    "core.autocrlf=false",
+                    origin.to_str().expect("UTF-8"),
+                    me.to_str().expect("UTF-8"),
+                ],
+            );
+            git(&me, &["config", "user.name", "me"]);
+            git(&me, &["config", "user.email", "e2e@example.invalid"]);
+            git(&me, &["config", "push.default", "simple"]);
+            fs::write(me.join("a.txt"), "base\n").expect("write");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "base"]);
+            git(&me, &["push", "-q", "-u", "origin", "main"]);
+            git(
+                &me,
+                &["checkout", "-q", "-b", "feature", "--track", "origin/main"],
+            );
+            fs::write(me.join("a.txt"), "feature\n").expect("write");
+            git(&me, &["commit", "-qam", "feature work"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+            let me = canonical_path(&me).expect("canonical");
+
+            let mut d = Driver::open(&me);
+            d.click_label("Push ↑1");
+            d.run_until("git to refuse and the dialog to open", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::PushTo {
+                        upstream: Some(_),
+                        ..
+                    })
+                )
+            });
+            d.settle();
+            assert!(
+                d.has("Push to the upstream, origin/main"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Push to origin/feature and make it the upstream");
+            d.settle();
+            d.click_label("Push to origin/feature");
+            d.run_until("the push", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "-1", "feature"]),
+                "feature work\n"
+            );
+            assert_eq!(
+                git_stdout(&origin, &["log", "--format=%s", "main"]),
+                "base\n"
+            );
+            assert_eq!(
+                git_stdout(&me, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+                "origin/feature\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
+    run_isolated!(
+        "e2e_git_and_ssh_questions_are_answered_in_a_dialog",
+        |area| {
+            // git and ssh used to fail at once when a remote wanted a password, a key its
+            // passphrase or an unknown host a confirmation (docs/GIT_SEMANTICS_AUDIT.md, 23). The
+            // questions come as the askpass client sends them (apps/ctrlgit/tests/askpass.rs
+            // covers git and ssh running it).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let endpoint = d
+                .app
+                .askpass
+                .as_ref()
+                .expect("the askpass server runs")
+                .endpoint()
+                .clone();
+            let ask = |prompt: &'static str| {
+                let endpoint = endpoint.clone();
+                std::thread::spawn(move || {
+                    ctrlgit_core::askpass::ask(&endpoint, prompt, None)
+                        .expect("the question reaches CtrlGit")
+                })
+            };
+            let shows = |d: &Driver, secret: &str| {
+                d.texts.iter().any(|hit| hit.text.contains(secret))
+                    || d.widgets.iter().any(|w| w.label.contains(secret))
+            };
+
+            // A password: masked while typed, sent with Enter.
+            let asked = ask("Password for 'https://me@example.com': ");
+            d.run_until("the password dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            assert!(
+                d.has("Git Credentials") && d.has("https://me@example.com"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.type_text("s3cret-pw");
+            assert!(!shows(&d, "s3cret-pw"), "the password is on screen");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(asked.join().unwrap(), Some("s3cret-pw".to_string()));
+            assert!(d.app.askpass_dialog.is_none());
+
+            // Cancelled: git gets no answer.
+            let asked = ask("Username for 'https://example.com': ");
+            d.run_until("the user name dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            d.type_text("octo-user");
+            assert!(shows(&d, "octo-user"), "a user name is shown as typed");
+            d.click_label("Cancel");
+            assert_eq!(asked.join().unwrap(), None);
+
+            // An unknown SSH host: the fingerprint to check; Escape answers no, trusting yes.
+            const HOST_KEY: &str = "The authenticity of host 'example.com (192.0.2.1)' can't be established.\n\
+            ED25519 key fingerprint is SHA256:Q2RcvsDy0Ss3m0jWvlK5Ug4aFGhZAoMa2l9wGCi9DQk.\n\
+            Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+            let asked = ask(HOST_KEY);
+            d.run_until("the host key dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
+            assert!(
+                d.has("Unknown SSH Host")
+                    && d.has("SHA256:Q2RcvsDy0Ss3m0jWvlK5Ug4aFGhZAoMa2l9wGCi9DQk"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(asked.join().unwrap(), Some("no".to_string()));
+            let asked = ask(HOST_KEY);
+            d.run_until("the host key dialog again", |app| {
+                app.askpass_dialog.is_some()
+            });
+            d.settle();
+            d.click_label("Trust and Connect");
+            assert_eq!(asked.join().unwrap(), Some("yes".to_string()));
+
+            // Nothing typed reached the log.
+            assert!(
+                ctrlgit_core::get_git_command_log()
+                    .iter()
+                    .all(|entry| !format!("{entry:?}").contains("s3cret-pw"))
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_saving_credentials_in_the_keychain_can_be_turned_off() {
+    run_isolated!(
+        "e2e_saving_credentials_in_the_keychain_can_be_turned_off",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            assert!(d.app.config.git_save_credentials, "on by default");
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Git & Identity");
+            d.click_label("Save credentials in the system keychain");
+            assert!(!d.app.config.git_save_credentials);
+            // Not clicked here: it would forget the credentials saved on the machine running the test.
+            assert!(d.has("Forget Saved Credentials"));
+        },
+    );
+}
+
+#[test]
+fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
+    run_isolated!(
+        "e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored",
+        |area| {
+            let repo = fixture_repo(area);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(
+                &repo,
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+            );
+            // Otherwise the fetch the app runs on opening follows the tag back in, and whether
+            // the row is still remote-only when it is clicked depends on that fetch's timing.
+            git(&repo, &["config", "remote.origin.tagOpt", "--no-tags"]);
+            git(&repo, &["tag", "release-1"]);
+            git(&repo, &["push", "-q", "origin", "main", "--tags"]);
+            ctrlgit_core::ops::fetch(&repo.to_string_lossy(), true).expect("fetch remote tag list");
+            git(&repo, &["tag", "-d", "release-1"]);
+
+            // The TAGS section starts collapsed.
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.tags_open = true);
+            d.run_until("the remote-only tag to be listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_only_tags.iter().any(|t| t.name == "release-1"))
+            });
+            d.settle();
+            assert!(
+                d.has("Remote tag release-1"),
+                "sidebar row: {:?}",
+                d.visible_labels()
+            );
+
+            d.context_click_label("Remote tag release-1");
+            d.click_label("⬇ Restore Tag from origin");
+            d.run_until("the tag to be restored locally", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.tags.iter().any(|t| t.name == "release-1") && r.remote_only_tags.is_empty()
+                })
+            });
+            assert_eq!(
+                git_stdout(&repo, &["tag", "--list", "release-1"]).trim(),
+                "release-1"
+            );
+        },
+    );
+}
+
+/// The "Show N more / Browse All..." row under a long pull request list used to be wider than
+/// the sidebar; it widened the scroll content, so the submodule badges below it were drawn
+/// past the sidebar's edge and cut.
+#[test]
+fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
+    run_isolated!(
+        "e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar",
+        |area| {
+            let child = area.join("child");
+            fs::create_dir(&child).unwrap();
+            git(&child, &["init", "-q", "-b", "main"]);
+            git(&child, &["config", "user.name", "Tester"]);
+            git(&child, &["config", "user.email", "test@example.com"]);
+            fs::write(child.join("lib.txt"), "lib\n").unwrap();
+            git(&child, &["add", "lib.txt"]);
+            git(&child, &["commit", "-qm", "child"]);
+
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "protocol.file.allow", "always"]);
+            ctrlgit_core::ops::add_submodule(
+                &repo.to_string_lossy(),
+                &child.to_string_lossy(),
+                "deps/child",
+                Some("main"),
+            )
+            .expect("add submodule");
+
+            for width in [160.0, 240.0] {
+                let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = width);
+                d.run_until("submodule listed", |app| {
+                    app.repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.submodules.is_empty())
+                });
+                d.app.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::GitHub;
+                d.app.sidebar_state.pull_requests_loading = false;
+                d.app.sidebar_state.pull_requests_error = None;
+                d.app.sidebar_state.pull_requests_open = true;
+                d.app.sidebar_state.pull_requests_filter_state = Some("open".to_string());
+                d.app.sidebar_state.pull_requests_limit = Some(3);
+                d.app.sidebar_state.pull_requests = (1..=10)
+                    .map(|n| ctrlgit_core::PullRequestItem {
+                        number: n,
+                        title: format!("Pull request {n}"),
+                        head_ref: format!("feature/{n}"),
+                        base_ref: "main".to_string(),
+                        author: "alice".to_string(),
+                        state: ctrlgit_core::PullRequestState::Open,
+                        url: String::new(),
+                        updated_at: String::new(),
+                        is_draft: false,
+                    })
+                    .collect();
+                d.settle();
+
+                let sidebar_right = d.app.config.sidebar_width;
+                assert!(
+                    d.texts.iter().any(|hit| hit.text.starts_with("➕")),
+                    "expected the show-more button at width {width}: {:?}",
+                    d.visible_labels()
+                );
+                let badges: Vec<&TextHit> = d
+                    .texts
+                    .iter()
+                    .filter(|hit| matches!(hit.text.as_str(), "synced" | "✓"))
+                    .collect();
+                assert_eq!(
+                    badges.len(),
+                    1,
+                    "one submodule badge at width {width}: {:?}",
+                    d.visible_labels()
+                );
+                for hit in badges
+                    .iter()
+                    .copied()
+                    .chain(d.texts.iter().filter(|hit| hit.text.starts_with("➕")))
+                {
+                    assert!(
+                        hit.rect.right() <= sidebar_right,
+                        "`{}` ends at x={} past the sidebar edge {sidebar_right} (width {width})",
+                        hit.text,
+                        hit.rect.right()
+                    );
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
+    run_isolated!(
+        "e2e_dragging_local_branch_onto_remote_branch_pushes_changes",
+        |area| {
+            let bare = area.join("origin.git");
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "DND E2E"]);
+            git(&repo, &["config", "user.email", "dnd@example.invalid"]);
+
+            fs::write(repo.join("file.txt"), "hello\n").expect("write file");
+            git(&repo, &["add", "file.txt"]);
+            git(&repo, &["commit", "-qm", "initial"]);
+
+            let bare_str = bare.to_str().unwrap();
+            git(&repo, &["remote", "add", "origin", bare_str]);
+            git(&repo, &["push", "-u", "origin", "main"]);
+
+            // Create a local feature branch with a new commit
+            git(&repo, &["checkout", "-qb", "feat-dnd"]);
+            fs::write(repo.join("feat.txt"), "feat content\n").unwrap();
+            git(&repo, &["add", "feat.txt"]);
+            git(&repo, &["commit", "-qm", "exclusive feat"]);
+            let feat_hash = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+            // Checkout main so feat-dnd is not active
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("file1.txt"), "wip\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("origin remotes are loaded", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_branches.iter().any(|rb| rb.name == "origin/main"))
+            });
+            d.settle();
+
+            // Drag local feat-dnd onto remote origin/main
+            d.drag_label_onto("Local branch feat-dnd", "Remote branch origin/main");
+            let menu = d
+                .app
+                .branch_drop_menu
+                .as_ref()
+                .expect("drop menu opens for local onto remote");
+            assert_eq!(
+                (menu.source.as_str(), menu.target.as_str()),
+                ("feat-dnd", "origin/main")
+            );
+            assert!(d.has("🚀 Push 'feat-dnd' to 'origin/main'"));
+            assert!(d.has("🔗 Push 'feat-dnd' and set upstream to 'origin/main'"));
+            assert!(d.has("🔍 Compare 'feat-dnd' with 'origin/main'"));
+
+            // Click push
+            d.click_label("🚀 Push 'feat-dnd' to 'origin/main'");
+            d.run_until("push job to complete", |app| {
+                app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+
+            // Verify origin/main has been updated to feat_hash
+            let remote_main_hash = git_stdout(&bare, &["rev-parse", "main"]).trim().to_string();
+            assert_eq!(
+                remote_main_hash, feat_hash,
+                "feat commit must be pushed to origin/main"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_remote_branch_labels_never_vanish_in_a_narrow_graph() {
+    run_isolated!(
+        "e2e_remote_branch_labels_never_vanish_in_a_narrow_graph",
+        |area| {
+            let repo = fixture_repo(area);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(
+                &repo,
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+            );
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+            // A second name for main's commit on the remote, tracked by no branch.
+            git(
+                &repo,
+                &[
+                    "push",
+                    "-q",
+                    "origin",
+                    "main:refs/heads/a-rather-long-release-branch",
+                ],
+            );
+            ctrlgit_core::ops::fetch(&repo.to_string_lossy(), true).expect("fetch remote branches");
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let labels = d.visible_labels();
+            // origin/main is main's upstream on the same commit: a cloud on main's own label.
+            assert!(d.has("Branch label main"), "{labels:?}");
+            assert!(!d.has("Remote branch label origin/main"), "{labels:?}");
+            // The other one is counted next to it instead of dropped.
+            assert!(d.has("1 more labels"), "{labels:?}");
+            assert!(
+                !d.has("Remote branch label origin/a-rather-long-release-branch"),
+                "{labels:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_solo_mode_on_a_remote_branch_shows_its_history() {
+    run_isolated!(
+        "e2e_solo_mode_on_a_remote_branch_shows_its_history",
+        |area| {
+            let repo = fixture_repo(area);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(
+                &repo,
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+            );
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            let feature = commit_at(&repo, "2030-01-01T10:00:00", "feature.txt");
+            git(&repo, &["push", "-q", "origin", "feature"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["branch", "-q", "-D", "feature"]);
+            let newer = commit_at(&repo, "2030-01-02T10:00:00", "main.txt");
+            git(&repo, &["stash", "pop", "-q"]);
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
+            d.settle();
+            d.context_click_label("Remote branch origin/feature");
+            d.click_label("🎯 Solo this Branch in Graph");
+            d.run_until("solo mode on origin/feature", solo_loaded);
+            d.settle();
+
+            let rows = graph_hashes(&d.app);
+            assert_eq!(rows.first(), Some(&feature), "{rows:?}");
+            assert!(!rows.contains(&newer), "{rows:?}");
+            assert!(d.has("✕ Show All Branches"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+#[test]
+fn e2e_fetch_button_arrow_chooses_the_default_operation() {
+    run_isolated!(
+        "e2e_fetch_button_arrow_chooses_the_default_operation",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(d.has("Fetch"));
+
+            d.click_label("Fetch options");
+            for option in [
+                "Fetch All",
+                "Pull (as set in Settings)",
+                "Pull (fast-forward only)",
+                "Pull (rebase)",
+            ] {
+                assert!(
+                    d.has(&format!("○  {option}")) || d.has(&format!("◉  {option}")),
+                    "{option}"
+                );
+            }
+            d.click_label("○  Pull (fast-forward only)");
+            assert_eq!(d.app.config.toolbar_fetch_action, "pullFfOnly");
+            assert!(d.has("Pull") && !d.has("Fetch"), "the button now pulls");
+
+            // The fixture has no remote, so the pull fails, but it is the chosen variant that ran.
+            d.click_label("Pull");
+            d.run_until("the pull to finish", |app| {
+                !app.git_action_running() && !app.is_refreshing
+            });
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|m| m.0.clone())
+                .unwrap_or_default();
+            assert!(status.contains("Pull (fast-forward only)"), "{status}");
+        },
+    );
+}
+
+#[test]
+fn e2e_remote_management_in_sidebar_and_modals() {
+    run_isolated!("e2e_remote_management_in_sidebar_and_modals", |area| {
+        let repo = area.join("repo");
+        let bare = area.join("bare_origin");
+        fs::create_dir_all(&repo).expect("create repo");
+        fs::create_dir_all(&bare).expect("create bare");
+
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        fs::write(repo.join("file.txt"), "hello\n").expect("write file");
+        git(&repo, &["add", "file.txt"]);
+        git(&repo, &["commit", "-qm", "initial"]);
+
+        let bare_str = bare.to_str().unwrap();
+        git(&repo, &["remote", "add", "origin", bare_str]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+
+        // Leave a working tree change so Driver::open finishes its initial check
+        fs::write(
+            repo.join("file.txt"),
+            "hello modified
+",
+        )
+        .expect("write uncommitted");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("origin remote is loaded", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.remotes.contains(&"origin".to_string()))
+        });
+        d.settle();
+
+        // 1. Check sidebar has REMOTE section and origin
+        assert!(d.has("REMOTE"), "expected REMOTE section header");
+        assert!(d.has("origin"), "expected origin remote row");
+
+        // 2. Open Rename Remote modal from context menu
+        d.context_click_label("origin");
+        d.settle();
+        assert!(
+            d.has("Rename Remote..."),
+            "expected Rename Remote menu item"
+        );
+        d.click_label("Rename Remote...");
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(crate::app::PromptModal::RenameRemote { .. })
+        ));
+
+        // Type new name \x27upstream\x27 and press Enter
+        d.type_text("upstream");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.run_until("remote renamed to upstream", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.remotes.contains(&"upstream".to_string())
+                    && !r.remotes.contains(&"origin".to_string())
+            })
+        });
+        d.settle();
+        assert!(d.has("upstream"));
+
+        // 3. Open Add Remote modal from Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        d.settle();
+        d.type_text("add remote");
+        d.settle();
+        d.key(Key::Enter, Modifiers::NONE);
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(crate::app::PromptModal::AddRemote { .. })
+        ));
+
+        // Cancel Add Remote
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 4. Test Edit Remote URL modal
+        d.context_click_label("upstream");
+        d.settle();
+        assert!(d.has("Edit Remote URL..."));
+        d.click_label("Edit Remote URL...");
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(crate::app::PromptModal::EditRemoteUrl { .. })
+        ));
+        d.click_label("Cancel");
+        d.settle();
+
+        // 5. Test Remove Remote modal
+        d.context_click_label("upstream");
+        d.settle();
+        assert!(d.has("Remove Remote..."));
+        d.click_label("Remove Remote...");
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(crate::app::PromptModal::RemoveRemoteConfirm { .. })
+        ));
+
+        // Click Remove button
+        d.click_label("Remove \x27upstream\x27");
+        d.run_until("upstream remote removed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.remotes.is_empty())
+        });
+        d.settle();
+        assert!(!d.has("upstream"));
+    });
+}
+
+#[test]
+fn e2e_forge_pull_requests_listing_and_checkout() {
+    run_isolated!("e2e_forge_pull_requests_listing_and_checkout", |area| {
+        let repo = area.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Tester"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+
+        fs::write(repo.join("file1.txt"), "hello world\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        fs::write(repo.join("uncommitted.txt"), "work in progress\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // Populate mock pull requests and forge provider
+        d.app.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::GitHub;
+        d.app.sidebar_state.pull_requests_loading = false;
+        d.app.sidebar_state.pull_requests_error = None;
+        d.app.sidebar_state.pull_requests = vec![
+            ctrlgit_core::PullRequestItem {
+                number: 42,
+                title: "Add awesome feature".to_string(),
+                head_ref: "feature/awesome".to_string(),
+                base_ref: "main".to_string(),
+                author: "alice".to_string(),
+                state: ctrlgit_core::PullRequestState::Open,
+                url: "https://github.com/example/repo/pull/42".to_string(),
+                updated_at: "2 hours ago".to_string(),
+                is_draft: false,
+            },
+            ctrlgit_core::PullRequestItem {
+                number: 101,
+                title: "Fix nasty bug".to_string(),
+                head_ref: "fix/bug-101".to_string(),
+                base_ref: "main".to_string(),
+                author: "bob".to_string(),
+                state: ctrlgit_core::PullRequestState::Merged,
+                url: "https://github.com/example/repo/pull/101".to_string(),
+                updated_at: "yesterday".to_string(),
+                is_draft: false,
+            },
+        ];
+
+        // 1. Sidebar section rendering (default filter is 'open', so only #42 is visible initially)
+        d.app.sidebar_state.pull_requests_open = true;
+        d.settle();
+        assert!(
+            d.has("PULL REQUESTS"),
+            "expected PULL REQUESTS sidebar section header"
+        );
+        assert!(
+            d.has("#42: Add awesome feature"),
+            "expected PR #42 in sidebar"
+        );
+
+        // Switch to 'all' state filter: both #42 and merged #101 become visible
+        d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+        d.settle();
+        assert!(
+            d.has("#42: Add awesome feature"),
+            "expected PR #42 in sidebar"
+        );
+        assert!(d.has("#101: Fix nasty bug"), "expected PR #101 in sidebar");
+
+        // 2. Open Pull Requests modal via command palette
+        d.app.execute_palette_command(
+            crate::modals::command_palette::PaletteCommand::CheckoutPullRequest,
+        );
+        d.settle();
+        assert!(
+            d.has("GitHub Pull Requests"),
+            "expected GitHub Pull Requests modal title"
+        );
+        assert!(d.has("#42"), "expected #42 badge in modal");
+        assert!(d.has("Add awesome feature"), "expected PR title in modal");
+        assert!(d.has("by alice"), "expected author alice in modal");
+        assert!(
+            d.has("feature/awesome -> main"),
+            "expected ref flow in modal"
+        );
+
+        // 3. Test filtering inside modal
+        if let Some(crate::app::PromptModal::PullRequests { ref mut filter, .. }) =
+            d.app.prompt_modal
+        {
+            *filter = "awesome".to_string();
+        }
+        d.settle();
+        assert!(
+            d.has("Add awesome feature"),
+            "matching PR should remain visible"
+        );
+        assert!(
+            !d.has("Fix nasty bug"),
+            "non-matching PR should be filtered out"
+        );
+
+        // 4. Test state filter chips
+        if let Some(crate::app::PromptModal::PullRequests {
+            ref mut filter,
+            ref mut state_filter,
+            ..
+        }) = d.app.prompt_modal
+        {
+            filter.clear();
+            *state_filter = "MERGED".to_string();
+        }
+        d.settle();
+        assert!(d.has("Fix nasty bug"), "merged PR should be visible");
+        assert!(
+            !d.has("Add awesome feature"),
+            "open PR should be hidden under MERGED filter"
+        );
+
+        // 5. Click Close button
+        d.click_label("Close");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none(), "modal should be closed");
+    });
+}
+
+#[test]
+fn e2e_settings_cloud_and_forge_integrations() {
+    run_isolated!("e2e_settings_cloud_and_forge_integrations", |area| {
+        let repo = fixture_repo(area);
+        let keychain = FakeKeychain::default();
+        ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
+
+        // A config.json of an older version, with its token and key in plain text: they move
+        // to the keychain and leave the file.
+        let config_path = ctrlgit_core::config::get_config_path();
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::write(
+            &config_path,
+            r#"{
+                "ctrlgit.configVersion": 3,
+                "ctrlgit.ai": { "provider": "OpenAi", "model": "gpt-4o", "endpoint": "https://api.openai.com/v1",
+                    "api_key": "sk-old-plain", "prompt_style": "Standard", "max_tokens": 300, "temperature": 0.2 },
+                "ctrlgit.integrations": { "github": { "host": "github.com", "token": "gh-old-plain" } }
+            }"#,
+        )
+        .unwrap();
+        let migrated = ctrlgit_core::config::load_config();
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(
+            keychain.get("forge:github.com").as_deref(),
+            Some("gh-old-plain")
+        );
+        assert_eq!(keychain.get("ai:openai").as_deref(), Some("sk-old-plain"));
+        let file = config_file();
+        assert!(
+            !file.contains("gh-old-plain") && !file.contains("sk-old-plain"),
+            "{file}"
+        );
+        assert_eq!(migrated.integrations.github.token, "gh-old-plain");
+        assert_eq!(migrated.ai.effective_api_key(), "sk-old-plain");
+
+        let mut d = Driver::open_with_config(&repo, migrated);
+
+        // Open settings modal and navigate to Cloud & Forge Integrations
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+        d.settle();
+
+        assert!(d.has("Cloud & Forge Accounts"), "{:?}", d.visible_labels());
+        assert!(d.has("GitHub"), "{:?}", d.visible_labels());
+        assert!(d.has("GitLab"), "{:?}", d.visible_labels());
+        assert!(d.has("Azure DevOps"), "{:?}", d.visible_labels());
+        assert!(d.has("Custom / Enterprise"), "{:?}", d.visible_labels());
+
+        // Default tab is GitHub, with the token read back from the keychain.
+        assert_eq!(
+            d.app.settings_state.forge_active_tab,
+            crate::settings::ForgeTab::GitHub
+        );
+        assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
+        assert!(d.has("✓ Configured"), "{:?}", d.visible_labels());
+        assert!(
+            d.has("Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // Switch to Azure DevOps tab
+        d.click_label("Azure DevOps");
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.forge_active_tab,
+            crate::settings::ForgeTab::AzureDevOps
+        );
+        assert!(
+            d.has("Azure DevOps Account & Token"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // Configure Azure DevOps token and preferred protocol
+        d.app.config.integrations.azure_devops.token = "az-sample-pat-secret-123".to_string();
+        d.app.config.integrations.azure_devops.username = "corp-org".to_string();
+        d.click_label("SSH (with keys)");
+        d.settle();
+
+        assert_eq!(
+            d.app.config.integrations.azure_devops.preferred_protocol,
+            "ssh"
+        );
+        assert_eq!(
+            d.app.config.integrations.azure_devops.token,
+            "az-sample-pat-secret-123"
+        );
+        assert_eq!(
+            d.app.config.integrations.token_for_host("dev.azure.com"),
+            Some("az-sample-pat-secret-123".to_string())
+        );
+
+        // Switch to GitLab tab
+        d.click_label("GitLab");
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.forge_active_tab,
+            crate::settings::ForgeTab::GitLab
+        );
+        assert!(d.has("GitLab Account & Token"), "{:?}", d.visible_labels());
+
+        // Switch to Custom / Enterprise tab
+        d.click_label("Custom / Enterprise");
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.forge_active_tab,
+            crate::settings::ForgeTab::Custom
+        );
+        assert!(
+            d.has("Custom / On-Premises Git Hosts"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // Add a custom host
+        d.app.settings_state.custom_host_input = "git.mycompany.internal".to_string();
+        d.app.settings_state.custom_token_input = "custom-company-pat".to_string();
+        d.click_label("+ Add Host");
+        d.settle();
+
+        assert_eq!(d.app.config.integrations.custom_hosts.len(), 1);
+        assert_eq!(
+            d.app.config.integrations.custom_hosts[0].host,
+            "git.mycompany.internal"
+        );
+        assert_eq!(
+            d.app
+                .config
+                .integrations
+                .token_for_host("git.mycompany.internal"),
+            Some("custom-company-pat".to_string())
+        );
+
+        // Saved in the keychain under each exact server, never in config.json.
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(
+            keychain.get("forge:dev.azure.com").as_deref(),
+            Some("az-sample-pat-secret-123")
+        );
+        assert_eq!(
+            keychain.get("forge:git.mycompany.internal").as_deref(),
+            Some("custom-company-pat")
+        );
+        let file = config_file();
+        assert!(file.contains("git.mycompany.internal"), "{file}");
+        for secret in [
+            "az-sample-pat-secret-123",
+            "custom-company-pat",
+            "gh-old-plain",
+            "sk-old-plain",
+            "\"token\"",
+        ] {
+            assert!(
+                !file.contains(secret),
+                "{secret} written to config.json:\n{file}"
+            );
+        }
+
+        // The forge requests read the token for the server they call, and only for it.
+        assert_eq!(
+            ctrlgit_core::forge::get_saved_forge_token(
+                ctrlgit_core::ForgeProvider::GitHub,
+                "git.mycompany.internal:443"
+            ),
+            Some("custom-company-pat".to_string())
+        );
+        assert_eq!(
+            ctrlgit_core::config::load_config()
+                .integrations
+                .token_for_host("git.mycompany.internal.attacker.net"),
+            None
+        );
+
+        // Clearing a token removes it from the keychain.
+        d.click_label("Azure DevOps");
+        d.settle();
+        d.click_label("🗑 Clear Token");
+        d.settle();
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+        assert_eq!(keychain.get("forge:dev.azure.com"), None);
+    });
+}
+
+#[test]
+fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
+    run_isolated!(
+        "e2e_settings_say_when_the_keychain_cannot_keep_a_token",
+        |area| {
+            let repo = fixture_repo(area);
+            ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain {
+                broken: true,
+                ..FakeKeychain::default()
+            }));
+            let mut d = Driver::open(&repo);
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.settle();
+            assert!(
+            d.has("The system keychain can't be used (locked): kept in memory for this session only"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+            // Kept for the session: the forge requests still get it, the file still doesn't.
+            d.app.config.integrations.github.token = "gh-session-only".to_string();
+            d.click_label("SSH (with keys)");
+            d.settle();
+            assert_eq!(
+                ctrlgit_core::forge::get_saved_forge_token(
+                    ctrlgit_core::ForgeProvider::GitHub,
+                    "github.com"
+                ),
+                Some("gh-session-only".to_string())
+            );
+            assert!(!config_file().contains("gh-session-only"));
+        },
+    );
+}
+
+#[test]
+fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
+    run_isolated!(
+        "e2e_a_renamed_remote_keeps_its_hidden_branches_hidden",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.muted_branches = ["origin/topic", "origin/fix/a", "main"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            d.app.after_local_job(JobFollowUp::RenameRemote {
+                old: "origin".to_string(),
+                new: "upstream".to_string(),
+            });
+            let expected: HashSet<String> = ["upstream/topic", "upstream/fix/a", "main"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(d.app.muted_branches, expected);
+            assert_eq!(d.app.sidebar_state.muted_branches, expected);
+        },
+    );
+}

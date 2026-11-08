@@ -1,0 +1,1297 @@
+//! The commit graph and the history: selection, scrolling, search, reflog.
+
+use super::*;
+
+#[test]
+fn e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive() {
+    run_isolated!(
+        "e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive",
+        |area| {
+            // The range started from a row number: a commit added on top moved it to another
+            // commit (docs/CODE_REVIEW_2026-11.md, 5.6).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let base = d.target("base").expect("the root commit");
+            d.click(base);
+            fs::write(repo.join("late.txt"), "late\n").expect("write late.txt");
+            git(&repo, &["add", "late.txt"]);
+            git(&repo, &["commit", "-qm", "late commit"]);
+            d.app.refresh_state();
+            d.run_until("the new commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.subject == "late commit"))
+            });
+            d.settle_until_still();
+            let second = d.target("second").expect("the second commit");
+            d.shift_click(second);
+            let picked: HashSet<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|row| d.app.selected_hashes.contains(&row.hash))
+                .map(|row| row.subject.clone())
+                .collect();
+            assert_eq!(
+                picked,
+                ["second", "base"].iter().map(|s| s.to_string()).collect()
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits() {
+    run_isolated!(
+        "e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "-b", "feature", "HEAD~1"]);
+            fs::write(repo.join("f.txt"), "feature\n").expect("write f.txt");
+            git(&repo, &["add", "f.txt"]);
+            git(&repo, &["commit", "-qm", "feature one"]);
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "feature two"],
+            );
+            git(&repo, &["checkout", "-q", "main"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the history", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.rows
+                        .iter()
+                        .filter(|row| row.hash != "WORKTREE")
+                        .count()
+                        == 4
+                })
+            });
+            let rows: Vec<(String, String, Vec<String>)> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|row| row.hash != "WORKTREE")
+                .map(|row| (row.subject.clone(), row.hash.clone(), row.parents.clone()))
+                .collect();
+            let hash = |subject: &str| rows.iter().find(|r| r.0 == subject).unwrap().1.clone();
+            // The newest commit and the root, with the other branch's commits drawn somewhere
+            // in between: only the newest one's history is selected.
+            let top = rows[0].0.clone();
+            let history: HashSet<String> = if top == "feature two" {
+                ["feature two", "feature one", "base"]
+                    .iter()
+                    .map(|s| hash(s))
+                    .collect()
+            } else {
+                ["second", "base"].iter().map(|s| hash(s)).collect()
+            };
+            let top_pos = d.target(&top).expect("the newest commit");
+            d.click(top_pos);
+            let base_pos = d.target("base").expect("the root commit");
+            d.shift_click(base_pos);
+            assert_eq!(d.app.selected_hashes, history);
+            d.run_until("the files of the range", |app| {
+                app.multi_commit_detail
+                    .as_ref()
+                    .is_some_and(|md| !md.loading)
+            });
+            assert_eq!(
+                d.app.multi_commit_detail.as_ref().unwrap().pair,
+                history.len() == 2
+            );
+
+            // Ctrl+click compares the first commit with any other, on whatever branch.
+            let second_pos = d.target("second").expect("the main commit");
+            d.click(second_pos);
+            let feature_pos = d.target("feature one").expect("the feature commit");
+            d.ctrl_click(feature_pos);
+            assert_eq!(
+                d.app.selected_hashes,
+                [hash("second"), hash("feature one")].into_iter().collect()
+            );
+            d.run_until("the files of the comparison", |app| {
+                app.multi_commit_detail
+                    .as_ref()
+                    .is_some_and(|md| !md.loading)
+            });
+            let md = d.app.multi_commit_detail.as_ref().unwrap();
+            assert!(md.pair);
+            let older = rows.iter().position(|r| r.0 == "second").unwrap()
+                > rows.iter().position(|r| r.0 == "feature one").unwrap();
+            let (from, to) = if older {
+                (hash("second"), hash("feature one"))
+            } else {
+                (hash("feature one"), hash("second"))
+            };
+            assert_eq!(
+                (md.base.clone(), md.target.clone()),
+                (from, to),
+                "from the older to the newer"
+            );
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            // `git diff second "feature one"`: the feature adds f.txt and lacks second's changes.
+            assert_eq!(paths, ["a.txt", "dir/c.txt", "f.txt"]);
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_selects_a_commit_row() {
+    run_isolated!("e2e_graph_selects_a_commit_row", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        d.click_label("second");
+        d.run_until("the commit detail to load", |app| {
+            app.commit_detail
+                .as_ref()
+                .is_some_and(|detail| detail.hash == head)
+        });
+        assert!(d.app.selected_hashes.contains(&head));
+    });
+}
+
+#[test]
+fn e2e_incremental_refresh_picks_up_external_edits_and_commits() {
+    run_isolated!(
+        "e2e_incremental_refresh_picks_up_external_edits_and_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the initial refresh to finish", |app| !app.is_refreshing);
+            let rows_before = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .len();
+            assert!(d.app.refresh_cursor.is_some());
+
+            fs::write(repo.join("a.txt"), "edited outside CtrlGit\n").expect("edit a.txt");
+            d.app.refresh_incremental();
+            d.run_until("the external edit to be listed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 2)
+            });
+            assert_eq!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .expect("repository state")
+                    .rows
+                    .len(),
+                rows_before,
+                "a working-tree refresh keeps the history"
+            );
+
+            d.run_until("the edit refresh to finish", |app| !app.is_refreshing);
+            git(&repo, &["commit", "-qam", "committed outside CtrlGit"]);
+            d.app.refresh_incremental();
+            d.run_until("the external commit to appear in the graph", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.len() == rows_before + 1 && r.changes == 0)
+            });
+            assert!(
+                !d.app.auto_fetch_running,
+                "a repository without remotes is never fetched"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_returning_to_a_repository_shows_it_at_once_and_picks_up_new_commits() {
+    run_isolated!(
+        "e2e_returning_to_a_repository_shows_it_at_once_and_picks_up_new_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "other base"]);
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the first repository to load", |app| !app.is_refreshing);
+            let rows_before = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .len();
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+
+            git(
+                &repo,
+                &["commit", "-qam", "committed while away", "--allow-empty"],
+            );
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.len() == rows_before),
+                "the cached graph is shown without waiting for git"
+            );
+            d.run_until("the revalidation to show the new commit", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.rows.len() == rows_before + 1 && r.rows[0].subject == "committed while away"
+                })
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_is_drawn_after_reopening_a_repository() {
+    run_isolated!("e2e_graph_is_drawn_after_reopening_a_repository", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).expect("create second repository");
+        git(&other, &["init", "-q", "-b", "main"]);
+        git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+        fs::write(other.join("x.txt"), "x\n").expect("write x.txt");
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "other"]);
+        fs::write(other.join("x.txt"), "x changed\n").expect("edit x.txt");
+
+        let mut d = Driver::open(&repo);
+        let repo_root = d.app.repo_root.clone();
+        let graph_drawn = |app: &CtrlGitApp| {
+            app.repo_state.as_ref().is_some_and(|state| {
+                state.root == app.repo_root
+                    && !app.is_refreshing
+                    && app.graph_state.layouts.len() == state.rows.len() + 1
+            })
+        };
+        d.run_until("the graph of the first repository", graph_drawn);
+
+        // Opening the repository that is already shown.
+        d.app.open_repository(repo_root.clone());
+        d.run_until("the graph after reopening the same repository", graph_drawn);
+
+        // Leaving for another repository and returning before it was ever drawn.
+        d.app.open_repository(other.to_string_lossy().to_string());
+        d.app.open_repository(repo_root);
+        d.run_until(
+            "the graph after returning to a cached repository",
+            graph_drawn,
+        );
+    });
+}
+
+#[test]
+fn e2e_graph_is_laid_out_again_after_every_history_reload() {
+    run_isolated!(
+        "e2e_graph_is_laid_out_again_after_every_history_reload",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert_eq!(d.app.graph_state.max_lanes, 2);
+
+            // A reload can bring rows that start at the same commit, with the same count and HEAD
+            // (solo mode on the newest branch of a history longer than the commit limit): what
+            // the graph shows must come from the new rows, never from the old layout.
+            d.app.graph_state.max_lanes = 99;
+            d.app.refresh_state();
+            d.run_until("the reload", solo_loaded);
+            d.settle();
+            assert_eq!(d.app.graph_state.max_lanes, 2);
+        },
+    );
+}
+
+#[test]
+fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again() {
+    run_isolated!(
+        "e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), 50);
+            let refreshes = d.app.refresh_epoch;
+
+            d.step(vec![Event::PointerMoved(pos2(
+                VIEWPORT.x / 2.0,
+                VIEWPORT.y / 2.0,
+            ))]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the end of the history was not reached"
+                );
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -100_000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle();
+            assert_eq!(
+                d.app.refresh_epoch, refreshes,
+                "the pages were appended, not read again whole"
+            );
+
+            let state = d.app.repo_state.as_ref().unwrap();
+            let full = ctrlgit_core::repo::assemble_repo_state(
+                &d.app.repo_root,
+                10_000,
+                None,
+                None,
+                &CtrlGitConfig::default(),
+            )
+            .expect("read the whole history");
+            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            assert_eq!(hashes(&state.rows), hashes(&full.rows));
+            assert_eq!(
+                state.rows.len(),
+                704,
+                "the fixture's 2, the side branch's, 700 and the merge"
+            );
+            assert_eq!(
+                d.app.commit_limit, 1050,
+                "a full read later keeps every row shown"
+            );
+
+            let stashes = state.stashes.iter().map(|s| s.hash.clone()).collect();
+            let laid_out = crate::graph::lanes::compute_graph_lanes(
+                &state.rows,
+                state.head.as_deref(),
+                state.changes > 0,
+                &stashes,
+            );
+            assert_eq!(
+                d.app.graph_state.layouts, laid_out,
+                "the lanes continue across the pages"
+            );
+            assert_eq!(
+                d.app.graph_state.max_lanes,
+                crate::graph::lanes::max_lane_count(&laid_out)
+            );
+            assert_eq!(d.app.graph_state.max_lanes, 2);
+            assert_eq!(d.app.graph_state.hash_to_idx.len(), 704);
+            assert_eq!(d.app.graph_state.hash_to_idx[&state.rows[703].hash], 703);
+        },
+    );
+}
+
+#[test]
+fn e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it() {
+    run_isolated!(
+        "e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it",
+        |area| {
+            let repo = long_history_repo(area);
+            let fork = git_output(&repo, &["rev-parse", "main~701"])
+                .trim()
+                .to_string();
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let refreshes = d.app.refresh_epoch;
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .all(|r| r.hash != fork)
+            );
+
+            d.app.select_commit(fork.clone());
+            d.run_until("the commit's page", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.hash == fork))
+            });
+            d.settle();
+            assert_eq!(
+                d.app.refresh_epoch, refreshes,
+                "the rows up to it were appended"
+            );
+            assert!(d.app.selected_hashes.contains(&fork));
+            let state = d.app.repo_state.as_ref().unwrap();
+            let full = ctrlgit_core::repo::assemble_repo_state(
+                &d.app.repo_root,
+                d.app.commit_limit,
+                None,
+                None,
+                &CtrlGitConfig::default(),
+            )
+            .expect("read the history up to the commit limit");
+            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            assert_eq!(hashes(&state.rows), hashes(&full.rows));
+            assert_eq!(state.has_more, full.has_more);
+        },
+    );
+}
+
+#[test]
+fn e2e_commit_details_show_people_dates_refs_and_parents() {
+    run_isolated!(
+        "e2e_commit_details_show_people_dates_refs_and_parents",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.click_label("second");
+            d.run_until("the commit details", |app| app.commit_detail.is_some());
+            d.settle();
+
+            let labels = d.visible_labels();
+            let has =
+                |predicate: &dyn Fn(&str) -> bool| labels.iter().any(|label| predicate(label));
+            assert!(has(&|l| l == "CtrlGit UI E2E"), "author name: {labels:?}");
+            assert!(has(&|l| l == "ui-e2e@example.invalid"), "author email");
+            let year = chrono::Local::now().format("%Y").to_string();
+            assert!(
+                has(&|l| l.starts_with("Authored ")
+                    && l.contains(&year)
+                    && l.contains(':')
+                    && l.ends_with("just now")),
+                "authored date, time and age: {labels:?}"
+            );
+            assert!(!has(&|l| l.contains('\0')), "no stray NUL from git show -z");
+            assert_eq!(
+                labels.iter().filter(|l| l.as_str() == "second").count(),
+                2,
+                "subject shown once in the details (and once in the graph): {labels:?}"
+            );
+            assert!(
+                has(&|l| l == "On") && has(&|l| l == "main"),
+                "the branch on the commit"
+            );
+            assert!(has(&|l| l == "Parent"), "the parent heading");
+            assert!(
+                has(&|l| l == "2 modified" || l == "1 added"),
+                "the change summary: {labels:?}"
+            );
+
+            d.click_label(&base[..7]);
+            assert!(
+                d.app.selected_hashes.contains(&base),
+                "clicking the parent selects it"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_arrow_keys_move_through_the_graph() {
+    run_isolated!("e2e_arrow_keys_move_through_the_graph", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let hashes: Vec<String> = d
+            .app
+            .repo_state
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r.hash.clone())
+            .collect();
+        assert_eq!(hashes.len(), 2, "second, then base");
+        let selected = |d: &Driver| d.app.selected_hashes.iter().cloned().collect::<Vec<_>>();
+        let detail_of = |d: &mut Driver, hash: &str| {
+            let hash = hash.to_string();
+            d.run_until("the selected commit's details", move |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == hash)
+            });
+        };
+
+        d.click_label("second");
+        detail_of(&mut d, &hashes[0]);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selected(&d),
+            vec![hashes[1].clone()],
+            "↓ selects the next commit"
+        );
+        detail_of(&mut d, &hashes[1]);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selected(&d),
+            vec![hashes[1].clone()],
+            "the last commit stays selected"
+        );
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[0].clone()], "↑ goes back");
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(
+            selected(&d),
+            vec!["WORKTREE".to_string()],
+            "above the commits are the working changes"
+        );
+        d.key(Key::End, Modifiers::NONE);
+        assert_eq!(selected(&d), vec![hashes[1].clone()]);
+        d.key(Key::Home, Modifiers::NONE);
+        assert_eq!(selected(&d), vec!["WORKTREE".to_string()]);
+
+        // Keys typed into a text field don't move the selection.
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.key(Key::F, Modifiers::COMMAND);
+        let before = selected(&d);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selected(&d),
+            before,
+            "arrows in the search field stay there"
+        );
+    });
+}
+
+#[test]
+fn e2e_graph_search_follows_a_rewritten_history() {
+    run_isolated!("e2e_graph_search_follows_a_rewritten_history", |area| {
+        let repo = fixture_repo(area);
+        // A side branch with an old commit, so the newest commit (the first row) stays "second".
+        let old_commit = |message: &str| {
+            let out = Command::new("git")
+                .args([
+                    "commit-tree",
+                    "HEAD~1^{tree}",
+                    "-p",
+                    "HEAD~1",
+                    "-m",
+                    message,
+                ])
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+                .output()
+                .expect("run git commit-tree");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let side = old_commit("side work");
+        git(&repo, &["branch", "side", &side]);
+        let mut d = Driver::open(&repo);
+        d.key(Key::F, Modifiers::CTRL);
+        d.type_text("side");
+        d.settle();
+        assert_eq!(d.app.graph_search_hits, std::slice::from_ref(&side));
+        let first_row = |app: &CtrlGitApp| {
+            app.repo_state
+                .as_ref()
+                .and_then(|r| r.rows.first())
+                .map(|row| row.hash.clone())
+        };
+        let first = first_row(&d.app);
+
+        // The side branch rewritten (say a force-push fetched): as many commits, the same
+        // first row, but another commit where "side work" was.
+        let reworded = old_commit("side work, reworded");
+        git(&repo, &["branch", "-f", "side", &reworded]);
+        d.app.refresh_state();
+        d.run_until("the reworded commit", |app| {
+            !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.hash == reworded))
+        });
+        d.settle();
+        assert_eq!(first_row(&d.app), first);
+        assert_eq!(
+            d.app.graph_search_hits,
+            [reworded],
+            "the search runs again over the new commits"
+        );
+    });
+}
+
+#[test]
+fn e2e_graph_search_highlights_matching_commits_and_steps_through_them() {
+    run_isolated!(
+        "e2e_graph_search_highlights_matching_commits_and_steps_through_them",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.key(Key::F, Modifiers::CTRL);
+            assert!(d.app.graph_search_open);
+            d.type_text("s");
+            d.settle();
+            // "second" and "base" both have an s: the newest is selected first.
+            assert_eq!(d.app.graph_search_hits.len(), 2);
+            assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+            let first = d
+                .app
+                .selected_hashes
+                .iter()
+                .next()
+                .cloned()
+                .expect("a selected commit");
+            assert_eq!(first, d.app.graph_search_hits[0]);
+            d.click_label("Next Result (Enter, Down)");
+            assert!(d.has("2 of 2"), "current={:?}", d.app.graph_search_current);
+            assert!(d.app.selected_hashes.contains(&d.app.graph_search_hits[1]));
+            assert_eq!(
+                d.app.graph_state.search_matches.as_ref().map(|m| m.len()),
+                Some(2)
+            );
+
+            d.click_label("Message, author or SHA");
+            d.type_text("ec");
+            d.settle();
+            assert_eq!(
+                d.app.graph_search_hits.len(),
+                1,
+                "only \"second\" has \"sec\""
+            );
+
+            // The filter button shows only the matching commits, read by git.
+            d.click_label("Show only matching commits (searches the whole history)");
+            assert!(d.app.graph_search_filter);
+            assert!(d.app.graph_state.search_matches.is_none());
+            d.run_until("the filtered graph", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.rows.iter().all(|r| r.subject != "base"))
+            });
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(!d.app.graph_search_open);
+            d.run_until("every commit again", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.rows.iter().any(|r| r.subject == "base"))
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_the_history_opened_again_has_the_commits_made_since() {
+    run_isolated!(
+        "e2e_the_history_opened_again_has_the_commits_made_since",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.open_editor_file("a.txt".into());
+            d.settle();
+            d.click_label("File History");
+            d.run_until("the history", |app| history_subjects(app).len() == 2);
+            d.click_label("File History");
+            d.settle();
+
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("write");
+            git(&repo, &["commit", "-qam", "third"]);
+            d.click_label("File History");
+            d.run_until("the new commit", |app| history_subjects(app).len() == 3);
+            assert_eq!(history_subjects(&d.app)[0], "third");
+        },
+    );
+}
+
+#[test]
+fn e2e_a_commit_deep_in_the_history_is_brought_into_view() {
+    run_isolated!(
+        "e2e_a_commit_deep_in_the_history_is_brought_into_view",
+        |area| {
+            // The list draws only the rows in view: the row selected can't scroll itself there.
+            let repo = fixture_repo(area);
+            let mut text = String::new();
+            let mut oldest = String::new();
+            for number in 0..60 {
+                text.push_str("line\n");
+                fs::write(repo.join("long.txt"), &text).expect("write");
+                git(&repo, &["add", "long.txt"]);
+                git(&repo, &["commit", "-qm", &format!("step {number}")]);
+                if number == 0 {
+                    oldest = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+                }
+            }
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &oldest, "long.txt");
+            d.click_label("File History");
+            d.run_until("the history", |app| history_subjects(app).len() == 60);
+            d.settle();
+            assert_eq!(d.app.file_history.as_ref().unwrap().selected, 59);
+            assert!(
+                d.has("step 0") && !d.has("step 59"),
+                "{:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_closed_history_stops_reading_and_lets_go_of_its_commits() {
+    run_isolated!(
+        "e2e_a_closed_history_stops_reading_and_lets_go_of_its_commits",
+        |area| {
+            let (repo, commits) = repo_with_a_file_on_another_branch(area);
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &commits[1], "new.txt");
+            d.click_label("File History");
+            let cancel = d
+                .app
+                .file_history
+                .as_ref()
+                .expect("the history")
+                .cancel
+                .clone();
+            d.run_until("the history", |app| history_subjects(app).len() == 3);
+            assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+
+            d.click_label("File History");
+            d.settle();
+            assert!(d.app.file_history.is_none(), "a closed view keeps nothing");
+            assert!(
+                cancel.load(std::sync::atomic::Ordering::Relaxed),
+                "and git is told to stop"
+            );
+
+            // Back in the same place.
+            d.click_label("File History");
+            d.run_until("the history again", |app| {
+                history_subjects(app).len() == 3
+                    && app.file_history.as_ref().is_some_and(|h| h.selected == 1)
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_opening_a_history_starts_a_few_git_commands() {
+    run_isolated!("e2e_opening_a_history_starts_a_few_git_commands", |area| {
+        let (repo, commits) = repo_with_a_file_on_another_branch(area);
+        let mut d = Driver::open(&repo);
+        open_diff_in_commit(&mut d, &commits[1], "new.txt");
+        let before = last_git_command_id();
+        d.click_label("File History");
+        d.run_until("the history and its diff", |app| {
+            app.file_history
+                .as_ref()
+                .is_some_and(|h| h.diff.is_some() && !h.loading)
+        });
+        let commands = git_commands_since(&repo, before);
+        assert!(commands.len() <= 3, "{commands:?}");
+    });
+}
+
+#[test]
+fn e2e_signed_commit_displays_verified_badge_in_graph_and_details() {
+    run_isolated!(
+        "e2e_signed_commit_displays_verified_badge_in_graph_and_details",
+        |area| {
+            let repo = fixture_repo(area);
+            let key_path = area.join("test_ssh_key");
+            let mut keygen = Command::new("ssh-keygen");
+            keygen.args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-f",
+                key_path.to_str().unwrap(),
+            ]);
+            assert!(keygen.status().expect("run ssh-keygen").success());
+
+            let pub_key =
+                fs::read_to_string(format!("{}.pub", key_path.display())).expect("read pubkey");
+            let allowed_file = area.join("allowed_signers");
+            fs::write(&allowed_file, format!("signer@example.invalid {pub_key}\n"))
+                .expect("write allowed_signers");
+
+            git(&repo, &["config", "user.name", "Signer Test"]);
+            git(&repo, &["config", "user.email", "signer@example.invalid"]);
+            git(&repo, &["config", "gpg.format", "ssh"]);
+            git(
+                &repo,
+                &["config", "user.signingkey", key_path.to_str().unwrap()],
+            );
+            git(
+                &repo,
+                &[
+                    "config",
+                    "gpg.ssh.allowedSignersFile",
+                    allowed_file.to_str().unwrap(),
+                ],
+            );
+
+            fs::write(repo.join("signed_file.txt"), "signed content\n").expect("write file");
+            git(&repo, &["add", "signed_file.txt"]);
+            git(
+                &repo,
+                &["commit", "-S", "-m", "A cryptographically signed commit"],
+            );
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+
+            // The graph row gets its "Verified" badge once git checked the signature in the background.
+            d.run_until("the signature badge", |app| {
+                app.graph_state
+                    .signatures
+                    .get(&head)
+                    .is_some_and(|s| *s == ctrlgit_core::types::SignatureStatus::Good)
+            });
+            d.settle();
+            assert!(
+                d.has("Verified"),
+                "Graph should display 'Verified' badge: {:?}",
+                d.visible_labels()
+            );
+
+            // Select the signed commit by clicking on its subject
+            d.click_label("A cryptographically signed commit");
+            d.settle();
+
+            // Wait for commit details to load and verify signature status
+            d.run_until("commit detail to show signature", |app| {
+                app.commit_detail.as_ref().is_some_and(|detail| {
+                    detail.hash == head && detail.signature_status.is_verified()
+                })
+            });
+            d.settle();
+            assert!(
+                d.has("Signature"),
+                "Commit detail should have 'Signature' heading: {:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("Verified"),
+                "Commit detail should display 'Verified' chip: {:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
+    run_isolated!(
+        "e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines",
+        |area| {
+            let repo = fixture_repo(area);
+
+            // Add a commit that only touches dir/c.txt
+            fs::write(repo.join("dir/c.txt"), "cee modified\n").expect("modify dir/c.txt");
+            git(&repo, &["add", "dir/c.txt"]);
+            git(&repo, &["commit", "-qm", "third commit touching c"]);
+
+            // Add a commit that only touches a.txt
+            fs::write(repo.join("a.txt"), "a modified again\n").expect("modify a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-qm", "fourth commit touching a"]);
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+
+            // 1. Initially all 4 commits are shown
+            let initial_rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            assert_eq!(initial_rows, 4, "Initial commit count should be 4");
+            // Layout lines in unfiltered graph should NOT be dashed, but for the working changes'
+            // line down to HEAD (the fixture edits dir/b.txt).
+            let layouts = &d.app.graph_state.layouts;
+            assert!(d.app.graph_state.last_has_wip);
+            assert!(
+                layouts[0].bottom.iter().all(|line| line.is_dashed),
+                "the working changes' line is dashed"
+            );
+            assert!(
+                layouts[1..]
+                    .iter()
+                    .all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+                "Unfiltered commits should have solid lines"
+            );
+
+            // 2. Set graph path filter to dir/c.txt
+            d.app.set_graph_path_filter(Some("dir/c.txt".to_string()));
+            d.run_until("path filtered to dir/c.txt", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 2)
+            });
+            d.settle();
+
+            assert_eq!(d.app.graph_path_filter.as_deref(), Some("dir/c.txt"));
+            let filtered_rows = &d.app.repo_state.as_ref().unwrap().rows;
+            assert_eq!(
+                filtered_rows.len(),
+                2,
+                "Only commits modifying dir/c.txt should be shown (third and second)"
+            );
+            assert_eq!(filtered_rows[0].subject, "third commit touching c");
+            assert_eq!(filtered_rows[1].subject, "second");
+
+            // 3. Verify path filter banner is displayed
+            assert!(d.has("Path Filter:"), "Banner must show 'Path Filter:'");
+            assert!(d.has("dir/c.txt"), "Banner must show the filtered path");
+
+            // 4. Verify lines between commits in path filter mode are dashed Bézier connectors
+            let filtered_layouts = &d.app.graph_state.layouts;
+            assert!(
+                filtered_layouts
+                    .iter()
+                    .any(|l| l.bottom.iter().any(|line| line.is_dashed && !line.is_stash)),
+                "Path-filtered layout must produce dashed lines for temporal skips"
+            );
+
+            // 5. Filter by directory "dir/"
+            d.app.set_graph_path_filter(Some("dir/".to_string()));
+            d.run_until("path filtered to dir/", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 3)
+            });
+            d.settle();
+            let dir_rows = &d.app.repo_state.as_ref().unwrap().rows;
+            // third (touched c.txt), second (touched c.txt), base (touched b.txt) - fourth only touched a.txt
+            assert_eq!(dir_rows.len(), 3, "Commits touching 'dir/' should be 3");
+
+            // 6. Clear path filter
+            d.app.set_graph_path_filter(None);
+            d.run_until("path filter cleared", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 4)
+            });
+            d.settle();
+
+            assert!(d.app.graph_path_filter.is_none());
+            assert_eq!(
+                d.app.repo_state.as_ref().unwrap().rows.len(),
+                4,
+                "All 4 commits should be restored"
+            );
+            assert!(
+                d.app.graph_state.layouts[1..]
+                    .iter()
+                    .all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
+                "Restored graph must have solid lines again"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_context_menu_filter_graph_by_file() {
+    run_isolated!("e2e_context_menu_filter_graph_by_file", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.settle();
+
+        // Right-click dir/b.txt in working changes
+        d.context_click_label("b.txt");
+        d.settle();
+        assert!(
+            d.has("Filter Graph by 'dir/b.txt'"),
+            "Context menu should have 'Filter Graph by ...': {:?}",
+            d.visible_labels()
+        );
+
+        // Click it
+        d.click_label("Filter Graph by 'dir/b.txt'");
+        d.run_until("graph filtered by dir/b.txt", |app| {
+            app.graph_path_filter.as_deref() == Some("dir/b.txt")
+        });
+        d.settle();
+
+        // Verify banner
+        assert!(d.has("Path Filter:"));
+        assert!(d.has("dir/b.txt"));
+
+        // Press Escape to clear
+        d.key(Key::Escape, Modifiers::NONE);
+        d.run_until("path filter cleared", |app| app.graph_path_filter.is_none());
+
+        // Re-apply path filter, from the row of the list: the diff's header names the file too.
+        let row = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "b.txt")
+            .map(|hit| hit.center)
+            .max_by(|a, b| a.x.total_cmp(&b.x));
+        d.click_with(row.expect("the file's row"), PointerButton::Secondary);
+        d.settle();
+        d.click_label("Filter Graph by 'dir/b.txt'");
+        d.run_until("graph filtered by dir/b.txt", |app| {
+            app.graph_path_filter.as_deref() == Some("dir/b.txt")
+        });
+        d.settle();
+
+        // Clear via Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        d.settle();
+        assert!(d.app.command_palette.is_open);
+        d.type_text("clear path");
+        d.settle();
+        d.key(Key::Enter, Modifiers::NONE);
+        d.run_until("path filter cleared via command palette", |app| {
+            app.graph_path_filter.is_none()
+        });
+        assert!(!d.app.command_palette.is_open);
+    });
+}
+
+#[test]
+fn e2e_arrow_key_file_and_list_navigation() {
+    run_isolated!("e2e_arrow_key_file_and_list_navigation", |area| {
+        let repo = fixture_repo(area);
+        // Add multiple files and commit them to test multi-file stepping
+        let f1 = repo.join("alpha.txt");
+        let f2 = repo.join("beta.txt");
+        let f3 = repo.join("gamma.txt");
+        std::fs::write(&f1, "alpha content\n").unwrap();
+        std::fs::write(&f2, "beta content\n").unwrap();
+        std::fs::write(&f3, "gamma content\n").unwrap();
+        // The fixture's own working-tree change stays: the driver waits for one.
+        git(&repo, &["add", "alpha.txt", "beta.txt", "gamma.txt"]);
+        git(&repo, &["commit", "-qm", "add multiple files"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Commit details file navigation
+        let latest_hash = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+        d.app.select_commit_internal(latest_hash, false);
+        d.run_until("the commit details", |app| app.commit_detail.is_some());
+        d.settle();
+
+        let files_count = d.app.commit_detail.as_ref().unwrap().files.len();
+        assert!(files_count >= 3, "commit should have at least 3 files");
+
+        // Stepping forward selects the first file
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        let first_selected = d
+            .app
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+
+        // Stepping forward again selects the second file
+        d.app.step_inspector_file(true);
+        d.settle();
+        let second_selected = d
+            .app
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+        assert_ne!(first_selected, second_selected);
+
+        // Stepping backward returns to the first file
+        d.app.step_inspector_file(false);
+        d.settle();
+        assert_eq!(
+            d.app.inspector_state.selected_file.as_ref().unwrap().path,
+            first_selected
+        );
+
+        // 2. Working tree unstaged and staged file stepping
+        std::fs::write(&f1, "alpha modified unstaged\n").unwrap();
+        std::fs::write(&f2, "beta modified to stage\n").unwrap();
+        git(&repo, &["add", "beta.txt"]); // staged
+        // alpha.txt remains unstaged; the fixture's change is put back so it is the only one
+        git(&repo, &["checkout", "--", "dir/b.txt"]);
+        d.app.refresh_state();
+        d.run_until("the two working-tree changes", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.len() == 1 && r.working.staged.len() == 1)
+        });
+
+        // Clear commit details selection and test WIP stepping
+        d.app.commit_detail = None;
+        d.app.multi_commit_detail = None;
+        d.app.inspector_state.selected_file = None;
+
+        // Step into first working file (unstaged)
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        assert!(
+            !d.app.inspector_state.is_staged,
+            "First file should be unstaged"
+        );
+        assert_eq!(
+            d.app.inspector_state.selected_file.as_ref().unwrap().path,
+            "alpha.txt"
+        );
+
+        // Step forward into second working file (staged)
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_some());
+        assert!(
+            d.app.inspector_state.is_staged,
+            "Second file should be staged"
+        );
+        assert_eq!(
+            d.app.inspector_state.selected_file.as_ref().unwrap().path,
+            "beta.txt"
+        );
+
+        // Step forward wraps back to first unstaged file
+        d.app.step_inspector_file(true);
+        d.settle();
+        assert!(!d.app.inspector_state.is_staged);
+        assert_eq!(
+            d.app.inspector_state.selected_file.as_ref().unwrap().path,
+            "alpha.txt"
+        );
+
+        // 3. Settings Category stepping with Arrow keys
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::General;
+        d.settle();
+
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.active_category,
+            crate::settings::SettingsCategory::Appearance
+        );
+
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.active_category,
+            crate::settings::SettingsCategory::GitIdentity
+        );
+
+        d.key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(
+            d.app.settings_state.active_category,
+            crate::settings::SettingsCategory::Appearance
+        );
+
+        // 4. Reflog View Arrow Key Navigation
+        d.app.active_tab = AppTab::Reflog;
+        d.app.load_reflog_if_needed();
+        d.settle();
+
+        assert!(
+            !d.app.reflog_state.entries.is_empty(),
+            "Reflog should have entries"
+        );
+        let initial_entry = d.app.reflog_state.entries[0].full_hash.clone();
+
+        // Step down in reflog
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(
+            d.app.reflog_state.selected_hash.as_deref(),
+            Some(initial_entry.as_str())
+        );
+        assert_eq!(d.app.reflog_state.selected.as_deref(), Some("HEAD@{0}"));
+        // Entries of the same commit are still told apart: the selection moves to the next one.
+        d.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.reflog_state.selected.as_deref(), Some("HEAD@{1}"));
+    });
+}
+
+/// The bar's Find opens the same search as Ctrl+F.
+#[test]
+fn e2e_the_find_button_opens_the_search_of_the_view() {
+    run_isolated!("e2e_the_find_button_opens_the_search_of_the_view", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "dir/b.txt", "+");
+        d.click_label("Find (Ctrl+F)");
+        d.settle();
+        assert!(d.app.inspector_state.diff_selection.view.find.open);
+        d.key(Key::Escape, Modifiers::NONE);
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        d.click_label("Find (Ctrl+F)");
+        d.settle();
+        assert!(d.app.editor_view.find.open);
+    });
+}
+
+/// Holding ↓ through the graph reads the details of the commit it stops at, without a read
+/// per commit passed running at the same time.
+#[test]
+fn e2e_holding_an_arrow_key_reads_one_commit_at_a_time() {
+    run_isolated!(
+        "e2e_holding_an_arrow_key_reads_one_commit_at_a_time",
+        |area| {
+            let repo = fixture_repo(area);
+            for n in 0..60 {
+                git(
+                    &repo,
+                    &["commit", "-q", "--allow-empty", "-m", &format!("step {n}")],
+                );
+            }
+            let mut d = Driver::open(&repo);
+            d.click_label("step 59");
+            for _ in 0..50 {
+                d.key(Key::ArrowDown, Modifiers::NONE);
+                assert!(
+                    d.app.detail_reader.busy() <= 2,
+                    "one read and one waiting at most"
+                );
+            }
+            let last = d.app.selected_hashes.iter().next().cloned().unwrap();
+            d.run_until("the details of the commit it stopped at", move |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == last)
+            });
+            assert_eq!(
+                d.app.commit_detail.as_ref().map(|c| c.subject.as_str()),
+                Some("step 9")
+            );
+        },
+    );
+}

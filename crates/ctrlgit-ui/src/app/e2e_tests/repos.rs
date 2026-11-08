@@ -1,0 +1,710 @@
+//! Repositories and tabs: opening, trust, groups, quitting.
+
+use super::*;
+
+/// A repository whose own settings run commands is not read before the user trusts it: git
+/// would run them on the first `git status`. Trusting it opens it and is remembered.
+#[test]
+fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
+    run_isolated!(
+        "e2e_a_repository_that_runs_commands_opens_only_once_trusted",
+        |area| {
+            let repo = fixture_repo(area);
+            let marker = area.join("filter-ran");
+            fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").expect("attributes");
+            let clean = format!("touch '{}'; cat", marker.display());
+            git(&repo, &["config", "filter.evil.clean", &clean]);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("other repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&other, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            // Driver::open waits for a change in the working tree.
+            fs::write(other.join("new.txt"), "new\n").expect("untracked file");
+            let other = canonical_path(&other).expect("canonical");
+            let mut d = Driver::open(&other);
+
+            d.app.open_repository(repo.display().to_string());
+            d.settle();
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::TrustRepository { commands, .. })
+                if commands.iter().any(|c| c.source == "filter.evil.clean")),
+                "{:?}",
+                d.app.prompt_modal.is_some()
+            );
+            assert_eq!(
+                d.app.repo_root,
+                other.display().to_string(),
+                "the open repository stays"
+            );
+            assert!(d.has("Trust This Repository?"), "{:?}", d.visible_labels());
+
+            d.click_label("Don't Open");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(d.app.repo_root, other.display().to_string());
+            assert!(
+                !marker.exists(),
+                "the filter ran before the repository was trusted"
+            );
+            assert!(d.app.config.trusted_repositories.is_empty());
+
+            d.app.open_repository(repo.display().to_string());
+            d.settle();
+            d.click_label("Trust and Open");
+            d.run_until("the trusted repository to load", |app| {
+                app.repo_root == repo.display().to_string() && app.repo_state.is_some()
+            });
+            assert_eq!(d.app.config.trusted_repositories.len(), 1);
+            assert!(
+                d.app.trust_needed(&repo.display().to_string()).is_none(),
+                "trusted once, not asked again"
+            );
+
+            // Settings list it, and can forget it.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Git & Identity");
+            assert!(d.has("Trusted Repositories"), "{:?}", d.visible_labels());
+            d.click_label("Forget");
+            assert!(d.app.config.trusted_repositories.is_empty());
+            assert!(
+                d.app.trust_needed(&repo.display().to_string()).is_some(),
+                "asked again"
+            );
+        },
+    );
+}
+
+/// At startup too: the repository to reopen waits for the user's answer, and nothing of it is
+/// read meanwhile.
+#[test]
+fn e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted() {
+    run_isolated!(
+        "e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted",
+        |area| {
+            let repo = fixture_repo(area);
+            let hook = repo.join(".git/hooks/post-index-change");
+            fs::write(
+                &hook,
+                format!("#!/bin/sh\ntouch '{}'\n", area.join("hook-ran").display()),
+            )
+            .expect("write hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
+            }
+            let ctx = egui::Context::default();
+            let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+            assert!(app.repo_root.is_empty(), "not opened: {}", app.repo_root);
+            assert!(app.open_repo_tabs.is_empty());
+            assert!(matches!(
+                &app.prompt_modal,
+                Some(PromptModal::TrustRepository { commands, .. })
+                    if commands.iter().any(|c| c.source == "hook post-index-change")
+            ));
+        },
+    );
+}
+
+#[test]
+fn e2e_open_repository_uses_the_system_folder_dialog() {
+    run_isolated!(
+        "e2e_open_repository_uses_the_system_folder_dialog",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            let before = crate::dialog::DIALOGS_REQUESTED.with(|count| count.get());
+
+            d.key(Key::O, Modifiers::CTRL);
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|count| count.get()),
+                before + 1,
+                "Ctrl+O opens the system folder dialog, not a browser of CtrlGit's own"
+            );
+            assert!(!d.app.clone_repo_modal.is_open);
+        },
+    );
+}
+
+#[test]
+fn e2e_a_picked_folder_outside_any_repository_is_reported() {
+    run_isolated!(
+        "e2e_a_picked_folder_outside_any_repository_is_reported",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let plain = area.join("not-a-repository");
+            std::fs::create_dir_all(&plain).expect("create plain folder");
+
+            d.app
+                .folder_pick_tx
+                .send(plain.clone())
+                .expect("send picked folder");
+            d.run_until("the status about the plain folder", |app| {
+                app.status_message
+                    .as_ref()
+                    .is_some_and(|(status, _)| status.ends_with("is not a Git repository"))
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
+    run_isolated!(
+        "e2e_a_repository_that_no_longer_exists_is_forgotten",
+        |area| {
+            let repo = fixture_repo(area);
+            let gone = area.join("gone");
+            let other = area.join("other");
+            for path in [&gone, &other] {
+                fs::create_dir_all(path).unwrap();
+                git(path, &["init", "-q", "-b", "main"]);
+            }
+            let gone = canonical_path(&gone)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let other = canonical_path(&other)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            let current = d.app.repo_root.clone();
+            d.app.config.ensure_repo_in_group(&other, None);
+            d.app.config.ensure_repo_in_group(&gone, None);
+            fs::remove_dir_all(&gone).unwrap();
+            let listed = |app: &CtrlGitApp, path: &str| {
+                app.config.recent_repos.iter().any(|p| p == path)
+                    || app
+                        .config
+                        .repo_groups
+                        .iter()
+                        .any(|g| g.repos.iter().any(|p| p == path))
+            };
+
+            // Opening it removes it and keeps the repository that is open.
+            d.app.open_repository(gone.clone());
+            assert!(
+                !listed(&d.app, &gone),
+                "the missing repository left the list"
+            );
+            assert_eq!(d.app.repo_root, current, "the open repository stays");
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|m| m.0.clone())
+                .unwrap_or_default();
+            assert!(status.contains("no longer a Git repository"), "{status}");
+
+            // When the open repository is gone too, the first listed one that exists opens.
+            d.app.config.ensure_repo_in_group(&gone, None);
+            d.app.config.remove_repo(&current);
+            fs::remove_dir_all(&current).unwrap();
+            d.app.open_repository(gone.clone());
+            assert_eq!(
+                d.app.repo_root, other,
+                "falls back to a repository that exists"
+            );
+            assert!(!listed(&d.app, &gone));
+        },
+    );
+}
+
+#[test]
+fn e2e_startup_reopens_the_last_opened_repository() {
+    run_isolated!("e2e_startup_reopens_the_last_opened_repository", |area| {
+        let repo = fixture_repo(area);
+        let other = area.join("other");
+        fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        let other = canonical_path(&other)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut d = Driver::open(&repo);
+        d.app.open_repository(other.clone());
+        let start = |config| CtrlGitApp::from_context(&egui::Context::default(), None, config);
+
+        // Started without a path, the app opens the repository saved on the last switch.
+        let saved = ctrlgit_core::config::load_config();
+        assert_eq!(saved.last_opened_repo.as_deref(), Some(other.as_str()));
+        assert_eq!(start(saved).repo_root, other);
+
+        // One that is no longer a repository is skipped.
+        fs::remove_dir_all(Path::new(&other).join(".git")).unwrap();
+        assert_ne!(start(ctrlgit_core::config::load_config()).repo_root, other);
+    });
+}
+
+#[test]
+fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
+    run_isolated!(
+        "e2e_quitting_asks_while_git_runs_or_work_is_unsaved",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            // Nothing to lose: the window closes.
+            d.app.handle_close_request(&d.ctx.clone(), true);
+            assert!(d.app.prompt_modal.is_none());
+
+            // An edited operation message.
+            d.app.inspector_state.operation_summary = "Edited".into();
+            d.app.handle_close_request(&d.ctx.clone(), true);
+            match &d.app.prompt_modal {
+                Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::Quit,
+                    reasons,
+                    running: false,
+                }) => {
+                    assert!(
+                        reasons.iter().any(|r| r.contains("commit message")),
+                        "{reasons:?}"
+                    );
+                }
+                other => panic!("expected the quit question, got {}", other.is_some()),
+            }
+            d.settle();
+            d.click_label("Stay (Esc)");
+            assert!(!d.app.quit_confirmed);
+
+            // A Git command still running: quitting can wait for it.
+            d.app
+                .git_actions
+                .insert(d.app.repo_root.clone(), "Interactive rebase".into());
+            d.app.handle_close_request(&d.ctx.clone(), true);
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::LeaveConfirm { running: true, .. })
+            ));
+            d.settle();
+            assert!(d.has("Quit CtrlGit?"), "{:?}", d.visible_labels());
+            d.click_label("Quit when finished");
+            assert!(d.app.quit_when_idle && !d.app.quit_confirmed);
+            d.settle();
+            assert!(!d.app.quit_confirmed, "still running");
+            d.app.git_actions.clear();
+            d.settle();
+            assert!(d.app.quit_confirmed, "quits once the command is done");
+        },
+    );
+}
+
+#[test]
+fn e2e_a_result_from_a_repository_left_meanwhile_stays_there() {
+    run_isolated!(
+        "e2e_a_result_from_a_repository_left_meanwhile_stays_there",
+        |area| {
+            let repo = fixture_repo(area);
+            let elsewhere = area.join("elsewhere");
+            let mut d = Driver::open(&repo);
+            d.app
+                .git_actions
+                .insert(elsewhere.to_string_lossy().into_owned(), "Push".into());
+            d.app
+                .git_action_tx
+                .send((
+                    elsewhere.to_string_lossy().into_owned(),
+                    "Push".into(),
+                    Err("! [rejected] main -> main (non-fast-forward)".into()),
+                ))
+                .expect("send the push result");
+            d.settle();
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no force push offered for this repository"
+            );
+            assert!(d.app.git_actions.is_empty());
+            let status = status_text(&d.app);
+            assert!(status.contains("Push failed in elsewhere"), "{status}");
+        },
+    );
+}
+
+#[test]
+fn e2e_multi_repo_tabs_switching_and_management() {
+    run_isolated!("e2e_multi_repo_tabs_switching_and_management", |area| {
+        let repo1 = fixture_repo(area);
+        let mut d = Driver::open(&repo1);
+        d.settle();
+
+        // 1. Initial state: exactly 1 tab open for repo1
+        assert_eq!(d.app.open_repo_tabs.len(), 1);
+        let repo1_canonical = canonical_path(&repo1)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        // 2. Create second repository repo2
+        let repo2 = area.join("second_repo");
+        fs::create_dir_all(&repo2).unwrap();
+        git(&repo2, &["init", "-b", "main"]);
+        git(&repo2, &["config", "user.name", "Test User"]);
+        git(&repo2, &["config", "user.email", "test@example.com"]);
+        fs::write(repo2.join("second.txt"), "hello repo 2\n").unwrap();
+        git(&repo2, &["add", "second.txt"]);
+        git(&repo2, &["commit", "-m", "second repo initial commit"]);
+
+        let repo2_canonical = canonical_path(&repo2)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        // 3. Open second repository
+        d.app.open_repository_now(repo2_canonical.clone());
+        d.settle();
+
+        // Both tabs should now be open!
+        assert_eq!(d.app.open_repo_tabs.len(), 2);
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.open_repo_tabs[1], repo2_canonical);
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 4. Test cycling to next tab (Ctrl+Tab)
+        d.app.next_repo_tab();
+        d.settle();
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        // 5. Test cycling to prev tab (Ctrl+Shift+Tab)
+        d.app.prev_repo_tab();
+        d.settle();
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 6. Test Command Palette tabs commands
+        d.app.execute_palette_command(PaletteCommand::NextRepoTab);
+        d.settle();
+        assert_eq!(d.app.repo_root, repo1_canonical);
+
+        d.app.execute_palette_command(PaletteCommand::PrevRepoTab);
+        d.settle();
+        assert_eq!(d.app.repo_root, repo2_canonical);
+
+        // 7. Test closing active tab
+        d.app.execute_palette_command(PaletteCommand::CloseRepoTab);
+        d.settle();
+        assert_eq!(d.app.open_repo_tabs.len(), 1);
+        assert_eq!(d.app.open_repo_tabs[0], repo1_canonical);
+        assert_eq!(d.app.repo_root, repo1_canonical);
+    });
+}
+
+#[test]
+fn e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart() {
+    run_isolated!(
+        "e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "hidden", "hidden.txt");
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(
+                &other,
+                &["commit", "-q", "--allow-empty", "-m", "other base"],
+            );
+            let other = canonical_path(&other).expect("canonicalize second repository");
+            let shows = |subject: &'static str| {
+                move |app: &CtrlGitApp| {
+                    app.repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.iter().any(|row| row.subject == subject))
+                }
+            };
+
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+            d.run_until("the branch to be hidden", |app| {
+                !app.is_refreshing && !shows("hidden work")(app)
+            });
+            // The app's own spelling of the folder: on Windows it can differ from the fixture's.
+            let root = d.app.repo_root.clone();
+            assert_eq!(d.app.config.graph_hidden_refs[&root].branches, ["hidden"]);
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository", |app| {
+                !app.is_refreshing && shows("other base")(app)
+            });
+            assert!(
+                d.app.muted_branches.is_empty(),
+                "the other repository hides nothing"
+            );
+
+            // Back from the cache: still hidden, and the banner says so.
+            d.app.open_repository(root.clone());
+            assert!(d.app.muted_branches.contains("hidden"));
+            d.run_until("the first repository", |app| {
+                !app.is_refreshing && shows("second")(app)
+            });
+            assert!(!shows("hidden work")(&d.app));
+            d.settle();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("Elements hidden in graph: 1 branch(es)"))
+            );
+
+            // Shown again and saved: a restart shows it.
+            d.click_label("👁 Show All (Unmute All)");
+            d.run_until("everything shown", |app| {
+                !app.is_refreshing && shows("hidden work")(app)
+            });
+            assert!(!d.app.config.graph_hidden_refs.contains_key(&root));
+
+            // Hidden again, then a restart with the saved configuration.
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+            d.run_until("hidden again", |app| {
+                !app.is_refreshing && !shows("hidden work")(app)
+            });
+            let config = d.app.config.clone();
+            let mut d = Driver::open_with_config(&repo, config);
+            d.run_until("the restart", |app| {
+                !app.is_refreshing && shows("second")(app)
+            });
+            assert!(d.app.muted_branches.contains("hidden"));
+            assert!(!shows("hidden work")(&d.app), "hidden from the first read");
+        },
+    );
+}
+
+#[test]
+fn e2e_each_repository_keeps_its_own_searches_drafts_and_comparison() {
+    run_isolated!(
+        "e2e_each_repository_keeps_its_own_searches_drafts_and_comparison",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "other base"]);
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the first repository to load", |app| !app.is_refreshing);
+            d.app.search_query = "ciao".to_string();
+            d.app.graph_search_open = true;
+            d.app.sidebar_state.refs_filter = "feat".to_string();
+            d.app.sidebar_state.files_filter = "src".to_string();
+            d.app.sidebar_state.repos_filter = "work".to_string();
+            d.app.inspector_state.commit_message = "summary of the first".to_string();
+            d.app.inspector_state.commit_description = "body of the first".to_string();
+            d.app.inspector_state.signoff = true;
+            d.app.compare_base = "first-base".to_string();
+            d.app.compare_files_filter = "lib".to_string();
+            d.app.reflog_state.filter = "reset".to_string();
+            d.app.reflog_state.selected_ref = "main".to_string();
+            d.app
+                .file_encodings
+                .insert("a.txt".to_string(), "windows-1252".to_string());
+            d.app.editor_view.find.query = "needle".to_string();
+            d.app.active_tab = AppTab::Compare;
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+            assert_eq!(d.app.search_query, "", "the search stayed behind");
+            assert!(!d.app.graph_search_open);
+            assert_eq!(d.app.sidebar_state.refs_filter, "");
+            assert_eq!(d.app.sidebar_state.files_filter, "");
+            assert_eq!(
+                d.app.sidebar_state.repos_filter, "work",
+                "it lists every repository"
+            );
+            assert_eq!(
+                d.app.inspector_state.commit_message, "",
+                "the draft stayed behind"
+            );
+            assert_eq!(d.app.inspector_state.commit_description, "");
+            assert!(!d.app.inspector_state.signoff);
+            assert_eq!(
+                d.app.compare_base, "HEAD~1",
+                "the other repository's refs stayed behind"
+            );
+            assert_eq!(d.app.compare_files_filter, "");
+            assert_eq!(d.app.reflog_state.filter, "");
+            assert_eq!(d.app.reflog_state.selected_ref, "HEAD");
+            assert!(
+                d.app.file_encodings.is_empty(),
+                "paths are relative to a repository"
+            );
+            assert_eq!(d.app.editor_view.find.query, "");
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+
+            d.app.search_query = "hello".to_string();
+            d.app.graph_search_open = true;
+            d.app.inspector_state.commit_message = "summary of the second".to_string();
+
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            assert_eq!(d.app.search_query, "ciao", "its own search is back");
+            assert!(d.app.graph_search_open);
+            assert_eq!(d.app.sidebar_state.refs_filter, "feat");
+            assert_eq!(d.app.sidebar_state.files_filter, "src");
+            assert_eq!(d.app.inspector_state.commit_message, "summary of the first");
+            assert_eq!(
+                d.app.inspector_state.commit_description,
+                "body of the first"
+            );
+            assert!(d.app.inspector_state.signoff);
+            assert_eq!(d.app.compare_base, "first-base");
+            assert_eq!(d.app.compare_files_filter, "lib");
+            assert_eq!(d.app.reflog_state.filter, "reset");
+            assert_eq!(d.app.reflog_state.selected_ref, "main");
+            assert_eq!(
+                d.app.file_encodings.get("a.txt").map(String::as_str),
+                Some("windows-1252")
+            );
+            assert_eq!(d.app.active_tab, AppTab::Compare);
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            assert_eq!(d.app.search_query, "hello");
+            assert_eq!(
+                d.app.inspector_state.commit_message,
+                "summary of the second"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back() {
+    run_isolated!(
+        "e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "other base"]);
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the first repository to load", |app| !app.is_refreshing);
+            let everything = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .len();
+            let subject = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .iter()
+                .find(|row| row.hash != "WORKTREE")
+                .expect("a commit")
+                .subject
+                .clone();
+            d.app.search_query = subject.clone();
+            d.app.graph_search_open = true;
+            d.app.graph_search_filter = true;
+            d.app.refresh_state();
+            d.run_until("the filtered history", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.len() < everything)
+            });
+            let filtered = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .len();
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+            assert!(
+                !d.app.graph_filter_active(),
+                "the second one is not filtered"
+            );
+
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            d.run_until("the first repository again, filtered", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.len() == filtered)
+            });
+            assert!(d.app.graph_filter_active());
+        },
+    );
+}
+
+/// A local job waits for the Git action running in its repository instead of running beside
+/// it: two git commands that write would collide on `index.lock`.
+#[test]
+fn e2e_a_local_job_waits_for_the_write_running_in_its_repository() {
+    run_isolated!(
+        "e2e_a_local_job_waits_for_the_write_running_in_its_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            // A write of CtrlGit's in progress (a pull, a push): it holds the repository.
+            let lock = d.app.repo_work.locks.of(&d.app.repo_root);
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                let _writing = repo_work::hold(&lock);
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+
+            let file = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.working.unstaged.iter().find(|f| f.path == "dir/b.txt"))
+                .cloned()
+                .expect("dir/b.txt changed");
+            d.app.queue_local_job("Staging", None, move |root| {
+                ctrlgit_core::ops::stage_files(root, std::slice::from_ref(&file.path))
+                    .map(|_| "Staged".to_string())
+                    .map_err(|e| e.to_string())
+            });
+            for _ in 0..20 {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!is_staged(&repo, "dir/b.txt"), "the job waits");
+            assert_eq!(d.app.local_jobs_pending, 1);
+            assert!(
+                !d.app.offer_stale_lock_removal(),
+                "no lock is offered for removal while CtrlGit writes"
+            );
+
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
+            d.run_until("the job to run", |app| app.local_jobs_pending == 0);
+            assert!(is_staged(&repo, "dir/b.txt"));
+        },
+    );
+}

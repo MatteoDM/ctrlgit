@@ -1,0 +1,2308 @@
+//! Diffs, blame and the file view: text, images, Git LFS, whitespace.
+
+use super::*;
+
+#[test]
+fn e2e_blame_loads_in_the_background() {
+    run_isolated!("e2e_blame_loads_in_the_background", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        d.app.editor_blame_active = true;
+        d.app.open_editor_file("a.txt".into());
+        assert!(
+            d.app.editor_blame_result.is_none(),
+            "git blame must not run on the UI thread"
+        );
+        d.run_until("the blame of a.txt", |app| {
+            app.editor_blame_result.is_some()
+        });
+        let blame = d.app.editor_blame_result.as_ref().expect("blame");
+        assert_eq!(blame.lines.len(), 2);
+        assert!(d.app.editor_blame_active);
+    });
+}
+
+#[test]
+fn e2e_diff_style_setting_applies_now_and_after_a_restart() {
+    run_isolated!(
+        "e2e_diff_style_setting_applies_now_and_after_a_restart",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert_eq!(d.app.inspector_state.diff_mode, DiffMode::Unified);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Diff & Blame");
+            d.click_label("Side-by-Side (Split)");
+            assert_eq!(d.app.config.diff_style, "side-by-side");
+            d.settle();
+            assert_eq!(d.app.inspector_state.diff_mode, DiffMode::SideBySide);
+
+            // A restart reads the saved file.
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.diff_style, "side-by-side");
+            let mut restarted = Driver::open_with_config(&repo, saved);
+            restarted.settle();
+            assert_eq!(
+                restarted.app.inspector_state.diff_mode,
+                DiffMode::SideBySide
+            );
+
+            // The diff toolbar's toggle is the same setting.
+            restarted.app.set_diff_mode(DiffMode::Unified);
+            assert_eq!(ctrlgit_core::config::load_config().diff_style, "unified");
+        },
+    );
+}
+
+#[test]
+fn e2e_blame_settings_hide_and_reread_blame() {
+    run_isolated!("e2e_blame_settings_hide_and_reread_blame", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        d.app.editor_blame_active = true;
+        d.app.open_editor_file("a.txt".into());
+        d.run_until("the blame of a.txt", |app| {
+            app.editor_blame_result.is_some()
+        });
+
+        // -w -M changed: the blame is read again.
+        d.app.config.blame_ignore_whitespace_and_moves = true;
+        d.settle();
+        assert!(d.app.editor_blame_active);
+        d.run_until("the blame read again", |app| {
+            app.editor_blame_result.is_some()
+        });
+
+        // Blame turned off: the blame closes and its button is gone.
+        d.app.config.blame_enabled = false;
+        d.settle();
+        assert!(!d.app.editor_blame_active);
+        assert!(d.app.editor_blame_result.is_none());
+        assert!(!d.has("Toggle Git Blame"));
+    });
+}
+
+#[test]
+fn e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging() {
+    run_isolated!(
+        "e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging",
+        |area| {
+            let repo = fixture_repo(area);
+            let body: String = (0..400).map(|n| format!("line {n}\n")).collect();
+            fs::write(repo.join("long.txt"), &body).expect("write long.txt");
+            git(&repo, &["add", "long.txt"]);
+            git(&repo, &["commit", "-qm", "long"]);
+            let edited: String = (0..400)
+                .map(|n| {
+                    if n % 40 == 0 {
+                        format!("CHANGED {n}\n")
+                    } else {
+                        format!("line {n}\n")
+                    }
+                })
+                .collect();
+            fs::write(repo.join("long.txt"), edited).expect("edit long.txt");
+            let mut d = Driver::open(&repo);
+            let file = FileChange {
+                status: "M".into(),
+                path: "long.txt".into(),
+                old_path: None,
+            };
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.inspector_state.is_working_tree = true;
+            d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|diff| diff.contains("+CHANGED 360"))
+            });
+            d.settle();
+            assert!(d.has("CHANGED 0"), "the first change is in view on open");
+            d.click_label("Previous Change (Shift+F7)");
+            d.settle();
+            assert!(
+                d.has("CHANGED 360") && !d.has("CHANGED 0"),
+                "at the last change"
+            );
+
+            // A click places the caret; Esc drops it and the diff stays where it is.
+            d.click_label("CHANGED 360");
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_some()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_none()
+            );
+            assert!(
+                d.app.inspector_state.selected_file.is_some(),
+                "the first Esc keeps the diff open"
+            );
+            assert!(
+                d.has("CHANGED 360") && !d.has("CHANGED 0"),
+                "Esc keeps the diff where it is"
+            );
+
+            // Staging the line under the caret reads the diff again, still at the same place.
+            d.click_label("CHANGED 360");
+            d.settle();
+            d.context_click_label("CHANGED 360");
+            d.click_label("Stage Selected Lines (1)");
+            let index = repo.clone();
+            d.run_until("the line to be staged", move |_| {
+                git_stdout(&index, &["show", ":long.txt"]).contains("CHANGED 360")
+            });
+            d.run_until("the diff read again", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|diff| !diff.contains("+CHANGED 360"))
+            });
+            d.settle();
+            assert!(!d.has("CHANGED 0"), "staging keeps the diff where it is");
+
+            // Closing the diff frees its layout.
+            assert!(crate::inspector::diff_view::diff_layouts_kept(&d.ctx) > 0);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app.inspector_state.diff_content.is_none(),
+                "Esc closed the diff"
+            );
+            assert_eq!(crate::inspector::diff_view::diff_layouts_kept(&d.ctx), 0);
+        },
+    );
+}
+
+#[test]
+fn e2e_collapse_unchanged_off_shows_the_whole_file() {
+    run_isolated!("e2e_collapse_unchanged_off_shows_the_whole_file", |area| {
+        let repo = fixture_repo(area);
+        let body: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        fs::write(repo.join("long.txt"), &body).expect("write long.txt");
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        fs::write(
+            repo.join("long.txt"),
+            body.replace("line 20\n", "line twenty\n")
+                .replace("line 35\n", "line thirty-five\n"),
+        )
+        .expect("edit long.txt");
+        let mut d = Driver::open(&repo);
+        let file = FileChange {
+            status: "M".into(),
+            path: "long.txt".into(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the collapsed diff", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| diff.contains("+line twenty"))
+        });
+        let collapsed = d.app.inspector_state.diff_content.clone().unwrap();
+        assert!(
+            !collapsed.contains(" line 1\n"),
+            "5 lines of context only:\n{collapsed}"
+        );
+
+        d.app.config.flow_diff_collapse_unchanged = false;
+        d.run_until("the whole file", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| diff.contains(" line 1\n"))
+        });
+        assert!(
+            d.app
+                .inspector_state
+                .diff_content
+                .as_deref()
+                .unwrap()
+                .contains(" line 40\n")
+        );
+        d.app.config.flow_diff_collapse_unchanged = true;
+        d.run_until("the changes only", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| !diff.contains(" line 1\n"))
+        });
+        d.settle();
+
+        // The diff header's button switches between the changes and the whole file, the first
+        // change is focused automatically on open, and the arrows step through the changes
+        // with wrap-around.
+        d.click_label("Show Full File");
+        assert!(!d.app.config.flow_diff_collapse_unchanged);
+        d.run_until("the whole file from the button", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| diff.contains(" line 1\n"))
+        });
+        d.settle();
+        assert_eq!(
+            d.app.inspector_state.diff_selection.active_change,
+            Some(0),
+            "first diff is focused automatically on open"
+        );
+        d.click_label("Next Change (F7)");
+        d.settle();
+        assert_eq!(d.app.inspector_state.diff_selection.active_change, Some(1));
+        d.click_label("Next Change (F7)");
+        d.settle();
+        assert_eq!(
+            d.app.inspector_state.diff_selection.active_change,
+            Some(0),
+            "wraps around to the first change"
+        );
+        d.click_label("Previous Change (Shift+F7)");
+        d.settle();
+        assert_eq!(
+            d.app.inspector_state.diff_selection.active_change,
+            Some(1),
+            "wraps around to the last change"
+        );
+        d.click_label("Show Changes Only");
+        assert!(d.app.config.flow_diff_collapse_unchanged);
+        d.run_until("the changes only again", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| !diff.contains(" line 1\n"))
+        });
+    });
+}
+
+#[test]
+fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
+    run_isolated!(
+        "e2e_settings_editor_sets_autocrlf_for_the_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Editor & Line Endings");
+            assert_eq!(d.app.config.editor_font_size, 14.0);
+            assert_eq!(d.app.config.editor_tab_size, 4);
+            // "input" is offered for this repository (first row) and globally (second row).
+            let this_repository = d
+                .widget_matches("input")
+                .into_iter()
+                .map(|w| w.center)
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("autocrlf choices are shown");
+            d.click(this_repository);
+            assert_eq!(
+                ctrlgit_core::ops::get_autocrlf(repo.to_str().unwrap(), false)
+                    .as_deref()
+                    .unwrap_or(""),
+                "input"
+            );
+            d.settle();
+            d.click_label("CRLF");
+            assert_eq!(d.app.config.editor_line_ending, "crlf");
+        },
+    );
+}
+
+#[test]
+fn e2e_clicking_a_changed_file_loads_its_diff_in_the_background() {
+    run_isolated!(
+        "e2e_clicking_a_changed_file_loads_its_diff_in_the_background",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.click_label("b.txt");
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("dir/b.txt"),
+                "the file is selected on the click itself"
+            );
+            d.run_until("the diff to arrive", |app| {
+                !app.diff_loading
+                    && app
+                        .inspector_state
+                        .diff_content
+                        .as_deref()
+                        .is_some_and(|diff| diff.contains("+bee changed"))
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open() {
+    run_isolated!(
+        "e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open",
+        |area| {
+            // Alt+← is a word back in a text field (Option+← on macOS); it closed the file being
+            // edited (docs/CODE_REVIEW_2026-11.md, 5.7).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.open_file_in_editor("a.txt".into());
+            d.settle_until_still();
+            let text = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("two"))
+                .map(|hit| hit.rect.center())
+                .expect("the file's text is shown");
+            d.click(text);
+            d.settle();
+            assert!(
+                d.ctx.egui_wants_keyboard_input(),
+                "the editor has the keyboard"
+            );
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
+
+            // Outside the text it still goes back.
+            d.ctx.memory_mut(|memory| memory.stop_text_input());
+            d.settle();
+            d.key(Key::ArrowLeft, Modifiers::ALT);
+            assert_eq!(d.app.editor_file_path, None);
+        },
+    );
+}
+
+#[test]
+fn e2e_a_commit_message_names_who_gets_the_diff() {
+    run_isolated!("e2e_a_commit_message_names_who_gets_the_diff", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open_with(&repo, |app| {
+            app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+            app.config.ai.model = "llama3".into();
+            app.config.ai.endpoint = "http://127.0.0.1:9".into();
+        });
+        d.settle();
+        d.click_label("✨ AI Generate");
+        assert!(
+            status_text(&d.app).contains("Ollama (llama3) at 127.0.0.1:9"),
+            "{}",
+            status_text(&d.app)
+        );
+        d.run_until("the request to fail", |app| !app.ai_generating);
+        d.settle();
+        assert!(
+            status_text(&d.app).contains("AI generation failed"),
+            "{}",
+            status_text(&d.app)
+        );
+        assert!(
+            d.app.inspector_state.commit_message.is_empty(),
+            "nothing came back"
+        );
+
+        // Settings says the same before anything goes, and so does its test.
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        d.click_label("AI Assistant");
+        d.settle();
+        assert!(
+            d.has("Goes to Ollama (llama3) at 127.0.0.1:9, and to nobody else"),
+            "{:?}",
+            d.visible_labels()
+        );
+        d.click_label("⚡ Test Connection");
+        d.run_until("the test to end", |app| {
+            app.settings_state.ai_test_status.is_some()
+        });
+        let tested = d
+            .app
+            .settings_state
+            .ai_test_status
+            .clone()
+            .expect("a result")
+            .expect_err("nothing listens there");
+        assert!(
+            tested.starts_with("Ollama (llama3) at 127.0.0.1:9: "),
+            "{tested}"
+        );
+    });
+}
+
+#[test]
+fn e2e_rebase_editor_rewords_several_selected_commits() {
+    run_isolated!(
+        "e2e_rebase_editor_rewords_several_selected_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let commits: HashSet<String> = ["HEAD", "HEAD~1"]
+                .iter()
+                .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+                .collect();
+            d.app.selected_hashes = commits;
+
+            d.context_click_label("second");
+            d.click_label("✏ Edit messages of 2 commits...");
+            assert!(
+                d.app.rebase_editor.is_some(),
+                "the editor replaces the graph"
+            );
+            d.target("Start Rebase").expect("the editor is shown");
+
+            // The newest reworded commit's message is focused: replace it.
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("second, reworded");
+            d.click_label("Start Rebase");
+            d.run_until("the rebase to finish", |app| {
+                app.rebase_editor.is_none()
+                    && !app.git_action_running()
+                    && app.local_jobs_pending == 0
+            });
+
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s"]).trim(),
+                "second, reworded\nbase"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n",
+                "uncommitted changes are kept"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_rebase_editor_stops_at_a_commit_to_edit() {
+    run_isolated!("e2e_rebase_editor_stops_at_a_commit_to_edit", |area| {
+        // `edit` stops the rebase without an error, as git does; the status bar says so
+        // instead of "completed" (docs/GIT_SEMANTICS_AUDIT.md, 24).
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        d.app.selected_hashes = [head].into_iter().collect();
+        d.context_click_label("second");
+        d.click_label("Interactive rebase from here...");
+        d.target("Start Rebase").expect("the editor is shown");
+        d.key(Key::E, Modifiers::NONE);
+        d.settle();
+        assert_eq!(
+            d.app.rebase_editor.as_ref().unwrap().steps()[0].action,
+            ctrlgit_core::RebaseAction::Edit
+        );
+        d.click_label("Start Rebase");
+        d.run_until("the rebase to stop", |app| {
+            app.rebase_editor.is_none() && app.local_jobs_pending == 0
+        });
+        let status = d
+            .app
+            .status_message
+            .as_ref()
+            .map(|(text, _)| text.clone())
+            .unwrap_or_default();
+        assert!(status.starts_with("Stopped at"), "{status}");
+        assert_eq!(
+            ctrlgit_core::git::gitdir::detect_operation(&repo).as_deref(),
+            Some("rebase")
+        );
+    });
+}
+
+#[test]
+fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
+    run_isolated!(
+        "e2e_rebase_editor_cherry_picks_selected_commits_dropping_one",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+            fs::write(repo.join("one.txt"), "one\n").unwrap();
+            git(&repo, &["add", "one.txt"]);
+            git(&repo, &["commit", "-qm", "topic one"]);
+            fs::write(repo.join("two.txt"), "two\n").unwrap();
+            git(&repo, &["add", "two.txt"]);
+            git(&repo, &["commit", "-qm", "topic two"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let mut d = Driver::open(&repo);
+            d.app.selected_hashes = ["topic", "topic~1"]
+                .iter()
+                .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+                .collect();
+
+            d.context_click_label("topic two");
+            d.click_label("Cherry-Pick 2 commit(s)...");
+            d.target("Start Cherry-Pick").expect("the editor is shown");
+            // The newest row is selected: drop it.
+            d.key(Key::D, Modifiers::NONE);
+            assert_eq!(
+                d.app
+                    .rebase_editor
+                    .as_ref()
+                    .map(|editor| editor.rows[0].action),
+                Some(ctrlgit_core::RebaseAction::Drop)
+            );
+            d.click_label("Start Cherry-Pick");
+            d.run_until("the cherry-pick to finish", |app| {
+                app.rebase_editor.is_none()
+                    && !app.git_action_running()
+                    && app.local_jobs_pending == 0
+            });
+
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "main"]).trim(),
+                "topic one\nsecond\nbase"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["symbolic-ref", "--short", "HEAD"]).trim(),
+                "main"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_diffs_and_refreshes_start_no_git_process() {
+    run_isolated!("e2e_diffs_and_refreshes_start_no_git_process", |area| {
+        // On Windows a git process can cost a second; clicks and refreshes read in process.
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        let before = last_git_command_id();
+        d.click_label("b.txt");
+        d.run_until("the diff of b.txt", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| diff.contains("+bee changed"))
+        });
+        assert_eq!(
+            git_commands_since(&repo, before),
+            Vec::<String>::new(),
+            "a working-tree diff"
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.context_click_label("second");
+        d.click_label("🏷 Create Tag Here...");
+        match d.app.prompt_modal.as_mut() {
+            Some(PromptModal::CreateTag { name, .. }) => *name = "v1".into(),
+            _ => panic!("expected the tag dialog"),
+        }
+        let before = last_git_command_id();
+        d.click_label("Create Tag");
+        d.run_until("the tag and the refresh after it", |app| {
+            app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "v1"))
+        });
+        let commands = git_commands_since(&repo, before);
+        assert_eq!(
+            commands.len(),
+            1,
+            "only the tag itself runs git: {commands:?}"
+        );
+        assert!(commands[0].starts_with("git tag"), "{commands:?}");
+    });
+}
+
+/// The Git LFS buttons of Settings run on the app's job queue, never on the UI thread (most go
+/// to the server): the page waits for the answer and then says how it went. Without git-lfs
+/// they are off, the page saying to install it.
+#[test]
+fn e2e_settings_lfs_actions_run_on_the_job_queue() {
+    run_isolated!("e2e_settings_lfs_actions_run_on_the_job_queue", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.active_tab = AppTab::Settings;
+        d.app.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
+        d.settle();
+
+        if !ctrlgit_core::ops::is_lfs_installed() {
+            d.click_label("🧹 Prune LFS Cache Now");
+            assert_eq!(
+                d.app.settings_state.lfs_actions_pending, 0,
+                "nothing to run without git-lfs"
+            );
+            assert!(d.has("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files."));
+            return;
+        }
+        d.click_label("🧹 Prune LFS Cache Now");
+        assert_eq!(
+            d.app.settings_state.lfs_actions_pending, 1,
+            "queued, not run in the click's frame"
+        );
+        d.run_until("the prune answers", |app| {
+            app.settings_state.lfs_actions_pending == 0
+        });
+        let (message, _) = d
+            .app
+            .settings_state
+            .feedback_message
+            .clone()
+            .expect("the page says how it went");
+        assert!(
+            message.contains("LFS cache pruned") || message.contains("LFS prune"),
+            "{message}"
+        );
+    });
+}
+
+/// The LFS locks dialog releases your own locks and takes someone else's only after asking:
+/// `git lfs unlock` without force fails on them.
+#[test]
+fn e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs() {
+    run_isolated!(
+        "e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let lock = |path: &str, owner: &str, ours: Option<bool>| ctrlgit_core::ops::LfsLock {
+                id: path.len().to_string(),
+                path: path.to_string(),
+                owner: owner.to_string(),
+                locked_at: "2026-11-01T10:00:00Z".to_string(),
+                ours,
+            };
+            d.app.prompt_modal = Some(PromptModal::LfsLocks {
+                locks: vec![
+                    lock("art/hero.psd", "Alice", Some(false)),
+                    lock("data.bin", "Me", Some(true)),
+                ],
+            });
+            d.settle();
+            assert!(d.has("locked by Alice, since 2026-11-01"));
+            assert!(d.has("locked by Me (you), since 2026-11-01"));
+            assert_eq!(
+                d.count_text("🔓 Unlock"),
+                1,
+                "only your own lock is released plainly"
+            );
+            assert_eq!(
+                d.count_text("Force Unlock…"),
+                1,
+                "only someone else's lock is forced"
+            );
+
+            d.click_label("Force Unlock…");
+            match &d.app.prompt_modal {
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::ForceUnlockLfs { path, owner },
+                }) => {
+                    assert_eq!((path.as_str(), owner.as_str()), ("art/hero.psd", "Alice"));
+                }
+                other => panic!("the force unlock asks first, got {other:?}"),
+            }
+            assert!(d.has("Take Alice's Git LFS lock on 'art/hero.psd' away? Changes Alice is making to it can then conflict with yours."));
+            d.click_label("Cancel");
+            assert!(d.app.prompt_modal.is_none(), "nothing is forced on Cancel");
+        },
+    );
+}
+
+#[test]
+fn e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word() {
+    run_isolated!(
+        "e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("latin.txt"), b"caf\xe9 au lait\n").expect("write latin.txt");
+            git(&repo, &["add", "latin.txt"]);
+            git(&repo, &["commit", "-qm", "latin"]);
+            fs::write(repo.join("latin.txt"), b"caf\xe9 cr\xe8me au lait\n")
+                .expect("edit latin.txt");
+            let mut d = Driver::open(&repo);
+            let file = FileChange {
+                status: "M".into(),
+                path: "latin.txt".into(),
+                old_path: None,
+            };
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.inspector_state.is_working_tree = true;
+            d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+            d.run_until("the diff read as UTF-8", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|diff| diff.contains("+caf"))
+            });
+            d.settle();
+            assert!(d.app.diff_has_invalid_utf8, "Latin-1 bytes aren't UTF-8");
+            assert_eq!(d.app.diff_encoding, None);
+
+            // Read it again in Windows 1252 from the encoding button.
+            d.click_label("UTF-8");
+            d.click_label("Western (Windows 1252, ISO 8859-1)    windows-1252");
+            d.run_until("the diff read in Windows 1252", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|diff| diff.contains("+café crème au lait"))
+            });
+            d.settle();
+            assert_eq!(d.app.diff_encoding, Some("windows-1252"));
+            assert!(!d.app.diff_has_invalid_utf8);
+            assert!(d.has("café crème au lait"), "the line is drawn decoded");
+
+            // Back to UTF-8, then guessed: the guess finds Windows 1252 again.
+            d.click_label("windows-1252");
+            d.click_label("Unicode (UTF-8)    UTF-8");
+            d.run_until("the diff read as UTF-8 again", |app| {
+                app.diff_encoding.is_none() && app.diff_has_invalid_utf8
+            });
+            assert!(!d.app.file_encodings.contains_key("latin.txt"));
+            d.settle();
+            d.click_label("UTF-8");
+            d.click_label("Guess encoding");
+            d.run_until("the guessed encoding", |app| {
+                app.diff_encoding == Some("windows-1252")
+            });
+            assert_eq!(
+                d.app.file_encodings.get("latin.txt").map(String::as_str),
+                Some(ctrlgit_core::encoding::GUESS)
+            );
+            d.settle();
+
+            // Alt+Z wraps long lines, and again unwraps them.
+            assert!(!d.app.config.diff_word_wrap);
+            d.key(Key::Z, Modifiers::ALT);
+            assert!(d.app.config.diff_word_wrap);
+            d.key(Key::Z, Modifiers::ALT);
+            assert!(!d.app.config.diff_word_wrap);
+
+            // A double click on a word selects it; Esc drops the selection before closing the diff.
+            let line = d
+                .texts
+                .iter()
+                .rev()
+                .find(|hit| hit.text == "café crème au lait")
+                .map(|hit| hit.rect)
+                .expect("the added line");
+            let char_w = line.width() / "café crème au lait".chars().count() as f32;
+            d.double_click(pos2(line.left() + char_w * 7.5, line.center().y));
+            let selection = d
+                .app
+                .inspector_state
+                .diff_selection
+                .view
+                .selection
+                .expect("the word is selected");
+            // "café " is 6 bytes, "crème" 6 more.
+            assert_eq!((selection.start().col, selection.end().col), (6, 12));
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.diff_selection.view.selection, None);
+            assert!(
+                d.app.inspector_state.selected_file.is_some(),
+                "the first Esc only drops the selection"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_file_view_reads_a_file_in_the_guessed_encoding() {
+    run_isolated!(
+        "e2e_file_view_reads_a_file_in_the_guessed_encoding",
+        |area| {
+            let repo = fixture_repo(area);
+            let text = "Perché è così difficile? Più caffè, già pronto, però è là.\n";
+            // Latin-1, which these letters share with Windows 1252.
+            let latin: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+            fs::write(repo.join("latin.txt"), &latin).expect("write latin.txt");
+            let mut d = Driver::open(&repo);
+            d.app.open_editor_file("latin.txt".into());
+            d.settle();
+            assert_eq!(d.app.editor_encoding, "UTF-8");
+            assert!(d.app.editor_has_invalid_text);
+
+            d.click_label("UTF-8");
+            d.click_label("Guess encoding");
+            assert_eq!(d.app.editor_encoding, "windows-1252");
+            assert!(!d.app.editor_has_invalid_text);
+            assert_eq!(d.app.editor_file_content.as_deref(), Some(text));
+            d.settle();
+            assert!(d.has(text.trim_end()));
+        },
+    );
+}
+
+#[test]
+fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
+    run_isolated!(
+        "e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(
+                repo.join("notes.txt"),
+                "alpha one\nbeta two\ngamma three\nalpha four\n",
+            )
+            .expect("write notes.txt");
+            git(&repo, &["add", "notes.txt"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            fs::write(
+                repo.join("notes.txt"),
+                "alpha one\nbeta 2\ngamma three\nalpha four\nalpha five\n",
+            )
+            .expect("edit notes.txt");
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "notes.txt", "+alpha five");
+            let selection = |d: &Driver| d.app.inspector_state.diff_selection.view.selection;
+
+            // A click places the caret; a double click selects a word, whose other occurrences
+            // are highlighted and marked in the ruler.
+            let gamma = text_rect(&d, "gamma three");
+            d.click(pos2(gamma.left() + 20.0, gamma.center().y));
+            let caret = selection(&d).expect("a caret");
+            assert!(caret.is_empty());
+            assert_eq!(
+                d.app.inspector_state.diff_selection.selected_changes, 0,
+                "a context line changes nothing"
+            );
+            assert!(!d.has("Stage (1)"));
+            pause_clicks(&mut d);
+            let alpha = text_rect(&d, "alpha four");
+            d.double_click(pos2(alpha.left() + 10.0, alpha.center().y));
+            let word = selection(&d).expect("the word");
+            assert_eq!((word.start().col, word.end().col), (0, 5));
+
+            // Dragging from "beta 2" to the end of "alpha five" selects the lines between: the
+            // header and the right-click menu act on the changed ones.
+            pause_clicks(&mut d);
+            let beta = text_rect(&d, "beta 2");
+            let five = text_rect(&d, "alpha five");
+            d.drag(
+                pos2(beta.left() + 1.0, beta.center().y),
+                pos2(five.right() + 30.0, five.center().y),
+            );
+            let dragged = selection(&d).expect("the dragged selection");
+            assert!(dragged.end().line > dragged.start().line, "{dragged:?}");
+            assert_eq!(
+                d.app.inspector_state.diff_selection.selected_changes, 2,
+                "+beta 2 and +alpha five"
+            );
+            assert!(d.has("Stage (2)"));
+
+            // Ctrl+F searches the diff from the caret on, as VS Code does: the selection starts
+            // at "beta 2", so the first match it goes to is "alpha four", the second of three.
+            d.key(Key::F, Modifiers::CTRL);
+            assert!(d.app.inspector_state.diff_selection.view.find.open);
+            d.type_text("alpha");
+            d.settle();
+            assert!(d.has("2 of 3"));
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.has("3 of 3"));
+            assert_eq!(
+                selection(&d).map(|s| (s.start().col, s.end().col)),
+                Some((0, 5))
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.has("1 of 3"), "after the last match comes the first");
+            // Esc closes the search, then drops the selection; the diff stays open.
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(!d.app.inspector_state.diff_selection.view.find.open);
+            assert!(selection(&d).is_some());
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(selection(&d).is_none());
+            assert!(d.app.inspector_state.selected_file.is_some());
+
+            // Ctrl+click toggles non-contiguous lines for staging/discarding.
+            pause_clicks(&mut d);
+            let beta = text_rect(&d, "beta 2");
+            let five = text_rect(&d, "alpha five");
+            d.ctrl_click(pos2(beta.left() + 4.0, beta.center().y));
+            assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 1);
+            d.ctrl_click(pos2(five.left() + 4.0, five.center().y));
+            assert_eq!(
+                d.app.inspector_state.diff_selection.selected_changes, 2,
+                "both non-contiguous lines selected"
+            );
+            d.ctrl_click(pos2(five.left() + 4.0, five.center().y));
+            assert_eq!(
+                d.app.inspector_state.diff_selection.selected_changes, 1,
+                "Ctrl+click again deselects the line"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.diff_selection.selected_changes, 0);
+
+            // Shift+Down extends a selection line by line; the right-click menu stages it.
+            pause_clicks(&mut d);
+            let beta = text_rect(&d, "beta 2");
+            d.click(pos2(beta.left() + 1.0, beta.center().y));
+            d.key(Key::ArrowDown, Modifiers::SHIFT);
+            let extended = selection(&d).expect("extended");
+            assert_eq!(extended.caret.line, extended.anchor.line + 1);
+            d.click_with(
+                pos2(beta.left() + 4.0, beta.center().y),
+                PointerButton::Secondary,
+            );
+            assert!(d.has("Copy"), "{:?}", d.visible_labels());
+            d.click_label("Stage Selected Lines (1)");
+            d.run_until("the line staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "notes.txt"))
+            });
+            let staged = git_output(&repo, &["diff", "--cached", "--", "notes.txt"]);
+            assert!(
+                staged.contains("+beta 2") && !staged.contains("+alpha five"),
+                "{staged}"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
+    run_isolated!("e2e_whitespace_toggle_hides_changes_at_line_ends", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("ws.txt"), "one\n  two\nthree\n").expect("write ws.txt");
+        git(&repo, &["add", "ws.txt"]);
+        git(&repo, &["commit", "-qm", "ws"]);
+        fs::write(repo.join("ws.txt"), "one\n    two  \nthree changed\nfour\n")
+            .expect("edit ws.txt");
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "ws.txt", "+three changed");
+        assert!(
+            d.app
+                .inspector_state
+                .diff_content
+                .as_deref()
+                .unwrap()
+                .contains("-  two")
+        );
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(d.app.config.diff_ignore_trim_whitespace);
+        d.run_until("the diff without whitespace changes", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|t| !t.contains("-  two") && t.contains("+three changed"))
+        });
+        d.settle();
+
+        // Lines can still be staged: the patch is made from the real diff, without the hidden
+        // whitespace change.
+        let changed = text_rect(&d, "three changed");
+        // Past the first of its 13 characters, at any font size.
+        d.click(pos2(
+            changed.left() + changed.width() * 1.5 / 13.0,
+            changed.center().y,
+        ));
+        d.key(Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(
+            d.app.inspector_state.diff_selection.selected_changes, 2,
+            "-three and +three changed"
+        );
+        assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
+        d.click_label("Stage (2)");
+        d.run_until("the lines staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "ws.txt"))
+        });
+        let staged = git_output(&repo, &["diff", "--cached", "--", "ws.txt"]);
+        assert!(
+            staged.contains("+three changed")
+                && !staged.contains("-  two")
+                && !staged.contains("+four"),
+            "{staged}"
+        );
+        d.run_until("the rest of the diff", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|t| !t.contains("+three changed") && t.contains("+four"))
+        });
+        d.settle();
+
+        d.click_label("Show Leading/Trailing Whitespace Differences");
+        assert!(!d.app.config.diff_ignore_trim_whitespace);
+        d.run_until("the whitespace changes back", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|t| t.contains("-  two"))
+        });
+    });
+}
+
+#[test]
+fn e2e_a_caret_in_a_diff_that_gets_shorter_on_disk_is_dropped() {
+    run_isolated!(
+        "e2e_a_caret_in_a_diff_that_gets_shorter_on_disk_is_dropped",
+        |area| {
+            let repo = fixture_repo(area);
+            let base: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+            fs::write(repo.join("notes.txt"), &base).expect("write notes.txt");
+            git(&repo, &["add", "notes.txt"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            let edited = base
+                .replace("line 1\n", "first changed\n")
+                .replace("line 30\n", "last line changed here\n");
+            fs::write(repo.join("notes.txt"), edited).expect("edit notes.txt");
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "notes.txt", "+last line changed here");
+            let last = text_rect(&d, "last line changed here");
+            d.click(pos2(last.right() - 2.0, last.center().y));
+            let caret = d.app.inspector_state.diff_selection.view.selection;
+            assert!(caret.is_some_and(|c| c.caret.line > 8), "{caret:?}");
+
+            // An editor saves the file with one change left: the diff the refresh reads is
+            // shorter than the line the caret was on.
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 1\n", "first changed\n"),
+            )
+            .expect("edit notes.txt again");
+            d.app.refresh_state();
+            d.run_until("the shorter diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| !t.contains("last line changed here"))
+            });
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_none()
+            );
+            // The keys find no caret to move, and the diff stays open.
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_some());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped() {
+    run_isolated!(
+        "e2e_a_caret_on_a_line_that_changed_on_disk_is_dropped",
+        |area| {
+            let repo = fixture_repo(area);
+            let base: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+            fs::write(repo.join("notes.txt"), &base).expect("write notes.txt");
+            git(&repo, &["add", "notes.txt"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 5\n", "abcdefghijklmnop\n"),
+            )
+            .expect("edit notes.txt");
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "notes.txt", "+abcdefghijklmnop");
+            let changed = text_rect(&d, "abcdefghijklmnop");
+            d.click(pos2(
+                changed.left() + changed.width() * 7.0 / 16.0,
+                changed.center().y,
+            ));
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_some()
+            );
+
+            // The same line, as many letters, now two bytes each: the caret's byte would be
+            // inside one.
+            fs::write(
+                repo.join("notes.txt"),
+                base.replace("line 5\n", "èèèèèèèèèèèèèèèè\n"),
+            )
+            .expect("edit notes.txt again");
+            d.app.refresh_state();
+            d.run_until("the new diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("èèèè"))
+            });
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .diff_selection
+                    .view
+                    .selection
+                    .is_none()
+            );
+            d.key(Key::ArrowLeft, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_some());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_diff_too_large_is_read_only_when_asked() {
+    run_isolated!("e2e_a_diff_too_large_is_read_only_when_asked", |area| {
+        let repo = fixture_repo(area);
+        // Text at its start, sparse after: over the limit without writing 50 MB.
+        let huge = fs::File::create(repo.join("huge.log")).expect("create huge.log");
+        std::io::Write::write_all(&mut &huge, &b"a line of a log\n".repeat(600))
+            .expect("write huge.log");
+        huge.set_len(ctrlgit_core::ops::DIFF_SIZE_LIMIT + 1)
+            .expect("grow huge.log");
+        drop(huge);
+        let mut d = Driver::open(&repo);
+        let file = FileChange {
+            status: "?".into(),
+            path: "huge.log".into(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = false;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the size said", |app| app.diff_too_large.is_some());
+        d.settle();
+        assert!(
+            d.has("This diff is too large to show (50.00 MB)."),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(d.app.diff_error.is_none(), "not a failure of git");
+        assert!(
+            d.app
+                .status_message
+                .as_ref()
+                .is_none_or(|(message, _)| !message.contains("Could not load")),
+            "{:?}",
+            d.app.status_message
+        );
+
+        let asked = d.app.diff_request_id;
+        d.click_label("Show Anyway");
+        assert!(d.app.diff_too_large.is_none());
+        assert!(d.app.diff_request_id > asked, "read again");
+        assert!(
+            d.app
+                .large_diffs_shown
+                .contains(&(d.app.repo_root.clone(), "huge.log".to_string()))
+        );
+    });
+}
+
+#[test]
+fn e2e_a_diff_of_only_hidden_whitespace_changes_says_so() {
+    run_isolated!(
+        "e2e_a_diff_of_only_hidden_whitespace_changes_says_so",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("ind.txt"), "a\n  b\nc\n").expect("write ind.txt");
+            git(&repo, &["add", "ind.txt"]);
+            git(&repo, &["commit", "-qm", "ind"]);
+            fs::write(repo.join("ind.txt"), "a\n    b\nc\n").expect("indent ind.txt");
+            git(&repo, &["commit", "-qam", "indent"]);
+            fs::write(repo.join("ind.txt"), "a\n\tb\nc\n").expect("indent ind.txt again");
+            let hidden = "Only whitespace changes at the start or end of lines (hidden).";
+            let mut d = Driver::open(&repo);
+            d.app.config.diff_ignore_trim_whitespace = true;
+
+            // The diff view: not "no differences", and a button to show them.
+            let file = FileChange {
+                status: "M".into(),
+                path: "ind.txt".into(),
+                old_path: None,
+            };
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.inspector_state.is_working_tree = true;
+            d.app.inspector_state.is_staged = false;
+            d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+            d.run_until("the diff", |app| {
+                !app.diff_loading && app.diff_whitespace_hidden.is_some()
+            });
+            d.settle();
+            assert_eq!(d.app.inspector_state.diff_content.as_deref(), Some(""));
+            assert!(d.has(hidden), "{:?}", d.visible_labels());
+            assert!(!d.has("Binary file or no differences."));
+            d.click_label("Show Whitespace Changes");
+            assert!(!d.app.config.diff_ignore_trim_whitespace);
+            d.run_until("the whitespace change", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("+\tb"))
+            });
+            d.settle();
+            assert!(!d.has(hidden));
+
+            // The Compare stream, for the commit that only indented the file.
+            d.app.config.diff_ignore_trim_whitespace = true;
+            d.app.inspector_state.selected_file = None;
+            d.settle();
+            open_compare(&mut d);
+            assert_eq!(
+                d.app
+                    .compare_diff_cache
+                    .get("ind.txt")
+                    .map(|diff| diff.len()),
+                Some(0)
+            );
+            assert!(d.has(hidden), "{:?}", d.visible_labels());
+            d.click_label("Show Leading/Trailing Whitespace Differences");
+            wait_for_compare(&mut d);
+            assert!(!d.has(hidden), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+#[test]
+fn e2e_diff_banner_stage_and_unstage_hunk_buttons() {
+    run_isolated!("e2e_diff_banner_stage_and_unstage_hunk_buttons", |area| {
+        let repo = fixture_repo(area);
+        let mut initial = String::from("header\nblock1_a\nblock1_b\n");
+        for i in 0..15 {
+            initial.push_str(&format!("context_line_{i}\n"));
+        }
+        initial.push_str("block2_a\nblock2_b\nfooter\n");
+        fs::write(repo.join("hunk.txt"), &initial).expect("write initial");
+        git(&repo, &["add", "hunk.txt"]);
+        git(&repo, &["commit", "-qm", "initial"]);
+
+        let mut modified = String::from("header\nBLOCK1_A\nBLOCK1_B\n");
+        for i in 0..15 {
+            modified.push_str(&format!("context_line_{i}\n"));
+        }
+        modified.push_str("BLOCK2_A\nBLOCK2_B\nfooter\n");
+        fs::write(repo.join("hunk.txt"), modified).expect("write modified");
+
+        let mut d = Driver::open(&repo);
+        open_unstaged_diff(&mut d, "hunk.txt", "+BLOCK1_A");
+
+        // Check buttons exist on the hunk banners (both hunks have stage & discard buttons)
+        let mut stage_buttons = d.widget_matches("+ Stage Hunk");
+        assert_eq!(stage_buttons.len(), 2, "each hunk has a stage button");
+        stage_buttons.sort_by(|a, b| a.center.y.partial_cmp(&b.center.y).unwrap());
+
+        // Click + Stage Hunk on the first hunk (topmost on screen)
+        d.click(stage_buttons[0].center);
+        d.run_until("the hunk is staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
+        });
+
+        let staged = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        assert!(
+            staged.contains("+BLOCK1_A") && !staged.contains("+BLOCK2_A"),
+            "{staged}"
+        );
+
+        // Now select the staged version of the file
+        let file = FileChange {
+            status: "M".into(),
+            path: "hunk.txt".into(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = true;
+        d.app.request_file_diff(DiffSource::Staged, &file, true);
+        d.run_until("the staged diff loaded", |app| {
+            !app.diff_loading && app.inspector_state.diff_content.is_some()
+        });
+        d.settle();
+
+        let unstage_buttons = d.widget_matches("- Unstage Hunk");
+        assert_eq!(unstage_buttons.len(), 1, "staged diff has 1 hunk");
+        d.click(unstage_buttons[0].center);
+        d.run_until("the hunk is unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|repo| !repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
+        });
+
+        let staged_after = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        assert!(!staged_after.contains("+BLOCK1_A"), "{staged_after}");
+
+        // Now reopen the unstaged diff to test Discard Hunk
+        open_unstaged_diff(&mut d, "hunk.txt", "+BLOCK1_A");
+
+        let mut discard_buttons = d.widget_matches("Discard Hunk");
+        assert_eq!(discard_buttons.len(), 2);
+        discard_buttons.sort_by(|a, b| a.center.y.partial_cmp(&b.center.y).unwrap());
+
+        // Click Discard Hunk on the first hunk (topmost)
+        d.click(discard_buttons[0].center);
+        d.settle();
+
+        // Confirmation modal appears: click "Discard hunk"
+        assert!(d.has("Discard hunk"), "{:?}", d.visible_labels());
+        d.click_label("Discard hunk");
+        d.run_until("hunk 0 is discarded", |app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| !diff.contains("+BLOCK1_A") && diff.contains("+BLOCK2_A"))
+        });
+
+        let content_after = fs::read_to_string(repo.join("hunk.txt")).expect("read hunk.txt");
+        assert!(
+            content_after.contains("block1_a"),
+            "hunk 0 was discarded back to original"
+        );
+        assert!(
+            content_after.contains("BLOCK2_A"),
+            "hunk 1 is still modified"
+        );
+    });
+}
+
+#[test]
+fn e2e_file_view_selects_and_searches_text() {
+    run_isolated!("e2e_file_view_selects_and_searches_text", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("list.txt"), "apple\nbanana apple\ncherry\n").expect("write list.txt");
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("list.txt".into());
+        d.settle();
+        let cherry = text_rect(&d, "cherry");
+        d.double_click(pos2(cherry.left() + 5.0, cherry.center().y));
+        assert_eq!(
+            d.app
+                .editor_view
+                .selection
+                .map(|s| (s.start().col, s.end().col)),
+            Some((0, 6))
+        );
+
+        d.key(Key::F, Modifiers::CTRL);
+        assert!(d.app.editor_view.find.open);
+        assert_eq!(
+            d.app.editor_view.find.query, "cherry",
+            "the search starts from the selection"
+        );
+        d.app.editor_view.find.query = "apple".into();
+        d.settle();
+        assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+        // Esc closes the search, then drops the selection, then closes the file.
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.editor_view.find.open);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.editor_view.selection.is_none());
+        assert!(d.app.editor_file_path.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.editor_file_path.is_none());
+    });
+}
+
+#[test]
+fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 20: it used to read "Binary file or no differences.".
+    run_isolated!("e2e_a_diff_git_cannot_give_is_shown_as_an_error", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let file = FileChange {
+            status: "M".to_string(),
+            path: "a.txt".to_string(),
+            old_path: None,
+        };
+        d.app.inspector_state.selected_file = Some(file.clone());
+        let source = DiffSource::Compare {
+            from: "no-such-revision".to_string(),
+            to: "HEAD".to_string(),
+        };
+        d.app.request_file_diff(source, &file, true);
+        d.run_until("the diff to fail", |app| app.diff_error.is_some());
+        d.settle();
+        assert!(
+            d.has("Git could not show the changes of this file."),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(!d.has("Binary file or no differences."));
+    });
+}
+
+#[test]
+fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
+    run_isolated!("e2e_the_sidebar_steps_aside_while_a_diff_is_open", |area| {
+        // GitKraken hides the left panel while a file fills the centre and brings it back with
+        // the graph (docs/UX_AUDIT.md, 1).
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        d.click_label("b.txt");
+        d.run_until("the diff of b.txt", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+        d.settle();
+        assert!(!d.app.is_sidebar_visible());
+        assert!(!d.has("LOCAL"), "the sidebar is not drawn");
+
+        // Shown by hand, it stays for this diff only.
+        d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+        d.settle();
+        assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert!(d.app.inspector_state.selected_file.is_none());
+        assert!(d.app.is_sidebar_visible());
+        d.click_label("b.txt");
+        d.run_until("the diff again", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+        assert!(
+            !d.app.is_sidebar_visible(),
+            "hidden again for the next diff"
+        );
+        assert!(
+            d.app.config.show_sidebar,
+            "the sidebar setting itself is untouched"
+        );
+
+        // Off in Settings: the sidebar stays.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.app.config.diff_hide_sidebar = false;
+        d.click_label("b.txt");
+        d.run_until("the diff with the setting off", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+        assert!(d.app.is_sidebar_visible());
+    });
+}
+
+#[test]
+fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
+    run_isolated!(
+        "e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file",
+        |area| {
+            // GitKraken keeps the line you are reading; CtrlGit kept the offset in points, so a new
+            // width with word wrap, wrap itself or the whole file showed another part of the file
+            // (docs/UX_AUDIT.md, 3).
+            let repo = fixture_repo(area);
+            let long = "lorem ipsum dolor sit amet ".repeat(8);
+            let original: String = (1..=300).map(|i| format!("line {i} {long}\n")).collect();
+            fs::write(repo.join("long.txt"), &original).expect("write");
+            git(&repo, &["add", "long.txt"]);
+            git(&repo, &["commit", "-qm", "long file"]);
+            let changed: String = original
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    if i % 40 == 5 {
+                        format!("{line} changed\n")
+                    } else {
+                        format!("{line}\n")
+                    }
+                })
+                .collect();
+            fs::write(repo.join("long.txt"), changed).expect("write");
+            let mut d = Driver::open(&repo);
+            d.click_label("long.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("changed"))
+            });
+            d.settle();
+            d.step(vec![Event::PointerMoved(pos2(500.0, 500.0))]);
+            for _ in 0..8 {
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -120.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+            }
+            // The wheel scrolls smoothly over the next frames: wait until it stops.
+            for _ in 0..120 {
+                d.step(Vec::new());
+            }
+            let top = d
+                .app
+                .inspector_state
+                .diff_selection
+                .top_line()
+                .expect("a line at the top");
+            assert!(top > 20, "scrolled into the file: {top}");
+
+            let check = |d: &mut Driver, what: &str| {
+                d.settle();
+                assert_eq!(
+                    d.app.inspector_state.diff_selection.top_line(),
+                    Some(top),
+                    "after {what}"
+                );
+            };
+            d.key(Key::Z, Modifiers::ALT);
+            check(&mut d, "turning word wrap on");
+            d.viewport = vec2(1100.0, 900.0);
+            check(&mut d, "a narrower window with word wrap");
+            d.click_label("Show Full File");
+            d.run_until("the whole file", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains(" line 1 "))
+            });
+            check(&mut d, "showing the whole file");
+            d.key(Key::Z, Modifiers::ALT);
+            check(&mut d, "turning word wrap off");
+            d.viewport = VIEWPORT;
+        },
+    );
+}
+
+#[test]
+fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
+    run_isolated!(
+        "e2e_the_file_of_a_diff_is_edited_completed_and_saved",
+        |area| {
+            // GitKraken shows a diff's file whole and lets you edit it; CtrlGit had only the diff
+            // (docs/UX_AUDIT.md, 5).
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.click_label("b.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("bumblebee"))
+            });
+            d.click_label("Edit File (Ctrl+S saves)");
+            d.settle();
+            assert!(d.app.diff_file_mode);
+            // The editor draws the file as one text.
+            // Inside the second line: the middle of the text is the border between the two lines,
+            // on one side or the other depending on the window's scale.
+            let text = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("bumblebee"))
+                .map(|hit| pos2(hit.rect.center().x, hit.rect.bottom() - 4.0))
+                .expect("the file's text is shown");
+            d.click(text);
+            d.key(Key::End, Modifiers::COMMAND);
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.type_text("bum");
+            // The words of the file are offered: Enter takes the first.
+            assert!(
+                d.has("bumblebee") && d.has("↑↓ choose · Enter/Tab insert · Esc close"),
+                "{:?}",
+                d.app.editors.get("dir/b.txt").map(|e| e.text.clone())
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                d.app.editors["dir/b.txt"].text,
+                "bee changed\nbumblebee\nbumblebee"
+            );
+            // Enter keeps the indentation; Tab indents.
+            d.key(Key::Enter, Modifiers::NONE);
+            d.key(Key::Tab, Modifiers::NONE);
+            d.type_text("x");
+            assert_eq!(
+                d.app.editors["dir/b.txt"].text,
+                "bee changed\nbumblebee\nbumblebee\n    x"
+            );
+            // Ctrl+Z is the text's undo (egui groups the typing of a moment), never the app's Undo.
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            d.key(Key::Z, Modifiers::COMMAND);
+            let undone = d.app.editors["dir/b.txt"].text.clone();
+            assert!(
+                !undone.ends_with("    x") && undone.starts_with("bee changed\nbumblebee"),
+                "{undone:?}"
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+            d.app.editors.get_mut("dir/b.txt").unwrap().text =
+                "bee changed\nbumblebee\nbumblebee".into();
+            assert!(
+                d.app
+                    .unsaved_work(false)
+                    .iter()
+                    .any(|r| r.contains("dir/b.txt")),
+                "leaving would lose it"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\nbumblebee\n",
+                "not saved yet"
+            );
+
+            d.key(Key::S, Modifiers::COMMAND);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\nbumblebee\nbumblebee"
+            );
+            assert!(d.app.unsaved_work(false).is_empty());
+            d.run_until("the diff to follow the saved file", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| {
+                        t.matches("+bumblebee").count() == 2 && t.contains("No newline")
+                    })
+            });
+            // Esc leaves the text first, then closes the diff.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.inspector_state.selected_file.is_none());
+        },
+    );
+}
+
+#[test]
+fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
+    run_isolated!(
+        "e2e_the_history_of_a_file_lists_its_commits_and_their_diffs",
+        |area| {
+            // Next to Blame, GitKraken has the file's History (docs/UX_AUDIT.md, 6).
+            let repo = fixture_repo(area);
+            git(&repo, &["mv", "a.txt", "renamed.txt"]);
+            git(&repo, &["commit", "-qm", "rename a"]);
+            fs::write(repo.join("renamed.txt"), "one\ntwo\nthree\n").expect("write");
+            git(&repo, &["commit", "-qam", "add three"]);
+            fs::write(repo.join("renamed.txt"), "one\ntwo\nthree\nfour\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.click_label("renamed.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("+four"))
+            });
+            d.click_label("File History");
+            d.run_until("the history and the first commit's diff", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    matches!(&h.entries, Some(Ok(e)) if e.len() == 4)
+                        && h.diff
+                            .as_ref()
+                            .is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+three")))
+                })
+            });
+            d.settle();
+            assert!(
+                d.has("add three") && d.has("rename a") && d.has("second") && d.has("base"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.app.is_sidebar_visible());
+
+            // ↓ goes to the next commit; the older ones know the file by its old name.
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.run_until("the diff of 'second'", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    h.diff
+                        .as_ref()
+                        .is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+two")))
+                })
+            });
+            assert_eq!(
+                d.app
+                    .file_history
+                    .as_ref()
+                    .unwrap()
+                    .selected_entry()
+                    .unwrap()
+                    .path,
+                "a.txt"
+            );
+
+            // A double click shows the commit in the graph.
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~3"])
+                .trim()
+                .to_string();
+            let row = d.target("base").expect("the oldest commit");
+            d.step(vec![Event::PointerMoved(row)]);
+            for _ in 0..2 {
+                for pressed in [true, false] {
+                    d.step(vec![Event::PointerButton {
+                        pos: row,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+            }
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_none() && !d.app.diff_history_active);
+            assert_eq!(
+                d.app.selected_hashes.iter().collect::<Vec<_>>(),
+                [&base],
+                "the double-clicked commit is selected"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_history_on_screen_follows_the_diff_that_is_open() {
+    run_isolated!(
+        "e2e_the_history_on_screen_follows_the_diff_that_is_open",
+        |area| {
+            let (repo, commits) = repo_with_a_file_on_another_branch(area);
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &commits[2], "new.txt");
+            d.click_label("File History");
+            d.run_until("the history of new.txt", |app| {
+                history_subjects(app).len() == 3
+            });
+
+            // Another file of the commit: its history, not the one of the file before.
+            d.app.step_inspector_file(true);
+            d.run_until("the history of other.txt", |app| {
+                app.file_history
+                    .as_ref()
+                    .is_some_and(|h| h.path == "other.txt")
+                    && history_subjects(app) == ["feature 3"]
+            });
+            assert!(d.app.diff_history_active);
+
+            // The same file in another commit: that commit is the one selected.
+            d.app.step_inspector_file(false);
+            d.run_until("the history of new.txt again", |app| {
+                history_subjects(app).len() == 3
+            });
+            d.app.select_commit_in_graph(commits[0].clone());
+            d.run_until("the older commit's files", |app| {
+                app.commit_detail
+                    .as_ref()
+                    .is_some_and(|c| c.hash == commits[0])
+            });
+            d.settle();
+            let file = d.app.commit_detail.as_ref().unwrap().files[0].clone();
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.request_file_diff(
+                d.app.commit_detail.as_ref().unwrap().diff_source_for(&file),
+                &file,
+                true,
+            );
+            d.run_until("the older commit selected in its history", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    h.at.as_deref() == Some(commits[0].as_str()) && h.selected == 2
+                })
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_blame_from_a_commit_is_of_the_file_that_commit_has() {
+    run_isolated!(
+        "e2e_blame_from_a_commit_is_of_the_file_that_commit_has",
+        |area| {
+            // The file isn't in HEAD: blaming the working tree failed.
+            let (repo, commits) = repo_with_a_file_on_another_branch(area);
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &commits[1], "new.txt");
+            d.click_label("Toggle Git Blame");
+            d.run_until("the blame of the commit", |app| {
+                app.diff_blame_result.as_ref().is_some_and(|b| {
+                    b.content == ["alpha", "beta"]
+                        && b.revision.as_deref() == Some(commits[1].as_str())
+                })
+            });
+            assert!(d.app.diff_blame_active);
+
+            // Another commit's version of the file, then another file: its blame, not the last one.
+            d.app.select_commit_in_graph(commits[2].clone());
+            d.run_until("the newer commit", |app| {
+                app.commit_detail
+                    .as_ref()
+                    .is_some_and(|c| c.hash == commits[2])
+            });
+            d.settle();
+            let file = d.app.commit_detail.as_ref().unwrap().files[0].clone();
+            assert_eq!(file.path, "new.txt");
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.request_file_diff(
+                d.app.commit_detail.as_ref().unwrap().diff_source_for(&file),
+                &file,
+                true,
+            );
+            d.run_until("the newer version", |app| {
+                app.diff_blame_result
+                    .as_ref()
+                    .is_some_and(|b| b.content.len() == 3)
+            });
+
+            d.app.step_inspector_file(true);
+            d.run_until("the other file's blame", |app| {
+                app.diff_blame_active
+                    && app
+                        .diff_blame_result
+                        .as_ref()
+                        .is_some_and(|b| b.path == "other.txt" && b.content == ["other"])
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_blame_of_a_deleted_file_is_of_the_version_that_went() {
+    run_isolated!(
+        "e2e_blame_of_a_deleted_file_is_of_the_version_that_went",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::remove_file(repo.join("a.txt")).expect("delete");
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "delete a"]);
+            let deleted = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            fs::remove_file(repo.join("dir/c.txt")).expect("delete in the working tree");
+
+            let mut d = Driver::open(&repo);
+            // In a commit: the file as it was before it.
+            open_diff_in_commit(&mut d, &deleted, "a.txt");
+            d.click_label("Toggle Git Blame");
+            d.run_until("the blame of the parent's file", |app| {
+                app.diff_blame_result
+                    .as_ref()
+                    .is_some_and(|b| b.content == ["one", "two"])
+            });
+            d.click_label("Toggle Git Blame");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // In the working tree: `git blame` can't find it there, `HEAD` has it.
+            d.app.show_working_changes();
+            d.settle();
+            d.click_label("c.txt");
+            d.run_until("the working tree's diff", |app| {
+                app.inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "dir/c.txt")
+            });
+            d.settle();
+            d.click_label("Toggle Git Blame");
+            d.run_until("the blame of HEAD's file", |app| {
+                app.diff_blame_result
+                    .as_ref()
+                    .is_some_and(|b| b.content == ["cee"])
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_the_file_view_has_the_history_too() {
+    run_isolated!("e2e_the_file_view_has_the_history_too", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.app.open_editor_file("a.txt".into());
+        d.settle();
+        d.click_label("File History");
+        d.run_until("the history", |app| {
+            app.file_history
+                .as_ref()
+                .is_some_and(|h| matches!(&h.entries, Some(Ok(e)) if e.len() == 2))
+        });
+        d.settle();
+        assert!(d.has("second") && d.has("base"), "{:?}", d.visible_labels());
+        d.click_label("File History");
+        d.settle();
+        assert!(
+            !d.app.editor_history_active && d.has("two"),
+            "back to the file: {} {:?}",
+            d.app.editor_history_active,
+            d.visible_labels()
+        );
+    });
+}
+
+#[test]
+fn e2e_an_image_opened_as_a_file_shows_as_one_and_its_history_as_image_diffs() {
+    run_isolated!(
+        "e2e_an_image_opened_as_a_file_shows_as_one_and_its_history_as_image_diffs",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("pic.png"), png((40, 20), [200, 30, 30])).expect("write pic.png");
+            git(&repo, &["add", "pic.png"]);
+            git(&repo, &["commit", "-qm", "add pic"]);
+            fs::write(repo.join("pic.png"), png((80, 40), [30, 30, 200])).expect("write pic.png");
+            git(&repo, &["commit", "-qam", "bigger pic"]);
+            fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository", |app| app.repo_state.is_some());
+
+            // The file: the image, alone, and not its bytes as text.
+            d.app.open_editor_file("pic.png".into());
+            d.run_until("the image of the file", |app| {
+                image_widths(app) == (None, Some(80))
+            });
+            d.settle();
+            assert_eq!(d.app.editor_file_content.as_deref(), Some(""));
+            assert!(d.has("Fit"), "the image can be shown at 1:1");
+            assert!(
+                d.has("80×40 px · ") || d.has_text_starting_with("80×40 px"),
+                "its size is shown"
+            );
+            assert!(!d.has("2-Up"), "there is nothing to compare it with");
+
+            // Its history: each commit's image diff, with no text diff to read.
+            d.app.editor_history_active = true;
+            d.app.open_file_history("pic.png", None);
+            d.run_until("the newest commit's two images", |app| {
+                image_widths(app) == (Some(40), Some(80))
+            });
+            d.settle();
+            assert!(
+                d.has("2-Up") && d.has("Swipe") && d.has("Onion Skin"),
+                "the whole image diff"
+            );
+            assert!(d.app.file_history.as_ref().unwrap().diff.is_none());
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.run_until("the first commit, with nothing before it", |app| {
+                image_widths(app) == (None, Some(40))
+            });
+
+            // Back to the file, which is read again when opened again.
+            d.app.editor_history_active = false;
+            d.run_until("the image of the file again", |app| {
+                image_widths(app) == (None, Some(80))
+                    && app
+                        .image_diff_state
+                        .current_key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("file:"))
+            });
+            fs::write(repo.join("pic.png"), png((60, 30), [30, 200, 30])).expect("write pic.png");
+            d.app.open_editor_file("pic.png".into());
+            d.run_until("the file as it is now", |app| {
+                image_widths(app) == (None, Some(60))
+            });
+
+            // Not on disk, it is the committed one.
+            fs::remove_file(repo.join("pic.png")).expect("remove pic.png");
+            d.app.open_editor_file("pic.png".into());
+            d.run_until("the file as committed", |app| {
+                image_widths(app) == (None, Some(80))
+            });
+
+            // Closed, its textures go.
+            d.app.editor_file_path = None;
+            d.app.editor_file_content = None;
+            d.run_until("the textures freed", |app| {
+                app.image_diff_state.new_image.is_none()
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_only_an_image_with_text_can_be_edited_or_blamed() {
+    run_isolated!(
+        "e2e_only_an_image_with_text_can_be_edited_or_blamed",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
+            fs::write(repo.join("icon.svg"), svg).expect("write icon.svg");
+            fs::write(repo.join("pic.png"), png((20, 20), [200, 30, 30])).expect("write pic.png");
+            fs::write(repo.join("a.txt"), "text\n").expect("write a.txt");
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", "files"]);
+            fs::write(repo.join("change.txt"), "a change\n").expect("write change.txt");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository", |app| app.repo_state.is_some());
+
+            // An SVG shows as an image until it is edited, and keeps its text for that.
+            d.app.open_editor_file("icon.svg".into());
+            d.run_until("the image of the SVG", |app| image_widths(app).1.is_some());
+            assert!(
+                d.app
+                    .editor_file_content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("<svg"))
+            );
+            d.settle();
+            assert!(d.has("Fit"));
+            d.app.editor_edit_mode = true;
+            d.settle();
+            assert!(!d.has("Fit"), "the editor takes the image's place");
+            assert!(d.app.editors.contains_key("icon.svg"));
+
+            // Another image has no text to edit, and blame on doesn't stay on for it.
+            d.app.editor_edit_mode = false;
+            d.app.open_file_in_editor("pic.png".into());
+            assert!(!d.app.editor_edit_mode);
+            d.run_until("the image of the PNG", |app| {
+                image_widths(app).1 == Some(20)
+            });
+            d.app.open_editor_file("a.txt".into());
+            d.app.editor_blame_active = true;
+            d.app.open_editor_file("pic.png".into());
+            assert!(!d.app.editor_blame_active);
+            d.run_until("the image of the PNG again", |app| {
+                image_widths(app).1 == Some(20)
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_visual_image_diffing_modes_and_interactions() {
+    run_isolated!("e2e_visual_image_diffing_modes_and_interactions", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        let svg_v1 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
+        fs::write(repo.join("icon.svg"), svg_v1).expect("write icon.svg");
+        git(&repo, &["add", "icon.svg"]);
+        git(&repo, &["commit", "-qm", "add icon"]);
+
+        let svg_v2 = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="blue"/></svg>"#;
+        fs::write(repo.join("icon.svg"), svg_v2).expect("modify icon.svg");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("unstaged icon.svg is visible", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "icon.svg"))
+        });
+
+        d.click_label("icon.svg");
+        d.run_until("image diff is active", |app| {
+            app.inspector_state
+                .selected_file
+                .as_ref()
+                .is_some_and(|f| f.path == "icon.svg")
+        });
+        d.settle();
+
+        // Check header and mode selector
+        assert!(d.has("Image Diff"), "expected Image Diff header label");
+        assert!(d.has("2-Up"), "expected 2-Up mode button");
+        assert!(d.has("Swipe"), "expected Swipe mode button");
+        assert!(d.has("Onion Skin"), "expected Onion Skin mode button");
+
+        // Click Swipe mode
+        d.click_label("Swipe");
+        d.settle();
+        assert_eq!(
+            d.app.image_diff_state.mode,
+            crate::inspector::ImageDiffMode::Swipe
+        );
+
+        // Click Onion Skin mode
+        d.click_label("Onion Skin");
+        d.settle();
+        assert_eq!(
+            d.app.image_diff_state.mode,
+            crate::inspector::ImageDiffMode::OnionSkin
+        );
+
+        // Check Stage Image button in toolbar
+        assert!(d.has("Stage Image"), "expected Stage Image button");
+        d.click_label("Stage Image");
+        d.run_until("icon.svg is staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "icon.svg"))
+        });
+    });
+}
+
+#[test]
+fn e2e_hex_and_binary_diff_viewer() {
+    run_isolated!("e2e_hex_and_binary_diff_viewer", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        let bin_v1 = b"CtrlGitBinaryData\x00\x01\x02\x03\x04";
+        fs::write(repo.join("test.bin"), bin_v1).expect("write test.bin");
+        git(&repo, &["add", "test.bin"]);
+        git(&repo, &["commit", "-qm", "add binary test.bin"]);
+
+        let bin_v2 = b"CtrlGitBinaryData\x00\x09\x02\x03\x04";
+        fs::write(repo.join("test.bin"), bin_v2).expect("modify test.bin");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("unstaged test.bin is visible", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "test.bin"))
+        });
+
+        d.click_label("test.bin");
+        d.run_until("diff of test.bin is loaded", |app| {
+            app.inspector_state
+                .selected_file
+                .as_ref()
+                .is_some_and(|f| f.path == "test.bin")
+                && app.inspector_state.diff_content.is_some()
+        });
+        d.settle();
+        d.run_until("the hex diff is read", |app| {
+            !app.hex_diff_state.is_loading()
+        });
+        d.settle();
+        // Verify that the useless static message is NOT shown
+        assert!(!d.has("Binary file or no differences."));
+
+        // Verify Hex Diff headers and elements
+        assert!(d.has("OFFSET"), "expected OFFSET header in hex dump");
+        assert!(
+            d.has("ASCII / TEXT"),
+            "expected ASCII / TEXT header in hex dump"
+        );
+        assert!(d.has("~1 Modified B"), "expected ~1 Modified B badge");
+
+        // Verify Stage Binary button is present
+        assert!(d.has("Stage Binary"), "expected Stage Binary button");
+
+        // Stage the binary file
+        d.click_label("Stage Binary");
+        d.run_until("test.bin is staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "test.bin"))
+        });
+        d.settle();
+
+        // Now in staged: verify Unstage Binary button appears
+        assert!(
+            d.has("Unstage Binary"),
+            "expected Unstage Binary button when staged"
+        );
+
+        // Toggle to Unified Diff mode
+        d.click_label("Unified Diff");
+        d.run_until("the staged hex diff is read", |app| {
+            !app.hex_diff_state.is_loading()
+        });
+        d.settle();
+        assert!(d.has("[DIFF]"), "expected [DIFF] title in unified hex view");
+
+        // Switch back to text diff mode using the Code toggle button
+        d.click_label("Switch to Text Diff");
+        d.settle();
+        let shown = d
+            .app
+            .inspector_state
+            .diff_content
+            .clone()
+            .unwrap_or_default();
+        assert!(!d.app.is_hex_diff_active(&shown, "test.bin"));
+
+        // Switch back to hex diff mode
+        d.click_label("Switch to Hex Diff");
+        d.settle();
+        // Both versions are read again on a thread.
+        d.run_until("the hex diff is read", |app| {
+            !app.hex_diff_state.is_loading()
+        });
+        d.settle();
+        assert!(!d.has("Binary file or no differences."));
+        assert!(d.has("OFFSET"));
+
+        // Unstage binary file
+        d.click_label("Unstage Binary");
+        d.run_until("test.bin is unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "test.bin"))
+        });
+        d.settle();
+        assert!(
+            d.has("Stage Binary"),
+            "expected Stage Binary button back when unstaged"
+        );
+    });
+}
+
+/// A file shown as a whole, its blame or its history has no changes to step through and no diff
+/// style: those controls stay where they are, dimmed, and F7 leaves the hidden diff alone.
+#[test]
+fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
+    run_isolated!(
+        "e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            open_unstaged_diff(&mut d, "dir/b.txt", "+");
+            let controls = [
+                "Unified Diff",
+                "Next Change (F7)",
+                "Show Full File",
+                "Find (Ctrl+F)",
+            ];
+            let x_of = |d: &Driver| controls.map(|label| d.widget_matches(label)[0].center.x);
+            let before = x_of(&d);
+
+            d.click_label("Edit File (Ctrl+S saves)");
+            d.settle();
+            assert!(d.app.diff_file_mode);
+            assert!(d.has("Editing"), "{:?}", d.visible_labels());
+            assert_eq!(x_of(&d), before);
+
+            let mode = d.app.inspector_state.diff_mode;
+            let step = d.app.inspector_state.diff_selection.active_change;
+            d.click_label("Unified Diff");
+            d.click_label("Next Change (F7)");
+            d.click_label("Find (Ctrl+F)");
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.diff_mode, mode);
+            assert_eq!(d.app.inspector_state.diff_selection.change_step, None);
+            assert_eq!(d.app.inspector_state.diff_selection.active_change, step);
+            assert!(!d.app.inspector_state.diff_selection.view.find.open);
+
+            // Editing saves from the bar too.
+            d.app.editors.get_mut("dir/b.txt").expect("the editor").text =
+                "from the bar\n".to_string();
+            d.settle();
+            assert!(d.has("Editing ●"), "{:?}", d.visible_labels());
+            d.click_label("Save (Ctrl+S)");
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "from the bar\n"
+            );
+        },
+    );
+}

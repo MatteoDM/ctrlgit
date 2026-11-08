@@ -1,0 +1,1614 @@
+//! Merge conflicts: the conflicts panel, the editor, the external merge tool.
+
+use super::*;
+
+#[test]
+fn e2e_ctrl_z_in_the_conflict_output_keeps_the_merge() {
+    run_isolated!(
+        "e2e_ctrl_z_in_the_conflict_output_keeps_the_merge",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            d.click_label("Merge output");
+            assert!(d.ctx.text_edit_focused(), "the click focused the output");
+            d.type_text("x");
+            d.key(Key::Z, Modifiers::COMMAND);
+            d.settle();
+            d.run_until("no Git job to be left", |app| app.local_jobs_pending == 0);
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "HEAD"]).trim(),
+                head,
+                "HEAD did not move"
+            );
+            assert!(
+                repo.join(".git/MERGE_HEAD").exists(),
+                "the merge is still in progress"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel() {
+    run_isolated!(
+        "e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            // The right panel replaces the working-tree view while the merge is in progress.
+            for label in [
+                "Merge Conflicts",
+                "Merging incoming into main",
+                "▼ Conflicted Files (1)",
+                "Commit and Merge",
+                "Abort Merge",
+            ] {
+                assert!(d.has(label), "missing `{label}`: {:?}", d.visible_labels());
+            }
+            assert!(
+                !d.has("Continue merge"),
+                "the status bar no longer carries the operation buttons"
+            );
+            assert_eq!(
+                d.app.inspector_state.operation_summary, "Merge branch 'incoming'",
+                "the summary starts from git's prepared message"
+            );
+
+            // Open the file in the merge tool, take B and save.
+            d.click_label("C conflict.txt");
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            let labels = d.visible_labels();
+            assert!(
+                labels
+                    .iter()
+                    .filter(|label| label.starts_with("Commit "))
+                    .count()
+                    >= 2
+                    && d.has("main")
+                    && d.has("incoming")
+                    && d.widget_matches("Take all of B").len() == 1,
+                "each pane names its commit and branch: {labels:?}"
+            );
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(d.has("▼ Resolved Files (1)"), "{:?}", d.visible_labels());
+
+            d.app.inspector_state.operation_summary = "Merge incoming, keeping its line".into();
+            d.app.inspector_state.operation_description = "B's line was kept.".into();
+            d.click_label("Commit and Merge");
+            d.run_until("the merge commit", |app| {
+                !app.git_action_running()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%B"]).trim(),
+                "Merge incoming, keeping its line\n\nB's line was kept."
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read merged file"),
+                "before\nincoming\nafter\n"
+            );
+            d.settle();
+            assert!(
+                !d.has("Merge Conflicts"),
+                "the panel goes away once the merge is done"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_opening_and_saving_a_conflict_runs_only_git_add() {
+    run_isolated!(
+        "e2e_opening_and_saving_a_conflict_runs_only_git_add",
+        |area| {
+            // On Windows a git process can cost a second: clicks on conflicts read in process.
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            let before = last_git_command_id();
+            d.click_label("C conflict.txt");
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            assert_eq!(
+                d.widget_matches("Take all of B").len(),
+                1,
+                "the editor shows both sides"
+            );
+            assert_eq!(
+                git_commands_since(&repo, before),
+                Vec::<String>::new(),
+                "opening reads in process"
+            );
+
+            d.click_label("Take all of B");
+            let before = last_git_command_id();
+            d.click_label("Save and mark resolved");
+            d.run_until("the refresh after saving", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            let commands = git_commands_since(&repo, before);
+            assert_eq!(
+                commands.len(),
+                1,
+                "only staging the file runs git: {commands:?}"
+            );
+            assert!(commands[0].starts_with("git add"), "{commands:?}");
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read"),
+                "before
+incoming
+after
+"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_merge_can_be_aborted_from_the_conflicts_panel() {
+    run_isolated!(
+        "e2e_merge_can_be_aborted_from_the_conflicts_panel",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            d.click_label("Abort Merge");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::AbortOperationConfirm { .. })
+            ));
+            d.click_label("Abort merge");
+            d.run_until("the merge to be aborted", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "before\ncurrent\nafter\n"
+            );
+        },
+    );
+}
+
+/// Ctrl+F in the merge tool searches it, not the graph behind it, and Esc takes the search away
+/// before the merge tool: it used to close the file.
+#[test]
+fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
+    run_isolated!(
+        "e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+
+            d.key(Key::F, Modifiers::CTRL);
+            d.settle();
+            assert!(!d.app.graph_search_open, "the graph behind stays as it was");
+            let editor = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .expect("the merge tool stays open");
+            assert!(editor.find_open());
+
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            let editor = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .expect("the merge tool stays open");
+            assert!(!editor.find_open());
+
+            d.click_label("Find (Ctrl+F)");
+            d.settle();
+            let editor = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .expect("the merge tool stays open");
+            assert!(editor.find_open(), "the toolbar's button opens it too");
+        },
+    );
+}
+
+#[test]
+fn e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal() {
+    use ctrlgit_core::ai::{AiConfidence, AiResolution};
+    run_isolated!(
+        "e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let working = fs::read_to_string(repo.join("conflict.txt")).expect("read file");
+            // Nothing listens at this address: a request that left would come back as an error.
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "llama3".into();
+                app.config.ai.endpoint = "http://127.0.0.1:9".into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let editor = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("the merge tool stays open")
+                    .clone()
+            };
+
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else {
+                panic!("a confirmation")
+            };
+            assert_eq!(
+                (
+                    send.path.as_str(),
+                    send.asked.as_slice(),
+                    send.lines,
+                    send.local
+                ),
+                ("conflict.txt", [1].as_slice(), 2, true)
+            );
+            assert_eq!(send.who, "Ollama (llama3) at 127.0.0.1:9");
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("Ollama (llama3) at 127.0.0.1:9")),
+                "{:?}",
+                d.visible_labels()
+            );
+            let sent = send.batches[0].user.clone();
+            assert!(sent.contains("side A"), "{sent}");
+            d.click_label("Show exactly what is sent");
+            d.settle();
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.ends_with(" file: conflict.txt")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !editor(&d).ai_running(),
+                "nothing leaves before the answer to the question"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.prompt_modal.is_none());
+            assert!(!editor(&d).ai_running(), "Cancel sends nothing");
+
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            d.click_label("Send to AI");
+            d.settle();
+            assert!(editor(&d).ai_running());
+            assert!(d.has("Asking the AI…"), "{:?}", d.visible_labels());
+            assert!(d.has("Cancel request"), "{:?}", d.visible_labels());
+            d.run_until("the refused request to come back", |app| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.ai_running())
+            });
+            assert!(
+                status_text(&d.app).starts_with("AI resolution failed"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(d.has("Auto-resolve with AI"), "it can be asked again");
+
+            let answer = |confidence| AiResolution {
+                number: 1,
+                text: Some("current incoming\n".into()),
+                summary: "Kept the new line".into(),
+                confidence,
+            };
+            let send_answer = |d: &mut Driver, id: u64, confidence| {
+                let _ = d
+                    .app
+                    .inspector_state
+                    .conflict_editor
+                    .as_mut()
+                    .expect("open")
+                    .ai_asked(id, 1);
+                d.app
+                    .ai_conflicts_tx
+                    .send((
+                        d.app.repo_root.clone(),
+                        "conflict.txt".into(),
+                        id,
+                        Ok(vec![answer(confidence)]),
+                    ))
+                    .expect("send");
+                d.settle();
+            };
+            send_answer(&mut d, 100, AiConfidence::Medium);
+            assert_eq!(editor(&d).proposal, "before\ncurrent incoming\nafter\n");
+            for label in [
+                "Medium confidence",
+                "Kept the new line",
+                "Accept",
+                "Discard",
+                "Ask again…",
+                "Reset",
+                "Next to review",
+            ] {
+                assert!(d.has(label), "`{label}`: {:?}", d.visible_labels());
+            }
+            assert!(editor(&d).can_save(), "it counts as resolved by hand");
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                working,
+                "nothing was saved"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "--unmerged"])
+                    .lines()
+                    .count(),
+                3,
+                "nothing was staged"
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+
+            // Asking again goes through the confirmation too, with what the user wrote.
+            d.click_label("Ask again…");
+            d.settle();
+            d.app
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .expect("open")
+                .set_ai_hint_for_test("Keep the old line");
+            d.settle();
+            d.click_label("Ask");
+            d.settle();
+            let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else {
+                panic!("a confirmation")
+            };
+            assert!(send.system.contains("Keep the old line"), "{}", send.system);
+            assert!(
+                send.batches[0]
+                    .user
+                    .contains("your previous answer\ncurrent incoming\n"),
+                "{}",
+                send.batches[0].user
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                editor(&d).proposal,
+                "before\ncurrent incoming\nafter\n",
+                "Cancel changes nothing"
+            );
+
+            d.click_label("Reset");
+            d.settle();
+            assert!(
+                editor(&d).proposal.contains("<<<<<<< A"),
+                "{}",
+                editor(&d).proposal
+            );
+            assert!(!d.has("Kept the new line"));
+
+            // An answer that comes after Cancel, or for another request, goes nowhere.
+            let open = editor(&d).proposal;
+            let _ = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .expect("open")
+                .ai_asked(101, 1);
+            d.settle();
+            d.click_label("Cancel request");
+            d.settle();
+            assert_eq!(status_text(&d.app), "The request to the AI was cancelled");
+            d.app
+                .ai_conflicts_tx
+                .send((
+                    d.app.repo_root.clone(),
+                    "conflict.txt".into(),
+                    101,
+                    Ok(vec![answer(AiConfidence::High)]),
+                ))
+                .expect("send");
+            d.settle();
+            assert_eq!(editor(&d).proposal, open, "a cancelled request has no say");
+            let _ = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .expect("open")
+                .ai_asked(102, 1);
+            d.app
+                .ai_conflicts_tx
+                .send((
+                    d.app.repo_root.clone(),
+                    "conflict.txt".into(),
+                    101,
+                    Ok(vec![answer(AiConfidence::High)]),
+                ))
+                .expect("send");
+            d.settle();
+            assert_eq!(editor(&d).proposal, open, "nor does it answer the next one");
+            d.click_label("Cancel request");
+            d.settle();
+
+            // An answer of low confidence nobody looked at stops the save once.
+            send_answer(&mut d, 103, AiConfidence::Low);
+            d.click_label("Save and mark resolved");
+            d.settle();
+            assert!(matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::SaveLowConfidence {
+                    answers: 1,
+                    doubt: None,
+                    ..
+                })
+            ));
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                working,
+                "nothing was saved yet"
+            );
+            d.click_label("Keep reviewing");
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                working,
+                "keeps reviewing"
+            );
+            d.click_label("Save and mark resolved");
+            d.settle();
+            d.click_label("Save anyway");
+            d.run_until("the file to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|state| state.working.conflicts.is_empty())
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "before\ncurrent incoming\nafter\n"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "--unmerged"])
+                    .lines()
+                    .count(),
+                0
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository() {
+    run_isolated!(
+        "e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "stub".into();
+                app.config.ai.endpoint = "http://127.0.0.1:9".into();
+                app.config.ai.conflict_instructions = "Rule for all.".into();
+                let root = app.repo_root.clone();
+                app.config
+                    .ai_repository_instructions
+                    .insert(root, "Rule for this one.".into());
+                app.config
+                    .ai_repository_instructions
+                    .insert("/another/repository".into(), "Rule for another.".into());
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else {
+                panic!("a confirmation")
+            };
+            assert!(
+                send.system.contains("Rule for all.") && send.system.contains("Rule for this one."),
+                "{}",
+                send.system
+            );
+            assert!(
+                !send.system.contains("Rule for another."),
+                "{}",
+                send.system
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file() {
+    run_isolated!(
+        "e2e_the_output_of_the_merge_tool_completes_the_words_of_the_file",
+        |area| {
+            let repo = merge_conflict_repo_with(
+                area,
+                "alpha_value\nalpha_other\nbase\n",
+                "alpha_value\nalpha_other\ncurrent\n",
+                "alpha_value\nalpha_other\nincoming\n",
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.click_label("Merge output");
+            assert!(d.ctx.text_edit_focused(), "the click focused the output");
+            let text = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("the merge tool stays open")
+                    .proposal
+                    .clone()
+            };
+
+            let list = "↑↓ choose · Enter/Tab insert · Esc close";
+            d.type_text("a");
+            assert!(!d.has(list), "not from a single letter");
+            d.type_text("l");
+            assert!(d.has(list), "{:?}", d.visible_labels());
+
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "Esc closes the list before the merge tool"
+            );
+            assert!(!d.has(list));
+            assert!(d.ctx.text_edit_focused(), "the caret stays in the output");
+
+            d.type_text("p");
+            assert!(d.has(list), "the next letter offers the words again");
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.key(Key::Tab, Modifiers::NONE);
+            assert!(!d.has(list));
+            let inserted = text(&d);
+            assert!(inserted.contains("alpha_other"), "{inserted}");
+            assert!(
+                !inserted.contains("alp\t"),
+                "Tab inserted the word, not a tab: {inserted}"
+            );
+            d.type_text("Z");
+            assert!(text(&d).contains("Z"), "the caret stays in the text");
+
+            d.key(Key::Enter, Modifiers::NONE);
+            assert!(
+                text(&d).contains("Z\n"),
+                "with the list closed Enter is a new line"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_file_one_side_deleted_keeps_its_base_version() {
+    run_isolated!(
+        "e2e_a_file_one_side_deleted_keeps_its_base_version",
+        |area| {
+            let repo = deleted_file_merge_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let base = git_stdout(&repo, &["rev-parse", ":1:conflict.txt"]);
+
+            d.click_label("Keep base version");
+            d.settle();
+            d.run_until("no Git job to be left", |app| {
+                app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "base\n"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", ":0:conflict.txt"]),
+                base,
+                "stage 1 in the index"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "--unmerged"]),
+                "",
+                "nothing left to resolve"
+            );
+            assert!(
+                d.app.inspector_state.conflict_editor.is_none(),
+                "the merge tool closed with the last conflict"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_conflict_with_both_sides_offers_no_base_version() {
+    run_isolated!(
+        "e2e_a_conflict_with_both_sides_offers_no_base_version",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            assert!(!d.has("Keep base version"));
+        },
+    );
+}
+
+#[test]
+fn e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart() {
+    run_isolated!(
+        "e2e_the_divider_of_the_merge_tool_keeps_its_place_after_a_restart",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let before = d.app.config.conflicts_panes_share;
+            let from = d.target("Resize the panes").expect("the divider is there");
+            d.drag(from, from + egui::vec2(0.0, 80.0));
+            let after = d.app.config.conflicts_panes_share;
+            assert!(after > before + 0.05, "{before} -> {after}");
+            assert_eq!(
+                ctrlgit_core::config::load_config().conflicts_panes_share,
+                after,
+                "saved when let go"
+            );
+            drop(d);
+
+            let mut d = Driver::open_with_config(&repo, ctrlgit_core::config::load_config());
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            assert_eq!(d.app.config.conflicts_panes_share, after, "after a restart");
+            d.click_label("C conflict.txt");
+            d.settle();
+            let at = d.target("Resize the panes").expect("the divider is there");
+            assert!((at.y - from.y - 80.0).abs() < 10.0, "{from:?} -> {at:?}");
+
+            // Time for the click that opened the file not to count as the first of these.
+            for _ in 0..30 {
+                d.step(Vec::new());
+            }
+            d.double_click(at);
+            d.settle();
+            assert_eq!(
+                d.app.config.conflicts_panes_share, before,
+                "a double click puts it back"
+            );
+            assert_eq!(
+                ctrlgit_core::config::load_config().conflicts_panes_share,
+                before
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar() {
+    run_isolated!(
+        "e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar",
+        |area| {
+            let repo = merge_conflict_repo_with(
+                area,
+                "a\n1\n2\n3\n4\n5\nb\n",
+                "a mine\n1\n2\n3\n4\n5\nb mine\n",
+                "a theirs\n1\n2\n3\n4\n5\nb theirs\n",
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let active = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("the merge tool stays open")
+                    .active_conflict
+            };
+            let text = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("the merge tool stays open")
+                    .proposal
+                    .clone()
+            };
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| editor.conflict_count()),
+                Some(2)
+            );
+            assert_eq!(active(&d), 0);
+
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(active(&d), 1, "with nothing focused");
+
+            d.click_label("Merge output");
+            assert!(d.ctx.text_edit_focused(), "the click focused the output");
+            let before = text(&d);
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(active(&d), 0, "F7 goes around the end, from the output");
+            d.key(Key::F7, Modifiers::SHIFT);
+            assert_eq!(active(&d), 1, "Shift+F7 goes around the start");
+            assert_eq!(text(&d), before, "the text stays as it was");
+            assert!(d.ctx.text_edit_focused(), "the caret stays in the output");
+
+            d.key(Key::F, Modifiers::CTRL);
+            d.settle();
+            assert!(d.ctx.text_edit_focused(), "the find bar has the keyboard");
+            let before = text(&d);
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(active(&d), 0, "from the find bar");
+            assert_eq!(text(&d), before, "the text stays as it was");
+
+            // What is not the merge tool's keeps the key: the palette on top, the message of the merge.
+            d.app
+                .command_palette
+                .open(PaletteMode::Commands, &repo.to_string_lossy());
+            d.settle();
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(active(&d), 0, "the palette is on top");
+            d.app.command_palette.close();
+            d.settle();
+            d.click_label("Merge branch 'incoming'");
+            assert!(d.ctx.text_edit_focused(), "the click focused the message");
+            d.key(Key::F7, Modifiers::NONE);
+            assert_eq!(active(&d), 0, "the message of the merge has the keyboard");
+        },
+    );
+}
+
+#[test]
+fn e2e_aborting_closes_the_open_conflict_editor() {
+    run_isolated!("e2e_aborting_closes_the_open_conflict_editor", |area| {
+        let repo = merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge to be detected", in_merge_with_conflicts);
+        d.settle();
+
+        d.click_label("C conflict.txt");
+        assert!(d.app.inspector_state.conflict_editor.is_some());
+        d.click_label("Abort");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::AbortOperationConfirm { .. })
+        ));
+        d.click_label("Abort merge");
+        d.run_until("the editor to close after the abort", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.operation.is_none())
+                && !app.is_refreshing
+                && app.inspector_state.conflict_editor.is_none()
+                && app.inspector_state.selected_file.is_none()
+        });
+        d.settle();
+        assert!(!d.has("Save and mark resolved"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_aborting_from_a_terminal_closes_the_open_conflict_editor() {
+    run_isolated!(
+        "e2e_aborting_from_a_terminal_closes_the_open_conflict_editor",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            d.click_label("C conflict.txt");
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+            git(&repo, &["merge", "--abort"]);
+            d.app.refresh_state();
+            d.run_until("the editor to close after the refresh", |app| {
+                !app.is_refreshing && app.inspector_state.conflict_editor.is_none()
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_conflicts_panel_buttons_stay_above_the_status_bar() {
+    run_isolated!(
+        "e2e_conflicts_panel_buttons_stay_above_the_status_bar",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let status_bar_top = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.starts_with("Git Console"))
+                .map(|hit| hit.clip.min.y)
+                .expect("status bar rendered");
+            for label in ["Commit and Merge", "Abort Merge"] {
+                let center = d.target(label).unwrap_or_else(|| panic!("no {label}"));
+                // Action buttons are 32px tall.
+                assert!(
+                    center.y + 16.0 <= status_bar_top,
+                    "{label} ends at {} but the status bar starts at {status_bar_top}",
+                    center.y + 16.0
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn e2e_settings_choose_a_merge_tool_preset() {
+    run_isolated!("e2e_settings_choose_a_merge_tool_preset", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("🔍 Filter settings...");
+        d.type_text("merge tool");
+        assert!(d.has("Merge Tool"), "{:?}", d.visible_labels());
+        // The label gains a ✓ when the tool is installed, so match its start.
+        let preset = d
+            .texts
+            .iter()
+            .find(|hit| hit.text.starts_with("P4Merge") && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+            .expect("P4Merge preset");
+        d.click(preset);
+        assert_eq!(
+            d.app.config.merge_tool_command,
+            "p4merge $BASE $LOCAL $REMOTE $MERGED"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_external_merge_tool_resolves_the_file_when_it_closes() {
+    run_isolated!(
+        "e2e_external_merge_tool_resolves_the_file_when_it_closes",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                // A "tool" that keeps the incoming version, like picking B in a real merge tool.
+                app.config.merge_tool_command =
+                    r#"sh -c 'cp "$1" "$2"' tool $REMOTE $MERGED"#.into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            assert!(
+                d.has("Open in sh"),
+                "the button names the tool: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Open in sh");
+            d.run_until("the tool to close and the file to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && app.inspector_state.conflict_editor.is_none()
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "before\nincoming\nafter\n"
+            );
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|m| m.0.clone())
+                .unwrap_or_default();
+            assert!(status.contains("Resolved 'conflict.txt' in sh"), "{status}");
+        },
+    );
+}
+
+#[test]
+fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
+    run_isolated!(
+        "e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first",
+        |area| {
+            let (first, second) = two_merge_conflict_repos(area);
+            let mut d = Driver::open(&first);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.click_label("Take all of B");
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.has_unsaved_work())
+            );
+
+            // Stay: nothing changes, the picks are still there.
+            d.app.open_repository(second.to_string_lossy().into_owned());
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::OpenRepository(_),
+                    ..
+                })
+            ));
+            d.settle();
+            assert!(d.has("Leave This Repository?"), "{:?}", d.visible_labels());
+            d.click_label("Stay (Esc)");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(d.app.repo_root, first.to_string_lossy());
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.has_unsaved_work())
+            );
+
+            // Leave anyway: the second repository opens; the first keeps its conflict on disk.
+            d.app.open_repository(second.to_string_lossy().into_owned());
+            d.settle();
+            d.click_label("Leave anyway");
+            d.run_until("the second repository", |app| {
+                app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+            });
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| !e.has_unsaved_work()),
+                "the second repository auto-opens its conflict editor with no unsaved edits"
+            );
+            assert!(
+                has_unmerged_files(&first),
+                "nothing was written to the first repository"
+            );
+
+            // Without unsaved work there is nothing to ask.
+            d.app.open_repository(first.to_string_lossy().into_owned());
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(d.app.repo_root, first.to_string_lossy());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository() {
+    run_isolated!(
+        "e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository",
+        |area| {
+            let (first, second) = two_merge_conflict_repos(area);
+            let gate = area.join("gate");
+            let mut d = Driver::open_with(&first, |app| {
+                // Keeps the incoming version once the test lets it close.
+                app.config.merge_tool_command = format!(
+                    r#"sh -c 'while [ ! -e {} ]; do sleep 0.05; done; cp "$1" "$2"' tool $REMOTE $MERGED"#,
+                    gate.to_string_lossy().replace('\\', "/")
+                );
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.click_label("Open in sh");
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|e| e.external_running)
+            );
+
+            d.app.open_repository(second.to_string_lossy().into_owned());
+            d.run_until("the second repository", |app| {
+                app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+            });
+            fs::write(&gate, "").expect("let the tool close");
+            d.run_until("the tool's result", |app| {
+                status_text(app).contains("Resolved 'conflict.txt' in merge")
+            });
+            assert!(!has_unmerged_files(&first), "resolved where the tool ran");
+            assert!(
+                has_unmerged_files(&second),
+                "the repository on screen is untouched"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts() {
+    run_isolated!(
+        "e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts",
+        |area| {
+            let repo = area.join("rebase-multi");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f1.txt"), "base 1\n").unwrap();
+            fs::write(repo.join("f2.txt"), "base 2\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            fs::write(repo.join("f1.txt"), "feature 1\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature commit 1"]);
+            fs::write(repo.join("f2.txt"), "feature 2\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature commit 2"]);
+
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f1.txt"), "main 1\n").unwrap();
+            fs::write(repo.join("f2.txt"), "main 2\n").unwrap();
+            git(&repo, &["commit", "-qam", "main change"]);
+            git(&repo, &["checkout", "-q", "feature"]);
+
+            let rebase = Command::new("git")
+                .args(["rebase", "main"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!rebase.status.success(), "the rebase stops at commit 1");
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("rebase") && r.operation_detail.is_some()
+                })
+            });
+            d.settle();
+
+            // 1. Conflict editor opens immediately without clicking "Resolve Conflicts (1)".
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "conflict editor auto-opened immediately"
+            );
+            // 2. Left sidebar is hidden while in conflict editor by default.
+            assert!(
+                !d.app.is_sidebar_visible(),
+                "left sidebar is hidden during conflict resolution"
+            );
+            // 3. Step counter shows "Commit 1 of 2".
+            assert!(
+                d.has("Commit 1 of 2"),
+                "missing Commit 1 of 2 in {:?}",
+                d.visible_labels()
+            );
+
+            // Resolve commit 1, then test "Restart Conflicts" before continuing.
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("commit 1 conflict resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(
+                d.app.is_sidebar_visible(),
+                "left sidebar returns when conflict editor closes"
+            );
+            assert!(
+                d.has("Restart Conflicts") && d.has("Restart conflicts"),
+                "restart buttons shown in banner and Resolved Files: {:?}",
+                d.visible_labels()
+            );
+
+            // Restart conflicts on commit 1 asks first: the resolution would be lost
+            // (docs/CODE_REVIEW_2026-11.md, 5.4). Keeping it changes nothing.
+            let resolved = d
+                .app
+                .repo_state
+                .as_ref()
+                .map(|r| r.working.clone().staged)
+                .unwrap_or_default();
+            d.click_label("Restart Conflicts");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::RestartConflictsConfirm { paths: None })
+            ));
+            d.click_label("Keep resolutions");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty() && r.working.staged == resolved)
+            );
+            // Confirmed: restores conflict markers and reopens conflict editor.
+            d.click_label("Restart Conflicts");
+            d.click_label("Put markers back");
+            d.run_until("conflict restored on commit 1", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "conflict editor reopened after Restart Conflicts"
+            );
+            assert!(!d.app.is_sidebar_visible());
+
+            // Resolve commit 1 again and continue to commit 2 using the top banner button.
+            d.click_label("Take all of B");
+            d.click_label("Save and mark resolved");
+            d.run_until("commit 1 conflict resolved again", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            d.settle();
+            d.click_label("Continue Rebase…");
+            d.run_until("rebase advances to commit 2", |app| {
+                !app.git_action_running()
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.operation_detail.as_ref())
+                        .and_then(|det| det.current_step)
+                        == Some(2)
+            });
+            d.settle();
+
+            // Commit 2 auto-opens its conflict editor and shows "Commit 2 of 2".
+            assert!(d.has("Commit 2 of 2"), "{:?}", d.visible_labels());
+            assert!(d.app.inspector_state.conflict_editor.is_some());
+
+            // Simulate closing and reopening the application mid-rebase on commit 2.
+            let mut reopened = Driver::open(&repo);
+            reopened.run_until("reopened repo detects rebase step 2", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.operation_detail.as_ref())
+                        .and_then(|det| det.current_step)
+                        == Some(2)
+            });
+            reopened.settle();
+            assert!(reopened.has("Commit 2 of 2"));
+            assert!(reopened.app.inspector_state.conflict_editor.is_some());
+        },
+    );
+}
+
+#[test]
+fn e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed() {
+    // docs/GIT_SEMANTICS_AUDIT.md, 17.
+    run_isolated!(
+        "e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+
+            d.click_label("Mark all resolved");
+            d.run_until("the question", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::MarkResolvedWithMarkers { .. })
+                )
+            });
+            d.settle();
+            assert!(
+                git_stdout(&repo, &["ls-files", "-u"]).contains("conflict.txt"),
+                "nothing staged yet"
+            );
+            d.click_label("Mark resolved anyway");
+            d.run_until("the file to be staged", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            assert!(
+                git_stdout(&repo, &["show", ":conflict.txt"]).contains("<<<<<<<"),
+                "staged as it is, like git add"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly() {
+    run_isolated!(
+        "e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit Patch E2E"]);
+            git(
+                &repo,
+                &["config", "user.email", "patch-e2e@example.invalid"],
+            );
+            git(&repo, &["config", "commit.gpgsign", "false"]);
+
+            fs::write(
+                repo.join("file1.txt"),
+                "original line
+",
+            )
+            .unwrap();
+            git(&repo, &["add", "file1.txt"]);
+            git(&repo, &["commit", "-qm", "initial commit"]);
+
+            fs::write(
+                repo.join("file1.txt"),
+                "feature line
+",
+            )
+            .unwrap();
+            git(&repo, &["commit", "-qam", "feature patch"]);
+
+            let patch_text = Command::new("git")
+                .args(["format-patch", "-1", "HEAD", "--stdout"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout;
+            let patch_path_str = area.join("test.patch").to_string_lossy().to_string();
+            fs::write(&patch_path_str, patch_text).unwrap();
+
+            // Reset to initial commit and introduce conflict
+            git(&repo, &["reset", "--hard", "HEAD~1"]);
+            fs::write(
+                repo.join("file1.txt"),
+                "conflicting line
+",
+            )
+            .unwrap();
+            git(&repo, &["commit", "-qam", "conflict on main"]);
+
+            // Apply patch via git am --3way to produce conflict state
+            let am = Command::new("git")
+                .args(["am", "--3way", &patch_path_str])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!am.status.success(), "git am stops at conflict");
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            // Open UI
+            let mut d = Driver::open(&repo);
+            d.run_until("the am patch operation to be detected", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.operation.as_deref() == Some("am") && r.operation_detail.is_some()
+                })
+            });
+            d.settle();
+
+            // Verify operation is am
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.operation.clone()),
+                Some("am".to_string()),
+                "repository operation should be am"
+            );
+
+            // Verify UI texts
+            assert!(
+                d.has("Patch Conflicts (am)"),
+                "expected Patch Conflicts heading in inspector: {:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Abort Patch"), "expected Abort Patch button");
+
+            // Click Abort Patch button
+            d.click_label("Abort Patch");
+            d.settle();
+
+            // Confirm modal opens
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::AbortOperationConfirm { ref operation }) if operation == "am"
+            ));
+            d.click_label("Abort patch");
+            d.run_until("the am patch operation to abort", |app| {
+                !app.git_action_running()
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            d.settle();
+
+            // Verify am is aborted and repository is clean
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.operation.clone()),
+                None,
+                "operation must be None after aborting patch"
+            );
+            assert!(
+                !repo.join(".git/rebase-apply").exists(),
+                ".git/rebase-apply must be removed"
+            );
+        },
+    );
+}
+
+/// Wherever the window is when a merge stops on a conflict, it ends up in the merge tool with
+/// the conflicts panel beside it.
+#[test]
+fn e2e_a_conflict_from_a_terminal_opens_the_merge_tool_from_any_view() {
+    run_isolated!(
+        "e2e_a_conflict_from_a_terminal_opens_the_merge_tool_from_any_view",
+        |area| {
+            type Prepare = fn(&mut CtrlGitApp);
+            let views: [(&str, Prepare); 5] = [
+                ("the graph", |_| {}),
+                ("Compare", |app| app.active_tab = AppTab::Compare),
+                ("Reflog", |app| app.active_tab = AppTab::Reflog),
+                ("a file", |app| {
+                    app.editor_file_path = Some("conflict.txt".to_string())
+                }),
+                ("no right panel", |app| app.config.show_inspector = false),
+            ];
+            for (index, (name, prepare)) in views.into_iter().enumerate() {
+                let place = area.join(index.to_string());
+                fs::create_dir_all(&place).expect("create folder");
+                let repo = merge_conflict_repo(&place);
+                git(&repo, &["merge", "--abort"]);
+                fs::write(
+                    repo.join("untracked.txt"),
+                    "a change for the driver to wait for\n",
+                )
+                .expect("write");
+                let mut d = Driver::open(&repo);
+                d.run_until("the repository to load", |app| !app.is_refreshing);
+                prepare(&mut d.app);
+                d.settle();
+                assert!(
+                    !git_output_ok(&repo, &["merge", "incoming"]),
+                    "the merge stops at a conflict"
+                );
+                d.app.refresh_state();
+                d.run_until("the merge tool", |app| {
+                    app.inspector_state.conflict_editor.is_some()
+                });
+                d.settle();
+                assert_eq!(d.app.active_tab, AppTab::Graph, "from {name}");
+                assert!(d.app.config.show_inspector, "from {name}");
+                assert!(
+                    d.has("Merge Conflicts"),
+                    "the conflicts panel, from {name}: {:?}",
+                    d.visible_labels()
+                );
+            }
+        },
+    );
+}
+
+/// The merge tool does not wait for the repository to be read again.
+#[test]
+fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
+    run_isolated!(
+        "e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            fs::write(
+                repo.join("untracked.txt"),
+                "a change for the driver to wait for\n",
+            )
+            .expect("write");
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            d.app
+                .git_actions
+                .insert(d.app.repo_root.clone(), "Merge".into());
+            let merge = git_output_ok(&repo, &["merge", "incoming"]);
+            assert!(!merge, "the merge stops at a conflict");
+            d.app
+                .git_action_tx
+                .send((
+                    repo.to_string_lossy().into_owned(),
+                    "Merge".to_string(),
+                    Err("CONFLICT (content): Merge conflict in conflict.txt".to_string()),
+                ))
+                .expect("send the outcome");
+            d.step(Vec::new());
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "open on the frame the merge came back, the repository not read yet"
+            );
+            d.run_until("the panel around it", in_merge_with_conflicts);
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "the refresh leaves it open"
+            );
+            assert!(d.has("Merge Conflicts"));
+        },
+    );
+}
+
+/// A refresh read before the rebase stopped lists no conflict: landing after the merge tool
+/// opened, it must not close it for the next refresh to open it again.
+#[test]
+fn e2e_a_refresh_read_before_a_rebase_stopped_leaves_the_merge_tool_open() {
+    run_isolated!(
+        "e2e_a_refresh_read_before_a_rebase_stopped_leaves_the_merge_tool_open",
+        |area| {
+            let repo = area.join("rebase");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f.txt"), "base\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            fs::write(repo.join("f.txt"), "feature\n").unwrap();
+            git(&repo, &["commit", "-qam", "feature change"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f.txt"), "main\n").unwrap();
+            git(&repo, &["commit", "-qam", "main change"]);
+            git(&repo, &["checkout", "-q", "feature"]);
+            fs::write(
+                repo.join("untracked.txt"),
+                "a change for the driver to wait for\n",
+            )
+            .unwrap();
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| {
+                !app.is_refreshing && app.repo_state.is_some()
+            });
+            d.settle();
+
+            // The refresh in flight when the rebase runs: its answer is held back until after.
+            let root = d.app.repo_root.clone();
+            let (limit, config) = (d.app.commit_limit, d.app.config.clone());
+            let stale =
+                ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None)
+                    .expect("refresh");
+            d.app.is_refreshing = true;
+            let epoch = d.app.refresh_epoch;
+
+            d.app.queue_local_job("Rebasing onto 'main'", None, |root| {
+                rebase(root, "main", None)
+                    .map(|_| "Rebased".to_string())
+                    .map_err(|e| format!("Rebase failed: {e}"))
+            });
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+
+            d.app
+                .refresh_tx
+                .send((epoch, root, Some(stale), false))
+                .expect("send the refresh");
+            d.step(Vec::new());
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "the old refresh leaves it open"
+            );
+
+            d.run_until("the panel around it", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            });
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "the new refresh leaves it open"
+            );
+            assert!(d.has("Rebase Conflicts"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+#[test]
+fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
+    run_isolated!(
+        "e2e_the_merge_tool_steps_through_the_conflicted_files",
+        |area| {
+            let repo = area.join("two-files");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("a.txt"), "base\n").unwrap();
+            fs::write(repo.join("b.txt"), "base\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "incoming"]);
+            fs::write(repo.join("a.txt"), "incoming\n").unwrap();
+            fs::write(repo.join("b.txt"), "incoming\n").unwrap();
+            git(&repo, &["commit", "-qam", "incoming"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("a.txt"), "current\n").unwrap();
+            fs::write(repo.join("b.txt"), "current\n").unwrap();
+            git(&repo, &["commit", "-qam", "current"]);
+            assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+            let repo = canonical_path(&repo).expect("canonicalize");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+            d.settle();
+            assert!(d.has("file 1 of 2"), "{:?}", d.visible_labels());
+            d.click_label("Next conflicted file (Alt+Down)");
+            d.settle();
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|e| e.path.as_str()),
+                Some("b.txt")
+            );
+            assert!(d.has("file 2 of 2"), "{:?}", d.visible_labels());
+        },
+    );
+}

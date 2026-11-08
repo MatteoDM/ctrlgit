@@ -1,0 +1,1934 @@
+//! Branches, tags, worktrees, submodules and the sidebar.
+
+use super::*;
+
+#[test]
+fn e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch() {
+    run_isolated!(
+        "e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Branch");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::CreateBranch { .. })
+            ));
+
+            d.type_text("feature-e2e");
+            d.click_label("Create & Checkout");
+            d.run_until("the branch to be created", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                        == Some("feature-e2e")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "feature-e2e"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_sidebar_checks_out_a_branch_from_its_context_menu() {
+    run_isolated!(
+        "e2e_sidebar_checks_out_a_branch_from_its_context_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "topic"]);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch topic");
+            d.click_label("✓ Checkout Branch");
+            d.run_until("the branch checkout to finish", |app| {
+                app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("topic")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "topic"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_sidebar_deletes_a_merged_branch_from_its_context_menu() {
+    run_isolated!(
+        "e2e_sidebar_deletes_a_merged_branch_from_its_context_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "old"]);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch old");
+            d.click_label("🗑 Delete Branch");
+            d.run_until("the branch to disappear from the sidebar state", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.iter().all(|b| b.name != "old"))
+            });
+            assert!(!git_stdout(&repo, &["branch", "--list", "old"]).contains("old"));
+        },
+    );
+}
+
+#[test]
+fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
+    run_isolated!(
+        "e2e_a_worktree_is_added_next_to_the_repository_from_a_branch",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "topic"]);
+            let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+            let trees = repo.parent().unwrap().join(format!("{name}.worktrees"));
+            let mut d = Driver::open(&repo);
+
+            // An existing branch, checked out as itself in <repo>.worktrees/<branch>.
+            d.context_click_label("Local branch topic");
+            d.click_label("Create Worktree...");
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::AddWorktree(form)) if form.reference == "topic")
+            );
+            d.click_label("Create Worktree");
+            d.run_until("the worktree to be listed", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.worktrees.len() == 2)
+            });
+            assert_eq!(
+                git_stdout(&trees.join("topic"), &["symbolic-ref", "HEAD"]).trim(),
+                "refs/heads/topic"
+            );
+
+            // Checked out there now: refused before git runs, until a new branch is named.
+            d.context_click_label("Local branch topic");
+            d.click_label("Create Worktree...");
+            d.settle();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("'topic' is already checked out in"))
+            );
+            d.click_label("Create Worktree");
+            assert!(
+                d.app.prompt_modal.is_some(),
+                "a refused worktree keeps the dialog open"
+            );
+            d.click_label("empty: check out the reference itself");
+            d.type_text("feature/e2e");
+            d.click_label("Create Worktree");
+            d.run_until("the second worktree", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.worktrees.len() == 3)
+            });
+            let feature = trees.join("feature-e2e");
+            assert_eq!(
+                git_stdout(&feature, &["symbolic-ref", "HEAD"]).trim(),
+                "refs/heads/feature/e2e"
+            );
+            assert_eq!(
+                head_hash(&feature),
+                head_hash(&repo),
+                "topic starts at main's commit"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_force_removing_a_worktree_asks_first() {
+    run_isolated!("e2e_force_removing_a_worktree_asks_first", |area| {
+        // `git worktree remove --force` deletes what is not committed there; it ran at the first
+        // click (docs/CODE_REVIEW_2026-11.md, 5.3).
+        let repo = fixture_repo(area);
+        let side = repo.parent().unwrap().join("side-tree");
+        git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+        );
+        fs::write(side.join("work.txt"), "not committed\n").expect("write work.txt");
+        let mut d = Driver::open(&repo);
+        d.run_until("the worktree to be listed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.worktrees.len() == 2)
+        });
+        d.settle_until_still();
+        d.context_click_label("side-tree");
+        d.click_label("⚠ Force Remove Worktree");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::ForceRemoveWorktree { .. }
+            })
+        ));
+        d.click_label("Cancel");
+        d.settle();
+        assert!(side.join("work.txt").exists());
+
+        d.context_click_label("side-tree");
+        d.click_label("⚠ Force Remove Worktree");
+        d.click_label("Force remove worktree");
+        d.run_until("the worktree to be removed", |app| {
+            app.local_jobs_pending == 0
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 1)
+        });
+        assert!(!side.exists());
+    });
+}
+
+#[test]
+fn e2e_graph_context_menu_creates_a_branch_at_a_commit() {
+    run_isolated!(
+        "e2e_graph_context_menu_creates_a_branch_at_a_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("base");
+            d.click_label("+ Create Branch Here...");
+            d.type_text("from-base");
+            d.click_label("Create & Checkout");
+            d.run_until("the branch to be created at the commit", |app| {
+                app.prompt_modal.is_none()
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                        == Some("from-base")
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "from-base"]).trim(), base);
+        },
+    );
+}
+
+#[test]
+fn e2e_sidebar_merges_a_branch_into_the_current_one() {
+    run_isolated!("e2e_sidebar_merges_a_branch_into_the_current_one", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["checkout", "-q", "-b", "feat"]);
+        fs::write(repo.join("e.txt"), "feature\n").expect("write feature file");
+        git(&repo, &["add", "e.txt"]);
+        git(&repo, &["commit", "-qm", "feature commit"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        let feature_head = git_stdout(&repo, &["rev-parse", "feat"]).trim().to_string();
+
+        let mut d = Driver::open(&repo);
+        d.context_click_label("Local branch feat");
+        d.click_label("Merge 'feat' into 'main'");
+        // The graph lists every branch, so the feature commit is visible before the merge runs;
+        // wait for HEAD itself to reach it instead.
+        d.run_until("the merge to land on main", |app| {
+            !app.git_action_running()
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.head.as_deref() == Some(feature_head.as_str()))
+        });
+        assert!(repo.join("e.txt").exists());
+        assert!(git_stdout(&repo, &["log", "--format=%s", "main"]).contains("feature commit"));
+    });
+}
+
+#[test]
+fn e2e_graph_creates_a_tag_at_a_commit() {
+    run_isolated!("e2e_graph_creates_a_tag_at_a_commit", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("base");
+        d.click_label("🏷 Create Tag Here...");
+        d.type_text("v0.1-e2e");
+        d.click_label("Create Tag");
+        // The dialog closes at once and `git tag` runs in the background: wait for its result.
+        d.run_until("the tag to be created", |app| {
+            app.prompt_modal.is_none()
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "v0.1-e2e"))
+        });
+        let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        assert_eq!(
+            git_stdout(&repo, &["rev-parse", "v0.1-e2e^{commit}"]).trim(),
+            base
+        );
+    });
+}
+
+#[test]
+fn e2e_sidebar_sections_stay_collapsed_across_repositories_and_restarts() {
+    run_isolated!(
+        "e2e_sidebar_sections_stay_collapsed_across_repositories_and_restarts",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(
+                &other,
+                &["commit", "-q", "--allow-empty", "-m", "other base"],
+            );
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert!(d.has("Local branch main"), "LOCAL starts expanded");
+            d.click_label("LOCAL section");
+            d.run_until("the collapse animation to finish", |app| {
+                !app.sidebar_state.branches_open
+            });
+            assert!(!d.has("Local branch main"));
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository to load", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
+            });
+            d.settle();
+            assert!(
+                !d.app.sidebar_state.branches_open,
+                "still collapsed in another repository"
+            );
+            assert!(!d.has("Local branch main"));
+
+            // A restart reads the saved config.
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.sidebar_open_sections.get("local"), Some(&false));
+            let restarted = crate::sidebar::SidebarState::with_saved_sections(&saved);
+            assert!(!restarted.branches_open);
+            assert!(
+                restarted.remotes_open,
+                "untouched sections keep their state"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar() {
+    run_isolated!(
+        "e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar",
+        |area| {
+            let repo = fixture_repo(area);
+            let long = "feature/a-very-long-branch-name-that-does-not-fit-the-sidebar";
+            git(&repo, &["checkout", "-q", "-b", long]);
+            let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = 160.0);
+            d.settle();
+
+            let sidebar_right = d.app.config.sidebar_width;
+            let badges: Vec<&TextHit> = d
+                .texts
+                .iter()
+                .filter(|hit| matches!(hit.text.as_str(), "LOCAL" | "L"))
+                .filter(|hit| hit.clip.contains(hit.center))
+                .collect();
+            assert_eq!(
+                badges.len(),
+                2,
+                "one badge per local branch: {:?}",
+                d.visible_labels()
+            );
+            for badge in badges {
+                assert!(
+                    badge.center.x < sidebar_right,
+                    "badge at x={} is past the sidebar edge {sidebar_right}",
+                    badge.center.x
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn e2e_graph_branch_label_menu_renames_the_branch() {
+    run_isolated!("e2e_graph_branch_label_menu_renames_the_branch", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic"]);
+        let mut d = Driver::open(&repo);
+
+        // The commit menu offers rename for each local branch on the commit.
+        d.context_click_label("second");
+        assert!(
+            d.has("✏ Rename branch 'topic'..."),
+            "{:?}",
+            d.visible_labels()
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+
+        // The label's own menu shows the branch's actions, rename included. topic is on main's
+        // commit, counted after main's label: hovering it lists both.
+        let main = d.target("Branch label main").expect("main label");
+        hover(&mut d, main);
+        d.context_click_label("Branch label topic");
+        assert!(d.has("✓ Checkout Branch"));
+        assert!(d.has("🗑 Delete Branch"));
+        d.click_label("✏ Rename Branch...");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::RenameBranch { .. })
+        ));
+        d.type_text("renamed");
+        d.click_label("Rename Branch");
+        d.run_until("the branch to be renamed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.branches.iter().any(|b| b.name == "renamed"))
+        });
+        assert!(
+            git_stdout(&repo, &["branch", "--list", "topic"])
+                .trim()
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn e2e_graph_branch_label_checks_out_on_double_click_only() {
+    run_isolated!(
+        "e2e_graph_branch_label_checks_out_on_double_click_only",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "topic", "HEAD~1"]);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Branch label topic");
+            assert!(
+                d.app.selected_hashes.contains(&base),
+                "a single click selects the commit"
+            );
+            assert_eq!(
+                d.app.repo_state.as_ref().and_then(|r| r.branch.as_deref()),
+                Some("main")
+            );
+
+            let pos = d.target("Branch label topic").expect("topic label");
+            d.double_click(pos);
+            d.run_until(
+                "the double-clicked branch to be checked out",
+                current_branch_is("topic"),
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
+    run_isolated!(
+        "e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward",
+        |area| {
+            let repo = fixture_repo(area);
+            let topic = commit_on_branch(&repo, "topic", "topic.txt");
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Branch label topic", "Local branch main");
+            let menu = d
+                .app
+                .branch_drop_menu
+                .as_ref()
+                .expect("drop menu opens where released");
+            assert_eq!(
+                (menu.source.as_str(), menu.target.as_str()),
+                ("topic", "main")
+            );
+            assert!(d.has("Merge 'topic' into 'main'"));
+            d.click_label("⏩ Fast-forward 'main' to 'topic'");
+            d.run_until("main to be fast-forwarded", |app| {
+                app.branch_drop_menu.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.head.clone())
+                        .as_deref()
+                        == Some(topic.as_str())
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "main"]).trim(), topic);
+            assert!(repo.join("dir/b.txt").exists());
+        },
+    );
+}
+
+#[test]
+fn e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches() {
+    run_isolated!(
+        "e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            git(&repo, &["stash", "-q"]);
+            fs::write(repo.join("main.txt"), "main\n").expect("write main file");
+            git(&repo, &["add", "--", "main.txt"]);
+            git(&repo, &["commit", "-qm", "main work"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Local branch topic", "Branch label main");
+            assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+            assert!(
+                !d.has("⏩ Fast-forward 'main' to 'topic'"),
+                "diverged branches cannot be fast-forwarded"
+            );
+            assert!(d.has("Rebase 'main' onto 'topic'"));
+            d.click_label("Merge 'topic' into 'main'");
+            d.run_until("the merge to finish", |app| {
+                app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+            let merged = Command::new("git")
+                .args(["merge-base", "--is-ancestor", "topic", "main"])
+                .current_dir(&repo)
+                .status()
+                .expect("run git merge-base");
+            assert!(merged.success(), "main now contains topic");
+        },
+    );
+}
+
+#[test]
+fn e2e_solo_mode_has_a_visible_exit_button() {
+    run_isolated!("e2e_solo_mode_has_a_visible_exit_button", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+
+        d.context_click_label("Branch label topic");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode", |app| {
+            app.solo_ref.as_deref() == Some("refs/heads/topic") && !app.is_refreshing
+        });
+        d.settle();
+        // The branch's menu now offers the way out too.
+        d.context_click_label("Branch label topic");
+        assert!(d.has("✕ Show All Branches (exit solo)"));
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.click_label("✕ Show All Branches");
+        assert!(d.app.solo_ref.is_none());
+    });
+}
+
+#[test]
+fn e2e_solo_mode_lays_out_only_the_branch() {
+    run_isolated!("e2e_solo_mode_lays_out_only_the_branch", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "-q"]);
+        git(&repo, &["checkout", "-q", "-b", "topic"]);
+        let topic = commit_at(&repo, "2030-01-01T10:00:00", "topic.txt");
+        git(&repo, &["checkout", "-q", "main"]);
+        let newest = commit_at(&repo, "2030-01-02T10:00:00", "main.txt");
+        git(&repo, &["stash", "pop", "-q"]);
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+        assert_eq!(d.app.graph_state.max_lanes, 2);
+
+        d.context_click_label("Branch label main");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on main", solo_loaded);
+        d.settle();
+        let rows = graph_hashes(&d.app);
+        assert_eq!(rows.first(), Some(&newest));
+        assert!(
+            !rows.contains(&topic),
+            "topic's commit is not main's history: {rows:?}"
+        );
+        assert_eq!(d.app.graph_state.max_lanes, 1, "one lane for one branch");
+        assert!(!d.has("Branch label topic"), "{:?}", d.visible_labels());
+    });
+}
+
+#[test]
+fn e2e_solo_mode_shows_the_upstream_and_hides_other_branches() {
+    run_isolated!(
+        "e2e_solo_mode_shows_the_upstream_and_hides_other_branches",
+        |area| {
+            let repo = fixture_repo(area);
+            git(area, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            let remote = area.join("origin.git");
+            git(
+                &repo,
+                &["remote", "add", "origin", &remote.to_string_lossy()],
+            );
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "-b", "topic"]);
+            commit_at(&repo, "2030-01-01T10:00:00", "topic.txt");
+            // origin/topic has a commit topic has not pulled yet.
+            let pushed = commit_at(&repo, "2030-01-02T10:00:00", "pushed.txt");
+            git(&repo, &["push", "-q", "-u", "origin", "topic"]);
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            // A branch of its own, newer than everything else.
+            git(&repo, &["checkout", "-q", "-b", "other"]);
+            let other = commit_at(&repo, "2030-01-03T10:00:00", "other.txt");
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.context_click_label("Branch label topic");
+            d.click_label("🎯 Solo this Branch in Graph");
+            d.run_until("solo mode on topic", solo_loaded);
+            d.settle();
+
+            let rows = graph_hashes(&d.app);
+            assert!(
+                rows.contains(&pushed),
+                "the upstream's commit stays in view: {rows:?}"
+            );
+            assert!(
+                !rows.contains(&other),
+                "another branch's commit is hidden: {rows:?}"
+            );
+            let labels = d.visible_labels();
+            assert!(d.has("Branch label topic"), "{labels:?}");
+            assert!(d.has("Remote branch label origin/topic"), "{labels:?}");
+            // main and origin/main point into topic's history, but they are other branches.
+            assert!(!d.has("Branch label main"), "{labels:?}");
+            assert!(!d.has("Remote branch label origin/main"), "{labels:?}");
+            assert!(
+                d.app.graph_state.worktrees_by_hash.is_empty(),
+                "the worktree of main is not labelled either"
+            );
+
+            d.click_label("✕ Show All Branches");
+            d.run_until("every branch again", solo_loaded);
+            d.settle();
+            assert!(graph_hashes(&d.app).contains(&other));
+            assert!(d.has("Branch label main"));
+        },
+    );
+}
+
+#[test]
+fn e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover() {
+    run_isolated!(
+        "e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover",
+        |area| {
+            let repo = repo_with_three_labels_on_head(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let labels = d.visible_labels();
+            // The checked-out branch first, the others counted next to it.
+            assert!(d.has("Branch label main"), "{labels:?}");
+            assert!(d.has("2 more labels"), "{labels:?}");
+            assert!(!d.has("Branch label topic"), "{labels:?}");
+            assert!(!d.has("Tag label v1.0"), "{labels:?}");
+            // In their own column, left of the graph, not in the commit message.
+            let main = d.target("Branch label main").expect("main label");
+            let header = d.text_center("BRANCH / TAG").expect("the column's header");
+            let subject = d.text_center("second").expect("the commit's message");
+            assert!(
+                (main.x - header.x).abs() < 80.0 && main.x < subject.x - 60.0,
+                "{main:?} {header:?} {subject:?}"
+            );
+
+            hover(&mut d, main);
+            let labels = d.visible_labels();
+            assert!(d.has("Branch label topic"), "{labels:?}");
+            assert!(d.has("Tag label v1.0"), "{labels:?}");
+            // Each label of the list has its own menu, and the list stays open while it is open.
+            d.context_click_label("Branch label topic");
+            assert!(d.has("✏ Rename Branch..."), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.has("Tag label v1.0"), "{:?}", d.visible_labels());
+
+            // Away from it, the list closes.
+            hover(&mut d, subject);
+            assert!(!d.has("Branch label topic"), "{:?}", d.visible_labels());
+            assert!(d.has("Branch label main"));
+        },
+    );
+}
+
+#[test]
+fn e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels() {
+    run_isolated!(
+        "e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels",
+        |area| {
+            let repo = repo_with_three_labels_on_head(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.graph_state.refs_width = crate::graph::canvas::MIN_REFS_COLUMN_WIDTH;
+            });
+            d.settle();
+            // One chip with the number of labels in place of the name and the counter.
+            let labels = d.visible_labels();
+            assert!(d.has("Branch label main"), "{labels:?}");
+            assert!(!d.has("2 more labels"), "{labels:?}");
+            let main = d.target("Branch label main").expect("main label");
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|t| t.text == "3" && t.rect.contains(main)),
+                "{labels:?}"
+            );
+
+            hover(&mut d, main);
+            let labels = d.visible_labels();
+            assert!(d.has("Branch label topic"), "{labels:?}");
+            assert!(d.has("Tag label v1.0"), "{labels:?}");
+            // The whole names, though the column is narrower than any of them.
+            assert!(labels.iter().any(|l| l == "topic"), "{labels:?}");
+        },
+    );
+}
+
+#[test]
+fn e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message() {
+    run_isolated!(
+        "e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message",
+        |area| {
+            let repo = repo_with_three_labels_on_head(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let header = d.text_center("BRANCH / TAG").expect("the column's header");
+            d.click_with(header, PointerButton::Secondary);
+            d.click_label("Branch / Tag");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.app.graph_state.show_refs);
+            assert!(
+                !d.app.config.show_refs,
+                "the choice is saved with the other columns"
+            );
+            assert!(d.text_center("BRANCH / TAG").is_none());
+
+            let labels = d.visible_labels();
+            assert!(d.has("Branch label main"), "{labels:?}");
+            assert!(d.has("2 more labels"), "{labels:?}");
+            let main = d.target("Branch label main").expect("main label");
+            let subject = d.text_center("second").expect("the commit's message");
+            assert!(
+                main.x < subject.x && (subject.y - main.y).abs() < 2.0,
+                "{main:?} {subject:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_solo_mode_ends_when_the_branch_is_deleted() {
+    run_isolated!("e2e_solo_mode_ends_when_the_branch_is_deleted", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["branch", "topic", "HEAD~1"]);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        d.context_click_label("Branch label topic");
+        d.click_label("🎯 Solo this Branch in Graph");
+        d.run_until("solo mode on topic", solo_loaded);
+
+        git(&repo, &["branch", "-q", "-D", "topic"]);
+        d.app.refresh_state();
+        d.run_until("solo mode to end", |app| {
+            app.solo_ref.is_none() && solo_loaded(app)
+        });
+        assert_eq!(graph_hashes(&d.app).len(), 2, "every commit again");
+    });
+}
+
+/// Inside a submodule, the top bar's first crumb is the one visible way back to the main
+/// repository, at every window size (on a narrow one it is "↖" alone).
+#[test]
+fn e2e_a_submodule_returns_to_its_main_repository_from_the_top_bar() {
+    run_isolated!(
+        "e2e_a_submodule_returns_to_its_main_repository_from_the_top_bar",
+        |area| {
+            let source = area.join("library");
+            fs::create_dir_all(&source).expect("create submodule source");
+            git(&source, &["init", "-q", "-b", "main"]);
+            git(
+                &source,
+                &[
+                    "-c",
+                    "user.name=E2E",
+                    "-c",
+                    "user.email=e2e@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "library",
+                ],
+            );
+            let main = area.join("superproject");
+            fs::create_dir_all(&main).expect("create main repository");
+            git(&main, &["init", "-q", "-b", "main"]);
+            git(&main, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&main, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(
+                &main,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    source.to_str().unwrap(),
+                    LONG_RELEASE,
+                ],
+            );
+            git(&main, &["commit", "-qm", "add the submodule"]);
+            let sub = canonical_path(&main.join(LONG_RELEASE)).expect("canonicalize submodule");
+            fs::write(sub.join("new.txt"), "a change\n").expect("write a change");
+            let main = canonical_path(&main).expect("canonicalize main repository");
+
+            for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+                let mut d = Driver::open(&sub);
+                d.viewport = size;
+                d.settle();
+                assert!(
+                    d.app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.parent_repo.is_some())
+                );
+                assert_eq!(
+                    d.widget_matches("Return to the main repository").len(),
+                    1,
+                    "[{}x{}] one way back, in the top bar",
+                    size.x,
+                    size.y
+                );
+                d.click_label("Return to the main repository");
+                d.run_until("the main repository to open", |app| {
+                    app.repo_state.as_ref().is_some_and(|r| {
+                        canonical_path(Path::new(&r.root)).ok() == Some(main.clone())
+                    })
+                });
+                d.settle();
+                assert!(
+                    !d.has("Return to the main repository"),
+                    "no way back from the main repository"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn e2e_annotated_and_signed_tag_creation_and_details() {
+    run_isolated!(
+        "e2e_annotated_and_signed_tag_creation_and_details",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            // 1. Open CreateTag modal from commit context menu
+            d.context_click_label("second");
+            d.click_label("🏷 Create Tag Here...");
+            match d.app.prompt_modal.as_mut() {
+                Some(PromptModal::CreateTag { name, message, .. }) => {
+                    *name = "v1.2.0".into();
+                    *message = "Release v1.2.0\n\n- Highlight 1\n- Highlight 2".into();
+                }
+                _ => panic!("expected CreateTag modal"),
+            }
+            d.settle();
+            assert!(d.has("Create Annotated Tag"));
+
+            // 2. Click Create Annotated Tag
+            d.click_label("Create Annotated Tag");
+            d.run_until("the annotated tag appears", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.tags.iter().any(|t| t.name == "v1.2.0"))
+            });
+
+            // 3. Inspect tag detail
+            let detail = ctrlgit_core::ops::read_tag_detail(repo.to_str().unwrap(), "v1.2.0")
+                .expect("read tag detail");
+            assert_eq!(detail.name, "v1.2.0");
+            assert!(detail.is_annotated);
+            assert!(!detail.is_signed);
+            assert!(
+                detail
+                    .message
+                    .as_deref()
+                    .unwrap()
+                    .contains("Release v1.2.0")
+            );
+            assert!(detail.message.as_deref().unwrap().contains("- Highlight 1"));
+
+            // 4. Open TagDetail modal, as the sidebar and the graph ask: read on a thread (the
+            // signature check runs gpg), shown when it answers.
+            d.app.open_tag_detail("v1.2.0".into());
+            d.run_until("the tag details dialog opens", |app| {
+            matches!(&app.prompt_modal, Some(PromptModal::TagDetail(shown)) if *shown == detail)
+        });
+            d.settle();
+            assert!(d.has("Close"));
+            assert!(d.has("v1.2.0"));
+            assert!(d.has("(Annotated Tag)"));
+
+            // 5. Close modal
+            d.click_label("Close");
+            assert!(d.app.prompt_modal.is_none());
+        },
+    );
+}
+
+/// Checking out a tag from the sidebar moves HEAD there (detached), not only the selection.
+#[test]
+fn e2e_sidebar_checks_out_a_tag() {
+    run_isolated!("e2e_sidebar_checks_out_a_tag", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["tag", "release-one", "HEAD~1"]);
+        let tagged = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+        let mut d = Driver::open(&repo);
+        d.run_until("the tag", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.tags.iter().any(|t| t.name == "release-one"))
+        });
+        d.click_label("TAGS section");
+        d.settle();
+        // The graph draws the tag too: the sidebar's is the leftmost.
+        let pos = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "release-one" && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("no tag in the sidebar: {:?}", d.visible_labels()));
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("✓ Checkout Tag (detached)");
+        d.run_until("the tag checkout", |app| {
+            app.local_jobs_pending == 0
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.head.as_deref() == Some(tagged.as_str()))
+        });
+        assert_eq!(head_hash(&repo), tagged);
+        assert!(
+            git_stdout(&repo, &["branch", "--show-current"])
+                .trim()
+                .is_empty(),
+            "detached"
+        );
+    });
+}
+
+#[test]
+fn e2e_the_sidebar_steps_aside_while_two_commits_are_compared() {
+    run_isolated!(
+        "e2e_the_sidebar_steps_aside_while_two_commits_are_compared",
+        |area| {
+            // The comparison is a diff too: it gets the width the file diffs get.
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+            open_compare(&mut d);
+            assert!(!d.app.is_sidebar_visible());
+            assert!(!d.has("LOCAL"), "the sidebar is not drawn");
+
+            // Shown by hand, it stays until the comparison is left.
+            d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+            d.settle();
+            assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
+            d.click_label("Graph");
+            d.settle();
+            assert!(
+                d.app.is_sidebar_visible() && d.has("LOCAL"),
+                "back with the graph"
+            );
+            open_compare(&mut d);
+            assert!(
+                !d.app.is_sidebar_visible(),
+                "hidden again for the next comparison"
+            );
+            assert!(
+                d.app.config.show_sidebar,
+                "the sidebar setting itself is untouched"
+            );
+
+            // Off in Settings: the sidebar stays.
+            d.click_label("Graph");
+            d.app.config.diff_hide_sidebar = false;
+            open_compare(&mut d);
+            assert!(d.app.is_sidebar_visible());
+        },
+    );
+}
+
+#[test]
+fn e2e_the_history_opened_from_a_commit_on_another_branch_is_not_empty() {
+    run_isolated!(
+        "e2e_the_history_opened_from_a_commit_on_another_branch_is_not_empty",
+        |area| {
+            // The file doesn't exist from `HEAD`: the history must be the one of the branch on screen.
+            let (repo, commits) = repo_with_a_file_on_another_branch(area);
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &commits[1], "new.txt");
+            d.click_label("File History");
+            d.run_until("the file's three commits", |app| {
+                history_subjects(app).len() == 3
+            });
+
+            // The commit the diff came from is selected, with that diff beside it.
+            d.run_until("the selected commit's diff", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    h.diff.as_ref().is_some_and(|(hash, diff)| {
+                        *hash == commits[1] && diff.as_deref().is_ok_and(|d| d.contains("+beta"))
+                    })
+                })
+            });
+            d.settle();
+            assert_eq!(d.app.file_history.as_ref().unwrap().selected, 1);
+            assert!(
+                d.has("feature 1") && d.has("feature 2") && d.has("feature 3"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("No commit has this file yet."));
+            assert!(
+                d.has_text_starting_with("on feature"),
+                "where it is read from: {:?}",
+                d.visible_labels()
+            );
+
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            d.run_until("the diff of the newest", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    h.diff
+                        .as_ref()
+                        .is_some_and(|(_, d)| d.as_deref().is_ok_and(|d| d.contains("+gamma")))
+                })
+            });
+        },
+    );
+}
+
+#[test]
+fn e2e_the_history_can_be_read_from_another_branch_that_holds_the_commit() {
+    run_isolated!(
+        "e2e_the_history_can_be_read_from_another_branch_that_holds_the_commit",
+        |area| {
+            let (repo, commits) = repo_with_a_file_on_another_branch(area);
+            git(&repo, &["branch", "-q", "short", &commits[1]]);
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &commits[0], "new.txt");
+            d.click_label("File History");
+            d.run_until("the history of the newest branch", |app| {
+                !app.file_history.as_ref().is_some_and(|h| h.loading) && app.file_history.is_some()
+            });
+            d.settle();
+
+            let start = d
+                .app
+                .file_history
+                .as_ref()
+                .unwrap()
+                .start
+                .clone()
+                .expect("where it was read from");
+            assert_eq!(start.branches.len(), 2, "{:?}", start.branches);
+            let shown = start.rev.trim_start_matches("refs/heads/").to_string();
+            let other = if shown == "short" { "feature" } else { "short" };
+            d.click_label(&shown);
+            d.settle();
+            d.click_label(other);
+            let expected = if other == "short" {
+                vec!["feature 2", "feature 1"]
+            } else {
+                vec!["feature 3", "feature 2", "feature 1"]
+            };
+            d.run_until("the other branch's commits", |app| {
+                history_subjects(app) == expected
+            });
+
+            // The choice stays, with the commit on screen selected.
+            d.run_until("the commit opened from", |app| {
+                app.file_history.as_ref().is_some_and(|h| {
+                    h.selected_entry().is_some_and(|e| e.hash == commits[0]) && !h.loading
+                })
+            });
+            assert!(
+                d.app
+                    .file_history
+                    .as_ref()
+                    .unwrap()
+                    .start
+                    .as_ref()
+                    .is_some_and(|s| s.rev.ends_with(other) && s.branches.len() == 2)
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_refs_and_files_filters_keep_their_own_text() {
+    run_isolated!(
+        "e2e_the_refs_and_files_filters_keep_their_own_text",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Filter refs...");
+            d.type_text("main");
+            d.settle();
+            assert_eq!(d.app.sidebar_state.refs_filter, "main");
+
+            // The files tab shows all its files: what was typed for the refs is not its filter.
+            d.click_label("Files");
+            d.run_until("the file list", |app| app.sidebar_state.files_loaded);
+            d.settle();
+            assert!(
+                d.has("Filter files..."),
+                "its box is empty: {:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("a.txt"), "{:?}", d.visible_labels());
+
+            d.click_label("Filter files...");
+            d.type_text("a.txt");
+            d.settle();
+            assert_eq!(d.app.sidebar_state.files_filter, "a.txt");
+            assert_eq!(
+                d.app.sidebar_state.refs_filter, "main",
+                "the refs keep theirs"
+            );
+            assert!(!d.has("c.txt"), "{:?}", d.visible_labels());
+
+            d.click_label("Git Refs");
+            d.settle();
+            assert!(
+                !d.has("Filter refs..."),
+                "its box holds what was typed for it"
+            );
+            assert_eq!(
+                d.app.sidebar_state.files_filter, "a.txt",
+                "the files keep theirs"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_assume_unchanged_and_skip_worktree() {
+    run_isolated!("e2e_assume_unchanged_and_skip_worktree", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        fs::write(repo.join("tracked.txt"), "hello world\n").expect("write tracked.txt");
+        git(&repo, &["add", "tracked.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Uncommitted file so driver.open succeeds with repo.changes > 0
+        fs::write(repo.join("dummy.txt"), "dummy unstaged\n").expect("write dummy.txt");
+
+        let repo_str = repo.to_string_lossy().to_string();
+
+        // 1. Mark file as assume-unchanged via ops
+        ctrlgit_core::ops::set_assume_unchanged(&repo_str, &["tracked.txt".to_string()], true)
+            .expect("set assume-unchanged");
+
+        let mut d = Driver::open(&repo);
+        d.run_until("assume-unchanged is tracked in repo_state", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working
+                    .assume_unchanged
+                    .contains(&"tracked.txt".to_string())
+            })
+        });
+        d.settle();
+
+        // Check section heading and badge
+        assert!(
+            d.has("▼ Locally Ignored Files (1)"),
+            "expected Locally Ignored Files section heading"
+        );
+        assert!(d.has("assumed"), "expected 'assumed' badge");
+        assert!(d.has("tracked.txt"), "expected 'tracked.txt' in list");
+
+        // 2. Open Command Palette and run ManageLocallyIgnored
+        d.app.execute_palette_command(
+            crate::modals::command_palette::PaletteCommand::ManageLocallyIgnored,
+        );
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::LocallyIgnoredFiles { .. })
+        ));
+        assert!(d.has("Locally Ignored Files (update-index)"));
+        assert!(d.has("[ASSUMED]"));
+
+        // Close modal
+        d.click_label("Close");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 3. Switch to skip-worktree
+        ctrlgit_core::ops::set_assume_unchanged(&repo_str, &["tracked.txt".to_string()], false)
+            .expect("clear assume-unchanged");
+        ctrlgit_core::ops::set_skip_worktree(&repo_str, &["tracked.txt".to_string()], true)
+            .expect("set skip-worktree");
+
+        d.app.refresh_state();
+        d.run_until("skip-worktree is tracked in repo_state", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.skip_worktree.contains(&"tracked.txt".to_string()))
+        });
+        d.settle();
+
+        assert!(d.has("skipped"), "expected 'skipped' badge");
+
+        // 4. Clear skip-worktree via Command Palette
+        d.app.execute_palette_command(
+            crate::modals::command_palette::PaletteCommand::ClearSkipWorktree,
+        );
+        d.run_until("skip-worktree cleared in repo_state", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.skip_worktree.is_empty())
+        });
+        d.settle();
+        assert!(!d.has("skipped"));
+    });
+}
+
+#[test]
+fn e2e_submodule_add_deinit_and_sync() {
+    run_isolated!("e2e_submodule_add_deinit_and_sync", |area| {
+        let parent = area.join("parent");
+        let child = area.join("child");
+        fs::create_dir_all(&parent).expect("create parent");
+        fs::create_dir_all(&child).expect("create child");
+
+        // Child repo setup
+        git(&child, &["init", "-q", "-b", "main"]);
+        git(&child, &["config", "user.name", "CtrlGit Submodule E2E"]);
+        git(&child, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&child, &["config", "core.autocrlf", "false"]);
+        fs::write(child.join("lib.txt"), "submodule library content\n").unwrap();
+        git(&child, &["add", "lib.txt"]);
+        git(&child, &["commit", "-qm", "child initial"]);
+
+        // Parent repo setup
+        git(&parent, &["init", "-q", "-b", "main"]);
+        git(&parent, &["config", "user.name", "CtrlGit Submodule E2E"]);
+        git(&parent, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&parent, &["config", "core.autocrlf", "false"]);
+        git(&parent, &["config", "protocol.file.allow", "always"]);
+        fs::write(parent.join("README.md"), "# Parent Repo\n").unwrap();
+        git(&parent, &["add", "README.md"]);
+        git(&parent, &["commit", "-qm", "parent initial"]);
+
+        // Make an uncommitted change so Driver::open succeeds
+        fs::write(parent.join("working.txt"), "working changes\n").unwrap();
+
+        let mut d = Driver::open(&parent);
+        d.settle();
+
+        // 1. Verify SUBMODULES section is visible even when empty
+        assert!(d.has("SUBMODULES"), "expected SUBMODULES header");
+        assert!(d.has("  (No submodules)"), "expected empty placeholder");
+
+        // 2. Open Add Submodule modal via PaletteCommand
+        d.app
+            .execute_palette_command(crate::modals::command_palette::PaletteCommand::AddSubmodule);
+        d.settle();
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::AddSubmodule { .. })
+        ));
+        assert!(
+            d.has("Add Submodule"),
+            "expected Add Submodule dialog title"
+        );
+
+        // Close modal
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 3. Add submodule via core ops
+        let parent_str = parent.to_string_lossy().to_string();
+        let child_str = child.to_string_lossy().to_string();
+        ctrlgit_core::ops::add_submodule(&parent_str, &child_str, "deps/child", Some("main"))
+            .expect("add submodule");
+
+        // Refresh app state
+        d.app.refresh_state();
+        d.run_until("submodule appears in repo_state", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.submodules.iter().any(|s| s.path == "deps/child"))
+        });
+        d.settle();
+
+        assert!(d.has("SUBMODULES"), "expected SUBMODULES header");
+        assert!(d.has("child"), "expected child submodule in list");
+        assert!(d.has("Sync all"), "expected Sync all quick button");
+        assert!(d.has("Update all"), "expected Update all quick button");
+
+        // 4. Open Deinit Submodule modal
+        d.app.prompt_modal = Some(PromptModal::DeinitSubmoduleConfirm {
+            path: "deps/child".to_string(),
+            force: false,
+        });
+        d.settle();
+        assert!(
+            d.has("Deinitialize Submodule"),
+            "expected Deinitialize Submodule modal title"
+        );
+        assert!(d.has("Force (--force - discard uncommitted changes in submodule)"));
+
+        // Close deinit modal
+        d.click_label("Cancel");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+
+        // 5. Run SyncAllSubmodules palette command
+        d.app.execute_palette_command(
+            crate::modals::command_palette::PaletteCommand::SyncAllSubmodules,
+        );
+        d.settle();
+
+        // 6. Run UpdateAllSubmodules palette command
+        d.app.execute_palette_command(
+            crate::modals::command_palette::PaletteCommand::UpdateAllSubmodules,
+        );
+        d.settle();
+    });
+}
+
+#[test]
+fn e2e_reflog_explorer() {
+    run_isolated!("e2e_reflog_explorer", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit Reflog E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // Commit 1
+        fs::write(repo.join("file1.txt"), "first line\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Commit 2
+        fs::write(repo.join("file2.txt"), "second line\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-qm", "second commit"]);
+
+        // Checkout a new branch
+        git(&repo, &["checkout", "-q", "-b", "feature"]);
+        fs::write(repo.join("feature.txt"), "feature data\n").unwrap();
+        git(&repo, &["add", "feature.txt"]);
+        git(&repo, &["commit", "-qm", "feature commit"]);
+
+        // Working change so Driver::open succeeds
+        fs::write(repo.join("working.txt"), "uncommitted\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Verify Reflog tab exists in primary tabs
+        assert!(d.has("Reflog"), "expected Reflog primary tab");
+
+        // 2. Click Reflog tab
+        d.click_label("Reflog");
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Reflog);
+
+        // Verify Reflog Explorer UI elements
+        assert!(d.has("Reflog Explorer"), "expected Reflog Explorer header");
+        assert!(d.has("Ref:"), "expected Ref: label");
+        assert!(d.has("Filter:"), "expected Filter: label");
+        assert!(d.has("HEAD@{0}"), "expected HEAD selector");
+        assert!(d.has("feature commit"), "expected feature commit message");
+        assert!(d.has("commit"), "expected commit action badge");
+
+        // 3. Open Command Palette and switch to Graph
+        d.app
+            .execute_palette_command(crate::modals::command_palette::PaletteCommand::FindInGraph);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        // 4. Open Reflog via Command Palette
+        d.app
+            .execute_palette_command(crate::modals::command_palette::PaletteCommand::OpenReflog);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Reflog);
+
+        // 5. Test filter box
+        d.app.reflog_state.filter = "initial".to_string();
+        d.settle();
+        assert!(
+            d.has("initial commit"),
+            "expected initial commit under filter"
+        );
+        assert!(
+            !d.has("feature commit"),
+            "feature commit should be filtered out"
+        );
+
+        // Clear filter
+        d.click_label("Clear filter");
+        d.settle();
+        assert!(
+            d.has("feature commit"),
+            "feature commit should be visible again"
+        );
+
+        // 6. Test row selection loading commit into Inspector
+        d.click_label("feature commit");
+        d.run_until("the commit details", |app| app.commit_detail.is_some());
+        d.settle();
+        assert_eq!(d.app.selected_hashes.len(), 1);
+
+        // 7. View in Graph
+        d.app
+            .execute_palette_command(crate::modals::command_palette::PaletteCommand::FindInGraph);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+    });
+}
+
+#[test]
+fn e2e_muted_branches_and_rerere_info() {
+    run_isolated!("e2e_muted_branches_and_rerere_info", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Mute Rerere E2E"]);
+        git(
+            &repo,
+            &["config", "user.email", "mute-rerere-e2e@example.invalid"],
+        );
+
+        fs::write(repo.join("base.txt"), "base content\n").unwrap();
+        git(&repo, &["add", "base.txt"]);
+        git(&repo, &["commit", "-qm", "Base commit on main"]);
+
+        git(&repo, &["checkout", "-qb", "feature-xyz"]);
+        fs::write(repo.join("feat.txt"), "feat content\n").unwrap();
+        git(&repo, &["add", "feat.txt"]);
+        git(&repo, &["commit", "-qm", "Exclusive feature commit"]);
+
+        git(&repo, &["checkout", "-q", "main"]);
+        fs::write(repo.join("file1.txt"), "uncommitted work\n").unwrap();
+
+        let repo_str = repo.to_str().unwrap();
+        let rerere = ctrlgit_core::ops::get_rerere_info(repo_str);
+        assert_eq!(rerere.cache_count, 0);
+
+        ctrlgit_core::ops::rerere_set_enabled(repo_str, true).unwrap();
+        let rerere_after = ctrlgit_core::ops::get_rerere_info(repo_str);
+        assert!(rerere_after.enabled);
+
+        git(&repo, &["tag", "v1.0.0"]);
+        let mut d = Driver::open(&repo);
+        assert!(
+            d.app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .any(|r| r.subject == "Exclusive feature commit")
+        );
+
+        // 1. Mute the feature branch
+        let ctx = d.ctx.clone();
+        d.app
+            .handle_branch_action(&ctx, BranchAction::ToggleMute("feature-xyz".to_string()));
+        d.run_until("feature branch to be muted and state refreshed", |app| {
+            !app.is_refreshing && app.muted_branches.contains("feature-xyz")
+        });
+
+        // Verify that the exclusive feature commit is no longer present in rows
+        let rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(
+            !rows.iter().any(|r| r.subject == "Exclusive feature commit"),
+            "muted branch commit must be hidden from graph rows"
+        );
+        assert!(
+            rows.iter().any(|r| r.subject == "Base commit on main"),
+            "main base commit must remain visible"
+        );
+
+        // Verify that muted branch chip is not in branches_by_hash
+        assert!(
+            !d.app
+                .graph_state
+                .branches_by_hash
+                .values()
+                .any(|branches| branches.iter().any(|b| b.name == "feature-xyz"))
+        );
+
+        // 2. Hide tags
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::ToggleHideTags);
+        d.run_until("tags to be hidden", |app| {
+            !app.is_refreshing && app.hide_tags
+        });
+        assert!(
+            d.app.graph_state.tags_by_hash.is_empty(),
+            "tags must be hidden in graph canvas"
+        );
+
+        // 3. Hide stashes
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::ToggleHideStashes);
+        d.run_until("stashes to be hidden", |app| {
+            !app.is_refreshing && app.hide_stashes
+        });
+        assert!(
+            d.app.graph_state.stashes_by_hash.is_empty(),
+            "stashes must be hidden in graph canvas"
+        );
+
+        // 4. Unmute all elements via banner
+        d.click_label("👁 Show All (Unmute All)");
+        d.run_until("all elements to be unmuted", |app| {
+            !app.is_refreshing
+                && app.muted_branches.is_empty()
+                && !app.hide_tags
+                && !app.hide_stashes
+        });
+
+        // Verify exclusive feature commit is back
+        let rows_back = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(
+            rows_back
+                .iter()
+                .any(|r| r.subject == "Exclusive feature commit"),
+            "unmuted branch commit must reappear in graph"
+        );
+        assert!(
+            !d.app.graph_state.tags_by_hash.is_empty(),
+            "tags must reappear in graph canvas"
+        );
+
+        // 5. Test ToggleMuteAllLocalBranches
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::ToggleMuteAllLocalBranches);
+        d.run_until("all local branches to be muted", |app| {
+            !app.is_refreshing
+                && app.muted_branches.contains("main")
+                && app.muted_branches.contains("feature-xyz")
+        });
+
+        // Toggle again to unmute all local branches
+        d.app
+            .handle_sidebar_action(&ctx, SidebarAction::ToggleMuteAllLocalBranches);
+        d.run_until("all local branches to be unmuted", |app| {
+            !app.is_refreshing
+                && !app.muted_branches.contains("main")
+                && !app.muted_branches.contains("feature-xyz")
+        });
+    });
+}
+
+/// When HEAD is detached (e.g. checked out at a specific commit), the graph displays
+/// a checked-out branch label for HEAD on that commit.
+#[test]
+fn e2e_graph_shows_head_label_when_detached() {
+    run_isolated!("e2e_graph_shows_head_label_when_detached", |area| {
+        let repo = fixture_repo(area);
+        let head = head_hash(&repo);
+        git(&repo, &["checkout", "-q", "--detach"]);
+        let mut d = Driver::open(&repo);
+        d.run_until("detached HEAD in repo_state", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.branch.is_none() && r.head.as_deref() == Some(head.as_str()))
+        });
+        d.settle();
+        assert!(
+            d.has("Branch label HEAD"),
+            "HEAD label should be visible on detached commit: {:?}",
+            d.visible_labels()
+        );
+    });
+}
+
+/// When opening a submodule repository (which is typically in detached HEAD), its graph
+/// displays a checked-out branch label for HEAD.
+#[test]
+fn e2e_submodule_graph_shows_head_label() {
+    run_isolated!("e2e_submodule_graph_shows_head_label", |area| {
+        let upstream = area.join("upstream");
+        fs::create_dir_all(&upstream).expect("create upstream dir");
+        git(&upstream, &["init", "-q", "-b", "main"]);
+        git(&upstream, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(
+            &upstream,
+            &["config", "user.email", "ui-e2e@example.invalid"],
+        );
+        git(&upstream, &["config", "core.autocrlf", "false"]);
+        fs::write(upstream.join("sub.txt"), "hello from sub\n").expect("write sub.txt");
+        git(&upstream, &["add", "sub.txt"]);
+        git(&upstream, &["commit", "-qm", "sub commit"]);
+        let sub_head = head_hash(&upstream);
+
+        let parent = area.join("parent");
+        fs::create_dir_all(&parent).expect("create parent dir");
+        git(&parent, &["init", "-q", "-b", "main"]);
+        git(&parent, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&parent, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&parent, &["config", "core.autocrlf", "false"]);
+        fs::write(parent.join("readme.txt"), "parent repo\n").expect("write readme");
+        git(&parent, &["add", "readme.txt"]);
+        git(&parent, &["commit", "-qm", "parent initial"]);
+
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                upstream.to_str().unwrap(),
+                "mysub",
+            ],
+        );
+        git(&parent, &["commit", "-qm", "add submodule"]);
+
+        let sub_path = canonical_path(&parent.join("mysub")).expect("canonicalize submodule");
+        // Detach HEAD in the submodule, as git submodule update / recursive clones leave them
+        git(&sub_path, &["checkout", "-q", "--detach"]);
+        // With changes, so the HEAD label sits on the commit under the WIP row
+        fs::write(sub_path.join("sub.txt"), "hello changed\n").expect("edit sub.txt");
+        let mut d = Driver::open(&sub_path);
+        d.run_until("submodule repo_state", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.head.as_deref() == Some(sub_head.as_str()))
+        });
+        d.settle();
+        assert!(
+            d.has("Branch label HEAD"),
+            "HEAD label should be visible in submodule: {:?}",
+            d.visible_labels()
+        );
+    });
+}
+
+#[test]
+fn e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole() {
+    run_isolated!(
+        "e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            commit_on_branch(&repo, "hidden", "hidden.txt");
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+            d.run_until("the branch to be hidden", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.rows.iter().any(|row| row.subject == "hidden work"))
+            });
+
+            // Deleted elsewhere (a terminal, another tool): the graph is read on the refs there are now.
+            git(&repo, &["branch", "-q", "-D", "topic"]);
+            d.app.refresh_state();
+            d.run_until("the deleted branch to be gone", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.iter().all(|b| b.name != "topic"))
+            });
+            let subjects: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.subject.clone())
+                .collect();
+            assert!(
+                subjects.contains(&"second".to_string()) && subjects.contains(&"base".to_string()),
+                "{subjects:?}"
+            );
+            assert!(
+                !subjects.contains(&"hidden work".to_string()),
+                "still hidden: {subjects:?}"
+            );
+
+            // A branch made since is shown, the hidden one deleted is forgotten.
+            commit_on_branch(&repo, "fresh", "fresh.txt");
+            git(&repo, &["branch", "-q", "-D", "hidden"]);
+            d.app.refresh_state();
+            d.run_until("the new branch", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.iter().any(|row| row.subject == "fresh work"))
+            });
+            assert!(
+                d.app.muted_branches.is_empty(),
+                "{:?}",
+                d.app.muted_branches
+            );
+            assert!(d.app.sidebar_state.muted_branches.is_empty());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_hidden_branch_renamed_stays_hidden() {
+    run_isolated!("e2e_a_hidden_branch_renamed_stays_hidden", |area| {
+        let repo = fixture_repo(area);
+        commit_on_branch(&repo, "hidden", "hidden.txt");
+        let mut d = Driver::open(&repo);
+        let ctx = d.ctx.clone();
+        d.app
+            .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+        d.run_until("the branch to be hidden", |app| {
+            !app.is_refreshing && app.muted_branches.contains("hidden")
+        });
+
+        d.context_click_label("Local branch hidden");
+        d.click_label("✏ Rename Branch...");
+        d.type_text("renamed");
+        d.click_label("Rename Branch");
+        d.run_until("the rename", |app| {
+            !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.iter().any(|b| b.name == "renamed"))
+        });
+        assert!(
+            d.app.muted_branches.contains("renamed") && !d.app.muted_branches.contains("hidden")
+        );
+        let rows = &d.app.repo_state.as_ref().unwrap().rows;
+        assert!(
+            !rows.iter().any(|r| r.subject == "hidden work"),
+            "still hidden in the graph"
+        );
+    });
+}
+
+#[test]
+fn e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along() {
+    run_isolated!(
+        "e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("lines.txt"), "1\n2\n3\n4\n5\n").expect("write lines");
+            git(&repo, &["add", "lines.txt"]);
+            git(&repo, &["commit", "-qm", "five lines"]);
+            let five = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            fs::write(repo.join("lines.txt"), "one\n2\n3\n4\n5\n").expect("change the first line");
+            git(&repo, &["add", "lines.txt"]);
+            git(&repo, &["commit", "-qm", "first line"]);
+            // The last line changed here, the first one differs between the commits: git refuses.
+            fs::write(repo.join("lines.txt"), "one\n2\n3\n4\nmine\n")
+                .expect("change the last line");
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("five lines");
+            d.click_label("+ Create Branch Here...");
+            d.type_text("feature/carried");
+            d.click_label("Create & Checkout");
+            // The branch shows as soon as a refresh sees it, while the job still applies the
+            // stash again: wait for the job too (it failed so under load).
+            d.run_until("the branch to be checked out", |app| {
+                app.prompt_modal.is_none()
+                    && app.local_jobs_pending == 0
+                    && !app.git_action_running()
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                        == Some("feature/carried")
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), five);
+            assert_eq!(
+                fs::read_to_string(repo.join("lines.txt")).unwrap(),
+                "1\n2\n3\n4\nmine\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "bee changed\n"
+            );
+            assert!(git_stdout(&repo, &["stash", "list"]).is_empty());
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default();
+            assert!(status.contains("stashed and applied again"), "{status}");
+        },
+    );
+}
+
+#[test]
+fn e2e_branches_with_slashes_sit_in_folders_that_close_and_hide_together() {
+    run_isolated!(
+        "e2e_branches_with_slashes_sit_in_folders_that_close_and_hide_together",
+        |area| {
+            let repo = fixture_repo(area);
+            for name in ["fix/one", "fix/ui/two", "fix/ui/three"] {
+                git(&repo, &["branch", name]);
+            }
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert!(d.target("Branch folder fix").is_some());
+            assert!(d.target("Branch folder fix/ui").is_some());
+            assert!(d.target("Local branch fix/ui/two").is_some());
+            // The rows show the last part of the name.
+            assert!(d.texts.iter().any(|hit| hit.text == "two"));
+
+            d.click_label("Branch folder fix/ui");
+            assert!(d.target("Local branch fix/ui/two").is_none(), "closed");
+            assert!(
+                d.target("Local branch fix/one").is_some(),
+                "its parent stays open"
+            );
+            d.click_label("Branch folder fix");
+            assert!(d.target("Branch folder fix/ui").is_none());
+            d.click_label("Branch folder fix");
+            d.click_label("Branch folder fix/ui");
+            assert!(
+                d.target("Local branch fix/ui/three").is_some(),
+                "open again"
+            );
+
+            let ctx = d.ctx.clone();
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::ToggleMuteBranchFolder {
+                    folder: "fix/ui".to_string(),
+                    branches: vec!["fix/ui/two".to_string(), "fix/ui/three".to_string()],
+                },
+            );
+            let hidden: HashSet<String> = ["fix/ui/two", "fix/ui/three"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(d.app.muted_branches, hidden);
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::ToggleMuteBranchFolder {
+                    folder: "fix/ui".to_string(),
+                    branches: vec!["fix/ui/two".to_string(), "fix/ui/three".to_string()],
+                },
+            );
+            assert!(d.app.muted_branches.is_empty(), "all hidden: shown again");
+        },
+    );
+}
+
+#[test]
+fn e2e_a_returning_repository_whose_cache_hid_other_refs_is_read_again() {
+    run_isolated!(
+        "e2e_a_returning_repository_whose_cache_hid_other_refs_is_read_again",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "hidden", "hidden.txt");
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(
+                &other,
+                &["commit", "-q", "--allow-empty", "-m", "other base"],
+            );
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+            d.run_until("the branch to be hidden", |app| {
+                !app.is_refreshing && app.muted_branches.contains("hidden")
+            });
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository", |app| !app.is_refreshing);
+            // Unhidden meanwhile (another window, the file edited): the cached rows lack its commits.
+            d.app.config.graph_hidden_refs.remove(&root);
+            d.app.open_repository(root);
+            d.run_until("the first repository read again", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.iter().any(|row| row.subject == "hidden work"))
+            });
+            assert!(d.app.muted_branches.is_empty());
+        },
+    );
+}
+
+#[test]
+fn e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph() {
+    run_isolated!(
+        "e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "hidden", "hidden.txt");
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("hidden".to_string()));
+            d.run_until("the branch to be hidden", |app| {
+                !app.is_refreshing && app.muted_branches.contains("hidden")
+            });
+            d.settle();
+            let labelled = |app: &CtrlGitApp| {
+                app.graph_state
+                    .branches_by_hash
+                    .values()
+                    .any(|branches| branches.iter().any(|b| b.name == "hidden"))
+            };
+            assert!(!labelled(&d.app));
+
+            d.app.checkout_branch("hidden");
+            d.run_until("the checkout", |app| {
+                !app.is_refreshing
+                    && app.local_jobs_pending == 0
+                    && current_branch_is("hidden")(app)
+            });
+            d.settle();
+            assert!(labelled(&d.app), "the working tree's branch is labelled");
+            assert!(
+                d.app.muted_branches.contains("hidden"),
+                "and still hidden once left"
+            );
+            let rows = &d.app.repo_state.as_ref().unwrap().rows;
+            assert!(
+                rows.iter().any(|r| r.subject == "hidden work"),
+                "its commits are shown"
+            );
+        },
+    );
+}

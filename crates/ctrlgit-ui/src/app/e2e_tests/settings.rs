@@ -1,0 +1,780 @@
+//! Settings, configuration, shortcuts and zoom.
+
+use super::*;
+
+#[test]
+fn e2e_tabs_menu_and_settings_round_trip() {
+    run_isolated!("e2e_tabs_menu_and_settings_round_trip", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.click_label("Compare");
+        assert_eq!(d.app.active_tab, AppTab::Compare);
+
+        d.click_label("Changes");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+        assert!(d.app.selected_hashes.contains("WORKTREE"));
+
+        d.click_label("Graph");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.click_label("File");
+        d.click_label_below_toolbar("Settings");
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+        assert_eq!(
+            d.count_text("✕ Exit Settings (Esc)"),
+            1,
+            "settings must expose a single exit button"
+        );
+
+        d.click_label("✕ Exit Settings (Esc)");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+    });
+}
+
+#[test]
+fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
+    run_isolated!(
+        "e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Confirmations");
+            d.click_label("Discard all changes");
+            assert!(!d.app.config.confirm_discard_all);
+            assert!(
+                d.app.config.confirm_discard_files,
+                "other confirmations stay on"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+
+            d.click_label("Changes");
+            d.click_label("Discard");
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no confirmation when disabled"
+            );
+            d.run_until("the working tree to be clean", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+                "bee\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_settings_choose_how_the_date_column_writes_day_and_time() {
+    run_isolated!(
+        "e2e_settings_choose_how_the_date_column_writes_day_and_time",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let head_date = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.rows.iter().find(|row| row.date > 0))
+                .map(|row| row.date)
+                .expect("a commit in the graph");
+            let local = chrono::DateTime::from_timestamp(head_date, 0)
+                .expect("commit time")
+                .with_timezone(&chrono::Local);
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text == local.format("%Y-%m-%d").to_string())
+            );
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Graph View");
+            d.click_label("dd/mm/yyyy");
+            d.click_label("12-hour (hh:mm AM/PM)");
+            assert_eq!(d.app.config.graph_date_format, "dd/mm/yyyy");
+            assert_eq!(d.app.config.graph_time_format, "12h");
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+
+            d.settle();
+            let expected = local.format("%d/%m/%Y %I:%M %p").to_string();
+            assert!(
+                d.texts.iter().any(|hit| hit.text == expected),
+                "the Date column shows `{expected}`"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_commits_show_their_author_avatar_and_settings_turn_it_off() {
+    run_isolated!(
+        "e2e_commits_show_their_author_avatar_and_settings_turn_it_off",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            // "CtrlGit UI E2E": tests are offline, so the nodes show the initials.
+            let initials_shown = |d: &Driver| d.texts.iter().any(|hit| hit.text == "CE");
+            assert!(d.app.graph_state.show_avatars);
+            assert!(
+                initials_shown(&d),
+                "a commit node shows its author's initials"
+            );
+
+            // With the author's picture on Gravatar, it replaces the initials.
+            let email = "ui-e2e@example.invalid";
+            let url = ctrlgit_core::avatars::picture_url(email);
+            let picture = {
+                let image = image::RgbImage::from_pixel(64, 64, image::Rgb([30, 120, 220]));
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image
+                    .write_to(&mut bytes, image::ImageFormat::Png)
+                    .expect("encode png");
+                bytes.into_inner()
+            };
+            crate::avatars::start_for_test(
+                &d.ctx,
+                std::sync::Arc::new(move |jobs: &[(String, PathBuf)], _: &str| {
+                    jobs.iter()
+                        .map(|(asked, file)| {
+                            if Some(asked) == url.as_ref() {
+                                fs::write(file, &picture).expect("write the download");
+                                ctrlgit_core::avatars::Download::Saved
+                            } else {
+                                ctrlgit_core::avatars::Download::Missing
+                            }
+                        })
+                        .collect()
+                }),
+                ctrlgit_core::avatars::cache_dir(),
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while crate::avatars::picture(email).is_none() && std::time::Instant::now() < deadline {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                crate::avatars::picture(email).is_some(),
+                "the picture arrived"
+            );
+            d.settle();
+            assert!(
+                !initials_shown(&d),
+                "the picture is drawn instead of the initials"
+            );
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("🔍 Filter settings...");
+            d.type_text("gravatar");
+            d.click_label("Avatars in the graph");
+            assert!(!d.app.config.graph_avatars);
+            d.click_label("Download profile pictures");
+            assert!(!d.app.config.avatars_download);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.app.graph_state.show_avatars, "plain dots again");
+            assert!(
+                crate::avatars::picture(email).is_none(),
+                "no pictures while downloads are off"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
+    run_isolated!(
+        "e2e_the_interface_font_size_is_set_apart_from_the_code",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let toolbar_label = |d: &Driver| text_rect(d, "Changes").height();
+            let before = toolbar_label(&d);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+            assert!(
+                d.texts.iter().any(|t| t.text == "Interface Font Size"),
+                "the row is in Appearance"
+            );
+            assert_eq!(d.app.config.ui_font_size, 16.0);
+            // What the slider sets, and saves.
+            d.app.config.ui_font_size = 20.0;
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            assert!(toolbar_label(&d) > before + 1.0, "the interface text grows");
+            assert_eq!(crate::theme::font_body().size, 20.0);
+            let body = d.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+            assert_eq!(body, 20.0, "egui's own text styles too");
+            assert_eq!(
+                crate::theme::editor_font_size(),
+                d.app.config.editor_font_size,
+                "the code keeps its size"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_settings_pick_a_theme_and_customize_its_colors() {
+    run_isolated!(
+        "e2e_settings_pick_a_theme_and_customize_its_colors",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let dracula = crate::theme::preset("dracula").expect("preset").colors;
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+            d.click_label("Dracula");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, "dracula");
+            assert_eq!(crate::theme::bg_primary(), dracula.bg_primary);
+            assert_eq!(d.ctx.global_style().visuals.panel_fill, dracula.bg_primary);
+            assert_eq!(
+                ctrlgit_core::config::load_config().ui_theme,
+                "dracula",
+                "saved"
+            );
+
+            d.click_label("Customize Dracula");
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_ID);
+            assert_eq!(
+                crate::theme::resolve_theme("custom", &d.app.config.custom_theme_colors),
+                dracula,
+                "the custom theme starts from the preset"
+            );
+
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#ff8800");
+            assert_eq!(d.app.config.custom_theme_colors["accent"], "#ff8800");
+            assert_eq!(
+                crate::theme::accent(),
+                egui::Color32::from_rgb(0xff, 0x88, 0x00)
+            );
+            assert_eq!(
+                crate::theme::bg_primary(),
+                dracula.bg_primary,
+                "other colors kept"
+            );
+
+            d.click_label("Dark+");
+            d.settle();
+            assert_eq!(crate::theme::accent(), crate::theme::DARK_PLUS.accent);
+            assert_eq!(
+                d.app.config.custom_theme_colors["accent"], "#ff8800",
+                "the custom colors are kept for later"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_settings_three_theme_slots_and_export_import_portability() {
+    run_isolated!(
+        "e2e_settings_three_theme_slots_and_export_import_portability",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let nord = crate::theme::preset("nord").expect("preset").colors;
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+
+            // Select Nord and save it into Custom 2
+            d.click_label("Nord");
+            d.settle();
+            d.click_label("Save to Custom 2");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(crate::theme::bg_primary(), nord.bg_primary);
+
+            // Customize Accent in Custom 2, give the slot a custom name, and copy to Custom 3
+            d.click_label("Custom theme slot name");
+            d.type_text("Aurora Nord");
+            assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
+
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#12ab34");
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+            assert_eq!(
+                d.app.config.custom_theme_2["name"], "Aurora Nord",
+                "editing colors keeps the slot's custom name"
+            );
+            assert_eq!(
+                crate::theme::accent(),
+                egui::Color32::from_rgb(0x12, 0xab, 0x34)
+            );
+
+            d.click_label("Copy → Custom 3");
+            d.settle();
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#12ab34");
+
+            // Switch to Custom 3 via the slot switcher and tweak its accent
+            d.click_label("Custom 3");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_3_ID);
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#ee5522");
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+            assert_eq!(
+                crate::theme::accent(),
+                egui::Color32::from_rgb(0xee, 0x55, 0x22)
+            );
+
+            // Switch back to Custom 2 ("Aurora Nord")
+            d.click_label("Aurora Nord");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(
+                crate::theme::accent(),
+                egui::Color32::from_rgb(0x12, 0xab, 0x34)
+            );
+
+            // Verify clicking the Export / Import buttons requests the OS file dialogs
+            let dialogs_before = crate::dialog::DIALOGS_REQUESTED.with(|c| c.get());
+            d.click_label("📤 Export Settings…");
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
+                dialogs_before + 1
+            );
+            d.click_label("📥 Import Settings…");
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
+                dialogs_before + 2
+            );
+
+            // Export full settings to a file
+            let export_path = area.join("exported-settings.json");
+            d.app
+                .export_settings_pick_tx
+                .send(export_path.clone())
+                .unwrap();
+            d.settle();
+            assert!(export_path.exists(), "settings file exported");
+
+            // Reset to defaults, then import the exported settings file. The reset asks first,
+            // and keeps what belongs to the repositories (docs/CODE_REVIEW_2026-11.md, 5.5).
+            d.app.config.repo_groups = vec![ctrlgit_core::config::RepoGroup {
+                name: "Work".into(),
+                repos: vec![repo.to_string_lossy().into_owned()],
+            }];
+            d.app.config.trusted_repositories = vec!["trusted-key".into()];
+            d.app.config.recent_repos = vec![repo.to_string_lossy().into_owned()];
+            let recent = d.app.config.recent_repos.clone();
+            d.click_label("↺ Reset Defaults");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert!(!d.app.settings_state.confirm_reset);
+            d.click_label("↺ Reset Defaults");
+            d.click_label("Reset preferences");
+            d.settle();
+            assert_eq!(d.app.config.recent_repos, recent);
+            assert_eq!(d.app.config.repo_groups.len(), 1);
+            assert_eq!(d.app.config.trusted_repositories, ["trusted-key"]);
+            assert_eq!(d.app.config.ui_theme, "dark-plus");
+            assert!(d.app.config.custom_theme_2.is_empty());
+
+            d.app
+                .import_settings_pick_tx
+                .send(export_path.clone())
+                .unwrap();
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+            assert_eq!(
+                crate::theme::accent(),
+                egui::Color32::from_rgb(0x12, 0xab, 0x34)
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_settings_turn_off_the_built_in_reader() {
+    run_isolated!("e2e_settings_turn_off_the_built_in_reader", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        assert!(ctrlgit_core::git::inproc::enabled());
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Git only");
+        assert!(!d.app.config.git_in_process_reads);
+        d.settle();
+        assert!(
+            !ctrlgit_core::git::inproc::enabled(),
+            "reads go through git once the setting is off"
+        );
+
+        d.click_label("Built-in fast reader (gitoxide) + git");
+        d.settle();
+        assert!(d.app.config.git_in_process_reads);
+        assert!(ctrlgit_core::git::inproc::enabled());
+    });
+}
+
+#[test]
+fn e2e_settings_choose_a_custom_git_executable() {
+    run_isolated!("e2e_settings_choose_a_custom_git_executable", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let system_git = ctrlgit_core::git::exec::find_system_git().expect("git on PATH");
+
+        d.key(Key::Comma, Modifiers::CTRL);
+        assert!(!d.app.config.git_use_custom_executable);
+        assert!(d.has(&format!("Will run {}", system_git.display())));
+
+        d.click_label("Custom");
+        assert!(d.app.config.git_use_custom_executable);
+        d.settle();
+        assert!(d.has("No path yet: the git on PATH is used"));
+        assert_eq!(
+            ctrlgit_core::git::exec::find_git().expect("git"),
+            system_git
+        );
+
+        // What the Browse… dialog sends back.
+        let missing = area.join("no-such-git");
+        d.app.git_executable_pick_tx.send(missing.clone()).unwrap();
+        d.settle();
+        assert_eq!(d.app.config.git_executable_path, missing.to_string_lossy());
+        assert_eq!(
+            d.app.settings_state.git_executable_input,
+            missing.to_string_lossy()
+        );
+        assert_eq!(
+            ctrlgit_core::config::load_config().git_executable_path,
+            missing.to_string_lossy(),
+            "saved"
+        );
+        assert!(d.has("No file at this path: git commands will fail"));
+        assert_eq!(ctrlgit_core::git::exec::find_git().expect("git"), missing);
+        assert!(
+            ctrlgit_core::git_exec(&repo, &["status"]).is_err(),
+            "git commands run the chosen executable"
+        );
+
+        d.click_label("System git (PATH)");
+        d.settle();
+        assert!(!d.app.config.git_use_custom_executable);
+        assert_eq!(
+            d.app.config.git_executable_path,
+            missing.to_string_lossy(),
+            "kept for later"
+        );
+        assert_eq!(
+            ctrlgit_core::git::exec::find_git().expect("git"),
+            system_git
+        );
+        assert!(ctrlgit_core::git_exec(&repo, &["status"]).is_ok());
+    });
+}
+
+#[test]
+fn e2e_settings_a_custom_git_path_is_used_once_confirmed() {
+    run_isolated!(
+        "e2e_settings_a_custom_git_path_is_used_once_confirmed",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let system_git = ctrlgit_core::git::exec::find_system_git().expect("git on PATH");
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Custom");
+            d.settle();
+            d.click_label(if cfg!(windows) {
+                r"C:\Program Files\Git\cmd\git.exe"
+            } else {
+                "/usr/local/bin/git"
+            });
+            let typed = system_git.to_string_lossy().to_string();
+            let (partial, rest) = typed.split_at(typed.len() / 2);
+            d.type_text(partial);
+            d.settle();
+            assert_eq!(d.app.settings_state.git_executable_input, partial);
+            assert_eq!(d.app.config.git_executable_path, "", "not used while typed");
+            assert_eq!(
+                ctrlgit_core::git::exec::find_git().expect("git"),
+                system_git
+            );
+            assert_eq!(
+                ctrlgit_core::config::load_config().git_executable_path,
+                "",
+                "not saved"
+            );
+
+            d.type_text(rest);
+            d.settle();
+            assert!(
+                d.has(&format!("Press Enter to run {typed}")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.app.config.git_executable_path, "");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.app.config.git_executable_path, typed);
+            assert_eq!(
+                ctrlgit_core::config::load_config().git_executable_path,
+                typed,
+                "saved"
+            );
+            assert_eq!(
+                ctrlgit_core::git::exec::find_git().expect("git"),
+                system_git
+            );
+            assert!(
+                d.has(&format!("Will run {typed}")),
+                "{:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+/// Menus, dialogs and Settings with very long names: nothing in them is drawn over other text of
+/// theirs or squeezed into a narrow column.
+#[test]
+fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
+    run_isolated!(
+        "e2e_menus_dialogs_and_settings_survive_very_long_names",
+        |area| {
+            let repo = long_names_repo(area);
+            // Outside any folder, so its row is listed directly under LOCAL, and with a commit of
+            // its own, so deleting it asks for confirmation instead of running at once.
+            let hotfix =
+                "EVIVCU_D010_00_0_hotfix_for_the_customer_escalation_with_a_very_long_name";
+            let tree = git_stdout(&repo, &["rev-parse", "main^{tree}"])
+                .trim()
+                .to_string();
+            let commit = Command::new("git")
+                .args([
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    "main",
+                    "-m",
+                    "Hotfix for the customer escalation",
+                ])
+                .current_dir(&repo)
+                .output()
+                .expect("create the hotfix commit");
+            let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+            git(&repo, &["branch", hotfix, &commit]);
+            let fix_short = git_stdout(&repo, &["rev-parse", "--short=7", LONG_BRANCH])
+                .trim()
+                .to_string();
+            let mut problems = Vec::new();
+            for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+                let mut d = Driver::open_with(&repo, |app| app.sidebar_state.branches_open = true);
+                d.viewport = size;
+                d.settle();
+                let tag = |what: &str| format!("[{}x{} {what}]", size.x, size.y);
+                let mut overlay = |d: &mut Driver, what: &str, open: &dyn Fn(&mut Driver)| {
+                    // Otherwise background text that is still loading counts as part of the overlay.
+                    d.settle_until_still();
+                    let before = d.texts.clone();
+                    open(d);
+                    d.settle_until_still();
+                    for problem in d.overlay_problems(&before) {
+                        problems.push(format!("{} {problem}", tag(what)));
+                    }
+                };
+
+                let branch_row = format!("Local branch {hotfix}");
+                overlay(&mut d, "branch menu", &|d| {
+                    d.context_click_label(&branch_row)
+                });
+                overlay(&mut d, "rename dialog", &|d| {
+                    d.click_label("✏ Rename Branch...")
+                });
+                d.click_label("Cancel");
+                d.settle();
+                assert!(d.app.prompt_modal.is_none(), "the rename dialog closes");
+                overlay(&mut d, "branch menu again", &|d| {
+                    d.context_click_label(&branch_row)
+                });
+                overlay(&mut d, "delete dialog", &|d| {
+                    d.click_label("🗑 Delete Branch");
+                    // `git branch -d` runs in the background and refuses; the dialog follows.
+                    d.run_until("the delete dialog", |app| {
+                        matches!(
+                            app.prompt_modal,
+                            Some(PromptModal::DeleteBranchConfirm { .. })
+                        )
+                    });
+                });
+                d.click_label("Cancel (Esc)");
+                d.settle();
+                assert!(d.app.prompt_modal.is_none(), "the delete dialog closes");
+                overlay(&mut d, "commit menu", &|d| {
+                    let pos = d
+                        .commit_row(&fix_short, "Hotfix for the customer escalation")
+                        .expect("commit row visible");
+                    d.click_with(pos, PointerButton::Secondary);
+                });
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+
+                d.key(Key::Comma, Modifiers::CTRL);
+                for category in [
+                    "General",
+                    "Git & Identity",
+                    "Diff & Blame",
+                    "Editor & Line Endings",
+                ] {
+                    d.click_label(category);
+                    d.settle();
+                    for problem in d.layout_problems() {
+                        problems.push(format!(
+                            "{} {problem}",
+                            tag(&format!("settings {category}"))
+                        ));
+                    }
+                }
+            }
+            problems.dedup();
+            assert!(
+                problems.is_empty(),
+                "{} layout problems:\n{}",
+                problems.len(),
+                problems.join("\n")
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
+    run_isolated!(
+        "e2e_top_bar_zoom_controls_adjust_and_persist_zoom",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+
+            let zoom_out = d.target("Zoom Out (Ctrl+-)").expect("Zoom Out button");
+            let zoom_pct = d.target("100%").expect("100% zoom indicator");
+            let zoom_in = d.target("Zoom In (Ctrl++)").expect("Zoom In button");
+            let sidebar_btn = d
+                .target("Hide Left Sidebar (Ctrl+Shift+B)")
+                .expect("Left sidebar toggle");
+            let inspector_btn = d
+                .target("Hide Inspector Panel (Ctrl+B)")
+                .expect("Inspector toggle");
+
+            assert!(
+                zoom_out.x < zoom_pct.x
+                    && zoom_pct.x < zoom_in.x
+                    && zoom_in.x < sidebar_btn.x
+                    && sidebar_btn.x < inspector_btn.x,
+                "zoom controls sit left of the panel toggles: out={zoom_out:?}, pct={zoom_pct:?}, in={zoom_in:?}, sb={sidebar_btn:?}, insp={inspector_btn:?}"
+            );
+
+            // 100% is the window scaled by the base, 110%.
+            assert!((d.ctx.zoom_factor() - ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
+
+            d.click_label("Zoom In (Ctrl++)");
+            d.settle();
+            assert!((d.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
+            assert!((d.ctx.zoom_factor() - 1.1 * ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005);
+            assert!(d.has("110%"));
+
+            let saved = ctrlgit_core::config::load_config();
+            assert!(
+                (saved.ui_zoom_factor - 1.1).abs() < 0.005,
+                "zoom factor is saved to config.json: {}",
+                saved.ui_zoom_factor
+            );
+
+            let mut restarted = Driver::open_with_config(&repo, saved);
+            restarted.settle();
+            assert!(
+                (restarted.ctx.zoom_factor() - 1.1 * ctrlgit_core::config::UI_ZOOM_BASE).abs()
+                    < 0.005
+            );
+            assert!(restarted.has("110%"));
+
+            restarted.click_label("Zoom Out (Ctrl+-)");
+            restarted.settle();
+            restarted.click_label("Zoom Out (Ctrl+-)");
+            restarted.settle();
+            assert!((restarted.app.config.ui_zoom_factor - 0.9).abs() < 0.005);
+            assert!(restarted.has("90%"));
+
+            restarted.click_label("Reset Zoom");
+            restarted.settle();
+            assert!((restarted.app.config.ui_zoom_factor - 1.0).abs() < 0.005);
+            assert!(restarted.has("100%"));
+            let reset_saved = ctrlgit_core::config::load_config();
+            assert!((reset_saved.ui_zoom_factor - 1.0).abs() < 0.005);
+
+            // The keyboard steps the same 10%, and Ctrl+0 comes back to 100%.
+            restarted.key(Key::Equals, Modifiers::CTRL);
+            assert!((restarted.app.config.ui_zoom_factor - 1.1).abs() < 0.005);
+            assert!(restarted.has("110%"));
+            restarted.key(Key::Minus, Modifiers::CTRL);
+            restarted.key(Key::Minus, Modifiers::CTRL);
+            assert!((restarted.app.config.ui_zoom_factor - 0.9).abs() < 0.005);
+            restarted.key(Key::Num0, Modifiers::CTRL);
+            assert!((restarted.app.config.ui_zoom_factor - 1.0).abs() < 0.005);
+            assert!(
+                (restarted.ctx.zoom_factor() - ctrlgit_core::config::UI_ZOOM_BASE).abs() < 0.005
+            );
+        },
+    );
+}
+
+/// Tree or Path is chosen in any list or in Settings, and stays after a restart.
+#[test]
+fn e2e_the_file_list_view_is_a_setting_kept_after_a_restart() {
+    run_isolated!(
+        "e2e_the_file_list_view_is_a_setting_kept_after_a_restart",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert_eq!(d.toggled("Tree View"), Some(true));
+            d.click_label("Path View");
+            assert!(!d.app.config.files_tree_view);
+            assert!(!d.app.inspector_state.tree_mode);
+            assert!(
+                !ctrlgit_core::config::load_config().files_tree_view,
+                "saved"
+            );
+
+            let mut restarted =
+                Driver::open_with_config(&repo, ctrlgit_core::config::load_config());
+            assert_eq!(restarted.toggled("Path View"), Some(true));
+
+            // Settings changes it too, and the lists follow.
+            restarted.key(Key::Comma, Modifiers::CTRL);
+            restarted.click_label("🔍 Filter settings...");
+            restarted.type_text("tree");
+            restarted.settle();
+            restarted.click_label("Tree");
+            assert!(restarted.app.config.files_tree_view);
+            restarted.key(Key::Escape, Modifiers::NONE);
+            restarted.settle();
+            assert!(restarted.app.inspector_state.tree_mode);
+            assert!(ctrlgit_core::config::load_config().files_tree_view, "saved");
+        },
+    );
+}

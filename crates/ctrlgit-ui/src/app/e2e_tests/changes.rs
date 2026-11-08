@@ -1,0 +1,1698 @@
+//! Working changes: staging, discarding, committing, the file lists.
+
+use super::*;
+
+#[test]
+fn e2e_multi_commit_selection_reads_files_in_the_background() {
+    run_isolated!(
+        "e2e_multi_commit_selection_reads_files_in_the_background",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            d.run_until("the history", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.rows
+                        .iter()
+                        .filter(|row| row.hash != "WORKTREE")
+                        .count()
+                        >= 2
+                })
+            });
+            let hashes: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .expect("repository state")
+                .rows
+                .iter()
+                .filter(|row| row.hash != "WORKTREE")
+                .map(|row| row.hash.clone())
+                .collect();
+            d.app.selected_hashes = hashes.iter().cloned().collect();
+            d.app.update_commit_selection_details();
+            assert!(
+                d.app
+                    .multi_commit_detail
+                    .as_ref()
+                    .is_some_and(|md| md.loading),
+                "git diff must not run on the UI thread"
+            );
+            d.run_until("the files of the selection", |app| {
+                app.multi_commit_detail
+                    .as_ref()
+                    .is_some_and(|md| !md.loading)
+            });
+            let md = d
+                .app
+                .multi_commit_detail
+                .as_ref()
+                .expect("multi-commit detail");
+            assert_eq!(md.count, 2);
+            assert!(md.pair, "two commits are compared with each other");
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            // From the older commit itself: what it added is not a change.
+            assert_eq!(paths, ["a.txt", "dir/c.txt"]);
+
+            git(Path::new(&d.app.repo_root), &["commit", "-qam", "third"]);
+            d.app.refresh_state();
+            d.run_until("the third commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.rows.iter().any(|row| row.subject == "third"))
+            });
+            let hashes: Vec<String> = d
+                .app
+                .repo_state
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|row| row.hash != "WORKTREE")
+                .map(|row| row.hash.clone())
+                .collect();
+            assert_eq!(hashes.len(), 3);
+            d.app.selected_hashes = hashes.into_iter().collect();
+            d.app.update_commit_selection_details();
+            d.run_until("the files of the selection", |app| {
+                app.multi_commit_detail
+                    .as_ref()
+                    .is_some_and(|md| !md.loading)
+            });
+            let md = d
+                .app
+                .multi_commit_detail
+                .as_ref()
+                .expect("multi-commit detail");
+            assert!(!md.pair);
+            let mut paths: Vec<&str> = md.files.iter().map(|f| f.path.as_str()).collect();
+            paths.sort_unstable();
+            // The selection reaches the root commit: everything it added counts too.
+            assert_eq!(paths, ["a.txt", "dir/b.txt", "dir/c.txt"]);
+        },
+    );
+}
+
+#[test]
+fn e2e_changes_stage_all_then_unstage_all() {
+    run_isolated!("e2e_changes_stage_all_then_unstage_all", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+        assert_eq!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+            "dir/b.txt"
+        );
+
+        d.click_label("Unstage all");
+        d.run_until("the staged change to be unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && !r.working.unstaged.is_empty())
+        });
+        assert_eq!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+            ""
+        );
+    });
+}
+
+/// The Changes tree is rebuilt when other files take the place of the listed ones in equal
+/// number: in another repository, or in the same one.
+#[test]
+fn e2e_changes_tree_follows_the_files_not_their_count() {
+    run_isolated!(
+        "e2e_changes_tree_follows_the_files_not_their_count",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = area.join("other");
+            fs::create_dir_all(&other).expect("create second repository");
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("o.txt"), "other\n").expect("write o.txt");
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "other base"]);
+            fs::write(other.join("o.txt"), "other changed\n").expect("edit o.txt");
+            let other = canonical_path(&other).expect("canonicalize second repository");
+
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("the first repository to load", |app| !app.is_refreshing);
+            d.settle();
+            assert!(d.app.inspector_state.tree_mode);
+            assert!(d.has("b.txt"), "{:?}", d.visible_labels());
+
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the second repository's change", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .map(|f| f.path.as_str())
+                        .eq(["o.txt"])
+                })
+            });
+            d.settle();
+            assert!(d.has("o.txt"), "{:?}", d.visible_labels());
+            assert!(!d.has("b.txt"), "{:?}", d.visible_labels());
+
+            fs::write(other.join("o.txt"), "other\n").expect("revert o.txt");
+            fs::write(other.join("p.txt"), "pee\n").expect("write p.txt");
+            d.app.refresh_incremental();
+            d.run_until("the new change to replace the old one", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .map(|f| f.path.as_str())
+                        .eq(["p.txt"])
+                })
+            });
+            d.settle();
+            assert!(d.has("p.txt"), "{:?}", d.visible_labels());
+            assert!(!d.has("o.txt"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+#[test]
+fn e2e_changes_commit_staged_file() {
+    run_isolated!("e2e_changes_commit_staged_file", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Update dir/b.txt from E2E");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be created", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+            "Update dir/b.txt from E2E"
+        );
+        assert_eq!(git_stdout(&repo, &["status", "--porcelain"]).trim(), "");
+    });
+}
+
+#[test]
+fn e2e_commit_box_controls_signoff_and_gpg_toggles() {
+    run_isolated!("e2e_commit_box_controls_signoff_and_gpg_toggles", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the working-tree change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+
+        // Verify the checkboxes exist in the Commit Box
+        assert!(d.has("Sign-off"));
+        assert!(d.has("GPG Sign"));
+
+        // Enable sign-off
+        d.app.inspector_state.signoff = true;
+        d.settle();
+
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("feat: signed off commit");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be created", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty() && r.working.unstaged.is_empty())
+        });
+
+        let full_msg = git_stdout(&repo, &["log", "-1", "--format=%B"]);
+        assert!(full_msg.contains("feat: signed off commit"));
+        assert!(full_msg.contains("Signed-off-by:"));
+        assert!(
+            d.app.inspector_state.signoff,
+            "sign-off setting remains active"
+        );
+    });
+}
+
+#[test]
+fn e2e_a_refused_commit_keeps_its_message() {
+    run_isolated!("e2e_a_refused_commit_keeps_its_message", |area| {
+        // The message box empties on click; a commit-msg hook that rejects the commit used to
+        // lose what was typed.
+        let repo = fixture_repo(area);
+        let hook = repo.join(".git/hooks/commit-msg");
+        fs::write(
+            &hook,
+            "#!/bin/sh\necho 'subject must reference a ticket' >&2\nexit 1\n",
+        )
+        .expect("write hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
+                .expect("make hook executable");
+        }
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+        let mut d = Driver::open_trusted(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Update b");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be refused", |app| {
+            app.local_jobs_pending == 0 && !app.inspector_state.commit_message.is_empty()
+        });
+        assert_eq!(d.app.inspector_state.commit_message, "Update b");
+        assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+    });
+}
+
+#[test]
+fn e2e_changes_discard_restores_the_working_tree() {
+    run_isolated!("e2e_changes_discard_restores_the_working_tree", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+
+        d.click_label("Discard");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { .. })
+        ));
+        d.click_label("Discard all changes");
+        d.run_until("the working tree to be clean", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+            "bee\n"
+        );
+    });
+}
+
+#[test]
+fn e2e_discard_all_is_cancelled_by_default_and_keeps_changes() {
+    run_isolated!(
+        "e2e_discard_all_is_cancelled_by_default_and_keeps_changes",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.click_label("Discard");
+            d.click_label("Cancel");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read unchanged file"),
+                "bee changed\n"
+            );
+            assert!(d.app.repo_state.as_ref().is_some_and(|r| r.changes > 0));
+        },
+    );
+}
+
+#[test]
+fn e2e_discard_all_deletes_untracked_files_after_confirmation() {
+    run_isolated!(
+        "e2e_discard_all_deletes_untracked_files_after_confirmation",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("scratch.txt"), "temporary\n").expect("write untracked file");
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.click_label("Discard");
+            d.click_label("Discard all changes");
+            d.run_until("the untracked file to be removed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert!(!repo.join("scratch.txt").exists());
+        },
+    );
+}
+
+#[test]
+fn e2e_discard_one_file_from_its_context_menu_after_confirmation() {
+    run_isolated!(
+        "e2e_discard_one_file_from_its_context_menu_after_confirmation",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+
+            d.context_click_label("b.txt");
+            d.click_label("Discard Changes...");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::DiscardFiles(_)
+                })
+            ));
+            d.click_label("Discard changes");
+            d.run_until("the file to be restored", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+                "bee\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_changed_files_collapse_and_expand_all_folders() {
+    run_isolated!(
+        "e2e_changed_files_collapse_and_expand_all_folders",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            // The working changes: dir/b.txt is edited.
+            d.click_label("Changes");
+            d.run_until("the edit of dir/b.txt", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.is_empty())
+            });
+            d.settle();
+            assert!(d.has("b.txt"), "labels: {:?}", d.visible_labels());
+            d.click_label("Collapse All Folders");
+            d.settle();
+            assert!(d.has("dir"));
+            assert!(
+                !d.has("b.txt"),
+                "its folder is closed: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Expand All Folders");
+            d.settle();
+            assert!(d.has("b.txt"));
+
+            // A commit of only files at the top: nothing to collapse, so no button.
+            let second = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            fs::write(repo.join("top.txt"), "top\n").expect("write top.txt");
+            git(&repo, &["add", "top.txt"]);
+            git(&repo, &["commit", "-qm", "top only"]);
+            d.app.refresh_state();
+            let top_only = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            d.run_until("the new commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.hash == top_only))
+            });
+            d.app.select_commit(top_only.clone());
+            d.run_until("the top-only commit", |app| {
+                app.commit_detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.hash == top_only)
+            });
+            d.settle();
+            assert!(d.has("top.txt"), "labels: {:?}", d.visible_labels());
+            assert!(!d.has("Collapse All Folders") && !d.has("Expand All Folders"));
+
+            // A commit's changed files: a.txt and dir/c.txt.
+            let head = second;
+            d.app.select_commit(head.clone());
+            d.run_until("the commit detail to load", |app| {
+                app.commit_detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.hash == head)
+            });
+            d.settle();
+            assert!(d.has("c.txt"), "labels: {:?}", d.visible_labels());
+            d.click_label("Collapse All Folders");
+            d.settle();
+            assert!(d.has("dir") && d.has("a.txt"));
+            assert!(
+                !d.has("c.txt"),
+                "its folder is closed: {:?}",
+                d.visible_labels()
+            );
+
+            // Opening the folder by hand leaves the others closed by default.
+            d.click_label("dir");
+            d.settle();
+            assert!(d.has("c.txt"));
+            assert!(d.has("Expand All Folders"));
+
+            // No folders in the flat list, so no button.
+            d.click_label("Path View");
+            d.settle();
+            assert!(!d.has("Expand All Folders") && !d.has("Collapse All Folders"));
+        },
+    );
+}
+
+#[test]
+fn e2e_discard_from_the_unstaged_list_keeps_what_is_staged() {
+    run_isolated!(
+        "e2e_discard_from_the_unstaged_list_keeps_what_is_staged",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee staged\n").expect("edit b.txt");
+            git(&repo, &["add", "dir/b.txt"]);
+            fs::write(repo.join("dir/b.txt"), "bee staged\nnot staged\n")
+                .expect("edit b.txt again");
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("b.txt in both lists", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty() && !r.working.unstaged.is_empty())
+            });
+            d.settle();
+
+            // b.txt is listed twice; the unstaged row's menu is the one with Discard.
+            let rows: Vec<Pos2> = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text == "b.txt" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center)
+                .collect();
+            assert_eq!(
+                rows.len(),
+                2,
+                "b.txt is staged and unstaged: {:?}",
+                d.visible_labels()
+            );
+            let mut opened = false;
+            for row in rows {
+                d.click_with(row, PointerButton::Secondary);
+                if d.has("Discard Changes...") {
+                    opened = true;
+                    break;
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+            }
+            assert!(opened, "the unstaged row offers Discard");
+            d.click_label("Discard Changes...");
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("Their staged changes are kept")),
+                "the confirmation says what stays"
+            );
+            d.click_label("Discard changes");
+            d.run_until("the unstaged change to be discarded", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.is_empty())
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+                "bee staged\n"
+            );
+            assert_eq!(git_stdout(&repo, &["show", ":dir/b.txt"]), "bee staged\n");
+        },
+    );
+}
+
+#[test]
+fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
+    run_isolated!(
+        "e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written",
+        |area| {
+            // The tag dialog creates its tag with Ctrl+Enter; the commit box took the same key
+            // and committed the half-written message (docs/CODE_REVIEW_2026-11.md, 5.2).
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.click_label("Summary (Ctrl+Enter to commit)");
+            d.type_text("half written");
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            d.context_click_label("base");
+            d.click_label("🏷 Create Tag Here...");
+            d.type_text("v1");
+            d.key(Key::Enter, Modifiers::COMMAND);
+            d.run_until("the tag", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "v1"))
+                    && app.local_jobs_pending == 0
+            });
+            d.settle_until_still();
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+            assert_eq!(d.app.inspector_state.commit_message, "half written");
+
+            // From the message itself Ctrl+Enter still commits.
+            // The summary is the upper of the two message fields in the inspector.
+            let summary = d
+                .inputs
+                .iter()
+                .filter(|field| field.left() > VIEWPORT.x / 2.0)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .map(|field| field.right_center() - vec2(8.0, 0.0))
+                .expect("the summary field");
+            d.click(summary);
+            assert!(
+                d.ctx.egui_wants_keyboard_input(),
+                "the summary has the keyboard"
+            );
+            d.type_text(" message");
+            d.key(Key::Enter, Modifiers::COMMAND);
+            d.run_until("the commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.is_empty())
+                    && app.local_jobs_pending == 0
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "half written message"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_ctrl_z_outside_text_fields_still_undoes_the_last_commit() {
+    run_isolated!(
+        "e2e_ctrl_z_outside_text_fields_still_undoes_the_last_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.key(Key::Z, Modifiers::COMMAND);
+            d.run_until("the undo", |app| {
+                app.local_jobs_pending == 0 && app.redo_available
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), base);
+        },
+    );
+}
+
+#[test]
+fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
+    run_isolated!(
+        "e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open_with(&repo, |app| app.config.inspector_width = 260.0);
+
+            for label in ["Folder", "Search", "Terminal"] {
+                let in_bar = d
+                    .widget_matches(label)
+                    .iter()
+                    .filter(|w| w.center.y < 120.0)
+                    .count();
+                assert_eq!(in_bar, 1, "one `{label}` at the top, in the action bar");
+            }
+            for gone in [
+                "Open System Terminal in repository root",
+                "Find in Graph (Ctrl+F)",
+                "Settings (Ctrl+,)",
+                "Reload the repository (F5)",
+            ] {
+                assert!(
+                    d.widget_matches(gone).is_empty(),
+                    "`{gone}` is no longer a top-bar icon"
+                );
+            }
+            d.click_label("Search");
+            assert!(d.app.graph_search_open);
+            assert!(
+                d.has("Close search (Esc)"),
+                "the search field opens in the action bar"
+            );
+            d.click_label("Close search (Esc)");
+
+            // An older commit of the branch shows Reword and its hash next to the title.
+            d.click_label("base");
+            d.run_until("the commit details", |app| app.commit_detail.is_some());
+            d.settle();
+            let reword = d
+                .target("Reword")
+                .or_else(|| d.target("Edit commit message"))
+                .expect("reword button");
+            let title = d
+                .texts
+                .iter()
+                .find(|hit| {
+                    hit.text.starts_with("Commit")
+                        && hit.center.y < reword.y + 10.0
+                        && hit.center.x > 1000.0
+                })
+                .map(|hit| hit.rect)
+                .expect("commit title");
+            // The title ends before the buttons start (Reword is ~70px wide around its centre).
+            assert!(
+                title.max.x < reword.x - 30.0,
+                "title {title:?} runs into the Reword button at {reword:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes() {
+    run_isolated!(
+        "e2e_a_long_commit_message_scrolls_in_an_area_the_user_resizes",
+        |area| {
+            let repo = fixture_repo(area);
+            let long: String = (1..=60)
+                .map(|i| format!("line {i} of a long description\n"))
+                .collect();
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "short one",
+                    "-m",
+                    "just two\nlines",
+                ],
+            );
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "long one",
+                    "-m",
+                    &long,
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            let default_height = ctrlgit_core::config::default_commit_message_height();
+
+            // The handle sits right below the message, wherever its scroll area ends.
+            // A background refresh can request the details again; the inspector shows a spinner
+            // until they are back, so wait for no request in flight, not only for the details.
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            let handle_below = |d: &mut Driver, subject: &str| {
+                d.click_label(subject);
+                d.run_until("the commit details", |app| {
+                    app.commit_detail
+                        .as_ref()
+                        .is_some_and(|c| c.subject == subject)
+                        && app.commit_detail_loading.is_none()
+                        && !app.is_refreshing
+                });
+                d.settle();
+                let title = d
+                    .texts
+                    .iter()
+                    .find(|hit| hit.text == subject && hit.center.x > 1000.0)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "title `{subject}` in the inspector: {:?}",
+                            d.visible_labels()
+                        )
+                    })
+                    .rect;
+                d.target("Resize commit message").expect("message handle").y - title.max.y
+            };
+
+            // A short message takes only the room it needs.
+            let short_gap = handle_below(&mut d, "short one");
+            assert!(short_gap < 60.0, "two lines take {short_gap}px");
+
+            // A long one stops at the chosen height and scrolls.
+            let long_gap = handle_below(&mut d, "long one");
+            assert!(
+                (long_gap - default_height).abs() < 30.0,
+                "60 lines are cut at {default_height}px, not {long_gap}px"
+            );
+
+            // Dragging the handle down shows more, and the height is saved.
+            let handle = d.target("Resize commit message").unwrap();
+            d.drag(handle, handle + vec2(0.0, 150.0));
+            let grown = d.app.config.commit_message_height;
+            assert!(
+                (grown - (default_height + 150.0)).abs() < 20.0,
+                "dragged to {grown}px"
+            );
+            assert!(handle_below(&mut d, "long one") > long_gap + 120.0);
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.commit_message_height, grown, "the height is saved");
+
+            // Double-click restores the default. Frames are 1/60 s apart here, so wait out egui's
+            // triple-click window after the click on the commit, or this counts as a third click.
+            for _ in 0..60 {
+                d.step(Vec::new());
+            }
+            let handle = d.target("Resize commit message").unwrap();
+            d.double_click(handle);
+            assert_eq!(d.app.config.commit_message_height, default_height);
+        },
+    );
+}
+
+/// Lists of thousands of changed files drew, or stepped over one by one, every row each frame
+/// (13 ms with 50 000 files as a tree). A frame now draws the rows in view, flat or as a tree,
+/// in the working changes and in a commit, and the file stepped to with the arrow keys still
+/// comes into view wherever it is.
+#[test]
+fn e2e_thousands_of_changed_files_draw_only_the_rows_in_view() {
+    run_isolated!(
+        "e2e_thousands_of_changed_files_draw_only_the_rows_in_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let path = |i: usize| format!("many/d{:02}/f{i:04}.txt", i / 100);
+            for i in 0..3_000 {
+                let file = repo.join(path(i));
+                fs::create_dir_all(file.parent().unwrap()).expect("create folder");
+                fs::write(&file, "x\n").expect("write file");
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "many files"]);
+            for i in 0..3_000 {
+                fs::write(repo.join(path(i)), "y\n").expect("edit file");
+            }
+            let head = git_output(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() == 3_000)
+            });
+            let rows = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .filter(|hit| {
+                        hit.text.contains("f0")
+                            || hit.text.contains("f1")
+                            || hit.text.contains("f2")
+                    })
+                    .count()
+            };
+            for tree in [false, true] {
+                d.app.config.files_tree_view = tree;
+                d.app.inspector_state.tree_mode = tree;
+
+                open_working_changes(&mut d.app);
+                // Past the moment after a change in which a tree is drawn whole.
+                for _ in 0..30 {
+                    d.step(Vec::new());
+                }
+                let drawn = rows(&d);
+                assert!(
+                    (5..120).contains(&drawn),
+                    "working changes (tree: {tree}): {drawn} rows drawn of 3 000"
+                );
+                if tree {
+                    // Folders out of view are passed over whole, not drawn (all 30 were).
+                    let folders = d
+                        .texts
+                        .iter()
+                        .filter(|hit| hit.text.len() == 3 && hit.text.starts_with('d'))
+                        .count();
+                    assert!(folders < 10, "{folders} folders of 30 drawn");
+                }
+                d.app.step_inspector_file(false);
+                d.settle();
+                let last = d
+                    .app
+                    .inspector_state
+                    .selected_file
+                    .clone()
+                    .expect("a file is stepped to");
+                let name = last.path.rsplit('/').next().unwrap().to_string();
+                d.run_until("the file stepped to in view", |app| {
+                    !app.inspector_state.scroll_to_selected
+                });
+                d.settle();
+                assert!(
+                    d.texts.iter().any(|hit| hit.text.contains(&name)),
+                    "{name} is brought into view (tree: {tree})"
+                );
+
+                d.app.select_commit(head.clone());
+                d.run_until("the commit of 3 000 files", |app| {
+                    app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+                });
+                for _ in 0..30 {
+                    d.step(Vec::new());
+                }
+                let drawn = rows(&d);
+                assert!(
+                    (5..120).contains(&drawn),
+                    "commit files (tree: {tree}): {drawn} rows drawn of 3 000"
+                );
+            }
+
+            // The sidebar's Files tab with every folder open.
+            d.app.sidebar_state.tab = crate::sidebar::SidebarTab::Explorer;
+            d.run_until("the files", |app| {
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
+            });
+            let all = crate::inspector::file_tree::TreeNode::collect_all_folder_paths(
+                d.app.sidebar_state.cached_tree.as_ref().unwrap(),
+            );
+            d.app.sidebar_state.expanded_folders = all.into_iter().collect();
+            for _ in 0..5 {
+                d.step(Vec::new());
+            }
+            let folders = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text.len() == 3 && hit.text.starts_with('d'))
+                .count();
+            assert!(folders < 10, "Files tab: {folders} folders of 30 drawn");
+            assert!(d.has("f0000.txt"), "the first files are drawn");
+        },
+    );
+}
+
+#[test]
+fn e2e_an_edited_operation_message_survives_a_visit_to_another_repository() {
+    run_isolated!(
+        "e2e_an_edited_operation_message_survives_a_visit_to_another_repository",
+        |area| {
+            let (first, second) = two_merge_conflict_repos(area);
+            let mut d = Driver::open(&first);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.app.inspector_state.operation_summary = "My own merge message".into();
+            d.app.open_repository(second.to_string_lossy().into_owned());
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "the message is kept, not lost: no question"
+            );
+            d.run_until("the second repository", |app| {
+                app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
+            });
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.operation_summary,
+                "Merge branch 'incoming'"
+            );
+
+            d.app.open_repository(first.to_string_lossy().into_owned());
+            d.run_until("the first repository", |app| {
+                app.repo_root == first.to_string_lossy() && in_merge_with_conflicts(app)
+            });
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.operation_summary,
+                "My own merge message"
+            );
+        },
+    );
+}
+
+/// Committing every change removes the working-tree row: the new commit is selected.
+#[test]
+fn e2e_committing_everything_selects_the_new_commit() {
+    run_isolated!("e2e_committing_everything_selects_the_new_commit", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Everything");
+        d.click_label("Commit changes to 1 file");
+        let before = d.app.repo_state.as_ref().and_then(|r| r.head.clone());
+        d.run_until("the new commit to be selected", |app| {
+            let head = app.repo_state.as_ref().and_then(|r| r.head.clone());
+            head != before && head.is_some_and(|head| app.selected_hashes.contains(&head))
+        });
+        assert!(!d.app.selected_hashes.contains("WORKTREE"));
+        assert_eq!(d.app.selected_hashes.len(), 1);
+    });
+}
+
+/// A file changed in both sections is selected in one: selecting files among the unstaged
+/// changes offers to stage them, and nothing to unstage.
+#[test]
+fn e2e_changes_selection_belongs_to_one_section() {
+    run_isolated!("e2e_changes_selection_belongs_to_one_section", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\n").expect("edit a.txt");
+        git(&repo, &["add", "-A"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\nunstaged\n").expect("edit a.txt again");
+        fs::write(repo.join("dir/b.txt"), "bee changed again\n").expect("edit dir/b.txt again");
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("both sections", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.len() == 2 && r.working.unstaged.len() == 2)
+        });
+        d.app.inspector_state.selected_files = ["a.txt", "dir/b.txt"].map(String::from).into();
+        d.settle();
+        assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
+        assert!(
+            !d.has("Unstage (2)"),
+            "the staged section has nothing selected"
+        );
+
+        d.app.inspector_state.clear_file_selection();
+        d.app.inspector_state.selected_staged_files =
+            ["a.txt", "dir/b.txt"].map(String::from).into();
+        d.settle();
+        assert!(d.has("Unstage (2)"), "{:?}", d.visible_labels());
+        assert!(!d.has("Stage (2)"));
+    });
+}
+
+/// Unstaging a staged rename puts the old file back in the index too.
+#[test]
+fn e2e_unstaging_a_rename_unstages_both_names() {
+    run_isolated!("e2e_unstaging_a_rename_unstages_both_names", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["stash", "push", "-q"]);
+        git(&repo, &["mv", "a.txt", "renamed.txt"]);
+        let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
+        d.click_label("Changes");
+        d.run_until("the staged rename", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.old_path.is_some()))
+        });
+        d.settle();
+        d.context_click_label("a.txt → renamed.txt");
+        d.click_label("Unstage File");
+        d.run_until("the rename to be unstaged", |app| {
+            app.local_jobs_pending == 0
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.is_empty())
+        });
+        assert!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"])
+                .trim()
+                .is_empty()
+        );
+    });
+}
+
+/// A long path in the path view keeps the file's name whole, right after what fits of its folders.
+#[test]
+fn e2e_path_view_keeps_the_file_name_of_a_long_path_whole() {
+    run_isolated!(
+        "e2e_path_view_keeps_the_file_name_of_a_long_path_whole",
+        |area| {
+            let repo = fixture_repo(area);
+            let folders = "packages/a-rather-long-folder-name/another-rather-long-folder-name/one-more-for-good-measure/src";
+            fs::create_dir_all(repo.join(folders)).expect("create folders");
+            fs::write(repo.join(folders).join("the_file.rs"), "x\n").expect("write the file");
+            git(&repo, &["add", "-A"]);
+            let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
+            d.click_label("Changes");
+            d.settle();
+
+            let name = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == "the_file.rs")
+                .expect("the name, whole")
+                .clone();
+            let cut = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == folders)
+                .expect("what fits of the folders");
+            assert!(
+                cut.rows[0] < folders.chars().count(),
+                "the folders are shortened: {:?}",
+                cut.rows
+            );
+            assert!(cut.rect.right() < name.rect.left(), "the name follows them");
+            assert!(
+                name.rect.right() <= name.clip.right(),
+                "the name is not cut by the panel"
+            );
+            assert!(
+                d.has(&format!("{folders}/the_file.rs")),
+                "the row is named by its whole path"
+            );
+
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle();
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle();
+            // Short paths are left alone: folders and name, whole.
+            let short = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == "dir/")
+                .expect("the folder of a short path");
+            assert_eq!(short.rows, ["dir/".len()]);
+        },
+    );
+}
+
+/// The graph and the sidebar put what a message says first and the rest after it; a stash has no
+/// label of its own, and the commit being written shows on the WIP row once it has a title.
+#[test]
+fn e2e_lists_show_the_title_and_the_rest_of_the_message_after_it() {
+    run_isolated!(
+        "e2e_lists_show_the_title_and_the_rest_of_the_message_after_it",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "my named stash"]);
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "A title",
+                    "-m",
+                    "why it was done,\nin two lines",
+                    "-m",
+                    "Signed-off-by: Someone <someone@example.invalid>",
+                ],
+            );
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "Only a title"],
+            );
+            fs::write(repo.join("a.txt"), "edited\n").expect("edit a.txt");
+            let branch = git_stdout(&repo, &["branch", "--show-current"])
+                .trim()
+                .to_string();
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.settle();
+            let text = |d: &Driver, label: &str| {
+                d.texts
+                    .iter()
+                    .find(|hit| hit.text == label)
+                    .unwrap_or_else(|| panic!("`{label}` is drawn"))
+                    .clone()
+            };
+
+            let (title, tail) = (
+                text(&d, "A title"),
+                text(&d, "why it was done, in two lines"),
+            );
+            assert_eq!(title.center.y, tail.center.y);
+            assert!(title.rect.right() < tail.rect.left());
+
+            // The sidebar's row and the graph's.
+            assert_eq!(
+                d.texts
+                    .iter()
+                    .filter(|hit| hit.text == "my named stash")
+                    .count(),
+                2
+            );
+            assert_eq!(
+                d.texts
+                    .iter()
+                    .filter(|hit| hit.text == format!("On {branch}"))
+                    .count(),
+                2
+            );
+            assert!(!d.has("Stash label stash@{0}"));
+
+            assert!(d.has_text_starting_with("// WIP"));
+            d.app.inspector_state.commit_message = "Draft title".to_string();
+            d.app.inspector_state.commit_description = "Draft why\nand more".to_string();
+            d.settle();
+            let tail = text(&d, "Draft why and more");
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text == "Draft title" && hit.center.y == tail.center.y),
+                "on the WIP row"
+            );
+            assert!(!d.has_text_starting_with("// WIP"));
+        },
+    );
+}
+
+/// The Files tree's folder menu closes and opens the folder.
+#[test]
+fn e2e_files_folder_menu_expands_and_collapses_it() {
+    run_isolated!("e2e_files_folder_menu_expands_and_collapses_it", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Files");
+        d.run_until("the repository files", |app| {
+            app.sidebar_state.expanded_folders.contains("dir")
+        });
+        d.settle();
+        // The inspector lists a `dir` folder too: the sidebar's is the leftmost.
+        let folder = |d: &Driver| {
+            d.texts
+                .iter()
+                .filter(|hit| hit.text == "dir" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center)
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("the dir folder")
+        };
+        assert!(
+            d.app.sidebar_state.expanded_folders.contains("dir"),
+            "folders start open"
+        );
+
+        let pos = folder(&d);
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("Collapse Folder");
+        d.settle();
+        assert!(!d.app.sidebar_state.expanded_folders.contains("dir"));
+
+        let pos = folder(&d);
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("Expand Folder");
+        d.settle();
+        assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+    });
+}
+
+#[test]
+fn e2e_the_file_of_a_commit_is_shown_as_committed() {
+    run_isolated!("e2e_the_file_of_a_commit_is_shown_as_committed", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("second");
+        d.run_until("the commit's files", |app| app.commit_detail.is_some());
+        d.settle();
+        d.click_label("a.txt");
+        d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+        d.click_label("Show the File as Committed");
+        d.settle();
+        assert!(d.has("two"), "{:?}", d.visible_labels());
+        assert!(d.app.editors.is_empty(), "a committed file is not edited");
+    });
+}
+
+#[test]
+fn e2e_add_untracked_file_to_gitignore_from_context_menu() {
+    run_isolated!(
+        "e2e_add_untracked_file_to_gitignore_from_context_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(
+                repo.join("debug.log"),
+                "some debug output
+",
+            )
+            .expect("write debug.log");
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("debug.log to appear in unstaged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "debug.log"))
+            });
+            d.settle();
+
+            // Right-click debug.log in working changes
+            d.context_click_label("debug.log");
+            d.settle();
+            assert!(
+                d.has("Add to .gitignore"),
+                "context menu should have 'Add to .gitignore': {:?}",
+                d.visible_labels()
+            );
+
+            // Open "Add to .gitignore" submenu
+            d.click_label("Add to .gitignore");
+            d.settle();
+            assert!(
+                d.has("File '/debug.log'"),
+                "expected File '/debug.log': {:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("All '*.log' Files"),
+                "expected All '*.log' Files: {:?}",
+                d.visible_labels()
+            );
+
+            // Click "File '/debug.log'"
+            d.click_label("File '/debug.log'");
+
+            // Wait for background job to finish and refresh state
+            d.run_until("debug.log to be ignored and removed from unstaged", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.working.unstaged.iter().any(|f| f.path == "debug.log"))
+            });
+
+            // Verify .gitignore was created and contains /debug.log
+            let content = fs::read_to_string(repo.join(".gitignore")).expect("read .gitignore");
+            assert!(
+                content.contains("/debug.log"),
+                ".gitignore should contain /debug.log, got: {content}"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_add_extension_and_directory_to_gitignore() {
+    run_isolated!("e2e_add_extension_and_directory_to_gitignore", |area| {
+        let repo = fixture_repo(area);
+        let temp_dir = repo.join("temp_dir");
+        fs::create_dir_all(&temp_dir).expect("create temp_dir");
+        fs::write(
+            temp_dir.join("one.tmp"),
+            "temp1
+",
+        )
+        .expect("write one.tmp");
+        fs::write(
+            temp_dir.join("two.tmp"),
+            "temp2
+",
+        )
+        .expect("write two.tmp");
+
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("temp_dir files to appear in unstaged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working
+                    .unstaged
+                    .iter()
+                    .any(|f| f.path == "temp_dir/one.tmp")
+            })
+        });
+        d.settle();
+
+        // Right-click one.tmp and ignore all *.tmp files
+        d.context_click_label("one.tmp");
+        d.settle();
+        d.click_label("Add to .gitignore");
+        d.settle();
+        assert!(d.has("All '*.tmp' Files"), "{:?}", d.visible_labels());
+        d.click_label("All '*.tmp' Files");
+
+        d.run_until("all *.tmp files to be ignored", |app| {
+            app.local_jobs_pending == 0
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.iter().any(|f| f.path.ends_with(".tmp")))
+        });
+
+        let content = fs::read_to_string(repo.join(".gitignore")).expect("read .gitignore");
+        assert!(
+            content.contains("*.tmp"),
+            ".gitignore should contain *.tmp, got: {content}"
+        );
+    });
+}
+
+#[test]
+fn e2e_export_import_patch_and_archive() {
+    run_isolated!("e2e_export_import_patch_and_archive", |area| {
+        let repo = area.join("repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "CtrlGit Patch E2E"]);
+        git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // Commit 1
+        fs::write(repo.join("file1.txt"), "hello world\n").unwrap();
+        git(&repo, &["add", "file1.txt"]);
+        git(&repo, &["commit", "-qm", "initial commit"]);
+
+        // Commit 2
+        fs::write(repo.join("file2.txt"), "awesome feature\n").unwrap();
+        git(&repo, &["add", "file2.txt"]);
+        git(&repo, &["commit", "-qm", "add file2 feature"]);
+
+        // Working change so Driver::open succeeds
+        fs::write(repo.join("uncommitted.txt"), "work in progress\n").unwrap();
+
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Test Export Commit as Patch modal
+        d.app
+            .open_export_commit_patch_prompt("HEAD", "add file2 feature");
+        d.settle();
+        assert!(d.has("Export Patch"), "expected Export Patch modal");
+        assert!(d.has("add file2 feature"), "expected target description");
+
+        // Set target output path and click Export Patch
+        let target_patch = area.join("exported_feature.patch");
+        if let Some(crate::app::PromptModal::ExportPatch {
+            ref mut output_path,
+            ..
+        }) = d.app.prompt_modal
+        {
+            *output_path = target_patch.to_string_lossy().to_string();
+        }
+        d.settle();
+        d.click_label("Export Patch");
+        // git creates the file before writing it: wait for the job, not for the file.
+        d.run_until("the patch is written", |app| {
+            app.local_jobs_pending == 0 && target_patch.exists()
+        });
+        d.settle();
+        assert!(
+            target_patch.exists(),
+            "target patch file must have been created on disk"
+        );
+        let patch_text = fs::read_to_string(&target_patch).unwrap();
+        assert!(patch_text.contains("Subject: [PATCH] add file2 feature"));
+        assert!(patch_text.contains("awesome feature"));
+
+        // 2. Test Export Archive modal
+        d.app.open_export_archive_prompt("HEAD");
+        d.settle();
+        assert!(d.has("Export Archive"), "expected Export Archive modal");
+        assert!(
+            d.has("Archive Format:"),
+            "expected Archive Format radio group"
+        );
+
+        let target_archive = area.join("repo_archive.zip");
+        if let Some(crate::app::PromptModal::ExportArchive {
+            ref mut output_path,
+            ..
+        }) = d.app.prompt_modal
+        {
+            *output_path = target_archive.to_string_lossy().to_string();
+        }
+        d.settle();
+        d.click_label("Export Archive");
+        d.run_until("the archive is written", |app| {
+            app.local_jobs_pending == 0 && target_archive.exists()
+        });
+        d.settle();
+        assert!(
+            target_archive.exists(),
+            "target archive must have been created on disk"
+        );
+        assert!(
+            fs::metadata(&target_archive).unwrap().len() > 0,
+            "archive must not be empty"
+        );
+
+        // 3. Test Apply Patch modal
+        // Reset to commit 1 so commit 2 / file2 is gone
+        git(&repo, &["reset", "--hard", "HEAD~1"]);
+        assert!(
+            !repo.join("file2.txt").exists(),
+            "file2 should be gone after hard reset"
+        );
+
+        d.app.open_apply_patch_prompt();
+        d.settle();
+        assert!(d.has("Apply Patch from File"), "expected Apply Patch modal");
+        assert!(
+            d.has("Application Mode:"),
+            "expected Application Mode section"
+        );
+
+        // Set patch path and switch to Apply as Commit (git am)
+        if let Some(crate::app::PromptModal::ApplyPatch {
+            ref mut patch_path,
+            ref mut as_commit,
+            ..
+        }) = d.app.prompt_modal
+        {
+            *patch_path = target_patch.to_string_lossy().to_string();
+            *as_commit = true;
+        }
+        d.settle();
+
+        // Test cleanliness check button
+        d.click_label("Test Patch Cleanliness (apply --check)");
+        d.settle();
+        assert!(
+            d.has("✓ Patch applies cleanly without conflicts."),
+            "cleanliness check should succeed"
+        );
+
+        // Click Apply Patch
+        d.click_label("Apply Patch");
+        d.run_until("patch to be applied", |app| {
+            !app.git_action_running() && !app.is_refreshing && repo.join("file2.txt").exists()
+        });
+        d.settle();
+
+        // Verify git am restored file2.txt
+        assert!(
+            repo.join("file2.txt").exists(),
+            "file2 must be restored by patch apply"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("file2.txt")).unwrap(),
+            "awesome feature\n"
+        );
+    });
+}
+
+/// Shift+click selects a run of files in the flat Staged list as it does in the Unstaged one,
+/// and the run goes to the list it was picked in.
+#[test]
+fn e2e_shift_click_selects_a_run_in_the_flat_staged_and_unstaged_lists() {
+    run_isolated!(
+        "e2e_shift_click_selects_a_run_in_the_flat_staged_and_unstaged_lists",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 1..=4 {
+                fs::write(repo.join(format!("s{i}.txt")), format!("staged {i}\n")).unwrap();
+                fs::write(repo.join(format!("u{i}.txt")), format!("unstaged {i}\n")).unwrap();
+            }
+            git(&repo, &["add", "s1.txt", "s2.txt", "s3.txt", "s4.txt"]);
+
+            let config = CtrlGitConfig {
+                files_tree_view: false,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.click_label("Changes");
+            d.run_until("four staged and four untracked files", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.len() == 4 && r.working.unstaged.len() >= 4)
+            });
+            d.settle();
+            assert!(!d.app.inspector_state.tree_mode, "the flat lists");
+
+            let sorted = |set: &std::collections::HashSet<String>| {
+                let mut v: Vec<String> = set.iter().cloned().collect();
+                v.sort();
+                v
+            };
+
+            d.click(d.target("s1.txt").expect("s1.txt row"));
+            d.shift_click(d.target("s3.txt").expect("s3.txt row"));
+            assert_eq!(
+                sorted(&d.app.inspector_state.selected_staged_files),
+                ["s1.txt", "s2.txt", "s3.txt"]
+            );
+            assert!(d.app.inspector_state.selected_files.is_empty());
+
+            d.click(d.target("u2.txt").expect("u2.txt row"));
+            d.shift_click(d.target("u4.txt").expect("u4.txt row"));
+            assert_eq!(
+                sorted(&d.app.inspector_state.selected_files),
+                ["u2.txt", "u3.txt", "u4.txt"]
+            );
+            assert!(d.app.inspector_state.selected_staged_files.is_empty());
+        },
+    );
+}
+
+/// Files are listed, streamed and stepped through in the order people read names: `f2` before
+/// `f10`, as the tree shows them.
+#[test]
+fn e2e_files_go_in_natural_order_everywhere() {
+    run_isolated!("e2e_files_go_in_natural_order_everywhere", |area| {
+        let repo = fixture_repo(area);
+        for name in ["f10.txt", "f2.txt", "f1.txt"] {
+            fs::write(repo.join(name), "x\n").expect("write file");
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "numbered"]);
+        fs::write(repo.join("a.txt"), "local\n").expect("edit a.txt");
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        let paths: Vec<&str> = d
+            .app
+            .compare_files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(paths, ["dir/b.txt", "f1.txt", "f2.txt", "f10.txt"]);
+        d.click_label("f1.txt");
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            d.app
+                .compare_selected_file
+                .as_ref()
+                .map(|f| f.path.as_str()),
+            Some("f2.txt")
+        );
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            d.app
+                .compare_selected_file
+                .as_ref()
+                .map(|f| f.path.as_str()),
+            Some("f10.txt")
+        );
+    });
+}
+
+/// What the diff, the file view and Compare share has the same name and comes in the same order,
+/// with the file steps on the left of the file and the change steps among the diff's controls.
+#[test]
+fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
+    run_isolated!(
+        "e2e_the_file_bars_show_the_same_actions_in_the_same_order",
+        |area| {
+            const ORDER: &[&str] = &[
+                "Previous File (Alt+Up)",
+                "Next File (Alt+Down)",
+                "Reveal in File Manager (Open in Folder)",
+                "Filter Graph by this File",
+                "File History",
+                "Edit File (Ctrl+S saves)",
+                "Toggle Git Blame",
+                "Find (Ctrl+F)",
+                "Show Leading/Trailing Whitespace Differences",
+                "Show Full File",
+                "Word Wrap (Alt+Z)",
+                "Previous Change (Shift+F7)",
+                "Next Change (F7)",
+                "Unified Diff",
+                "Side-by-Side Diff",
+            ];
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+
+            open_unstaged_diff(&mut d, "dir/b.txt", "+");
+            assert_eq!(on_screen_order(&d, ORDER), ORDER, "the diff has them all");
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.app.open_editor_file("a.txt".into());
+            d.settle();
+            let file: Vec<&str> = ORDER
+                .iter()
+                .copied()
+                .filter(|label| {
+                    !label.contains("Change")
+                        && !label.contains("Diff")
+                        && !label.contains("Full")
+                        && !label.contains("Whitespace")
+                })
+                .collect();
+            assert_eq!(on_screen_order(&d, ORDER), file, "the file view");
+            d.app.editor_file_path = None;
+            d.app.editor_file_content = None;
+            d.settle();
+
+            open_compare(&mut d);
+            let compare: Vec<&str> = ORDER
+                .iter()
+                .copied()
+                .filter(|label| {
+                    !["File History", "Toggle Git Blame", "Find (Ctrl+F)"].contains(label)
+                })
+                .collect();
+            assert_eq!(on_screen_order(&d, ORDER), compare, "Compare");
+        },
+    );
+}
+
+/// The Files tab folds with one button, as the other lists do, and typing in its filter moves
+/// nothing: the ✕ is inside the field.
+#[test]
+fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
+    run_isolated!(
+        "e2e_the_files_filter_row_keeps_its_buttons_in_place",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Files");
+            d.run_until("the repository files", |app| {
+                app.sidebar_state.expanded_folders.contains("dir")
+            });
+            d.settle();
+            // The inspector's own tree has one as well: the sidebar's is the leftmost.
+            let leftmost = |d: &Driver, label: &str| {
+                d.widget_matches(label)
+                    .iter()
+                    .map(|w| w.center.x)
+                    .min_by(f32::total_cmp)
+            };
+            let fold = leftmost(&d, "Collapse All Folders").expect("the fold button");
+            let reload = leftmost(&d, "Reload Files").expect("the reload button");
+            assert!(fold < reload);
+            assert!(reload < d.app.config.sidebar_width, "inside the sidebar");
+
+            d.click_label("Filter files...");
+            d.type_text("h");
+            d.settle();
+            assert_eq!(d.app.sidebar_state.files_filter, "h");
+            assert_eq!(
+                leftmost(&d, "Reload Files"),
+                Some(reload),
+                "typing moves nothing"
+            );
+            d.click_label("Clear filter");
+            d.settle();
+            assert!(d.app.sidebar_state.files_filter.is_empty());
+
+            // One button, whichever folders are open.
+            d.step(vec![egui::Event::PointerMoved(pos2(fold, 0.0))]);
+            let y = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Reload Files")
+                .expect("reload")
+                .center
+                .y;
+            d.click(pos2(fold, y));
+            d.settle();
+            assert!(d.app.sidebar_state.expanded_folders.is_empty());
+            assert_eq!(
+                leftmost(&d, "Expand All Folders"),
+                Some(fold),
+                "in the same place"
+            );
+            d.click(pos2(fold, y));
+            d.settle();
+            assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+        },
+    );
+}

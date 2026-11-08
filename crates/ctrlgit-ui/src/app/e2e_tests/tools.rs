@@ -1,0 +1,746 @@
+//! The terminal, the Git Console, the command palette and AI.
+
+use super::*;
+
+#[test]
+fn e2e_an_answer_the_checks_doubt_says_so_and_asks_before_saving() {
+    use ctrlgit_core::ai::{AiConfidence, AiResolution};
+    run_isolated!(
+        "e2e_an_answer_the_checks_doubt_says_so_and_asks_before_saving",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "stub".into();
+                app.config.ai.endpoint = "http://127.0.0.1:9".into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let working = fs::read_to_string(repo.join("conflict.txt")).expect("read file");
+            let answer = AiResolution {
+                number: 1,
+                text: Some("current invented_call(\n".into()),
+                summary: "Sure of it".into(),
+                confidence: AiConfidence::High,
+            };
+            let _ = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .expect("open")
+                .ai_asked(7, 1);
+            d.app
+                .ai_conflicts_tx
+                .send((
+                    d.app.repo_root.clone(),
+                    "conflict.txt".into(),
+                    7,
+                    Ok(vec![answer]),
+                ))
+                .expect("send");
+            d.settle();
+            assert!(
+                d.has("Low confidence (the AI said high confidence)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("Nothing of what side B changed is in it"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("invented_call")),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            d.click_label("Save and mark resolved");
+            d.settle();
+            assert!(matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::SaveLowConfidence { answers: 1, .. })
+            ));
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                working,
+                "nothing was saved"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation() {
+    run_isolated!(
+        "e2e_what_cannot_go_to_the_ai_is_said_before_any_confirmation",
+        |area| {
+            let key = format!("-----BEGIN RSA {}-----\n", "PRIVATE KEY");
+            let repo = merge_conflict_repo_with(
+                area,
+                "base\n",
+                &format!("{key}one\n"),
+                &format!("{key}two\n"),
+            );
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Custom;
+                app.config.ai.endpoint = "https://llm.example.invalid/v1".into();
+                app.config.ai.api_key = "key".into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no question about what cannot go"
+            );
+            assert!(
+                status_text(&d.app).contains("Nothing was sent"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                !d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("open")
+                    .ai_running()
+            );
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes() {
+    use std::os::unix::fs::PermissionsExt;
+    run_isolated!(
+        "e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes",
+        |area| {
+            // A stand-in, in the temporary home: nothing in this test may reach the real one.
+            let bin = area.join("home/.local/bin");
+            let home_bin = std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map_or(bin, |home| home.join(".local/bin"));
+            fs::create_dir_all(&home_bin).expect("create the folder");
+            let agy = home_bin.join("agy");
+            fs::write(&agy, "#!/bin/sh\nexit 1\n").expect("write the stand-in");
+            fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).expect("make it run");
+
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Antigravity;
+                app.config.ai.model = "gemini-3.8-flash-medium".into();
+                app.config.ai.endpoint = "cli://agy".into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else {
+                panic!("a confirmation")
+            };
+            assert!(
+                send.who.starts_with("Antigravity CLI (Google)"),
+                "{}",
+                send.who
+            );
+            assert!(!send.local);
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("keeps web search")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(
+                !d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .expect("open")
+                    .ai_running(),
+                "Cancel sends nothing"
+            );
+
+            // Its note is long, and wraps: it does not widen the page and push the fields away.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.settle();
+            d.click_label("AI Assistant");
+            d.settle();
+            let note = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.starts_with("Goes to Antigravity"))
+                .expect("the note");
+            assert!(
+                note.rect.right() <= d.viewport.x,
+                "{:?} in {:?}",
+                note.rect,
+                d.viewport
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_console_resize_handle_stays_reachable_at_minimum_height() {
+    run_isolated!(
+        "e2e_console_resize_handle_stays_reachable_at_minimum_height",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            // A failed fetch fills the details pane with its badge, cwd/cmd card and stderr.
+            ctrlgit_core::log_git_command(
+                &repo,
+                &["fetch", "--all", "--prune"],
+                1067,
+                false,
+                Some(1),
+                "",
+                "fatal: unable to access remote",
+            );
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle_until_still();
+            assert!(d.app.console_state.is_open);
+            // The resize handle is the first thing at the top of the drawer.
+            let drawer_top = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .find(|hit| hit.text == "Git Console & Diagnostics")
+                    .map(|hit| hit.clip.min.y)
+                    .expect("console title")
+            };
+            let x = VIEWPORT.x / 2.0;
+
+            // Shrink to the minimum: the contents are taller than that and used to push the
+            // panel's top edge, with the handle, under the graph.
+            let handle_y = drawer_top(&d) + 3.0;
+            d.drag(pos2(x, handle_y), pos2(x, VIEWPORT.y));
+            let min_height = d.app.console_state.height;
+            assert_eq!(min_height, 140.0);
+
+            // The panels above stop where the drawer starts instead of covering its top edge.
+            let top = drawer_top(&d);
+            for hit in d.texts.iter().filter(|hit| hit.clip.min.y < top) {
+                assert!(
+                    hit.clip.max.y <= top + 1.0,
+                    "{:?} is drawn down to {} over the drawer starting at {top}",
+                    hit.text,
+                    hit.clip.max.y
+                );
+            }
+
+            // The handle is still where the drawer's top edge is, so it can be grown back.
+            let handle_y = top + 3.0;
+            d.drag(pos2(x, handle_y), pos2(x, handle_y - 100.0));
+            assert!(
+                (d.app.console_state.height - (min_height + 100.0)).abs() < 2.0,
+                "grew to {}",
+                d.app.console_state.height
+            );
+        },
+    );
+}
+
+/// A failure in the status bar stays readable: hovered, it shows the whole message, and a click
+/// opens the Git Console with the command's output.
+#[test]
+fn e2e_a_failure_in_the_status_bar_opens_the_git_console() {
+    run_isolated!(
+        "e2e_a_failure_in_the_status_bar_opens_the_git_console",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.console_state.is_open = false;
+            d.app.set_status("Push failed: Git error: Unable to push locked files:\n* a.psd - Alice (refs: main)");
+            d.settle();
+            let shown = "Push failed: Git error: Unable to push locked files: · * a.psd - Alice (refs: main)";
+            assert!(
+                d.has(shown),
+                "the lines of the message are joined in the badge"
+            );
+            d.click_label(shown);
+            assert!(
+                d.app.console_state.is_open,
+                "a click on a failure opens the console"
+            );
+
+            d.app.console_state.is_open = false;
+            d.app.set_status("Push completed");
+            d.settle();
+            d.click_label("Push completed");
+            assert!(!d.app.console_state.is_open, "other news is only news");
+        },
+    );
+}
+
+/// Ctrl+P listed the repository's files with git on the interface's thread at its first
+/// opening (37 ms with 80 000 files here, seconds under an antivirus) and never again, so a
+/// file added later could not be found. The files are listed on a thread at every opening now.
+#[test]
+fn e2e_the_file_palette_lists_files_on_a_thread_at_every_opening() {
+    run_isolated!(
+        "e2e_the_file_palette_lists_files_on_a_thread_at_every_opening",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let root = d.app.repo_root.clone();
+            let search = |d: &mut Driver, query: &str| {
+                d.app.command_palette.query = query.into();
+                d.settle();
+                d.app.command_palette.matching_files.clone()
+            };
+
+            d.app.command_palette.open(PaletteMode::Files, &root);
+            assert!(
+                d.app.command_palette.cached_files.is_empty()
+                    && d.app.command_palette.files_loading(),
+                "the opening does not wait for git"
+            );
+            d.step(Vec::new());
+            d.run_until("the files", |app| !app.command_palette.files_loading());
+            assert_eq!(search(&mut d, "c.txt"), vec!["dir/c.txt".to_string()]);
+            d.app.command_palette.close();
+
+            fs::write(repo.join("added_later.txt"), "new\n").expect("write file");
+            git(&repo, &["add", "added_later.txt"]);
+            d.app.command_palette.open(PaletteMode::Files, &root);
+            assert!(
+                !d.app.command_palette.cached_files.is_empty(),
+                "the last list is searched meanwhile"
+            );
+            d.run_until("the files again", |app| {
+                !app.command_palette.files_loading()
+            });
+            assert_eq!(
+                search(&mut d, "added_later"),
+                vec!["added_later.txt".to_string()]
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph() {
+    run_isolated!(
+        "e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.console_state.is_open = true;
+            d.settle();
+
+            // The status bar's Terminal, not the toolbar's one that opens the system terminal.
+            let status_bar_terminal = d
+                .widget_matches("Terminal")
+                .into_iter()
+                .map(|w| w.center)
+                .find(|c| c.y > VIEWPORT.y - 60.0)
+                .expect("a Terminal button in the status bar");
+            d.click(status_bar_terminal);
+            d.run_until("the shell to start", |app| {
+                app.terminal_state.screen_text().is_some()
+            });
+            assert!(
+                !d.app.console_state.is_open,
+                "the terminal takes the console's place"
+            );
+            let root = d.app.repo_root.clone();
+            assert_eq!(
+                d.app.terminal_state.session_cwd(),
+                Some(root.as_str()),
+                "in the repository root"
+            );
+            assert!(
+                d.ctx.memory(|m| m.has_focus(TerminalDrawerState::id())),
+                "the terminal has the keyboard as soon as it opens"
+            );
+
+            // Keys go to the shell, not to CtrlGit's shortcuts.
+            d.type_text("echo ctrlgit-terminal-ok");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("the shell to echo", |app| {
+                app.terminal_state
+                    .screen_text()
+                    .is_some_and(|t| t.matches("ctrlgit-terminal-ok").count() >= 2)
+            });
+            assert!(
+                d.app.terminal_state.is_open,
+                "Escape reaches the shell and leaves the terminal open"
+            );
+
+            d.click_label("Hide the terminal");
+            assert!(!d.app.terminal_state.is_open, "the X hides it");
+            assert_eq!(
+                d.app.terminal_state.shell_count(),
+                (1, 1),
+                "the shell goes on running"
+            );
+            d.settle_until_still();
+            assert!(!d.has("Hide the terminal"), "it slid away");
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_terminals_keep_running_across_repositories_until_killed() {
+    run_isolated!(
+        "e2e_terminals_keep_running_across_repositories_until_killed",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = fixture_repo(&area.join("other"));
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+
+            open_terminal_drawer(&mut d);
+            run_in_terminal(&mut d, "x=first-shell; echo mark-$((1+1))", "mark-2");
+
+            // A second shell, beside the first one.
+            d.click_label("New terminal");
+            d.run_until("the second shell", |app| {
+                app.terminal_state.shell_count() == (2, 2)
+            });
+            run_in_terminal(&mut d, "x=second-shell; echo mark-$((2+1))", "mark-3");
+
+            // Another repository: its own shell, with the others still running behind it.
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root != root)
+            });
+            d.run_until("a shell for it", |app| {
+                app.terminal_state.shell_count() == (1, 3)
+            });
+            let other_root = d.app.repo_root.clone();
+            assert_eq!(
+                d.app.terminal_state.session_cwd(),
+                Some(other_root.as_str())
+            );
+            run_in_terminal(&mut d, "echo mark-$((3+1))", "mark-4");
+
+            // Back: the shell last used, with what it remembers.
+            d.app.open_repository(root.clone());
+            d.run_until("the repository again", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root == root)
+            });
+            d.run_until("its shells", |app| {
+                app.terminal_state.shell_count() == (2, 3)
+            });
+            assert_eq!(d.app.terminal_state.session_cwd(), Some(root.as_str()));
+            run_in_terminal(&mut d, "echo $x-$((4+1))", "second-shell-5");
+
+            // Hiding kills nothing, and the first shell is one click away.
+            d.click_label("Hide the terminal");
+            assert_eq!(d.app.terminal_state.shell_count(), (2, 3));
+            open_terminal_drawer(&mut d);
+            d.click_label("Terminal 1");
+            d.settle();
+            run_in_terminal(&mut d, "echo $x-$((5+1))", "first-shell-6");
+
+            // Kill ends the shell in view and shows the one used before it.
+            d.click_label("Kill the terminal");
+            d.run_until("the first shell to go", |app| {
+                app.terminal_state.shell_count() == (1, 2)
+            });
+            run_in_terminal(&mut d, "echo $x-$((6+1))", "second-shell-7");
+
+            // Each tab kills its own shell, the one in view or not.
+            d.click_label("New terminal");
+            d.run_until("the third shell", |app| {
+                app.terminal_state.shell_count() == (2, 3)
+            });
+            d.settle();
+            assert!(
+                d.has("Terminal 2") && d.has("Terminal 3"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+            d.click_label("Kill Terminal 2");
+            d.run_until("the second shell to go", |app| {
+                app.terminal_state.shell_count() == (1, 2)
+            });
+            d.settle();
+            assert!(
+                !d.has("Terminal 2") && d.has("Terminal 3"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // The last one of a repository takes the drawer with it, and no new shell starts.
+            d.click_label("Kill the terminal");
+            d.run_until("the last shell to go", |app| {
+                app.terminal_state.shell_count() == (0, 1)
+            });
+            assert!(!d.app.terminal_state.is_open);
+            d.settle_until_still();
+            assert_eq!(
+                d.app.terminal_state.shell_count(),
+                (0, 1),
+                "the other repository's shell lives on"
+            );
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn e2e_closing_ctrlgit_ends_the_terminals_of_every_repository() {
+    run_isolated!(
+        "e2e_closing_ctrlgit_ends_the_terminals_of_every_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let other = fixture_repo(&area.join("other"));
+            let pid_file = area.join("shells");
+            let write_pid = format!("echo $$ >> '{}'; echo mark-$((1+1))", pid_file.display());
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+
+            open_terminal_drawer(&mut d);
+            run_in_terminal(&mut d, &write_pid, "mark-2");
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root != root)
+            });
+            d.run_until("a shell for it", |app| {
+                app.terminal_state.shell_count() == (1, 2)
+            });
+            run_in_terminal(&mut d, &write_pid, "mark-2");
+
+            let pids = fs::read_to_string(&pid_file).expect("the shells' process ids");
+            let pids: Vec<&str> = pids.lines().collect();
+            assert_eq!(pids.len(), 2);
+            let alive = |pid: &str| std::path::Path::new("/proc").join(pid).exists();
+            if cfg!(target_os = "linux") {
+                assert!(pids.iter().all(|pid| alive(pid)));
+            }
+
+            drop(d);
+
+            if cfg!(target_os = "linux") {
+                for pid in pids {
+                    assert!(!alive(pid), "shell {pid} ended with the window");
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn e2e_command_palette_and_quick_file_open() {
+    run_isolated!("e2e_command_palette_and_quick_file_open", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+
+        // 1. Press Ctrl+P to open quick file search
+        d.key(Key::P, Modifiers::CTRL);
+        assert!(
+            d.app.command_palette.is_open,
+            "Command palette should open on Ctrl+P"
+        );
+        assert_eq!(d.app.command_palette.mode, PaletteMode::Files);
+        // The files come from a thread: on Windows git takes longer than the frames of a key.
+        d.run_until("the files", |app| !app.command_palette.files_loading());
+        d.settle();
+        assert!(
+            d.has("a.txt"),
+            "Should show tracked file a.txt: {:?}",
+            d.visible_labels()
+        );
+
+        // Filter files for 'b.txt'
+        d.type_text("b.txt");
+        d.settle();
+
+        // Press Enter to open the selected file
+        d.key(Key::Enter, Modifiers::NONE);
+
+        assert!(
+            !d.app.command_palette.is_open,
+            "Command palette should close after selection"
+        );
+        assert_eq!(
+            d.app.editor_file_path.as_deref(),
+            Some("dir/b.txt"),
+            "Editor should open dir/b.txt"
+        );
+
+        // 2. Press Ctrl+Shift+P to open Command Palette
+        d.key(
+            Key::P,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+
+        assert!(
+            d.app.command_palette.is_open,
+            "Command palette should open on Ctrl+Shift+P"
+        );
+        assert_eq!(d.app.command_palette.mode, PaletteMode::Commands);
+        assert!(
+            d.has("Git: Fetch All Remotes"),
+            "Should list commands: {:?}",
+            d.visible_labels()
+        );
+
+        // Filter for terminal
+        d.type_text("terminal");
+        d.settle();
+
+        // Press Enter to toggle terminal drawer
+        assert!(!d.app.terminal_state.is_open);
+        d.key(Key::Enter, Modifiers::NONE);
+
+        assert!(
+            !d.app.command_palette.is_open,
+            "Command palette should close after execution"
+        );
+        assert!(
+            d.app.terminal_state.is_open,
+            "Terminal drawer should be opened by command"
+        );
+
+        // 3. Test Escape closes palette without executing
+        d.key(Key::P, Modifiers::CTRL);
+        assert!(d.app.command_palette.is_open);
+
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(
+            !d.app.command_palette.is_open,
+            "Escape should close palette"
+        );
+    });
+}
+
+#[test]
+fn e2e_ai_commit_assistant_config_and_actions() {
+    run_isolated!("e2e_ai_commit_assistant_config_and_actions", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        // 1. Verify the AI Assistant settings category exists
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+
+        d.click_label("AI Assistant");
+        d.settle();
+        assert!(
+            d.has("AI Provider & Model"),
+            "AI settings page must show provider header: {:?}",
+            d.visible_labels()
+        );
+        assert!(d.has("Ollama (Local Offline)"), "must show Ollama option");
+        assert!(d.has("OpenAI / Codex"), "must show OpenAI option");
+        assert!(d.has("GitHub Copilot"), "must show Copilot option");
+        assert!(d.has("Anthropic Claude"), "must show Claude option");
+        assert!(d.has("Google Gemini"), "must show Gemini option");
+        assert!(d.has("Custom Endpoint / BYOK"), "must show BYOK option");
+        // The whole page in the window: what scrolled away is not drawn.
+        let window = d.viewport;
+        d.viewport.y = 2400.0;
+        d.settle();
+        let on_the_page = |d: &Driver, label: &str| d.texts.iter().any(|hit| hit.text == label);
+        for label in [
+            "Text Sent, at Most",
+            "Wait for Each Request",
+            "Diff Sent, at Most",
+            "Wait for an Answer",
+        ] {
+            assert!(on_the_page(&d, label), "{label}");
+        }
+
+        // What a request is told shows only where a request goes: Ollama takes all of it, the
+        // API of Anthropic no temperature, and a CLI none of that.
+        d.click_label("Ollama (Local Offline)");
+        d.settle();
+        for label in ["API Endpoint URL", "Max Response Tokens", "Temperature"] {
+            assert!(on_the_page(&d, label), "{label}");
+        }
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Claude;
+        d.app.config.ai.api_key = "sk-test".into();
+        d.settle();
+        assert!(on_the_page(&d, "Max Response Tokens") && !on_the_page(&d, "Temperature"));
+        d.app.config.ai.api_key = String::new();
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Copilot;
+        d.settle();
+        for label in ["API Endpoint URL", "Max Response Tokens", "Temperature"] {
+            assert!(!on_the_page(&d, label), "{label}");
+        }
+        d.app.config.ai.provider = ctrlgit_core::AiProvider::Ollama;
+        d.viewport = window;
+        d.settle();
+
+        // 2. Select Claude provider
+        d.click_label("Anthropic Claude");
+        d.settle();
+        assert_eq!(d.app.config.ai.provider, ctrlgit_core::AiProvider::Claude);
+        assert_eq!(d.app.config.ai.model, "claude-haiku-5-5");
+        assert_eq!(d.app.config.ai.endpoint, "https://api.anthropic.com/v1");
+
+        // 3. Return to graph and verify Inspector button
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        // Stage a file change
+        fs::write(
+            repo.join("ai_feature.txt"),
+            "new content for AI commit message\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "ai_feature.txt"]);
+        d.app.refresh_state();
+        d.settle();
+
+        // Verify Inspector button ✨ AI Generate
+        assert!(
+            d.has("✨ AI Generate"),
+            "WIP commit box must show ✨ AI Generate button: {:?}",
+            d.visible_labels()
+        );
+
+        // Test prompt formatting & message splitting
+        let staged_diff = "diff --git a/ai_feature.txt b/ai_feature.txt\n+new content\n";
+        let (sys, user) =
+            ctrlgit_core::ai::build_commit_prompt(d.app.config.ai.prompt_style, staged_diff);
+        assert!(sys.contains("Conventional Commits"));
+        assert!(user.contains("ai_feature.txt"));
+
+        // Simulate incoming response on channel
+        let mock_summary = "feat(ai): integrate multi-provider AI commit assistant";
+        let mock_desc = "- Support Ollama, OpenAI, Claude, Gemini, BYOK\n- Add Settings menu";
+        d.app
+            .ai_commit_tx
+            .send((
+                d.app.repo_root.clone(),
+                Ok((mock_summary.to_string(), mock_desc.to_string())),
+            ))
+            .unwrap();
+        d.settle();
+
+        assert_eq!(d.app.inspector_state.commit_message, mock_summary);
+        assert_eq!(d.app.inspector_state.commit_description, mock_desc);
+        assert!(!d.app.ai_generating);
+    });
+}

@@ -1,0 +1,271 @@
+//! Layout, menus and dialogs, long names.
+
+use super::*;
+
+#[test]
+fn e2e_dragged_sidebar_width_is_saved() {
+    run_isolated!("e2e_dragged_sidebar_width_is_saved", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let before = d.app.config.sidebar_width;
+        let y = VIEWPORT.y / 2.0;
+        d.drag(Pos2::new(before, y), Pos2::new(before + 60.0, y));
+        let after = d.app.config.sidebar_width;
+        assert!(
+            after > before + 30.0,
+            "the drag widened the sidebar: {before} -> {after}"
+        );
+        assert_eq!(ctrlgit_core::config::load_config().sidebar_width, after);
+
+        // Anything not saved yet is saved on the way out.
+        d.app.config.inspector_width = 512.0;
+        eframe::App::on_exit(&mut d.app);
+        assert_eq!(ctrlgit_core::config::load_config().inspector_width, 512.0);
+    });
+}
+
+#[test]
+fn e2e_drop_menu_is_dismissed_with_escape() {
+    run_isolated!("e2e_drop_menu_is_dismissed_with_escape", |area| {
+        let repo = fixture_repo(area);
+        let topic = commit_on_branch(&repo, "topic", "topic.txt");
+        let mut d = Driver::open(&repo);
+        d.drag_label_onto("Local branch topic", "Local branch main");
+        assert!(d.app.branch_drop_menu.is_some());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(d.app.branch_drop_menu.is_none());
+        assert_ne!(
+            git_stdout(&repo, &["rev-parse", "main"]).trim(),
+            topic,
+            "nothing ran"
+        );
+    });
+}
+
+#[test]
+fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
+    run_isolated!(
+        "e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names",
+        |area| {
+            let repo = fixture_repo(area);
+            let long = "feature/GEN-4066_CDD_r42205_integration_with_a_much_longer_suffix";
+            commit_on_branch(&repo, long, "long.txt");
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label(&format!("Local branch {long}"));
+            d.click_label("🗑 Delete Branch");
+            // `git branch -d` runs in the background and refuses; the dialog then offers -D.
+            d.run_until("the unmerged branch to offer -D", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. })
+                )
+            });
+            // A window shows from its second frame; the first one measures it.
+            d.settle();
+            let cancel = d.target("Cancel (Esc)").expect("cancel button");
+            let force = d.target("Force Delete (-D)").expect("force delete button");
+            assert!((force.y - cancel.y).abs() < 4.0, "buttons share a row");
+            assert!(
+                force.x - cancel.x > 120.0,
+                "buttons do not overlap: {cancel:?} {force:?}"
+            );
+            assert!(force.x < VIEWPORT.x, "button stays on screen");
+
+            d.click_label("Force Delete (-D)");
+            d.run_until("the branch to be deleted", |app| {
+                app.prompt_modal.is_none() && app.local_jobs_pending == 0
+            });
+            assert!(
+                git_stdout(&repo, &["branch", "--list", long])
+                    .trim()
+                    .is_empty()
+            );
+        },
+    );
+}
+
+/// No text drawn over other text, nor squeezed one character per row, with very long names, at
+/// several window sizes: graph, commit card, working changes, sidebar, Compare, the conflicts
+/// panel and the merge tool.
+#[test]
+fn e2e_layout_survives_very_long_names() {
+    run_isolated!("e2e_layout_survives_very_long_names", |area| {
+        let repo = long_names_repo(area);
+        let head_short = git_stdout(&repo, &["rev-parse", "--short=7", "HEAD"])
+            .trim()
+            .to_string();
+        let head_subject = git_stdout(&repo, &["log", "-1", "--format=%s", "HEAD"])
+            .trim()
+            .to_string();
+        let mut problems = Vec::new();
+        // The default fonts at three window sizes, and the smaller interface font of earlier
+        // versions (13 / 12) once: rows and columns follow the font both ways.
+        let default_fonts = (
+            CtrlGitConfig::default().ui_font_size,
+            CtrlGitConfig::default().editor_font_size,
+        );
+        for (size, (ui_font, editor_font)) in [
+            (vec2(1440.0, 900.0), default_fonts),
+            (vec2(1100.0, 760.0), default_fonts),
+            (vec2(860.0, 600.0), default_fonts),
+            (vec2(1100.0, 760.0), (13.0, 12.0)),
+        ] {
+            let mut d = Driver::open_with(&repo, |app| {
+                app.sidebar_state.branches_open = true;
+                app.sidebar_state.remotes_open = true;
+                app.sidebar_state.tags_open = true;
+                app.config.ui_font_size = ui_font;
+                app.config.editor_font_size = editor_font;
+            });
+            d.viewport = size;
+            // A status message narrows the status bar's repository zone; keep one showing so
+            // the long path and branch are checked in that state on every machine.
+            d.app.set_status("Repository refreshed");
+            d.settle();
+            let check = |d: &Driver, screen: &str, problems: &mut Vec<String>| {
+                for problem in d.layout_problems() {
+                    problems.push(format!(
+                        "[{}x{} font {ui_font} {screen}] {problem}",
+                        size.x, size.y
+                    ));
+                }
+            };
+            check(&d, "graph", &mut problems);
+            // The status bar keeps room for the current branch next to a long repository path.
+            let branch_shown = d.texts.iter().any(|t| {
+                // The status bar grows with the interface font.
+                t.rect.center().y > size.y - crate::theme::ui_px(20.0) - 12.0
+                    && t.text.starts_with("release/")
+                    && t.rect.intersect(t.clip).width() > 60.0
+            });
+            if !branch_shown {
+                problems.push(format!(
+                    "[{}x{}] the status bar has no room left for the branch",
+                    size.x, size.y
+                ));
+            }
+            if size.x < 900.0 {
+                let mut v: Vec<_> = d
+                    .texts
+                    .iter()
+                    .filter(|t| t.center.y > 130.0 && t.center.y < 215.0)
+                    .map(|t| {
+                        (
+                            t.text.chars().take(20).collect::<String>(),
+                            t.center.x as i32,
+                            t.center.y as i32,
+                            t.clip.min.x as i32,
+                            t.clip.max.x as i32,
+                        )
+                    })
+                    .collect();
+                v.sort_by_key(|t| (t.2, t.1));
+                eprintln!("DBGA {v:?}");
+            }
+            if let Some(pos) = d.commit_row(&head_short, &head_subject) {
+                d.click(pos);
+                d.run_until("the commit detail to load", |app| {
+                    app.commit_detail.is_some()
+                });
+                d.settle();
+                check(&d, "commit card", &mut problems);
+            } else {
+                let mut v: Vec<_> = d
+                    .texts
+                    .iter()
+                    .filter(|t| t.center.y > 120.0 && t.center.y < 260.0)
+                    .map(|t| {
+                        (
+                            t.text.clone(),
+                            t.center.x as i32,
+                            t.center.y as i32,
+                            t.clip.min.x as i32,
+                            t.clip.max.x as i32,
+                        )
+                    })
+                    .collect();
+                v.sort_by_key(|t| (t.2, t.1));
+                eprintln!("DBGT {v:?}");
+                problems.push(format!(
+                    "[{}x{}] commit {head_short} not visible",
+                    size.x, size.y
+                ));
+            }
+            d.click_label("Changes");
+            d.settle();
+            check(&d, "changes", &mut problems);
+            d.app.config.files_tree_view = false;
+            d.settle();
+            check(&d, "changes, path view", &mut problems);
+            d.app.config.files_tree_view = true;
+            d.click_label("Compare");
+            d.settle();
+            check(&d, "compare", &mut problems);
+            // The console's time, duration and command columns, with a slow failed command.
+            ctrlgit_core::log_git_command(
+                &repo,
+                &["push", "--force-with-lease", "origin", LONG_BRANCH],
+                12_345,
+                false,
+                Some(128),
+                "",
+                "fatal: unable to access remote",
+            );
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle_until_still();
+            assert!(d.app.console_state.is_open, "the console opens");
+            d.click_label("12345ms");
+            d.settle();
+            check(&d, "console", &mut problems);
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle();
+        }
+        let conflict = long_names_conflict_repo(area);
+        for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+            let mut d = Driver::open_with(&conflict, |app| app.sidebar_state.branches_open = true);
+            d.viewport = size;
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            for problem in d.layout_problems() {
+                problems.push(format!("[{}x{} conflicts panel] {problem}", size.x, size.y));
+            }
+            // The branch stays readable in the top bar, shortened; the merge is in its own bar.
+            let branch_in_top_bar = d.texts.iter().any(|t| {
+                t.rect.center().y < 30.0
+                    && t.text.starts_with("release/")
+                    && t.rect.intersect(t.clip).width() > 60.0
+            });
+            if !branch_in_top_bar {
+                problems.push(format!(
+                    "[{}x{}] the top bar has no room for the branch",
+                    size.x, size.y
+                ));
+            }
+            for label in ["Merge in progress", "Resolve Conflicts (1)", "Abort"] {
+                if !d.has(label) {
+                    problems.push(format!(
+                        "[{}x{}] `{label}` not visible in the operation bar",
+                        size.x, size.y
+                    ));
+                }
+            }
+            d.click_label(&format!("C {LONG_PATH}"));
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_some(),
+                "the merge tool opens"
+            );
+            for problem in d.layout_problems() {
+                problems.push(format!("[{}x{} merge tool] {problem}", size.x, size.y));
+            }
+        }
+        problems.dedup();
+        assert!(
+            problems.is_empty(),
+            "{} layout problems:\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    });
+}

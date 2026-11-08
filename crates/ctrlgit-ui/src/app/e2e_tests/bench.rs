@@ -1,0 +1,905 @@
+//! Benchmarks on large repositories (`#[ignore]`d; see the `performance` skill).
+
+use super::*;
+
+/// Frame times while moving around the graph of a large repository:
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_graph_navigation() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    eprintln!(
+        "open: {:.0?}, {} rows",
+        started.elapsed(),
+        d.app.repo_state.as_ref().unwrap().rows.len()
+    );
+
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle", idle);
+
+    let over_graph = pos2(700.0, 500.0);
+    d.step(vec![Event::PointerMoved(over_graph)]);
+    let scroll: Vec<_> = (0..200)
+        .map(|i| {
+            let delta = if i < 150 { -120.0 } else { 120.0 };
+            time(
+                &mut d,
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }],
+            )
+        })
+        .collect();
+    report("scrolling", scroll);
+
+    // Select the first commit, then walk down with the arrow key, waiting for each detail.
+    let first = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+    d.app.select_commit(first);
+    d.settle();
+    let mut key_frames = Vec::new();
+    let mut until_detail = Vec::new();
+    for _ in 0..60 {
+        let started = std::time::Instant::now();
+        for pressed in [true, false] {
+            key_frames.push(time(
+                &mut d,
+                vec![Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: Some(Key::ArrowDown),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            ));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let selected = d.app.selected_hashes.iter().next().cloned();
+            if d.app
+                .commit_detail
+                .as_ref()
+                .is_some_and(|c| Some(&c.hash) == selected.as_ref())
+            {
+                break;
+            }
+            d.step(Vec::new());
+        }
+        until_detail.push(started.elapsed());
+    }
+    report("arrow key frames", key_frames);
+    report("arrow key until details shown", until_detail);
+
+    // Scroll to the end of the graph until the whole history is loaded, a page at a time.
+    let started = std::time::Instant::now();
+    let mut frames = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    while d.app.repo_state.as_ref().is_some_and(|r| r.has_more)
+        && std::time::Instant::now() < deadline
+    {
+        frames.push(time(
+            &mut d,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -1_000_000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        ));
+    }
+    eprintln!(
+        "scroll to the end of the history: {:.0?}, {} rows, {:.1} MB live",
+        started.elapsed(),
+        d.app.repo_state.as_ref().unwrap().rows.len(),
+        live_mb()
+    );
+    report("frames while loading to the end", frames);
+}
+
+/// Frame times and heap use of the Compare tab on a comparison with many changed files:
+/// `CTRLGIT_BENCH_REPO=/path [CTRLGIT_BENCH_BASE=HEAD~1] cargo test --release -p ctrlgit-ui
+/// --lib bench_compare -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_compare_navigation() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let base = std::env::var("CTRLGIT_BENCH_BASE").unwrap_or_else(|_| "HEAD~1".into());
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    d.settle();
+    eprintln!("heap after open: {:.1} MB", live_mb());
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle on the graph", idle);
+    d.app.compare_base = base;
+    d.app.compare_target = "HEAD".into();
+    d.app.active_tab = AppTab::Compare;
+    let started = std::time::Instant::now();
+    d.run_until("the changed files", |app| {
+        !app.compare_files_loading && !app.compare_files.is_empty()
+    });
+    eprintln!(
+        "files listed: {:.0?}, {} files",
+        started.elapsed(),
+        d.app.compare_files.len()
+    );
+    d.run_until("the first diffs", |app| {
+        app.compare_diff_pending.is_empty() && !app.compare_diff_cache.is_empty()
+    });
+    eprintln!(
+        "first diffs shown: {:.0?}; heap {:.1} MB",
+        started.elapsed(),
+        live_mb()
+    );
+
+    let over_diffs = pos2(600.0, 500.0);
+    d.step(vec![Event::PointerMoved(over_diffs)]);
+    let scroll: Vec<_> = (0..300)
+        .map(|i| time(&mut d, wheel(if i < 250 { -200.0 } else { 200.0 })))
+        .collect();
+    report("scrolling the diffs", scroll);
+
+    // Jump to files spread over the list, as clicking them in the file list does.
+    let count = d.app.compare_files.len();
+    let mut jump_frames = Vec::new();
+    let mut until_shown = Vec::new();
+    for k in 0..40 {
+        let file = d.app.compare_files[(k * 7919) % count].clone();
+        let started = std::time::Instant::now();
+        d.app.compare_jump_to(&file);
+        jump_frames.push(time(&mut d, Vec::new()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline
+            && !d.app.compare_diff_cache.contains_key(&file.path)
+        {
+            d.step(Vec::new());
+        }
+        d.step(Vec::new());
+        until_shown.push(started.elapsed());
+    }
+    report("frame after a jump", jump_frames);
+    report("jump until its diff is shown", until_shown);
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle after jumps", idle);
+    eprintln!("heap after jumps: {:.1} MB", live_mb());
+
+    // All the way down and back up, reading diffs as they come into view.
+    let started = std::time::Instant::now();
+    let mut peak = live_mb();
+    let mut frames = Vec::new();
+    for i in 0..600 {
+        frames.push(time(&mut d, wheel(if i < 500 { -2500.0 } else { 2500.0 })));
+        peak = peak.max(live_mb());
+    }
+    eprintln!(
+        "scrolled through: {:.0?}, {} diffs in memory, heap {:.1} MB (peak {:.1} MB)",
+        started.elapsed(),
+        d.app.compare_diff_cache.len(),
+        live_mb(),
+        peak
+    );
+    report("scrolling through every file", frames);
+
+    d.app.active_tab = AppTab::Graph;
+    for _ in 0..30 {
+        d.step(Vec::new());
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    d.settle();
+    eprintln!("heap after leaving Compare: {:.1} MB", live_mb());
+}
+
+/// Timings of the reads behind opening and refreshing a large repository, and frame times of
+/// the working changes and of a commit with many files:
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_workflows -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_workflows() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let root = repo.to_string_lossy().to_string();
+    let config = CtrlGitConfig::default();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let median = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.1} ms, max {:.1} ms over {}",
+            ms(times[times.len() / 2]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let timed = |f: &mut dyn FnMut()| {
+        let started = std::time::Instant::now();
+        f();
+        started.elapsed()
+    };
+
+    let limit = config.initial_load_commits as usize;
+    let mut cursor = None;
+    let full: Vec<_> = (0..3)
+        .map(|_| {
+            timed(&mut || {
+                let (_, next) =
+                    ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None)
+                        .expect("full refresh");
+                cursor = Some(next);
+            })
+        })
+        .collect();
+    median("full refresh", full);
+    let incremental: Vec<_> = (0..5)
+        .map(|_| {
+            timed(&mut || {
+                ctrlgit_core::repo::refresh_repo_state(
+                    &root,
+                    limit,
+                    None,
+                    None,
+                    &config,
+                    cursor.as_ref(),
+                )
+                .expect("incremental refresh");
+            })
+        })
+        .collect();
+    median("incremental refresh (idle tick)", incremental);
+    let status: Vec<_> = (0..5)
+        .map(|_| {
+            timed(&mut || {
+                ctrlgit_core::repo::working_status(&root).expect("status");
+            })
+        })
+        .collect();
+    median("status", status);
+    let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let detail: Vec<_> = (0..3)
+        .map(|_| {
+            timed(&mut || {
+                ctrlgit_core::repo::get_commit_detail(&root, &head).expect("detail");
+            })
+        })
+        .collect();
+    median("detail of HEAD (first is cold)", detail);
+    let probes = |f: &mut dyn FnMut()| {
+        let before = ctrlgit_core::git::inproc::config_probes();
+        f();
+        ctrlgit_core::git::inproc::config_probes() - before
+    };
+    eprintln!(
+        "config probes: full refresh {}, idle tick {}, cached detail {}",
+        probes(&mut || {
+            ctrlgit_core::repo::refresh_repo_state(&root, limit, None, None, &config, None)
+                .expect("full refresh");
+        }),
+        probes(&mut || {
+            ctrlgit_core::repo::refresh_repo_state(
+                &root,
+                limit,
+                None,
+                None,
+                &config,
+                cursor.as_ref(),
+            )
+            .expect("incremental refresh");
+        }),
+        probes(&mut || {
+            ctrlgit_core::repo::get_commit_detail(&root, &head).expect("detail");
+        }),
+    );
+
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), config.clone());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    eprintln!("open: {:.0?}; heap {:.1} MB", started.elapsed(), live_mb());
+
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    let over_inspector = pos2(1450.0, 600.0);
+
+    for (what, tree) in [("tree", true), ("flat", false)] {
+        d.app.config.files_tree_view = tree;
+        open_working_changes(&mut d.app);
+        d.settle();
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report(&format!("working changes ({what}), idle"), idle);
+        d.step(vec![Event::PointerMoved(over_inspector)]);
+        let scroll: Vec<_> = (0..200)
+            .map(|i| time(&mut d, wheel(if i < 150 { -300.0 } else { 300.0 })))
+            .collect();
+        report(&format!("working changes ({what}), scrolling"), scroll);
+
+        let started = std::time::Instant::now();
+        d.app.select_commit(head.clone());
+        d.run_until("the wide commit", |app| {
+            app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+        });
+        eprintln!("wide commit shown ({what}): {:.0?}", started.elapsed());
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report(&format!("wide commit ({what}), idle"), idle);
+        d.step(vec![Event::PointerMoved(over_inspector)]);
+        let scroll: Vec<_> = (0..200)
+            .map(|i| time(&mut d, wheel(if i < 150 { -300.0 } else { 300.0 })))
+            .collect();
+        report(&format!("wide commit ({what}), scrolling"), scroll);
+    }
+    // One huge diff in the diff view, when the repository has a changed `huge.txt`.
+    if repo.join("huge.txt").exists() {
+        open_working_changes(&mut d.app);
+        d.settle();
+        let file = FileChange {
+            status: "M".into(),
+            path: "huge.txt".into(),
+            old_path: None,
+        };
+        let started = std::time::Instant::now();
+        d.app.inspector_state.selected_file = Some(file.clone());
+        d.app.inspector_state.is_working_tree = true;
+        d.app.inspector_state.is_staged = false;
+        d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+        d.run_until("the huge diff", |app| {
+            app.inspector_state
+                .diff_content
+                .as_ref()
+                .is_some_and(|diff| diff.len() > 1_000_000)
+        });
+        eprintln!("huge diff shown: {:.0?}", started.elapsed());
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            d.app.config.diff_style = diff_style_of(mode).into();
+            d.settle();
+            let idle: Vec<_> = (0..30).map(|_| time(&mut d, Vec::new())).collect();
+            report(&format!("huge diff ({mode:?}), idle"), idle);
+            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            let scroll: Vec<_> = (0..100).map(|_| time(&mut d, wheel(-3000.0))).collect();
+            report(&format!("huge diff ({mode:?}), scrolling"), scroll);
+        }
+        // Ctrl+F: each key of the query searches the whole diff again.
+        d.key(Key::F, Modifiers::CTRL);
+        let typing: Vec<_> = "CHANGED text 9"
+            .chars()
+            .map(|c| time(&mut d, vec![Event::Text(c.to_string())]))
+            .collect();
+        assert!(
+            d.app
+                .inspector_state
+                .diff_selection
+                .view
+                .find
+                .query
+                .ends_with("text 9"),
+            "typed into the search"
+        );
+        report("huge diff, Ctrl+F typing", typing);
+        d.key(Key::Escape, Modifiers::NONE);
+    }
+    eprintln!("heap at the end: {:.1} MB", live_mb());
+}
+
+/// Frame times of a diff of source code, with its syntax colours, in both modes, wrapped
+/// and not: `CTRLGIT_BENCH_REPO=/path CTRLGIT_BENCH_FILE=src/main.rs cargo test --release -p
+/// ctrlgit-ui --lib bench_code_diff -- --ignored --nocapture`. The file must have unstaged
+/// changes.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO and CTRLGIT_BENCH_FILE"]
+fn bench_code_diff() {
+    let (Some(repo), Some(path)) = (
+        std::env::var_os("CTRLGIT_BENCH_REPO"),
+        std::env::var("CTRLGIT_BENCH_FILE").ok(),
+    ) else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("idle on the graph", idle);
+
+    open_working_changes(&mut d.app);
+    d.settle();
+    let file = FileChange {
+        status: "M".into(),
+        path: path.clone(),
+        old_path: None,
+    };
+    d.app.inspector_state.selected_file = Some(file.clone());
+    d.app.inspector_state.is_working_tree = true;
+    d.app.inspector_state.is_staged = false;
+    d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+    d.run_until("the diff", |app| {
+        app.inspector_state
+            .diff_content
+            .as_ref()
+            .is_some_and(|diff| !diff.is_empty())
+    });
+    for wrap in [false, true] {
+        d.app.config.diff_word_wrap = wrap;
+        for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+            d.app.config.diff_style = diff_style_of(mode).into();
+            d.settle();
+            // The colours arrive from the worker.
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(10));
+                d.step(Vec::new());
+            }
+            let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+            report(&format!("{path} ({mode:?}, wrap {wrap}), idle"), idle);
+            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            let scroll: Vec<_> = (0..200)
+                .map(|i| time(&mut d, wheel(if i < 150 { -400.0 } else { 400.0 })))
+                .collect();
+            report(
+                &format!("{path} ({mode:?}, wrap {wrap}), scrolling"),
+                scroll,
+            );
+            let hover: Vec<_> = (0..100)
+                .map(|i| {
+                    time(
+                        &mut d,
+                        vec![Event::PointerMoved(pos2(
+                            300.0 + (i % 10) as f32 * 80.0,
+                            200.0 + (i / 10) as f32 * 50.0,
+                        ))],
+                    )
+                })
+                .collect();
+            report(
+                &format!("{path} ({mode:?}, wrap {wrap}), pointer moving"),
+                hover,
+            );
+        }
+    }
+    d.app.config.diff_word_wrap = false;
+
+    // Clicking through the changed files: until each diff is read and drawn, and its first
+    // frame (the layout is built then).
+    let changed: Vec<String> = git_stdout(&repo, &["diff", "--name-only"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for mode in [DiffMode::Unified, DiffMode::SideBySide] {
+        d.app.config.diff_style = diff_style_of(mode).into();
+        let (mut shown, mut first) = (Vec::new(), Vec::new());
+        for change in changed.iter().take(40) {
+            let file = FileChange {
+                status: "M".into(),
+                path: change.clone(),
+                old_path: None,
+            };
+            let started = std::time::Instant::now();
+            d.app.inspector_state.selected_file = Some(file.clone());
+            d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+            let mut frame = Duration::ZERO;
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::time::Instant::now() < deadline {
+                frame = time(&mut d, Vec::new());
+                if d.app.inspector_state.diff_content.is_some() && !d.app.diff_loading {
+                    break;
+                }
+            }
+            first.push(frame);
+            shown.push(started.elapsed());
+        }
+        report(&format!("click a file until shown ({mode:?})"), shown);
+        report(&format!("first frame of a diff ({mode:?})"), first);
+    }
+
+    // A comparison of many files of code, when CTRLGIT_BENCH_BASE names a commit.
+    if let Ok(base) = std::env::var("CTRLGIT_BENCH_BASE") {
+        d.app.compare_base = base;
+        d.app.compare_target = "HEAD".into();
+        d.app.active_tab = AppTab::Compare;
+        d.run_until("the changed files", |app| {
+            !app.compare_files_loading && !app.compare_files.is_empty()
+        });
+        d.run_until("the first diffs", |app| {
+            app.compare_diff_pending.is_empty() && !app.compare_diff_cache.is_empty()
+        });
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(10));
+            d.step(Vec::new());
+        }
+        let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+        report("compare, idle", idle);
+        d.step(vec![Event::PointerMoved(pos2(600.0, 500.0))]);
+        let scroll: Vec<_> = (0..300)
+            .map(|i| time(&mut d, wheel(if i < 250 { -300.0 } else { 300.0 })))
+            .collect();
+        report("compare, scrolling", scroll);
+    }
+    eprintln!("heap at the end: {:.1} MB", live_mb());
+}
+
+/// Clicks, frame times and git processes of the conflicts panel and the conflict editor, on a
+/// merge stopped at many conflicts (`scripts/bench_repos.py conflicts`):
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_conflicts() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo =
+        canonical_path(&std::path::PathBuf::from(repo)).expect("canonicalize the repository");
+    // Saving resolves files: every run starts from the merge stopped at all of its conflicts.
+    git(&repo, &["reset", "-q", "--hard", "HEAD"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at conflicts");
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    let started = std::time::Instant::now();
+    d.run_until("the conflicts", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| !r.working.conflicts.is_empty())
+            && !app.is_refreshing
+    });
+    eprintln!(
+        "open: {:.0?}, {} conflicted files",
+        started.elapsed(),
+        d.app.repo_state.as_ref().unwrap().working.conflicts.len()
+    );
+    open_working_changes(&mut d.app);
+    d.settle();
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {}",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    // Finds the widget on an untimed frame with AccessKit on (the window builds its tree only for
+    // a screen reader, and a long text costs a node per row), then times the click's frames.
+    let click = |d: &mut Driver, label: &str, rightmost: bool| -> Duration {
+        d.tessellate = false;
+        d.ctx.enable_accesskit();
+        d.step(Vec::new());
+        d.ctx.disable_accesskit();
+        d.tessellate = true;
+        let mut matches: Vec<Pos2> = d.widget_matches(label).iter().map(|w| w.center).collect();
+        matches.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let pos = if rightmost {
+            matches.last().copied()
+        } else {
+            matches.first().copied()
+        }
+        .unwrap_or_else(|| panic!("no `{label}`: {:?}", d.visible_labels()));
+        d.step(vec![Event::PointerMoved(pos)]);
+        let started = std::time::Instant::now();
+        for pressed in [true, false] {
+            d.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        started.elapsed()
+    };
+    let conflict = |path: &str| FileChange {
+        status: "C".into(),
+        path: path.into(),
+        old_path: None,
+    };
+
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("conflicts panel, idle", idle);
+
+    let paths: Vec<String> = d
+        .app
+        .repo_state
+        .as_ref()
+        .unwrap()
+        .working
+        .conflicts
+        .iter()
+        .map(|f| f.path.clone())
+        .collect();
+    let small: Vec<&String> = paths.iter().filter(|p| !p.starts_with("large/")).collect();
+    let mut opens = Vec::new();
+    let (mut processes, mut probes) = (0, 0);
+    for path in small.iter().take(10) {
+        let before = last_git_command_id();
+        let probes_before = ctrlgit_core::git::inproc::config_probes_on_this_thread();
+        let started = std::time::Instant::now();
+        d.app.open_conflict_file(conflict(path));
+        probes = ctrlgit_core::git::inproc::config_probes_on_this_thread() - probes_before;
+        d.step(Vec::new());
+        opens.push(started.elapsed());
+        processes = git_commands_since(&repo, before).len();
+    }
+    report("open a 200-line conflict until drawn", opens);
+    eprintln!("git processes per open: {processes}, configuration probes: {probes}");
+
+    let big = paths
+        .iter()
+        .find(|p| p.starts_with("large/"))
+        .expect("the big conflicted file")
+        .clone();
+    let before = last_git_command_id();
+    let started = std::time::Instant::now();
+    d.app.open_conflict_file(conflict(&big));
+    d.step(Vec::new());
+    eprintln!(
+        "open the 20 000-line, 500-conflict file until drawn: {:.1} ms, {} git processes",
+        ms(started.elapsed()),
+        git_commands_since(&repo, before).len()
+    );
+    d.settle();
+    let idle: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    report("big conflict, idle", idle);
+    let hover: Vec<_> = (0..60)
+        .map(|i| {
+            time(
+                &mut d,
+                vec![Event::PointerMoved(pos2(300.0 + i as f32 * 5.0, 300.0))],
+            )
+        })
+        .collect();
+    report("big conflict, pointer over the panes", hover);
+    let scroll: Vec<_> = (0..100)
+        .map(|i| time(&mut d, wheel(if i < 80 { -400.0 } else { 400.0 })))
+        .collect();
+    report("big conflict, scrolling the panes", scroll);
+    d.step(vec![Event::PointerMoved(pos2(500.0, 800.0))]);
+    let scroll: Vec<_> = (0..100)
+        .map(|i| time(&mut d, wheel(if i < 80 { -400.0 } else { 400.0 })))
+        .collect();
+    report("big conflict, scrolling the output", scroll);
+    // The scrolling left the first conflict out of view: back to it.
+    let editor = d
+        .app
+        .inspector_state
+        .conflict_editor
+        .as_mut()
+        .expect("the big file is open");
+    editor.active_conflict = 1;
+    editor.step_conflict(false);
+    d.settle();
+    let picks: Vec<_> = (0..10)
+        .map(|i| {
+            let pick = click(
+                &mut d,
+                &format!("{} conflict {}", if i % 2 == 0 { "B" } else { "A" }, i + 1),
+                false,
+            );
+            pick + click(
+                &mut d,
+                "Next conflict, after the last the first (F7)",
+                false,
+            )
+        })
+        .collect();
+    report(
+        "big conflict, pick a side and go to the next one (4 frames)",
+        picks,
+    );
+    let take_all = click(&mut d, "Take all of B", true);
+    eprintln!("big conflict, take all of B: {:.1} ms", ms(take_all));
+    let idle: Vec<_> = (0..30).map(|_| time(&mut d, Vec::new())).collect();
+    report("big conflict, idle with every conflict resolved", idle);
+
+    // Resolve small files one after the other, as Save opens the next conflicted file.
+    d.app.open_conflict_file(conflict(small[0]));
+    d.settle();
+    let mut saves = Vec::new();
+    let mut processes = 0;
+    for _ in 0..5 {
+        let path = d
+            .app
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .map(|e| e.path.clone());
+        click(&mut d, "Take all of B", true);
+        d.step(Vec::new());
+        let before = last_git_command_id();
+        let took = click(&mut d, "Save and mark resolved", false);
+        let next = d
+            .app
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .map(|e| e.path.clone());
+        assert_ne!(path, next, "Save opens the next conflict");
+        saves.push(took);
+        processes = git_commands_since(&repo, before).len();
+        d.run_until("the refresh after saving", |app| !app.is_refreshing);
+        d.step(Vec::new());
+    }
+    report("save and open the next conflict (2 frames)", saves);
+    eprintln!("git processes per save: {processes}");
+}

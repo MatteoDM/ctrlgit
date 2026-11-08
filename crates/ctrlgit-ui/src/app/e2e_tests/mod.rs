@@ -1,0 +1,1442 @@
+//! End-to-end tests that drive a whole `CtrlGitApp` with synthetic pointer and keyboard input
+//! against a real git repository. Widgets are located by their visible text, the same way a
+//! user finds them, so a broken flow fails here even when every unit still passes.
+
+use super::*;
+use crate::app::DestructiveAction;
+use egui::accesskit::Toggled;
+use egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Role, Shape, Vec2, pos2, vec2,
+};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const VIEWPORT: Vec2 = vec2(1440.0, 900.0);
+const CHILD_TEST_ENV: &str = "CTRLGIT_E2E_CHILD_TEST";
+const CHILD_AREA_ENV: &str = "CTRLGIT_E2E_AREA";
+const TOOLBAR_HEIGHT: f32 = 40.0;
+
+/// Runs `body` in a child process whose config directory is a throwaway folder. The app writes
+/// its configuration on several actions, and those writes must never reach the real one:
+/// `run_isolated!("e2e_name", |area| { ... })`, with the name of the test it is in. The macro
+/// adds the module the test is in, which the child needs to run that test alone.
+macro_rules! run_isolated {
+    ($test_name:expr, $body:expr $(,)?) => {
+        $crate::app::e2e_tests::run_isolated_in(module_path!(), $test_name, $body)
+    };
+}
+
+fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
+    if std::env::var(CHILD_TEST_ENV).as_deref() == Ok(test_name) {
+        let area = PathBuf::from(std::env::var_os(CHILD_AREA_ENV).expect("isolated test area"));
+        body(&area);
+        return;
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos();
+    // Kept short: Windows paths stop at 260 characters, and some fixtures nest long names. The
+    // counter tells apart tests started in the same clock tick (100 ns on Windows).
+    static NEXT_AREA: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = NEXT_AREA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let area = std::env::temp_dir().join(format!("cg_e2e_{}_{seq}_{nonce}", std::process::id()));
+    fs::create_dir_all(&area).expect("create isolated test area");
+    // The path libtest knows the test by: the module without the crate's name.
+    let module = module.split_once("::").map_or("", |(_, rest)| rest);
+    let test_path = format!("{module}::{test_name}");
+    let output = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", &test_path, "--nocapture"])
+        .env("XDG_CONFIG_HOME", &area)
+        .env("HOME", &area)
+        .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
+        .env(CHILD_AREA_ENV, &area)
+        .env(CHILD_TEST_ENV, test_name)
+        .output()
+        .expect("run isolated app test");
+    let cleanup = fs::remove_dir_all(&area);
+    assert!(
+        output.status.success(),
+        "isolated test `{test_name}` failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A path or a name that matches no test runs nothing and still succeeds.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("running 1 test"),
+        "isolated test `{test_path}` ran no test (is the name in `run_isolated!` the test's?):
+{stdout}"
+    );
+    cleanup.expect("remove isolated test area");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// What `git args` prints in `dir`.
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Two commits (`a.txt` modified and `dir/c.txt` added in the second) plus an unstaged edit,
+/// so the Compare tab has changed files and the Changes tab has a working-tree entry.
+fn fixture_repo(area: &Path) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(repo.join("dir")).expect("create fixture repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("a.txt"), "one\n").expect("write a.txt");
+    fs::write(repo.join("dir/b.txt"), "bee\n").expect("write dir/b.txt");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+
+    fs::write(repo.join("a.txt"), "one\ntwo\n").expect("modify a.txt");
+    fs::write(repo.join("dir/c.txt"), "cee\n").expect("write dir/c.txt");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "second"]);
+
+    fs::write(repo.join("dir/b.txt"), "bee changed\n").expect("edit dir/b.txt");
+    canonical_path(&repo).expect("canonicalize fixture repository")
+}
+
+#[derive(Clone)]
+struct TextHit {
+    text: String,
+    center: Pos2,
+    clip: Rect,
+    /// Where the text itself is drawn.
+    rect: Rect,
+    /// Characters on each laid-out row, to spot text squeezed into a too narrow column.
+    rows: Vec<usize>,
+    /// Code (diffs, merge panes) scrolls sideways like in an editor, so its clipping is expected.
+    monospace: bool,
+}
+
+fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
+    match shape {
+        // Icons are glyphs of the icon font (Private Use Area), not text to read or click.
+        Shape::Text(text)
+            if !text.galley.job.text.is_empty()
+                && text
+                    .galley
+                    .job
+                    .text
+                    .chars()
+                    .all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) => {}
+        Shape::Text(text) => {
+            // The glyphs' extent: a label continuing a wrapped row has a galley that starts at
+            // the row's left edge, with its text indented after the previous widget.
+            let rect = text
+                .galley
+                .rows
+                .iter()
+                .filter(|row| row.char_count_excluding_newline().0 > 0)
+                .map(|row| {
+                    row.rect_without_leading_space()
+                        .translate(text.pos.to_vec2())
+                })
+                .reduce(|a, b| a.union(b))
+                .unwrap_or_else(|| Rect::from_min_size(text.pos, text.galley.rect.size()));
+            out.push(TextHit {
+                text: text.galley.job.text.clone(),
+                center: rect.center(),
+                clip,
+                rect,
+                rows: text
+                    .galley
+                    .rows
+                    .iter()
+                    .map(|row| row.char_count_excluding_newline().0)
+                    .collect(),
+                monospace: text
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .all(|section| section.format.font_id.family == egui::FontFamily::Monospace),
+            })
+        }
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_texts(shape, clip, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Problems among `texts`: pairs drawn over each other, and texts squeezed one or two
+/// characters per row.
+fn text_problems<'a>(texts: impl Iterator<Item = &'a TextHit>, inputs: &[Rect]) -> Vec<String> {
+    let visible: Vec<(&TextHit, Rect)> = texts
+        .filter(|t| !t.text.trim().is_empty())
+        .map(|t| (t, t.rect.intersect(t.clip)))
+        .filter(|(_, r)| r.width() > 0.5 && r.height() > 0.5)
+        .collect();
+    let mut problems = Vec::new();
+    for (text, rect) in &visible {
+        // Cut by its clip rect instead of shortened with "…": part of a character or word just
+        // disappears at the edge of a column or panel.
+        let hidden_right = text.rect.right() - text.clip.right();
+        let hidden_left = text.clip.left() - text.rect.left();
+        let in_text_field = inputs.iter().any(|field| field.contains(rect.center()));
+        if (hidden_right > 3.0 || hidden_left > 3.0)
+            && text.rows.len() == 1
+            && !text.monospace
+            && !in_text_field
+        {
+            problems.push(format!(
+                "`{}` is cut off at the edge of its area instead of shortened with … ({rect:?} of {:?})",
+                text.text, text.rect
+            ));
+        }
+        // Taller than the row, bar or badge it is drawn in: the box kept a size made for a
+        // smaller font, and both the top and the bottom of the letters are cut. (A row half
+        // scrolled out of a list is cut on one side only.)
+        if text.rows.len() == 1
+            && text.rect.top() < text.clip.top() - 0.5
+            && text.rect.bottom() > text.clip.bottom() + 0.5
+        {
+            problems.push(format!(
+                "`{}` is taller than its area ({:?} in {:?})",
+                text.text, text.rect, text.clip
+            ));
+        }
+        let rows = &text.rows;
+        if rows.len() >= 3 && rows[..rows.len() - 1].iter().all(|&chars| chars <= 2) {
+            problems.push(format!(
+                "`{}` is squeezed into one or two characters per row at {rect:?}",
+                text.text
+            ));
+        }
+    }
+    for (i, (a, ra)) in visible.iter().enumerate() {
+        for (b, rb) in &visible[i + 1..] {
+            let overlap = ra.intersect(*rb);
+            if overlap.width() > 2.0 && overlap.height() > 2.0 {
+                problems.push(format!("`{}` {ra:?} overlaps `{}` {rb:?}", a.text, b.text));
+            }
+        }
+    }
+    problems
+}
+
+/// A widget exposed through AccessKit: its accessible name, role, centre and toggle state.
+#[derive(Clone)]
+struct Widget {
+    label: String,
+    role: Role,
+    center: Pos2,
+    toggled: Option<Toggled>,
+}
+
+/// Feeds real input events through the same `logic` + `ui` path eframe uses, and finds
+/// widgets through the AccessKit tree, so icon-only buttons are reachable by name.
+struct Driver {
+    ctx: egui::Context,
+    frame: eframe::Frame,
+    app: CtrlGitApp,
+    widgets: Vec<Widget>,
+    texts: Vec<TextHit>,
+    /// Text fields, whose text scrolls inside them when longer than the field.
+    inputs: Vec<Rect>,
+    /// Window size; the layout audit varies it.
+    viewport: Vec2,
+    /// Also turn each frame into triangles, as the window does before drawing (benchmarks).
+    tessellate: bool,
+}
+
+impl Driver {
+    fn open(repo: &Path) -> Self {
+        Self::open_with(repo, |_| {})
+    }
+
+    /// Opens the repository with `config`, as the app does at startup with the saved one.
+    /// Opens a repository whose own hooks or settings run commands, trusted beforehand
+    /// (`trust.rs`): otherwise it would wait for the user to trust it.
+    fn open_trusted(repo: &Path) -> Self {
+        let key = ctrlgit_core::trust::trust_key(repo.to_str().expect("UTF-8 path"))
+            .expect("a repository");
+        let config = CtrlGitConfig {
+            trusted_repositories: vec![key],
+            ..CtrlGitConfig::default()
+        };
+        Self::open_with_config(repo, config)
+    }
+
+    fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
+        Self::open_with(repo, |app| {
+            *app = CtrlGitApp::from_context(&app.repaint, Some(repo.to_path_buf()), config);
+        })
+    }
+
+    /// Opens the repository after `setup` has changed the app's initial state, for panels that
+    /// start collapsed.
+    fn open_with(repo: &Path, setup: impl FnOnce(&mut CtrlGitApp)) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app =
+            CtrlGitApp::from_context(&ctx, Some(repo.to_path_buf()), CtrlGitConfig::default());
+        setup(&mut app);
+        let mut driver = Self {
+            ctx,
+            frame: eframe::Frame::_new_kittest(),
+            app,
+            widgets: Vec::new(),
+            texts: Vec::new(),
+            inputs: Vec::new(),
+            viewport: VIEWPORT,
+            tessellate: false,
+        };
+        driver.run_until("repository state with a working-tree change", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
+        });
+        driver
+    }
+
+    fn step(&mut self, events: Vec<Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.viewport)),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let frame = &mut self.frame;
+        let mut output = self.ctx.run_ui(input, |ui| {
+            eframe::App::logic(app, ui.ctx(), frame);
+            eframe::App::ui(app, ui, frame);
+        });
+        output.textures_delta.clear();
+        if self.tessellate {
+            // A benchmark times what the window does, not the test's own bookkeeping below.
+            let shapes = std::mem::take(&mut output.shapes);
+            std::hint::black_box(self.ctx.tessellate(shapes, output.pixels_per_point));
+            return;
+        }
+
+        if let Some(update) = output.platform_output.accesskit_update.take() {
+            self.inputs = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    matches!(
+                        node.role(),
+                        Role::TextInput | Role::MultilineTextInput | Role::SearchInput
+                    )
+                })
+                .filter_map(|(_, node)| node.bounds())
+                .map(|b| {
+                    Rect::from_min_max(
+                        pos2(b.x0 as f32, b.y0 as f32),
+                        pos2(b.x1 as f32, b.y1 as f32),
+                    )
+                })
+                .collect();
+            self.widgets = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    if node.is_hidden() {
+                        return None;
+                    }
+                    let label = node.label()?;
+                    let bounds = node.bounds()?;
+                    Some(Widget {
+                        label: label.to_string(),
+                        role: node.role(),
+                        center: pos2(
+                            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                        ),
+                        toggled: node.toggled(),
+                    })
+                })
+                .collect();
+        }
+
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+        }
+        self.texts = texts;
+    }
+
+    fn settle(&mut self) {
+        self.step(Vec::new());
+        self.step(Vec::new());
+    }
+
+    /// Steps frames until the drawn texts stay put for a while: results from background git
+    /// threads can still add or move text a few frames after `settle`, slower on CI runners.
+    fn settle_until_still(&mut self) {
+        let same = |a: &[TextHit], b: &[TextHit]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.text == b.text && a.rect == b.rect)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut still_frames = 0;
+        while still_frames < 10 && std::time::Instant::now() < deadline {
+            let before = self.texts.clone();
+            std::thread::sleep(Duration::from_millis(20));
+            self.step(Vec::new());
+            still_frames = if same(&before, &self.texts) {
+                still_frames + 1
+            } else {
+                0
+            };
+        }
+    }
+
+    /// Steps frames until `done` holds. The deadline is generous because git runs on background
+    /// threads and shared CI runners (macOS especially) can be several times slower than a laptop.
+    fn run_until(&mut self, what: &str, done: impl Fn(&CtrlGitApp) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            self.step(Vec::new());
+            if done(&self.app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        self.click_with(pos, PointerButton::Primary);
+    }
+
+    fn click_with(&mut self, pos: Pos2, button: PointerButton) {
+        self.step(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.step(vec![Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.settle();
+    }
+
+    fn ctrl_click(&mut self, pos: Pos2) {
+        self.modified_click(pos, Modifiers::CTRL);
+    }
+
+    fn shift_click(&mut self, pos: Pos2) {
+        self.modified_click(pos, Modifiers::SHIFT);
+    }
+
+    /// Holds `modifiers` down for the click, as `key` does.
+    fn modified_click(&mut self, pos: Pos2, modifiers: Modifiers) {
+        self.step(vec![
+            Event::PointerMoved(pos),
+            Event::ModifiersChanged(modifiers),
+        ]);
+        for pressed in [true, false] {
+            self.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            }]);
+        }
+        self.step(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle();
+    }
+
+    fn double_click(&mut self, pos: Pos2) {
+        self.step(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false, true, false] {
+            self.step(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.settle();
+    }
+
+    /// Presses on `from`, moves in steps past the drag threshold and releases on `to`.
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.step(vec![Event::PointerMoved(from)]);
+        self.step(vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.step(vec![Event::PointerMoved(from + (to - from) * t)]);
+        }
+        self.step(vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.settle();
+    }
+
+    fn drag_label_onto(&mut self, source: &str, target: &str) {
+        let from = self
+            .target(source)
+            .unwrap_or_else(|| panic!("no `{source}`: {:?}", self.visible_labels()));
+        let to = self
+            .target(target)
+            .unwrap_or_else(|| panic!("no `{target}`: {:?}", self.visible_labels()));
+        self.drag(from, to);
+    }
+
+    /// egui takes modifier state from `ModifiersChanged`, not from the key event itself.
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.step(vec![Event::ModifiersChanged(modifiers)]);
+        for pressed in [true, false] {
+            self.step(vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            }]);
+        }
+        self.step(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.step(vec![Event::Text(text.to_string())]);
+        self.settle();
+    }
+
+    fn visible_labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = self.widgets.iter().map(|w| w.label.clone()).collect();
+        labels.extend(
+            self.texts
+                .iter()
+                .filter(|hit| hit.clip.contains(hit.center))
+                .map(|hit| hit.text.clone()),
+        );
+        labels.truncate(256);
+        labels
+    }
+
+    fn widget_matches(&self, label: &str) -> Vec<&Widget> {
+        let viewport = Rect::from_min_size(Pos2::ZERO, self.viewport);
+        self.widgets
+            .iter()
+            .filter(|w| w.label == label && viewport.contains(w.center))
+            .collect()
+    }
+
+    /// Resolves a label to one widget. Ambiguity is an error, so tests never click the wrong
+    /// control silently. Plain text (tabs, folder names, hints) is used when no widget has it.
+    fn target(&self, label: &str) -> Option<Pos2> {
+        let matches = self.widget_matches(label);
+        match matches.as_slice() {
+            [] => self.text_center(label),
+            [only] => Some(only.center),
+            many => {
+                let buttons: Vec<&&Widget> =
+                    many.iter().filter(|w| w.role == Role::Button).collect();
+                if let [only] = buttons.as_slice() {
+                    Some(only.center)
+                } else {
+                    panic!(
+                        "label `{label}` matches {} widgets: {:?}",
+                        many.len(),
+                        many.iter().map(|w| w.center).collect::<Vec<_>>()
+                    )
+                }
+            }
+        }
+    }
+
+    /// Text shapes are listed in paint order, so the last match is the topmost text.
+    fn text_center(&self, label: &str) -> Option<Pos2> {
+        self.texts
+            .iter()
+            .rev()
+            .find(|hit| hit.text == label && hit.clip.contains(hit.center))
+            .map(|hit| hit.center)
+    }
+
+    fn has(&self, label: &str) -> bool {
+        self.target(label).is_some()
+    }
+
+    /// A commit's row in the graph: its hash, or the start of its message where the window is
+    /// too narrow for the Commit Hash column.
+    fn commit_row(&self, short_sha: &str, subject: &str) -> Option<Pos2> {
+        self.text_center(short_sha).or_else(|| {
+            self.texts
+                .iter()
+                .rev()
+                .find(|hit| hit.text == subject && hit.clip.intersects(hit.rect))
+                .map(|hit| pos2(hit.rect.left().max(hit.clip.left()) + 6.0, hit.center.y))
+        })
+    }
+
+    fn has_text_starting_with(&self, start: &str) -> bool {
+        self.texts.iter().any(|hit| hit.text.starts_with(start))
+    }
+
+    fn count_text(&self, label: &str) -> usize {
+        self.texts
+            .iter()
+            .filter(|hit| hit.text == label && hit.clip.contains(hit.center))
+            .count()
+    }
+
+    /// Whether a toggle widget with this label is currently selected.
+    fn toggled(&self, label: &str) -> Option<bool> {
+        let matches = self.widget_matches(label);
+        let widget = matches.first()?;
+        widget.toggled.map(|state| state == Toggled::True)
+    }
+
+    /// Clicks a widget below the top toolbar, for menu items that share a label with a toolbar
+    /// control (for example the File menu entry and the gear button).
+    fn click_label_below_toolbar(&mut self, label: &str) {
+        let pos = self
+            .widget_matches(label)
+            .into_iter()
+            .map(|w| w.center)
+            .chain(
+                self.texts
+                    .iter()
+                    .rev()
+                    .filter(|hit| hit.text == label && hit.clip.contains(hit.center))
+                    .map(|hit| hit.center),
+            )
+            .find(|center| center.y > TOOLBAR_HEIGHT)
+            .unwrap_or_else(|| panic!("no `{label}` below the toolbar"));
+        self.click(pos);
+    }
+
+    /// Opens the context menu of the labelled widget with a secondary click.
+    fn context_click_label(&mut self, label: &str) {
+        let pos = self.target(label).unwrap_or_else(|| {
+            panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
+        });
+        self.click_with(pos, PointerButton::Secondary);
+    }
+
+    /// Text drawn over other text, or squeezed into a column so narrow that it runs down one or
+    /// two characters per row. Each problem names the texts and where they are.
+    fn layout_problems(&self) -> Vec<String> {
+        text_problems(self.texts.iter(), &self.inputs)
+    }
+
+    /// The same check limited to what appeared since `before` was taken: a menu or dialog
+    /// covers the window on purpose, so only its own texts are compared with each other.
+    fn overlay_problems(&self, before: &[TextHit]) -> Vec<String> {
+        let is_new = |t: &&TextHit| {
+            !before
+                .iter()
+                .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+        };
+        text_problems(self.texts.iter().filter(is_new), &self.inputs)
+    }
+
+    fn click_label(&mut self, label: &str) {
+        let pos = self.target(label).unwrap_or_else(|| {
+            panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
+        });
+        self.click(pos);
+    }
+}
+
+fn open_compare(d: &mut Driver) {
+    d.click_label("Compare");
+    assert_eq!(d.app.active_tab, AppTab::Compare);
+    wait_for_compare(d);
+}
+
+/// The changed files and the diffs of a comparison are read in the background.
+fn wait_for_compare(d: &mut Driver) {
+    d.run_until("the comparison to load", |app| {
+        !app.compare_files_loading
+            && app.compare_diff_pending.is_empty()
+            && app
+                .compare_files
+                .iter()
+                .all(|f| app.compare_diff_cache.contains_key(&f.path))
+    });
+    d.settle();
+}
+
+/// Runs git, which may fail on purpose (a merge stopping at a conflict): whether it succeeded.
+fn git_output_ok(dir: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git")
+        .status
+        .success()
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn head_hash(repo: &Path) -> String {
+    git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// Adds a commit on a new branch `name` without touching the fixture's uncommitted change, and
+/// returns to `main`.
+fn commit_on_branch(repo: &Path, name: &str, file: &str) -> String {
+    git(repo, &["stash", "-q"]);
+    git(repo, &["checkout", "-q", "-b", name]);
+    fs::write(repo.join(file), format!("{name}\n")).expect("write branch file");
+    git(repo, &["add", "--", file]);
+    git(repo, &["commit", "-qm", &format!("{name} work")]);
+    git(repo, &["checkout", "-q", "main"]);
+    git(repo, &["stash", "pop", "-q"]);
+    git_stdout(repo, &["rev-parse", name]).trim().to_string()
+}
+
+fn current_branch_is(name: &'static str) -> impl Fn(&CtrlGitApp) -> bool {
+    move |app| app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name)
+}
+
+/// Commits `file` on the checked-out branch with committer date `date`, so the graph's order
+/// does not depend on commits made within the same second.
+fn commit_at(repo: &Path, date: &str, file: &str) -> String {
+    fs::write(repo.join(file), format!("{file} {date}\n")).expect("write commit file");
+    git(repo, &["add", "--", file]);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["commit", "-qm", &format!("{file} work")])
+        .env("GIT_COMMITTER_DATE", date)
+        .env("GIT_AUTHOR_DATE", date)
+        .output()
+        .expect("run git commit");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git_stdout(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// Every row hash of the graph, newest first.
+fn graph_hashes(app: &CtrlGitApp) -> Vec<String> {
+    app.repo_state
+        .as_ref()
+        .map(|r| r.rows.iter().map(|row| row.hash.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The graph shows what the solo setting asks for, solo or not, and nothing is loading.
+fn solo_loaded(app: &CtrlGitApp) -> bool {
+    !app.is_refreshing
+        && !app.pending_full_refresh
+        && app
+            .repo_state
+            .as_ref()
+            .is_some_and(|r| r.scope.is_some() == app.solo_ref.is_some())
+}
+
+/// The fixture with 700 commits more on main, over a side branch forked at the bottom and
+/// merged at the top, so a lane stays open across every page the graph loads.
+fn long_history_repo(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    let mut stream = String::new();
+    let date = 1_900_000_000;
+    stream.push_str(&format!(
+        "commit refs/heads/side\nmark :1\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata 4\nside\nfrom refs/heads/main^0\n\n"
+    ));
+    for i in 0..700 {
+        let message = format!("main {i}");
+        let from = if i == 0 {
+            "from refs/heads/main^0\n".to_string()
+        } else {
+            String::new()
+        };
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}\n",
+            i + 2,
+            date + 60 * (i + 1),
+            message.len()
+        ));
+    }
+    stream.push_str(&format!(
+        "commit refs/heads/main\ncommitter E2E <e2e@example.invalid> {} +0000\ndata 5\nmerge\nfrom :701\nmerge :1\n\n",
+        date + 60 * 702
+    ));
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+
+    repo
+}
+
+/// A repository whose checked-out commit has the branch `main`, another branch and a tag.
+fn repo_with_three_labels_on_head(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["branch", "topic"]);
+    git(&repo, &["tag", "v1.0"]);
+    repo
+}
+
+/// Moves the pointer without clicking, as hovering does.
+fn hover(d: &mut Driver, pos: Pos2) {
+    d.step(vec![Event::PointerMoved(pos)]);
+    d.settle();
+}
+
+/// `main` and `incoming` both changed `conflict.txt`; `git merge incoming` stopped at the conflict.
+fn merge_conflict_repo(area: &Path) -> PathBuf {
+    merge_conflict_repo_with(
+        area,
+        "before\nbase\nafter\n",
+        "before\ncurrent\nafter\n",
+        "before\nincoming\nafter\n",
+    )
+}
+
+/// `merge_conflict_repo` with these three versions of `conflict.txt`.
+fn merge_conflict_repo_with(area: &Path, base: &str, current: &str, incoming: &str) -> PathBuf {
+    let repo = area.join("merge");
+    fs::create_dir_all(&repo).expect("create merge repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("conflict.txt"), base).expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("conflict.txt"), incoming).expect("write incoming");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("conflict.txt"), current).expect("write current");
+    git(&repo, &["commit", "-qam", "current change"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize merge repository")
+}
+
+fn in_merge_with_conflicts(app: &CtrlGitApp) -> bool {
+    app.repo_state.as_ref().is_some_and(|repo| {
+        repo.operation.as_deref() == Some("merge")
+            && !repo.working.conflicts.is_empty()
+            && repo.operation_detail.is_some()
+    })
+}
+
+/// `main` deleted `conflict.txt` and `incoming` changed it; `git merge incoming` stopped there.
+fn deleted_file_merge_repo(area: &Path) -> PathBuf {
+    let repo = area.join("merge");
+    fs::create_dir_all(&repo).expect("create merge repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("conflict.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("conflict.txt"), "incoming\n").expect("write incoming");
+    git(&repo, &["commit", "-qam", "incoming change"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["rm", "-q", "conflict.txt"]);
+    git(&repo, &["commit", "-qm", "delete the file"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize merge repository")
+}
+
+const LONG_BRANCH: &str =
+    "fix/GEN-5908_sin_cos_fusa_diagnostic_with_a_branch_name_far_longer_than_any_panel";
+const LONG_RELEASE: &str =
+    "release/EVIVCU_D010_00_0_integration_candidate_for_the_quarterly_delivery";
+const LONG_TAG: &str = "gen2vi_R_INT_DEV_20261019T150901Z_nightly_integration_build";
+const LONG_PATH: &str = "code/TC_5781002/TC_5781002_very_long_component_folder/src/drivers/cdd/sensor_fusion_diagnostics.c";
+
+/// A repository whose names are all far too long for their columns: branches, a remote branch,
+/// tags, a deep path, a long subject, a merge and a working-tree change.
+fn long_names_repo(area: &Path) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "user.name",
+            "Thibault, Vincent Alexandre Maximilian",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "user.email",
+            "vincent.alexandre.maximilian.thibault@an-example-company.invalid",
+        ],
+    );
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let file = repo.join(LONG_PATH);
+    fs::create_dir_all(file.parent().unwrap()).expect("create deep folders");
+    fs::write(&file, "int a = 1;\n").expect("write deep file");
+    git(&repo, &["add", "-A"]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-qm",
+            "Merged PR 29611: Feature/fix pipfile for standard odms core POST with a subject long enough to need wrapping in every panel",
+        ],
+    );
+    git(&repo, &["checkout", "-qb", LONG_BRANCH]);
+    fs::write(&file, "int a = 2;\n").expect("edit deep file");
+    git(&repo, &["commit", "-qam", "Fix sin/cos FuSa diagnostic"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["checkout", "-qb", LONG_RELEASE]);
+    fs::write(repo.join("other.txt"), "x\n").expect("write other file");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "Prepare release"]);
+    git(
+        &repo,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            &format!("Merge branch '{LONG_BRANCH}' into '{LONG_RELEASE}'"),
+            LONG_BRANCH,
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{LONG_RELEASE}"),
+            "HEAD",
+        ],
+    );
+    git(
+        &repo,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{LONG_BRANCH}"),
+            LONG_BRANCH,
+        ],
+    );
+    git(&repo, &["tag", LONG_TAG]);
+    git(&repo, &["tag", "v1.2.3-rc.1+build.20261019.with.metadata"]);
+    fs::write(&file, "int a = 3;\n").expect("change deep file");
+    canonical_path(&repo).expect("canonicalize repository")
+}
+
+/// A merge of two long-named branches stopped at a conflict in a deeply nested file.
+fn long_names_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("conflict");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", LONG_RELEASE]);
+    git(
+        &repo,
+        &["config", "user.name", "Marzo, Pierluigi Giovanni Battista"],
+    );
+    git(
+        &repo,
+        &[
+            "config",
+            "user.email",
+            "pierluigi.giovanni.battista.marzo@an-example-company.invalid",
+        ],
+    );
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let file = repo.join(LONG_PATH);
+    fs::create_dir_all(file.parent().unwrap()).expect("create deep folders");
+    fs::write(&file, "before\nbase\nafter\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-qb", LONG_BRANCH]);
+    fs::write(
+        &file,
+        "before\nincoming change with a long line of code that keeps going\nafter\n",
+    )
+    .expect("write incoming");
+    git(
+        &repo,
+        &[
+            "commit",
+            "-qam",
+            "Fix sin/cos FuSa diagnostic thresholds for the sensor fusion component",
+        ],
+    );
+    git(&repo, &["checkout", "-q", LONG_RELEASE]);
+    fs::write(&file, "before\ncurrent change\nafter\n").expect("write current");
+    git(
+        &repo,
+        &[
+            "commit",
+            "-qam",
+            "Prepare the release candidate with the integration fixes",
+        ],
+    );
+    let merge = Command::new("git")
+        .args(["merge", LONG_BRANCH])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize repository")
+}
+
+/// git commands run in `repo` since the log entry `after`.
+fn git_commands_since(repo: &Path, after: u64) -> Vec<String> {
+    ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path) == repo)
+        .map(|entry| entry.command)
+        .collect()
+}
+
+fn last_git_command_id() -> u64 {
+    ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id)
+}
+
+/// The benchmarks read the repositories with no user or system git configuration, so their
+/// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
+/// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set
+/// `CTRLGIT_BENCH_USER_CONFIG=1` to measure with the developer's configuration.
+fn isolate_bench_config() {
+    if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_some() {
+        return;
+    }
+    let empty = std::env::temp_dir().join("ctrlgit_bench_empty_gitconfig");
+    fs::write(&empty, "").expect("write an empty git config");
+    // SAFETY: the first thing a benchmark does, before it starts the app and its threads; the
+    // benchmarks are run one at a time (`--ignored` with a filter).
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    }
+}
+
+/// Counts the heap bytes the test binary holds, so the benchmarks can tell what a view keeps.
+struct CountingAlloc;
+
+static LIVE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        LIVE_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        LIVE_BYTES.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
+        LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+fn live_mb() -> f64 {
+    LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0)
+}
+
+/// What clicking the graph's working-changes row does.
+fn open_working_changes(app: &mut CtrlGitApp) {
+    app.selected_hashes.clear();
+    app.selected_hashes.insert("WORKTREE".to_string());
+    app.commit_detail = None;
+    app.inspector_state.selected_file = None;
+    app.inspector_state.diff_content = None;
+    app.inspector_state.is_working_tree = true;
+}
+
+/// Two repositories, each stopped at a merge conflict on `conflict.txt`.
+fn two_merge_conflict_repos(area: &Path) -> (PathBuf, PathBuf) {
+    let first = merge_conflict_repo(area);
+    let second_area = area.join("second");
+    fs::create_dir_all(&second_area).expect("create the second area");
+    (first, merge_conflict_repo(&second_area))
+}
+
+fn status_text(app: &CtrlGitApp) -> String {
+    app.status_message
+        .as_ref()
+        .map(|m| m.0.clone())
+        .unwrap_or_default()
+}
+
+fn has_unmerged_files(repo: &Path) -> bool {
+    !git_stdout(repo, &["ls-files", "--unmerged"])
+        .trim()
+        .is_empty()
+}
+
+/// A cherry-pick of two commits stopped at the first, whose only change conflicts.
+fn cherry_pick_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("pick");
+    fs::create_dir_all(&repo).expect("create cherry-pick repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("f.txt"), "base\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    fs::write(repo.join("f.txt"), "topic\n").expect("write topic");
+    git(&repo, &["commit", "-qam", "topic change"]);
+    fs::write(repo.join("g.txt"), "new\n").expect("write g");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "add g"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("f.txt"), "main\n").expect("write main");
+    git(&repo, &["commit", "-qam", "main change"]);
+    let pick = Command::new("git")
+        .args(["cherry-pick", "topic~1", "topic"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the cherry-pick");
+    assert!(
+        !pick.status.success(),
+        "the cherry-pick stops at a conflict"
+    );
+    canonical_path(&repo).expect("canonicalize cherry-pick repository")
+}
+
+/// Opens the unstaged diff of `path` and waits for it to contain `marker`.
+fn open_unstaged_diff(d: &mut Driver, path: &str, marker: &str) {
+    let file = FileChange {
+        status: "M".into(),
+        path: path.into(),
+        old_path: None,
+    };
+    d.app.inspector_state.selected_file = Some(file.clone());
+    d.app.inspector_state.is_working_tree = true;
+    d.app.inspector_state.is_staged = false;
+    d.app.request_file_diff(DiffSource::Unstaged, &file, true);
+    d.run_until("the diff", |app| {
+        app.inspector_state
+            .diff_content
+            .as_deref()
+            .is_some_and(|t| t.contains(marker))
+    });
+    d.settle();
+}
+
+/// Lets egui's double-click window pass, so the next click counts as a first one.
+fn pause_clicks(d: &mut Driver) {
+    for _ in 0..40 {
+        d.step(Vec::new());
+    }
+}
+
+fn text_rect(d: &Driver, text: &str) -> Rect {
+    d.texts
+        .iter()
+        .rev()
+        .find(|hit| hit.text == text)
+        .map(|hit| hit.rect)
+        .unwrap_or_else(|| panic!("no `{text}` drawn"))
+}
+
+/// A repository on `main`, with `feature` not checked out: three commits bring `new.txt`, and
+/// the last one `other.txt`. Returns the hash of the three, oldest first.
+fn repo_with_a_file_on_another_branch(area: &Path) -> (PathBuf, Vec<String>) {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-qb", "feature"]);
+    let mut commits = Vec::new();
+    for (number, text) in ["alpha\n", "alpha\nbeta\n", "alpha\nbeta\ngamma\n"]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(repo.join("new.txt"), text).expect("write");
+        if number == 2 {
+            fs::write(repo.join("other.txt"), "other\n").expect("write");
+        }
+        git(&repo, &["add", "-A"]);
+        git(
+            &repo,
+            &["commit", "-qm", &format!("feature {}", number + 1)],
+        );
+        commits.push(git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string());
+    }
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    (repo, commits)
+}
+
+/// Selects `commit` in the graph and opens the diff of `path` in it.
+fn open_diff_in_commit(d: &mut Driver, commit: &str, path: &str) {
+    d.app.select_commit_in_graph(commit.to_string());
+    d.run_until("the commit's files", |app| {
+        app.commit_detail
+            .as_ref()
+            .is_some_and(|c| c.hash == commit && !c.files.is_empty())
+    });
+    d.settle();
+    d.click_label(path);
+    d.run_until("the diff", |app| {
+        app.inspector_state.selected_file.as_ref().is_some_and(|f| f.path == path)
+            && matches!(&app.active_diff_source, Some(ctrlgit_core::DiffSource::Commit { hash, .. }) if hash == commit)
+    });
+}
+
+fn history_subjects(app: &CtrlGitApp) -> Vec<String> {
+    match app.file_history.as_ref().and_then(|h| h.entries.as_ref()) {
+        Some(Ok(entries)) => entries.iter().map(|e| e.subject.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The status bar's Terminal, not the toolbar's one that opens the system terminal.
+#[cfg(unix)]
+fn open_terminal_drawer(d: &mut Driver) {
+    let status_bar_terminal = d
+        .widget_matches("Terminal")
+        .iter()
+        .map(|w| w.center)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a Terminal button in the status bar");
+    d.click(status_bar_terminal);
+    d.run_until("the shell to start", |app| {
+        app.terminal_state.screen_text().is_some()
+    });
+}
+
+/// Types `command` in the shell in view and waits for what it prints: `marker` on a line of its
+/// own, which the echo of the command line does not give.
+#[cfg(unix)]
+fn run_in_terminal(d: &mut Driver, command: &str, marker: &'static str) {
+    d.type_text(command);
+    d.key(Key::Enter, Modifiers::NONE);
+    d.run_until("the shell to answer", move |app| {
+        app.terminal_state
+            .screen_text()
+            .is_some_and(|t| t.lines().any(|l| l.trim() == marker))
+    });
+}
+
+/// A PNG of one color.
+fn png(size: (u32, u32), color: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(size.0, size.1, image::Rgb(color));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode png");
+    bytes.into_inner()
+}
+
+/// The widths of the image viewer's two sides, once the images are decoded.
+fn image_widths(app: &CtrlGitApp) -> (Option<usize>, Option<usize>) {
+    let width = |side: &Option<Result<crate::inspector::ImageEntry, String>>| {
+        side.as_ref()
+            .and_then(|image| image.as_ref().ok())
+            .map(|image| image.width)
+    };
+    (
+        width(&app.image_diff_state.old_image),
+        width(&app.image_diff_state.new_image),
+    )
+}
+
+/// A repository with `git` set up and a change in the working tree, as `Driver::open` waits for.
+fn image_repo(area: &Path) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    repo
+}
+
+/// Compares the last commit with the one before it.
+fn compare_last_commit(d: &mut Driver, files: usize) {
+    d.app.compare_base = "HEAD~1".to_string();
+    d.app.compare_target = "HEAD".to_string();
+    d.click_label("Compare");
+    assert_eq!(d.app.active_tab, AppTab::Compare);
+    d.run_until("the comparison", |app| {
+        !app.compare_files_loading && app.compare_files.len() == files
+    });
+    d.settle();
+}
+
+/// Brings a file of the comparison into view and waits for its preview.
+fn preview_of<'a>(d: &'a mut Driver, path: &str) -> &'a crate::inspector::image_diff::ImagePreview {
+    let file = d
+        .app
+        .compare_files
+        .iter()
+        .find(|f| f.path == path)
+        .expect("a file of the comparison")
+        .clone();
+    d.app.compare_jump_to(&file);
+    d.run_until("the file's preview", |app| {
+        app.compare_previews.contains_key(path)
+    });
+    &d.app.compare_previews[path]
+}
+
+/// The widths of an image preview's two sides, the images' own, and what each side says instead.
+fn preview_sides(
+    preview: &crate::inspector::image_diff::ImagePreview,
+) -> [Option<Result<usize, String>>; 2] {
+    [&preview.old, &preview.new].map(|side| {
+        side.as_ref()
+            .map(|s| s.as_ref().map(|i| i.width).map_err(Clone::clone))
+    })
+}
+
+/// A keychain in memory for the isolated app (`ctrlgit_core::secrets::use_keychain`): tests never
+/// reach the system's. `broken` fails every call, as a locked or missing Secret Service.
+#[derive(Clone, Default)]
+struct FakeKeychain {
+    entries: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    broken: bool,
+}
+
+impl FakeKeychain {
+    fn get(&self, account: &str) -> Option<String> {
+        self.entries.lock().unwrap().get(account).cloned()
+    }
+}
+
+impl ctrlgit_core::credential_cache::Keychain for FakeKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        Ok(self.get(account))
+    }
+    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(account.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        if self.broken {
+            return Err("locked".into());
+        }
+        self.entries.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+fn config_file() -> String {
+    fs::read_to_string(ctrlgit_core::config::get_config_path()).unwrap_or_default()
+}
+
+/// `labels` in the order they read on screen, left to right, leaving out the ones not shown.
+fn on_screen_order<'a>(d: &Driver, labels: &[&'a str]) -> Vec<&'a str> {
+    let mut found: Vec<(f32, &str)> = labels
+        .iter()
+        .filter_map(|&label| Some((d.widget_matches(label).first()?.center.x, label)))
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, label)| label).collect()
+}
+
+/// Whether `path` is staged in `repo`.
+fn is_staged(repo: &Path, path: &str) -> bool {
+    git_stdout(repo, &["diff", "--cached", "--name-only"])
+        .lines()
+        .any(|line| line == path)
+}
+
+mod bench;
+mod branches;
+mod changes;
+mod compare;
+mod conflicts;
+mod diffs;
+mod graph;
+mod jobs;
+mod layout;
+mod remotes;
+mod repos;
+mod rewrite;
+mod settings;
+mod stash;
+mod tools;
