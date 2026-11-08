@@ -70,7 +70,7 @@ ctrlgit-app/
             │   ├── history_view.rs # A file's history: its commits and the diff of the one selected
             │   └── mod.rs        # Stage controls & commit details
             ├── modals/           # Add Worktree, clone, open-repository and preferences modals
-            │                     # (prompt/confirmation modals live in app.rs)
+            │                     # (prompt/confirmation modals live in app/prompt_modal.rs)
             ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
             ├── settings/         # Settings content, category navigation, search filter; a module per group of sections
             ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)

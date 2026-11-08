@@ -133,8 +133,8 @@ Pick the entry point that matches the existing ones:
 |---|---|
 | Network or slow (fetch/pull/push/clone/stash/merge) | `self.run_git_action_async("Label", move \|root\| op(&root, ...).map_err(\|e\| e.to_string()))` — runs on a `ctrlgit-git-action` thread; the result arrives via `git_action_rx` in `logic()`, which sets the status and refreshes. Only one runs at a time. |
 | Fast local op from a click | call the op directly, `self.set_status(...)` with success/error text, then `self.refresh_after_git_action()` |
-| Needs user input (name, message, path) | add a variant to `PromptModal`, a title arm in `render_prompt_modal`, and a body arm that runs the op on Enter / the primary button and returns a status string |
-| Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question`, execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings/general.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
+| Needs user input (name, message, path) | add a variant to `PromptModal`, a title arm in `render_prompt_modal` (both in `app/prompt_modal.rs`), and a body arm that runs the op on Enter / the primary button and returns a status string |
+| Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question` (`app/prompt_modal.rs`), execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings/general.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
 
 Other conventions:
 - Never force a push automatically. A rejected push (`is_push_rejection`) opens
