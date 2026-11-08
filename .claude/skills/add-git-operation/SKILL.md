@@ -149,9 +149,9 @@ Other conventions:
 - Use the palette functions and fonts from `theme.rs` (`text_muted()`, `danger()`, `font_small()`),
   the buttons from `buttons.rs` (`solid_button`, `tinted_button`) and icons from `icons.rs`
   (`Codicon`, `paint_codicon`, `paint_file_status`) — no ad-hoc RGB values.
-- If the action gets a keyboard shortcut, add it to the shortcut handling at the top of
-  `CtrlGitApp::ui` and to `SHORTCUTS` in `settings/shortcuts.rs` (the in-app cheat sheet), then update the
-  shortcut table in `README.md`.
+- If the action gets a keyboard shortcut, add it to `CtrlGitApp::handle_shortcuts`
+  (`app/shortcuts.rs`) and to `SHORTCUTS` in `settings/shortcuts.rs` (the in-app cheat sheet), then
+  update the shortcut table in `README.md`.
 
 ## 4. UI test
 

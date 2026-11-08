@@ -1,0 +1,426 @@
+//! The keyboard shortcuts of the main window, handled at the start of every frame (`ui()`).
+
+use super::*;
+
+impl CtrlGitApp {
+    /// The keyboard shortcuts and the mouse's back button, read before anything is drawn. A
+    /// repository to open or a tab to close is left in `next_open_repo` / `next_close_tab`.
+    pub(super) fn handle_shortcuts(
+        &mut self,
+        ui: &mut egui::Ui,
+        next_open_repo: &mut Option<String>,
+        next_close_tab: &mut Option<usize>,
+    ) {
+        let ctx = ui.ctx().clone();
+        let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
+        // Arrow keys move through lists only when no dialog, menu or palette has them.
+        let nothing_on_top = self.prompt_modal.is_none()
+            && !self.command_palette.is_open
+            && !self.clone_repo_modal.is_open
+            && !egui::Popup::is_any_open(&ctx);
+        let lists_have_keys = !typing && nothing_on_top;
+        // F7 types nothing, so the merge tool takes it from its output and its find bar too.
+        if nothing_on_top && self.active_tab == AppTab::Graph {
+            let step = ui.input(|i| {
+                (!i.modifiers.command && !i.modifiers.ctrl && i.key_pressed(egui::Key::F7))
+                    .then_some(!i.modifiers.shift)
+            });
+            if let (Some(forward), Some(editor)) =
+                (step, self.inspector_state.conflict_editor.as_mut())
+                && (!ctx.text_edit_focused() || editor.has_text_focus(&ctx))
+            {
+                editor.step_conflict(forward);
+            }
+        }
+        if !typing {
+            let alt_up = ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::ArrowUp)
+            });
+            let alt_down = ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::ArrowDown)
+            });
+            let plain_up = ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowUp));
+            let plain_down =
+                ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::ArrowDown));
+            let f7_next = ui.input(|i| {
+                !i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::F7)
+            });
+            let f7_prev = ui.input(|i| {
+                i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::F7)
+            });
+
+            // The Compare tab steps through its files itself (`render_compare_view`).
+            if lists_have_keys && self.active_tab == AppTab::Settings {
+                if plain_down {
+                    self.step_settings_category(true);
+                } else if plain_up {
+                    self.step_settings_category(false);
+                }
+            } else if lists_have_keys && self.active_tab == AppTab::Graph {
+                let diff_open =
+                    self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
+                let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
+                    || self.editor_view.selection.is_some();
+
+                if f7_next || f7_prev {
+                    if self.inspector_state.selected_file.is_some()
+                        && self.inspector_state.conflict_editor.is_none()
+                        && self.diff_shown()
+                    {
+                        self.inspector_state.diff_selection.step_change(f7_next);
+                    }
+                } else if alt_down {
+                    self.step_inspector_file(true);
+                } else if alt_up {
+                    self.step_inspector_file(false);
+                } else if (plain_down || plain_up)
+                    && !has_text_caret
+                    && !self.diff_history_active
+                    && !self.editor_history_active
+                    && (diff_open || self.inspector_hovered)
+                {
+                    // The file list has the key: the graph under it must not move its selection too.
+                    ui.input_mut(|i| {
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    });
+                    self.step_inspector_file(plain_down);
+                }
+            }
+
+            if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::Tab)
+            }) {
+                self.next_repo_tab();
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && i.modifiers.shift
+                    && i.key_pressed(egui::Key::Tab)
+            }) {
+                self.prev_repo_tab();
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::W)
+            }) {
+                if self.editor_file_path.is_some() {
+                    self.editor_file_path = None;
+                    self.editor_file_content = None;
+                    self.editor_blame_result = None;
+                    self.editor_blame_active = false;
+                } else if let Some(pos) = self
+                    .open_repo_tabs
+                    .iter()
+                    .position(|r| r == &self.repo_root)
+                {
+                    *next_close_tab = Some(pos);
+                }
+            } else if ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::T)
+            }) {
+                self.open_repository_dialog();
+            }
+        }
+        if !typing
+            && ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::H)
+            })
+        {
+            if self.active_tab == AppTab::Reflog {
+                self.active_tab = AppTab::Graph;
+            } else {
+                self.active_tab = AppTab::Reflog;
+                self.bisect_open = false;
+                self.editor_file_path = None;
+                self.load_reflog_if_needed();
+            }
+        }
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::P)
+        }) {
+            if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Commands {
+                self.command_palette.close();
+            } else {
+                self.command_palette
+                    .open(PaletteMode::Commands, &self.repo_root);
+            }
+        } else if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.shift
+                && i.key_pressed(egui::Key::P)
+        }) {
+            if self.command_palette.is_open && self.command_palette.mode == PaletteMode::Files {
+                self.command_palette.close();
+            } else {
+                self.command_palette
+                    .open(PaletteMode::Files, &self.repo_root);
+            }
+        } else if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::O)
+        }) {
+            self.open_clone_dialog();
+        } else if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::O))
+        {
+            self.open_repository_dialog();
+        }
+        if ui.input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::F)) {
+            // Ctrl+F searches what is on screen: the merge tool, the open diff, the open file,
+            // else the graph.
+            let merge_tool =
+                self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some();
+            let diff_open = self.active_tab == AppTab::Graph
+                && self.inspector_state.selected_file.is_some()
+                && self.inspector_state.diff_content.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && !self.diff_blame_active;
+            if merge_tool {
+                if let Some(editor) = &mut self.inspector_state.conflict_editor {
+                    editor.request_find();
+                }
+            } else if diff_open {
+                self.inspector_state.diff_selection.view.find.request_open();
+            } else if self.active_tab == AppTab::Graph
+                && self.editor_file_path.is_some()
+                && !self.editor_blame_active
+            {
+                self.editor_view.find.request_open();
+            } else {
+                self.graph_search_open = true;
+                self.graph_search_focus = true;
+                self.active_tab = AppTab::Graph;
+            }
+        }
+        self.update_graph_search();
+        // In a text field (commit message, conflict output, find bar) Ctrl+Z / Ctrl+Y undo and
+        // redo the typing: they must never also rewrite the repository's history.
+        let redo_keys = ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                    || i.key_pressed(egui::Key::Y))
+        });
+        if !typing {
+            if redo_keys {
+                self.run_redo();
+            } else if ui
+                .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Z))
+            {
+                self.run_undo();
+            }
+        }
+        // Zoom by 10% steps (egui's own keyboard zoom is off, see `configure_theme`).
+        let zoom_key = ui.input(|i| {
+            if !(i.modifiers.command || i.modifiers.ctrl) {
+                None
+            } else if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                Some(UI_ZOOM_STEP)
+            } else if i.key_pressed(egui::Key::Minus) {
+                Some(-UI_ZOOM_STEP)
+            } else if i.key_pressed(egui::Key::Num0) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        if let Some(step) = zoom_key {
+            let zoom = if step == 0.0 {
+                UI_ZOOM_DEFAULT
+            } else {
+                normalize_zoom_factor(self.config.ui_zoom_factor) + step
+            };
+            self.set_zoom_factor(ui.ctx(), zoom);
+        }
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))
+        }) {
+            self.console_state.is_open = !self.console_state.is_open;
+            if self.console_state.is_open {
+                self.terminal_state.is_open = false;
+            }
+        }
+        let code_on_screen = self.editor_file_path.is_some()
+            || self.inspector_state.diff_content.is_some()
+            || (self.active_tab == AppTab::Compare && !self.compare_files.is_empty());
+        if code_on_screen
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| {
+                i.modifiers.alt
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::Z)
+            })
+        {
+            self.toggle_word_wrap();
+        }
+        if ui.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && i.modifiers.shift
+                && i.key_pressed(egui::Key::B)
+        }) {
+            self.toggle_sidebar();
+        } else if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B))
+        {
+            self.config.show_inspector = !self.config.show_inspector;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        if ui
+            .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma))
+        {
+            if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else {
+                self.active_tab = AppTab::Settings;
+            }
+        }
+        let mouse_back = ui.input(|i| {
+            i.pointer.button_clicked(egui::PointerButton::Extra1)
+                || i.raw.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Extra1,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+        });
+        if mouse_back {
+            if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else if let Some(parent) = self
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.parent_repo.as_ref())
+            {
+                *next_open_repo = Some(parent.root.clone());
+            }
+        }
+        // In a text field Alt+← moves a word back (Option+← on macOS).
+        let return_to_parent_key = !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft));
+        if return_to_parent_key
+            && let Some(parent) = self
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.parent_repo.as_ref())
+        {
+            *next_open_repo = Some(parent.root.clone());
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::F5)) {
+            self.refresh_state();
+        }
+        // Esc with a menu or a list open closes just that (egui does it).
+        let popup_open = egui::Popup::is_any_open(&ctx);
+        if !popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.command_palette.is_open {
+                self.command_palette.close();
+            } else if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
+            } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
+                self.clone_repo_modal.close();
+            } else if self.prompt_modal.is_some() {
+                self.prompt_modal = None;
+            } else if self.console_state.is_open {
+                self.console_state.is_open = false;
+            } else if !self.sidebar_state.picks.is_empty() {
+                self.sidebar_state.picks.clear();
+            } else if self.active_tab == AppTab::Compare {
+                // Typing in the file, Esc leaves the text first; then it leaves the edit mode.
+                // The Graph's search, filter and diff are not on screen here: Esc leaves them be.
+                if self.compare_editing.is_some() && !ui.ctx().egui_wants_keyboard_input() {
+                    self.compare_editing = None;
+                }
+                self.compare_image = None;
+            } else if self.graph_search_open {
+                self.close_graph_search();
+            } else if self.graph_path_filter.is_some() {
+                self.set_graph_path_filter(None);
+            } else if self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.find_open())
+            {
+                // Esc closes the search before it closes the merge tool.
+                if let Some(editor) = &mut self.inspector_state.conflict_editor {
+                    editor.close_find();
+                }
+            } else if self
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .is_some_and(|editor| editor.close_completion(&ctx))
+            {
+                // And the list of words in its output.
+            } else if (self.diff_file_mode || self.editor_edit_mode)
+                && ui.ctx().egui_wants_keyboard_input()
+            {
+                // Typing in the file: Esc leaves the text (or closes its completion) first.
+            } else if self.inspector_state.selected_file.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && self.inspector_state.diff_selection.view.find.open
+            {
+                // Esc closes the search first, then drops the selection, then closes the diff.
+                self.inspector_state.diff_selection.view.find.open = false;
+                self.inspector_state.diff_selection.view.find.in_selection = None;
+            } else if self.inspector_state.selected_file.is_some()
+                && self.inspector_state.conflict_editor.is_none()
+                && (!self
+                    .inspector_state
+                    .diff_selection
+                    .selected_lines
+                    .is_empty()
+                    || self.inspector_state.diff_selection.view.selection.is_some())
+            {
+                self.inspector_state.diff_selection.clear_selection();
+            } else if self.inspector_state.selected_file.is_some() {
+                self.inspector_state.conflict_editor = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.inspector_state.diff_selection.clear();
+                self.diff_blame_active = false;
+                self.diff_blame_result = None;
+            } else if self.editor_file_path.is_some() && self.editor_view.find.open {
+                self.editor_view.find.open = false;
+                self.editor_view.find.in_selection = None;
+            } else if self.editor_file_path.is_some() && self.editor_view.selection.is_some() {
+                self.editor_view.selection = None;
+            } else if self.editor_file_path.is_some() {
+                self.editor_file_path = None;
+                self.editor_file_content = None;
+                self.editor_blame_result = None;
+                self.editor_blame_active = false;
+            } else if self.selected_hashes.len() > 1 {
+                self.selected_hashes.clear();
+                if let Some(ref d) = self.commit_detail {
+                    self.selected_hashes.insert(d.hash.clone());
+                }
+            }
+        }
+    }
+}

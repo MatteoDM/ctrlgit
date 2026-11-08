@@ -63,7 +63,7 @@ If behaviour, shortcuts, settings keys or layout changed, update `README.md`,
 (feature, behaviour change, fix of something already released) also gets a line under
 `## [Unreleased]` in `CHANGELOG.md`, in the right *Added* / *Changed* / *Removed* / *Fixed*
 group. A new or changed shortcut
-goes in three places: the handler at the top of `CtrlGitApp::ui`, the `SHORTCUTS` cheat sheet in
+goes in three places: `CtrlGitApp::handle_shortcuts` in `app/shortcuts.rs`, the `SHORTCUTS` cheat sheet in
 `crates/ctrlgit-ui/src/settings/shortcuts.rs`, and the shortcut table in `README.md`.
 
 Report what you ran and the result (e.g. "143 passed"), and anything you could not check (real
