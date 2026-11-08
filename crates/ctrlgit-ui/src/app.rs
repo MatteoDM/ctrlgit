@@ -418,6 +418,8 @@ pub enum JobFollowUp {
     /// An LFS command from the Settings page: the page says how it went and reads the LFS
     /// state again, whether it worked or not.
     LfsSettings(crate::settings::LfsAction),
+    /// The identity of the Settings page written: the page says how it went.
+    IdentitySettings,
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -5201,6 +5203,52 @@ impl CtrlGitApp {
         }
     }
 
+    /// Writes the name and email typed on the Settings page with `git config`, in the
+    /// repository's queue; the page says what git answered. `--global` also works with no
+    /// repository open, from the temporary folder.
+    fn apply_identity(&mut self, scope: crate::settings::IdentityScope) {
+        let name = self.settings_state.git_name_input.trim().to_string();
+        let email = self.settings_state.git_email_input.trim().to_string();
+        if name.is_empty() || email.is_empty() {
+            self.settings_state.identity_applied(&Err(
+                "Could not set the git identity: type a name and an email".to_string(),
+            ));
+            return;
+        }
+        let global = scope == crate::settings::IdentityScope::Global;
+        let label = if global {
+            "Setting the global git identity"
+        } else {
+            "Setting the repository's git identity"
+        };
+        let queued =
+            self.queue_local_job(label, Some(JobFollowUp::IdentitySettings), move |root| {
+                let dir = if root.is_empty() {
+                    std::env::temp_dir().to_string_lossy().into_owned()
+                } else {
+                    root.to_string()
+                };
+                for (key, value) in [("user.name", &name), ("user.email", &email)] {
+                    let mut args = vec!["config"];
+                    if global {
+                        args.push("--global");
+                    }
+                    args.extend([key, value.as_str()]);
+                    git_exec(&dir, &args)
+                        .map_err(|e| format!("Could not set the git identity: {e}"))?;
+                }
+                Ok(if global {
+                    "Updated the global git identity".to_string()
+                } else {
+                    "Updated the repository's git identity".to_string()
+                })
+            });
+        if !queued {
+            self.settings_state
+                .identity_applied(&Err(format!("Could not start {label}")));
+        }
+    }
+
     /// Brings one file of the stash shown back into the working tree and keeps the stash, which
     /// stays selected so more of its files can follow.
     fn apply_stash_file(&mut self, file: FileChange) {
@@ -5304,7 +5352,7 @@ impl CtrlGitApp {
             }
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
-            JobFollowUp::LfsSettings(_) => {}
+            JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
             JobFollowUp::Commit { .. } => {
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
                 self.inspector_state.amend = false;
@@ -8325,8 +8373,14 @@ impl eframe::App for CtrlGitApp {
             let result = result.map_err(cancelled_message);
             if root != self.repo_root {
                 // A job queued before switching repository: a failure there is still reported.
-                if let Some(JobFollowUp::LfsSettings(action)) = &follow_up {
-                    self.settings_state.lfs_action_done(action, &result);
+                match &follow_up {
+                    Some(JobFollowUp::LfsSettings(action)) => {
+                        self.settings_state.lfs_action_done(action, &result)
+                    }
+                    Some(JobFollowUp::IdentitySettings) => {
+                        self.settings_state.identity_applied(&result)
+                    }
+                    _ => {}
                 }
                 if let Err(message) = result {
                     self.set_status(format!("{message} (in {})", repo_display_name(&root)));
@@ -8334,8 +8388,14 @@ impl eframe::App for CtrlGitApp {
                 self.repo_cache.retain(|cached| cached.root != root);
                 continue;
             }
-            if let Some(JobFollowUp::LfsSettings(action)) = &follow_up {
-                self.settings_state.lfs_action_done(action, &result);
+            match &follow_up {
+                Some(JobFollowUp::LfsSettings(action)) => {
+                    self.settings_state.lfs_action_done(action, &result)
+                }
+                Some(JobFollowUp::IdentitySettings) => {
+                    self.settings_state.identity_applied(&result)
+                }
+                _ => {}
             }
             match (result, follow_up) {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
@@ -12190,6 +12250,9 @@ impl eframe::App for CtrlGitApp {
         }
         if let Some(action) = self.settings_state.request_lfs_action.take() {
             self.queue_lfs_action(action.clone(), Some(JobFollowUp::LfsSettings(action)));
+        }
+        if let Some(scope) = self.settings_state.request_identity_apply.take() {
+            self.apply_identity(scope);
         }
         if self.settings_state.request_forget_credentials {
             self.settings_state.request_forget_credentials = false;

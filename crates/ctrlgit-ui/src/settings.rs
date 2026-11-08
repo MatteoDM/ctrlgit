@@ -5,7 +5,6 @@ use ctrlgit_core::config::{
     APP_VERSION, CONFIG_SCHEMA_VERSION, CtrlGitConfig, export_config_to_path, get_config_path,
     import_config_from_path, save_config,
 };
-use ctrlgit_core::git_exec;
 use ctrlgit_core::mergetool::{
     MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
 };
@@ -204,6 +203,14 @@ impl LfsAction {
     }
 }
 
+/// Where the identity typed on the page is written: the repository open, or every repository
+/// of the user (`--global`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityScope {
+    Repository,
+    Global,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ForgeTab {
     #[default]
@@ -264,6 +271,9 @@ pub struct SettingsState {
     pub lfs_state_rx: Option<crossbeam_channel::Receiver<(String, ctrlgit_core::ops::LfsState)>>,
     /// An LFS command clicked on the page, for the app to queue ([`LfsAction`]).
     pub request_lfs_action: Option<LfsAction>,
+    /// *Apply* of the identity clicked, for the app to queue: `git config` writes, so it runs
+    /// in the repository's queue, never on the UI thread.
+    pub request_identity_apply: Option<IdentityScope>,
     /// LFS commands queued from the page and not answered yet: their buttons wait meanwhile.
     pub lfs_actions_pending: usize,
     /// The lock whose Force Unlock was clicked, waiting for the page's confirmation.
@@ -312,6 +322,7 @@ impl Default for SettingsState {
             cached_lfs_state: None,
             lfs_state_rx: None,
             request_lfs_action: None,
+            request_identity_apply: None,
             lfs_actions_pending: 0,
             lfs_force_unlock_confirm: None,
             lfs_page_seen_pass: 0,
@@ -325,6 +336,14 @@ impl SettingsState {
     fn queue_lfs_action(&mut self, action: LfsAction) {
         self.request_lfs_action = Some(action);
         self.lfs_actions_pending += 1;
+    }
+
+    /// The identity queued from the page was written, or git said why not.
+    pub fn identity_applied(&mut self, result: &Result<String, String>) {
+        let message = match result {
+            Ok(message) | Err(message) => message.clone(),
+        };
+        self.feedback_message = Some((message, Instant::now()));
     }
 
     /// An LFS command queued from the page has finished: says how, and reads the repository's
@@ -2377,33 +2396,14 @@ fn render_git_identity_section(
                             )
                             .clicked()
                     {
-                        let _ =
-                            git_exec(repo_root, &["config", "user.name", &state.git_name_input]);
-                        let _ =
-                            git_exec(repo_root, &["config", "user.email", &state.git_email_input]);
-                        state.feedback_message = Some((
-                            "Updated repository git identity".to_string(),
-                            Instant::now(),
-                        ));
-                        changed = true;
+                        state.request_identity_apply = Some(IdentityScope::Repository);
                     }
                     if ui
                         .button("Apply Globally (--global)")
                         .on_hover_text("Execute git config --global user.name and user.email")
                         .clicked()
                     {
-                        let root = if repo_root.is_empty() { "." } else { repo_root };
-                        let _ = git_exec(
-                            root,
-                            &["config", "--global", "user.name", &state.git_name_input],
-                        );
-                        let _ = git_exec(
-                            root,
-                            &["config", "--global", "user.email", &state.git_email_input],
-                        );
-                        state.feedback_message =
-                            Some(("Updated global git identity".to_string(), Instant::now()));
-                        changed = true;
+                        state.request_identity_apply = Some(IdentityScope::Global);
                     }
                 });
             },

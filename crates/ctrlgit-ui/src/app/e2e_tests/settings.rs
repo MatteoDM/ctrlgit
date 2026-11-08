@@ -778,3 +778,51 @@ fn e2e_the_file_list_view_is_a_setting_kept_after_a_restart() {
         },
     );
 }
+
+#[test]
+fn e2e_the_identity_applied_from_settings_says_when_git_refuses_it() {
+    run_isolated!(
+        "e2e_the_identity_applied_from_settings_says_when_git_refuses_it",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Git & Identity");
+            d.app.settings_state.git_name_input = "Someone Else".to_string();
+            let applied = |d: &mut Driver| {
+                d.app.settings_state.feedback_message = None;
+                d.click_label("Apply to Current Repository");
+                d.run_until("the identity to be written", |app| {
+                    app.local_jobs_pending == 0 && app.settings_state.feedback_message.is_some()
+                });
+                d.app
+                    .settings_state
+                    .feedback_message
+                    .clone()
+                    .expect("a message")
+                    .0
+            };
+
+            // Another git holds the configuration: git refuses, and the page says so.
+            let lock = repo.join(".git/config.lock");
+            fs::write(&lock, "").expect("lock the config");
+            let message = applied(&mut d);
+            assert!(
+                message.starts_with("Could not set the git identity"),
+                "{message}"
+            );
+            assert_eq!(
+                git_output(&repo, &["config", "user.name"]).trim(),
+                "CtrlGit UI E2E"
+            );
+
+            fs::remove_file(&lock).expect("unlock the config");
+            let message = applied(&mut d);
+            assert_eq!(message, "Updated the repository's git identity");
+            assert_eq!(
+                git_output(&repo, &["config", "user.name"]).trim(),
+                "Someone Else"
+            );
+        },
+    );
+}

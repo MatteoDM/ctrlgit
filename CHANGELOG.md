@@ -47,6 +47,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- *Settings → Git & Identity → Apply to Current Repository* and *Apply Globally* say what Git
+  answered when it refuses the name or email (another Git holding the configuration, a file that
+  can't be written) instead of "Updated" in any case, and write them in the background, after the
+  repository's other Git commands.
 - The README tells how to open CtrlGit the first time on macOS 15 and later (*Privacy & Security →
   Open Anyway*): right-click → *Open* no longer gets past Gatekeeper there.
 - *Stash staged* with a Git older than 2.35 (Ubuntu 22.04 ships 2.34) says that it needs Git 2.35
