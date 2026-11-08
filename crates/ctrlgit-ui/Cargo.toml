@@ -11,6 +11,12 @@ description = "Pure Rust egui desktop interface for CtrlGit"
 [lints]
 workspace = true
 
+[features]
+# Counts the heap the test binary holds, for the benchmarks' memory figures
+# (`app/e2e_tests/bench.rs`). Off by default: it puts every allocation of every test through
+# one shared counter.
+heap-count = []
+
 [dependencies]
 ctrlgit-core = { workspace = true }
 egui = { workspace = true }

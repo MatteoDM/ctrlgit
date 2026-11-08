@@ -3,7 +3,7 @@
 use super::*;
 
 /// Frame times while moving around the graph of a large repository:
-/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture`.
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs CTRLGIT_BENCH_REPO"]
 fn bench_graph_navigation() {
@@ -138,7 +138,7 @@ fn bench_graph_navigation() {
 
 /// Frame times and heap use of the Compare tab on a comparison with many changed files:
 /// `CTRLGIT_BENCH_REPO=/path [CTRLGIT_BENCH_BASE=HEAD~1] cargo test --release -p ctrlgit-ui
-/// --lib bench_compare -- --ignored --nocapture`.
+/// --features heap-count --lib bench_compare -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs CTRLGIT_BENCH_REPO"]
 fn bench_compare_navigation() {
@@ -274,7 +274,7 @@ fn bench_compare_navigation() {
 
 /// Timings of the reads behind opening and refreshing a large repository, and frame times of
 /// the working changes and of a commit with many files:
-/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_workflows -- --ignored --nocapture`.
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs CTRLGIT_BENCH_REPO"]
 fn bench_workflows() {
@@ -671,7 +671,7 @@ fn bench_code_diff() {
 
 /// Clicks, frame times and git processes of the conflicts panel and the conflict editor, on a
 /// merge stopped at many conflicts (`scripts/bench_repos.py conflicts`):
-/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture`.
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs CTRLGIT_BENCH_REPO"]
 fn bench_conflicts() {

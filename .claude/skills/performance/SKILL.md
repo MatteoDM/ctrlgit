@@ -222,14 +222,16 @@ python scripts/bench_repos.py history <scratch>/big-history     # 30 000 commits
 Then, in release mode (debug is 10–50× slower and misleading). The benchmarks run git and gix
 with no user or system configuration (`isolate_bench_config`), so the numbers compare between
 machines; `CTRLGIT_BENCH_USER_CONFIG=1` measures with yours (a `diff.algorithm=histogram` there
-alone makes the 100k-line diff take seconds to read):
+alone makes the 100k-line diff take seconds to read). `--features heap-count` turns on the
+allocator that counts the heap (`CountingAlloc`); without it the heap figures print as NaN, and
+the normal test run never pays for it:
 
 ```bash
-CTRLGIT_BENCH_REPO=<scratch>/big-compare cargo test --release -p ctrlgit-ui --lib bench_compare -- --ignored --nocapture
-CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture
-CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --lib bench_workflows -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/big-compare cargo test --release -p ctrlgit-ui --features heap-count --lib bench_compare -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture
 python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stopped at 300 conflicts, one 20 000 lines long
-CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --lib bench_conflicts -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
 ```
 
 The diff of a real source file, with its syntax colours (the benchmarks above use text the
@@ -239,7 +241,7 @@ scrolling and pointer frames in both modes, wrapped and not, and clicking throug
 files (until each diff is drawn, and the first frame, where the layout is built):
 
 ```bash
-CTRLGIT_BENCH_REPO=<clone> CTRLGIT_BENCH_FILE=src/big.rs CTRLGIT_BENCH_BASE=HEAD~15 cargo test --release -p ctrlgit-ui --lib bench_code_diff -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<clone> CTRLGIT_BENCH_FILE=src/big.rs CTRLGIT_BENCH_BASE=HEAD~15 cargo test --release -p ctrlgit-ui --features heap-count --lib bench_code_diff -- --ignored --nocapture
 ```
 
 `bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with

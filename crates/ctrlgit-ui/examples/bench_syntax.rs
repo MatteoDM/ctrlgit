@@ -3,9 +3,9 @@
 //!
 //! `cargo run --release -p ctrlgit-ui --example bench_syntax [files...]`
 //!
-//! An example rather than an ignored test: the test binary counts every allocation on one
-//! shared atomic, which makes threads that allocate as much as the highlighter wait on each
-//! other and the parallel numbers look worse than in the app.
+//! An example rather than an ignored test: with `heap-count`, as the benchmarks run, the test
+//! binary counts every allocation on one shared atomic, which makes threads that allocate as
+//! much as the highlighter wait on each other and the parallel numbers look worse than in the app.
 
 use ctrlgit_ui::syntax::{
     document_lines, highlight_lines, highlight_lines_on, highlight_lines_showing,

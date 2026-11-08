@@ -121,11 +121,12 @@ and git), in release mode, and are skipped by the normal test run:
 ```bash
 python scripts/bench_repos.py compare /tmp/big-compare     # 5 000 files changed between two commits
 python scripts/bench_repos.py history /tmp/big-history     # 30 000 commits, 5 000 changes, a 100k-line diff
-CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --lib bench_compare -- --ignored --nocapture
-CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --lib bench_ -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --features heap-count --lib bench_compare -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_ -- --ignored --nocapture
 ```
 
-They print frame times and heap use; the [`performance`](../.claude/skills/performance/SKILL.md)
+They print frame times and heap use (the heap only with `--features heap-count`, which the
+normal test run leaves off); the [`performance`](../.claude/skills/performance/SKILL.md)
 skill explains the budgets, the rules that keep large repositories fast, and reference numbers.
 
 ### Quality

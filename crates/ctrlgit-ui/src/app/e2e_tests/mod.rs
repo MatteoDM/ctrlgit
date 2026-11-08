@@ -1059,6 +1059,8 @@ fn last_git_command_id() -> u64 {
 /// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set
 /// `CTRLGIT_BENCH_USER_CONFIG=1` to measure with the developer's configuration.
 fn isolate_bench_config() {
+    #[cfg(not(feature = "heap-count"))]
+    eprintln!("heap use is not counted (NaN): add `--features heap-count`");
     if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_some() {
         return;
     }
@@ -1073,10 +1075,15 @@ fn isolate_bench_config() {
 }
 
 /// Counts the heap bytes the test binary holds, so the benchmarks can tell what a view keeps.
+/// Only with the `heap-count` feature: a global allocator is the whole binary's, and every
+/// allocation of every test would go through one counter shared by all threads.
+#[cfg(feature = "heap-count")]
 struct CountingAlloc;
 
+#[cfg(feature = "heap-count")]
 static LIVE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(feature = "heap-count")]
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         LIVE_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
@@ -1093,11 +1100,16 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     }
 }
 
+#[cfg(feature = "heap-count")]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
+/// The heap the test binary holds, in MB; NaN without the `heap-count` feature.
 fn live_mb() -> f64 {
-    LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0)
+    #[cfg(feature = "heap-count")]
+    return LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+    #[cfg(not(feature = "heap-count"))]
+    f64::NAN
 }
 
 /// What clicking the graph's working-changes row does.
