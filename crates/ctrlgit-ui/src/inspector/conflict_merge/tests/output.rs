@@ -464,3 +464,27 @@ fn renders_binary_conflict_without_text_markers() {
     });
     output.textures_delta.clear();
 }
+
+/// With every conflict resolved, a frame compared the whole output once per conflict to know
+/// whether one was still open: 5.6 ms a frame on a 20 000-line file with 500 conflicts.
+#[test]
+fn a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_resolved() {
+    let mut state = ConflictEditorState::new(
+        "many.txt".into(),
+        versions(&long_conflict_file("many", 0, 300)),
+    );
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut checks_of_a_frame = |state: &mut ConflictEditorState| {
+        draw_frame(&ctx, state, &mut time, Vec::new());
+        let before = WHOLE_TEXT_CHECKS.with(std::cell::Cell::get);
+        draw_frame(&ctx, state, &mut time, Vec::new());
+        WHOLE_TEXT_CHECKS.with(std::cell::Cell::get) - before
+    };
+    let open = checks_of_a_frame(&mut state);
+    state.toggle_side(Side::Incoming);
+    assert_eq!(state.resolved_count(), 300);
+    let resolved = checks_of_a_frame(&mut state);
+    assert!(open < 20, "{open} checks with the conflicts open");
+    assert!(resolved < 20, "{resolved} checks with all of them resolved");
+}

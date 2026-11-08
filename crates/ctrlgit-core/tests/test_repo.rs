@@ -1174,9 +1174,6 @@ fn the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made() {
 /// deleted branch is said to be gone.
 #[test]
 fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
-    if ctrlgit_core::forge::find_cli_binary("az").is_some() {
-        return; // `az` would try the network: the fallback is what this test is about.
-    }
     let remote = Scratch::new("azpr_remote");
     remote.commit("f.txt", "base\n", "base");
     run_git(&remote.0, &["checkout", "-q", "-b", "feature/inventory"]);
@@ -1190,7 +1187,7 @@ fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
     run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
 
     let provider = ctrlgit_core::forge::ForgeProvider::AzureDevOps;
-    ctrlgit_core::forge::checkout_pull_request(
+    ctrlgit_core::forge::checkout_pull_request_with_git(
         local.root(),
         provider,
         5,
@@ -1207,7 +1204,7 @@ fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
         "origin/feature/inventory"
     );
 
-    let error = ctrlgit_core::forge::checkout_pull_request(
+    let error = ctrlgit_core::forge::checkout_pull_request_with_git(
         local.root(),
         provider,
         1,
@@ -1234,13 +1231,11 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     run_git(&local.0, &["fetch", "-q", "origin"]);
     run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
 
-    // First checkout creates `pr-7` at the pull request's head (no `gh` is configured here,
-    // so the git fallback runs whenever `gh` fails or is missing).
+    // First checkout creates `pr-7` at the pull request's head, with git alone: what runs when
+    // `gh` is missing or fails.
     let provider = ctrlgit_core::forge::ForgeProvider::GitHub;
-    if ctrlgit_core::forge::is_gh_installed() {
-        return; // `gh` would try the network: the fallback is what this test is about.
-    }
-    ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None).expect("checkout");
+    ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None)
+        .expect("checkout");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
     assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-7");
 
@@ -1248,14 +1243,100 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     local.commit("mine.txt", "mine\n", "my review fix");
     let mine = local.stdout(&["rev-parse", "HEAD"]);
     run_git(&local.0, &["checkout", "-q", "main"]);
-    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 7, None)
-        .expect_err("diverged");
+    let error =
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None)
+            .expect_err("diverged");
     assert!(error.contains("already exists"), "{error}");
     assert_eq!(
         local.stdout(&["rev-parse", "pr-7"]),
         mine,
         "the local commit is kept"
     );
+}
+
+/// A GitLab merge request comes from `refs/merge-requests/<id>/head` into `mr-<id>`; checked out
+/// again while on `mr-<id>`, the branch moves forward to the new commits of the merge request.
+#[test]
+fn a_gitlab_merge_request_is_checked_out_and_then_moved_forward() {
+    let remote = Scratch::new("mr_remote");
+    remote.commit(
+        "f.txt", "base
+", "base",
+    );
+    remote.commit(
+        "f.txt",
+        "mr
+",
+        "merge request work",
+    );
+    let first = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(
+        &remote.0,
+        &["update-ref", "refs/merge-requests/3/head", &first],
+    );
+
+    let local = Scratch::new("mr_local");
+    run_git(&local.0, &["remote", "add", "origin", remote.root()]);
+    run_git(&local.0, &["fetch", "-q", "origin"]);
+    run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
+
+    let provider = ctrlgit_core::forge::ForgeProvider::GitLab;
+    let said = ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
+        .expect("checkout");
+    assert_eq!(said, "Checked out 'mr-3' from origin");
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "mr-3");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), first);
+
+    remote.commit(
+        "f.txt",
+        "mr, reviewed
+",
+        "after the review",
+    );
+    let second = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(
+        &remote.0,
+        &["update-ref", "refs/merge-requests/3/head", &second],
+    );
+    let said = ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
+        .expect("update");
+    assert_eq!(said, "Updated 'mr-3' from origin");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), second);
+
+    // A commit made here and not in the merge request stops the update, and is kept.
+    local.commit(
+        "mine.txt", "mine
+", "mine",
+    );
+    let mine = local.stdout(&["rev-parse", "HEAD"]);
+    remote.commit(
+        "f.txt",
+        "mr, again
+",
+        "more work",
+    );
+    let third = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(
+        &remote.0,
+        &["update-ref", "refs/merge-requests/3/head", &third],
+    );
+    let error =
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
+            .expect_err("diverged");
+    assert!(
+        error.contains("has commits the pull request does not have"),
+        "{error}"
+    );
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), mine);
+
+    let error = ctrlgit_core::forge::checkout_pull_request_with_git(
+        local.root(),
+        ctrlgit_core::forge::ForgeProvider::None,
+        3,
+        None,
+    )
+    .expect_err("no provider");
+    assert_eq!(error, "No supported forge provider");
 }
 
 #[test]

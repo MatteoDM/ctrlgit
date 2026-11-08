@@ -24,6 +24,12 @@ const HEADER_RIGHT_WIDTH: f32 = 160.0;
 const MIN_TABS_WIDTH: f32 = 40.0;
 const SCROLLBACK: usize = 5000;
 
+/// A number of rows or columns as vt100 takes it: never zero. The drawer asks for at least 2
+/// rows and 10 columns, so the floor of 1 is only a guard.
+fn grid_size(cells: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(cells).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
 /// The text the terminal draws with: the editor's monospace font, at its size.
 fn terminal_font() -> FontId {
     font_editor()
@@ -255,8 +261,8 @@ impl TerminalSession {
                 .map_err(|e| format!("Could not write to the terminal: {e}"))?,
         ));
         let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-            rows,
-            cols,
+            grid_size(rows),
+            grid_size(cols),
             SCROLLBACK,
             Replies::default(),
         )));
@@ -333,7 +339,7 @@ impl TerminalSession {
             pixel_width: 0,
             pixel_height: 0,
         });
-        lock(&self.parser).screen_mut().set_size(rows, cols);
+        lock(&self.parser).set_size(grid_size(rows), grid_size(cols));
     }
 
     fn has_exited(&mut self) -> bool {
@@ -896,6 +902,7 @@ fn paint_grid(
     let parser = lock(&session.parser);
     let screen = parser.screen();
     let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
     let default_fg = text_primary();
     let default_bg = diff_code_bg();
     let selection = session.selection.map(ordered);
@@ -1044,8 +1051,40 @@ mod tests {
 
     #[test]
     fn cursor_position_queries_are_answered() {
-        let mut parser = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
+        let mut parser =
+            vt100::Parser::new_with_callbacks(grid_size(24), grid_size(80), 0, Replies::default());
         parser.process(b"ab\x1b[6n\x1b[c");
         assert_eq!(parser.callbacks().out, b"\x1b[1;3R\x1b[?62;22c");
+    }
+
+    /// A shorter drawer keeps the prompt in view, as a terminal emulator does: the lines above
+    /// it go to the scrollback, and come back when the drawer grows again.
+    #[test]
+    fn a_shorter_terminal_keeps_the_prompt_and_scrolls_back_the_lines_above() {
+        let mut parser = vt100::Parser::new_with_callbacks(
+            grid_size(5),
+            grid_size(20),
+            SCROLLBACK,
+            Replies::default(),
+        );
+        parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\n$ ");
+        let rows = |parser: &vt100::Parser<Replies>| {
+            parser
+                .screen()
+                .rows(0, 20)
+                .map(|row| row.trim_end().to_string())
+                .collect::<Vec<_>>()
+        };
+        parser.set_size(grid_size(3), grid_size(20));
+        assert_eq!(rows(&parser), ["three", "four", "$"]);
+        assert_eq!(parser.screen().cursor_position(), (2, 2));
+        parser.screen_mut().set_scrollback(SCROLLBACK);
+        assert_eq!(parser.screen().scrollback(), 2, "one and two");
+        parser.screen_mut().set_scrollback(0);
+
+        parser.set_size(grid_size(5), grid_size(20));
+        assert_eq!(rows(&parser), ["one", "two", "three", "four", "$"]);
+        assert_eq!(parser.screen().cursor_position(), (4, 2));
+        assert_eq!(grid_size(0).get(), 1, "never zero");
     }
 }

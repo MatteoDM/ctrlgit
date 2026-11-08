@@ -366,7 +366,7 @@ fn render_output_toolbar(
                 } else {
                     "Auto-resolve with AI"
                 };
-                let open = (0..state.conflict_count()).any(|conflict| !state.is_resolved(conflict));
+                let open = resolved < total;
                 let why_not = if state.ai_running() {
                     "Waiting for the answer"
                 } else {

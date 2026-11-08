@@ -12,6 +12,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- The terminal drawer made shorter (a smaller window) keeps the prompt in view, as a terminal
+  emulator does: the lines above it go to the scrollback and come back when it grows again.
+  Before, the bottom lines were cut off (vt100 0.18).
+
+### Fixed
+- On Windows, **Cancel** in the Git action bar no longer stops what Git leaves running on purpose
+  for the commands after it: the file-system monitor of `core.fsmonitor=true` (which Scalar
+  sets), as on macOS, and the credential cache.
+- The merge tool on a very long file with every conflict resolved no longer slows down: each
+  frame asked every conflict whether it was still open (5.6 ms a frame with 500 conflicts in
+  20 000 lines, now 1.5 ms).
+
 ## [0.15.0] - 2026-11-08
 
 ### Added

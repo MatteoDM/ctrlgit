@@ -877,10 +877,13 @@ fn gitlab_request(
     }
 }
 
+/// The pull requests of `project_path` on the GitHub server `host`, from its REST API, with
+/// `token` if there is one: without it if the server refuses it (a public repository).
 fn fetch_github_prs_via_rest(
     host: &str,
     project_path: &str,
     state_filter: &str,
+    token: Option<String>,
 ) -> Result<Vec<PullRequestItem>, String> {
     let rest_state = match state_filter.to_lowercase().as_str() {
         "all" => "all",
@@ -894,8 +897,6 @@ fn fetch_github_prs_via_rest(
         format!("{base_url}/api/v3")
     };
     let url = format!("{api_base}/repos/{project_path}/pulls?state={rest_state}&per_page=50");
-
-    let env_token = get_saved_forge_token(ForgeProvider::GitHub, host);
 
     let run_curl_gh = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
         let mut headers = vec![
@@ -911,7 +912,7 @@ fn fetch_github_prs_via_rest(
         run_forge_curl(&url, &headers)
     };
 
-    let (body, status, eff_url) = if let Some(ref tok) = env_token {
+    let (body, status, eff_url) = if let Some(ref tok) = token {
         let res = run_curl_gh(Some(tok))?;
         if res.1 == 401 || (is_html_response(&res.0) && res.1 >= 400) {
             run_curl_gh(None)?
@@ -929,10 +930,13 @@ fn fetch_github_prs_via_rest(
     parse_github_rest_pr_list(&body, state_filter)
 }
 
+/// The merge requests of `project_path` on the GitLab server `host`, from its REST API, with
+/// `token` if there is one: without it if the server refuses it (a public project).
 fn fetch_gitlab_mrs_via_rest(
     host: &str,
     project_path: &str,
     state_filter: &str,
+    token: Option<String>,
 ) -> Result<Vec<PullRequestItem>, String> {
     let glab_state = match state_filter.to_lowercase().as_str() {
         "all" => "all",
@@ -946,8 +950,6 @@ fn fetch_gitlab_mrs_via_rest(
         "{base_url}/api/v4/projects/{encoded_proj}/merge_requests?state={glab_state}&per_page=50"
     );
 
-    let env_token = get_saved_forge_token(ForgeProvider::GitLab, host);
-
     let run_curl_gl = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
         let headers = [("Accept", "application/json"), ("User-Agent", "CtrlGit")];
         match token {
@@ -956,7 +958,7 @@ fn fetch_gitlab_mrs_via_rest(
         }
     };
 
-    let (body, status, eff_url) = if let Some(ref tok) = env_token {
+    let (body, status, eff_url) = if let Some(ref tok) = token {
         let res = run_curl_gl(Some(tok))?;
         if res.1 == 401 || (is_html_response(&res.0) && res.1 >= 400) {
             run_curl_gl(None)?
@@ -1155,10 +1157,13 @@ pub fn test_forge_connection(
     }
 }
 
+/// The pull requests of `project_path` (`org/project/_git/repo`) on the Azure DevOps server
+/// `host`, from its REST API, with `token` if there is one.
 fn fetch_azure_devops_prs_via_rest(
     host: &str,
     project_path: &str,
     state_filter: &str,
+    token: Option<String>,
 ) -> Result<Vec<PullRequestItem>, String> {
     let az_state = match state_filter.to_lowercase().as_str() {
         "all" => "all",
@@ -1184,8 +1189,6 @@ fn fetch_azure_devops_prs_via_rest(
     let url = format!(
         "{scheme}://{host_port}/{full_prefix}/_apis/git/repositories/{repo}/pullrequests?searchCriteria.status={az_state}&api-version=6.0"
     );
-
-    let token = get_saved_forge_token(ForgeProvider::AzureDevOps, host);
 
     let mut headers = vec![("Accept", "application/json"), ("User-Agent", "CtrlGit")];
     let b64_token;
@@ -1270,7 +1273,9 @@ pub fn list_pull_requests(
             }
 
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitHub) {
-                match fetch_github_prs_via_rest(&info.host, &info.project_path, state_filter) {
+                let token = get_saved_forge_token(ForgeProvider::GitHub, &info.host);
+                match fetch_github_prs_via_rest(&info.host, &info.project_path, state_filter, token)
+                {
                     Ok(items) => return Ok(items),
                     Err(rest_err) => {
                         if let Some(gh_e) = cli_err {
@@ -1325,7 +1330,9 @@ pub fn list_pull_requests(
             }
 
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitLab) {
-                match fetch_gitlab_mrs_via_rest(&info.host, &info.project_path, state_filter) {
+                let token = get_saved_forge_token(ForgeProvider::GitLab, &info.host);
+                match fetch_gitlab_mrs_via_rest(&info.host, &info.project_path, state_filter, token)
+                {
                     Ok(items) => return Ok(items),
                     Err(rest_err) => {
                         if let Some(gl_e) = cli_err {
@@ -1344,10 +1351,12 @@ pub fn list_pull_requests(
         }
         ForgeProvider::AzureDevOps => {
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::AzureDevOps) {
+                let token = get_saved_forge_token(ForgeProvider::AzureDevOps, &info.host);
                 return fetch_azure_devops_prs_via_rest(
                     &info.host,
                     &info.project_path,
                     state_filter,
+                    token,
                 );
             }
             Err("No Azure DevOps remote repository information found".to_string())
@@ -1408,7 +1417,19 @@ pub fn checkout_pull_request(
         }
     }
 
-    // Native Git refspec fallback (`refs/pull/<id>/head` for GitHub, `refs/merge-requests/<id>/head` for GitLab)
+    checkout_pull_request_with_git(root, provider, number_or_id, source_branch)
+}
+
+/// What [`checkout_pull_request`] does when the provider's CLI is missing or fails: git alone.
+/// GitHub's `refs/pull/<id>/head` goes to `pr-<id>`, GitLab's `refs/merge-requests/<id>/head`
+/// to `mr-<id>`, moved forward like `git fetch` moves a branch; Azure DevOps' `source_branch` is
+/// checked out tracking the remote one.
+pub fn checkout_pull_request_with_git(
+    root: &str,
+    provider: ForgeProvider,
+    number_or_id: u64,
+    source_branch: Option<&str>,
+) -> Result<String, String> {
     let remote_name = detect_repo_forge_info(root)
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
@@ -2132,5 +2153,994 @@ mod tests {
                 "MyRepo".to_string()
             )
         );
+    }
+}
+
+/// The parts of this module that read and decide, without a server.
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+    use crate::types::RemoteDetail;
+
+    #[test]
+    fn each_provider_has_its_names() {
+        let names: Vec<_> = [
+            ForgeProvider::GitHub,
+            ForgeProvider::GitLab,
+            ForgeProvider::AzureDevOps,
+            ForgeProvider::None,
+        ]
+        .iter()
+        .map(|p| (p.name(), p.cli_name(), p.item_name()))
+        .collect();
+        assert_eq!(
+            names,
+            [
+                ("GitHub", "gh", "Pull Request"),
+                ("GitLab", "glab", "Merge Request"),
+                ("Azure DevOps", "az", "Pull Request"),
+                ("Git Forge", "git", "Pull Request"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_state_is_read_whatever_its_case_and_anything_else_is_closed() {
+        for (text, state) in [
+            ("OPEN", PullRequestState::Open),
+            ("opened", PullRequestState::Open),
+            ("Merged", PullRequestState::Merged),
+            ("closed", PullRequestState::Closed),
+            ("locked", PullRequestState::Closed),
+            ("", PullRequestState::Closed),
+        ] {
+            assert_eq!(PullRequestState::from_str(text), state, "{text}");
+        }
+        assert_eq!(PullRequestState::Open.label(), "Open");
+        assert_eq!(PullRequestState::Closed.label(), "Closed");
+        assert_eq!(PullRequestState::Merged.label(), "Merged");
+    }
+
+    #[test]
+    fn remote_urls_of_every_form_give_their_provider_host_and_project() {
+        let gh = ForgeProvider::GitHub;
+        let gl = ForgeProvider::GitLab;
+        let az = ForgeProvider::AzureDevOps;
+        for (url, provider, host, path) in [
+            ("https://github.com/o/r.git", gh, "github.com", "o/r"),
+            ("https://user:pw@github.com/o/r/", gh, "github.com", "o/r"),
+            (
+                "http://github.corp:8080/o/r.git",
+                gh,
+                "github.corp:8080",
+                "o/r",
+            ),
+            ("ssh://git@github.com:22/o/r.git", gh, "github.com", "o/r"),
+            ("git://gitlab.com/g/sub/p.git", gl, "gitlab.com", "g/sub/p"),
+            (
+                "git@gitlab.example.org:g/p.git",
+                gl,
+                "gitlab.example.org",
+                "g/p",
+            ),
+            ("  https://gitlab.com/g/p  ", gl, "gitlab.com", "g/p"),
+            (
+                "git@ssh.dev.azure.com:v3/org/proj/repo",
+                az,
+                "ssh.dev.azure.com",
+                "v3/org/proj/repo",
+            ),
+            (
+                "https://org.visualstudio.com/proj/_git/repo",
+                az,
+                "org.visualstudio.com",
+                "proj/_git/repo",
+            ),
+            (
+                "https://tfs.corp/coll/proj/_git/repo",
+                az,
+                "tfs.corp",
+                "coll/proj/_git/repo",
+            ),
+        ] {
+            assert_eq!(
+                parse_forge_url(url),
+                Some((provider, host.to_string(), path.to_string())),
+                "{url}"
+            );
+        }
+        for url in [
+            "",
+            "   ",
+            "https://github.com",
+            "https://github.com/onlyowner",
+            "https://bitbucket.org/o/r.git",
+            "/home/me/repo",
+            "C:/repos/github/r",
+            "host://x",
+            "file:///srv/github/o/r.git",
+        ] {
+            assert_eq!(parse_forge_url(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_provider_is_found_by_url_and_then_by_name_alone() {
+        assert_eq!(
+            detect_forge_provider("upstream\thttps://dev.azure.com/o/p/_git/r (fetch)"),
+            ForgeProvider::AzureDevOps
+        );
+        // No URL parses: the names are enough.
+        assert_eq!(
+            detect_forge_provider("[remote \"x\"]\n\turl = gitlab"),
+            ForgeProvider::GitLab
+        );
+        assert_eq!(
+            detect_forge_provider("url = something.visualstudio.com"),
+            ForgeProvider::AzureDevOps
+        );
+        assert_eq!(
+            detect_forge_provider("url = mygithub"),
+            ForgeProvider::GitHub
+        );
+        assert_eq!(detect_forge_provider(""), ForgeProvider::None);
+    }
+
+    fn remote(name: &str, fetch: Option<&str>, push: Option<&str>) -> RemoteDetail {
+        RemoteDetail {
+            name: name.to_string(),
+            fetch_url: fetch.map(str::to_string),
+            push_url: push.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn origin_then_upstream_name_the_provider_before_the_other_remotes() {
+        let remotes = [
+            remote("fork", Some("https://gitlab.com/me/r.git"), None),
+            remote("upstream", Some("https://github.com/them/r.git"), None),
+            remote("origin", None, Some("git@dev.azure.com:v3/o/p/r")),
+        ];
+        assert_eq!(
+            detect_forge_from_remotes(&remotes),
+            ForgeProvider::AzureDevOps,
+            "origin's push URL"
+        );
+        assert_eq!(
+            detect_forge_from_remotes(&remotes[..2]),
+            ForgeProvider::GitHub,
+            "upstream before the others"
+        );
+        assert_eq!(
+            detect_forge_from_remotes(&remotes[..1]),
+            ForgeProvider::GitLab
+        );
+        // Names alone, when no URL parses.
+        for (url, provider) in [
+            ("gitlab", ForgeProvider::GitLab),
+            ("x/_git/y", ForgeProvider::AzureDevOps),
+            ("github", ForgeProvider::GitHub),
+            ("/srv/repo.git", ForgeProvider::None),
+        ] {
+            assert_eq!(
+                detect_forge_from_remotes(&[remote("other", Some(url), None)]),
+                provider,
+                "{url}"
+            );
+        }
+        assert_eq!(detect_forge_from_remotes(&[]), ForgeProvider::None);
+    }
+
+    /// A repository with only a `.git` folder and the config given, removed when dropped.
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl Scratch {
+        fn root(&self) -> String {
+            self.0.to_string_lossy().into_owned()
+        }
+    }
+    fn repo_with_config(name: &str, remotes: &str) -> Scratch {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_forge_{name}_{}_{nanos}",
+            std::process::id()
+        ));
+        let git = dir.join(".git");
+        std::fs::create_dir_all(git.join("refs")).unwrap();
+        std::fs::create_dir_all(git.join("objects")).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            git.join("config"),
+            format!("[core]\n\tbare = false\n{remotes}"),
+        )
+        .unwrap();
+        Scratch(dir)
+    }
+
+    #[test]
+    fn the_repository_forge_comes_from_origin_then_upstream_then_the_first_remote() {
+        let all = repo_with_config(
+            "all",
+            "[remote \"fork\"]\n\turl = https://gitlab.com/me/r.git\n\
+             [remote \"upstream\"]\n\turl = https://github.com/them/r.git\n\
+             [remote \"origin\"]\n\tURL = \"git@github.com:me/r.git\"\n\
+             [branch \"main\"]\n\turl = https://gitlab.com/not/a-remote.git\n",
+        );
+        assert_eq!(
+            detect_repo_forge_info(&all.root()),
+            Some(ForgeRemoteInfo {
+                provider: ForgeProvider::GitHub,
+                host: "github.com".to_string(),
+                project_path: "me/r".to_string(),
+                remote_name: "origin".to_string(),
+            })
+        );
+        let upstream = repo_with_config(
+            "upstream",
+            "[remote \"fork\"]\n\turl = https://gitlab.com/me/r.git\n\
+             [remote \"upstream\"]\n\turl = https://dev.azure.com/o/p/_git/r\n",
+        );
+        let info = detect_repo_forge_info(&upstream.root()).expect("a forge");
+        assert_eq!(
+            (info.provider, info.remote_name.as_str()),
+            (ForgeProvider::AzureDevOps, "upstream")
+        );
+        let first = repo_with_config(
+            "first",
+            "[remote \"fork\"]\n\turl = https://gitlab.com/me/r.git\n",
+        );
+        assert_eq!(
+            detect_repo_forge_info(&first.root()).map(|i| i.remote_name),
+            Some("fork".to_string())
+        );
+        assert_eq!(detect_repo_forge(&first.root()), ForgeProvider::GitLab);
+
+        // No URL parses: the config's text names the provider.
+        let named = repo_with_config("named", "[remote \"origin\"]\n\turl = gitlab:\n");
+        assert_eq!(detect_repo_forge_info(&named.root()), None);
+        assert_eq!(detect_repo_forge(&named.root()), ForgeProvider::GitLab);
+        let none = repo_with_config("none", "[remote \"origin\"]\n\turl = /srv/r.git\n");
+        assert_eq!(detect_repo_forge(&none.root()), ForgeProvider::None);
+        let missing = std::env::temp_dir().join("ctrlgit_forge_no_such_repository");
+        assert_eq!(
+            detect_repo_forge(&missing.to_string_lossy()),
+            ForgeProvider::None
+        );
+    }
+
+    #[test]
+    fn azure_coordinates_come_from_every_form_of_its_paths() {
+        let three = |a: &str, b: &str, c: &str| Some((a.to_string(), b.to_string(), c.to_string()));
+        assert_eq!(
+            parse_azure_devops_coords("v3/org/proj/repo"),
+            three("org", "proj", "repo")
+        );
+        assert_eq!(
+            parse_azure_devops_coords("/org/proj/repo/"),
+            three("org", "proj", "repo")
+        );
+        assert_eq!(
+            parse_azure_devops_coords("proj/repo"),
+            three("proj", "repo", "repo")
+        );
+        assert_eq!(parse_azure_devops_coords("repo"), None);
+        assert_eq!(parse_azure_devops_coords(""), None);
+    }
+
+    #[test]
+    fn a_path_segment_is_percent_encoded_but_for_the_unreserved_characters() {
+        assert_eq!(url_encode_component("aZ09-_.~"), "aZ09-_.~");
+        assert_eq!(
+            url_encode_component("group/sub proj?&é"),
+            "group%2Fsub%20proj%3F%26%C3%A9"
+        );
+        assert_eq!(url_encode_component(""), "");
+    }
+
+    #[test]
+    fn an_endpoint_without_a_scheme_is_https_unless_it_names_an_http_port() {
+        let n = |raw: &str| normalize_forge_endpoint(raw, "gitlab.com");
+        let four = |a: &str, b: &str, c: &str, d: &str| {
+            (a.to_string(), b.to_string(), c.to_string(), d.to_string())
+        };
+        assert_eq!(n(""), four("https", "gitlab.com", "", "https://gitlab.com"));
+        assert_eq!(
+            n("  "),
+            four("https", "gitlab.com", "", "https://gitlab.com")
+        );
+        assert_eq!(
+            n("gitlab.corp"),
+            four("https", "gitlab.corp", "", "https://gitlab.corp")
+        );
+        assert_eq!(
+            n("tfs.corp:8080/tfs"),
+            four("http", "tfs.corp:8080", "tfs", "http://tfs.corp:8080/tfs")
+        );
+        assert_eq!(
+            n("tfs.corp:80"),
+            four("http", "tfs.corp:80", "", "http://tfs.corp:80")
+        );
+        assert_eq!(
+            n("HTTPS://Host.corp/a/b/"),
+            four("https", "Host.corp", "a/b", "https://Host.corp/a/b")
+        );
+        assert_eq!(n("HTTP://h"), four("http", "h", "", "http://h"));
+        assert_eq!(
+            n("https:///"),
+            four("https", "gitlab.com", "", "https://gitlab.com")
+        );
+    }
+
+    #[test]
+    fn base64_pads_the_last_group() {
+        for (input, encoded) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xff, 0xfe, 0x00][..], "//4A"),
+        ] {
+            assert_eq!(to_base64(input), encoded, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn curl_output_is_split_into_body_status_and_url() {
+        let (body, status, url) = split_curl_stdout(b"a\nb\r\n404\r\nhttps://h/x\r\n \n");
+        assert_eq!(
+            (body, status, url.as_str()),
+            (&b"a\nb\r"[..], 404, "https://h/x")
+        );
+        // An empty body.
+        let (body, status, url) = split_curl_stdout(b"\n200\nhttps://h\n");
+        assert_eq!((body, status, url.as_str()), (&b""[..], 200, "https://h"));
+        // Not what curl writes: given back whole, without a status.
+        for odd in [&b"just a body"[..], b"one\nline", b""] {
+            assert_eq!(split_curl_stdout(odd), (odd, 0, String::new()));
+        }
+        let (_, status, _) = split_curl_stdout(b"x\nnot-a-number\nu\n");
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn html_is_told_from_json_and_its_title_read() {
+        for html in [
+            &b"  <!DOCTYPE html><p>x"[..],
+            b"<HTML>",
+            b"<?xml version=\"1.0\"?><x/>",
+            b"garbage<head></head>",
+            b"text then <body>",
+        ] {
+            assert!(is_html_response(html), "{}", String::from_utf8_lossy(html));
+        }
+        assert!(!is_html_response(br#"{"html": "no tag"}"#));
+        assert!(!is_html_response(b""));
+        // Only the first 512 bytes are looked at.
+        let late = [vec![b' '; 600], b"<html>".to_vec()].concat();
+        assert!(!is_html_response(&late));
+
+        assert_eq!(
+            extract_html_title(b"<html><TITLE lang=\"en\"> Sign In </TITLE></html>").as_deref(),
+            Some("Sign In")
+        );
+        assert_eq!(extract_html_title(b"<title>  </title>"), None);
+        assert_eq!(extract_html_title(b"<title>never closed"), None);
+        assert_eq!(extract_html_title(b"<p>no title</p>"), None);
+    }
+
+    #[test]
+    fn azure_names_the_user_from_the_first_name_it_has() {
+        let said = |v: serde_json::Value| azure_connection_user(&v).unwrap();
+        assert_eq!(
+            said(serde_json::json!({"authorizedUser": {"customDisplayName": "Bo"}})),
+            "Connected to Azure DevOps as Bo"
+        );
+        assert_eq!(
+            said(serde_json::json!({"authenticatedUser": {"uniqueName": "bo@corp"}})),
+            "Connected to Azure DevOps as bo@corp"
+        );
+        assert_eq!(
+            said(serde_json::json!({"authenticatedUser": {"id": "1"}})),
+            "Connected to Azure DevOps successfully"
+        );
+        assert_eq!(
+            said(serde_json::json!({})),
+            "Connected to Azure DevOps successfully"
+        );
+    }
+
+    #[test]
+    fn every_http_failure_is_put_in_words() {
+        let e = |provider: &str, status: u16, url: &str, body: &str| {
+            format_http_or_html_error(provider, status, url, body.as_bytes())
+        };
+        let github = e("GitHub", 401, "https://api.github.com/user", "");
+        assert!(
+            github.contains("Authentication failed (HTTP 401)"),
+            "{github}"
+        );
+        assert!(github.contains("'repo' for a classic token"), "{github}");
+        assert!(!github.contains("login page"), "{github}");
+        let gitlab = e("GitLab", 200, "https://gl/users/sign_in?login=1", "<html>");
+        assert!(gitlab.contains("'read_api' (or 'api')"), "{gitlab}");
+        assert!(gitlab.contains("returned a login page"), "{gitlab}");
+        let titled = e(
+            "GitLab",
+            200,
+            "https://gl/x",
+            "<title>Login - GitLab</title>",
+        );
+        assert!(titled.contains("returned a login page"), "{titled}");
+        assert!(e("Azure DevOps", 203, "u", "").contains("'Code: Read'"));
+
+        assert!(e("GitLab", 403, "u", "").contains("Access forbidden (HTTP 403)"));
+        assert!(
+            e("GitLab", 404, "https://gl/api/v4/x", "")
+                .contains("Endpoint not found (HTTP 404) at 'https://gl/api/v4/x'")
+        );
+        assert_eq!(
+            e(
+                "GitHub",
+                502,
+                "u",
+                "<html><title>Bad Gateway</title></html>"
+            ),
+            "GitHub: Server returned an HTML page ('Bad Gateway') [HTTP 502]. Check URL, collection, and token."
+        );
+        assert!(
+            e("GitHub", 500, "u", "<html><body>oops</body></html>")
+                .contains("an HTML response [HTTP 500] instead of JSON")
+        );
+        assert_eq!(
+            e("GitHub", 422, "u", " {\"message\":\"Validation Failed\"} "),
+            "GitHub error (HTTP 422): {\"message\":\"Validation Failed\"}"
+        );
+        assert_eq!(
+            e("GitHub", 500, "u", "  "),
+            "GitHub request failed with HTTP 500"
+        );
+    }
+
+    #[test]
+    fn every_escape_curl_reads_in_quotes_is_written() {
+        assert_eq!(
+            curl_config_quote("a\tb\nc\rd\u{0b}e\\f\"g é"),
+            "\"a\\tb\\nc\\rd\\ve\\\\f\\\"g é\""
+        );
+        assert_eq!(curl_config_quote(""), "\"\"");
+        assert!(curl_config("HTTPS://h", &[], None, true, 1).contains("proto-redir"));
+        assert!(!curl_config("https:", &[], None, true, 1).contains("proto-redir"));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_an_error_and_missing_fields_have_defaults() {
+        assert!(
+            parse_gh_pr_list(b"{}")
+                .unwrap_err()
+                .contains("GitHub PR JSON")
+        );
+        assert!(
+            parse_glab_mr_list(b"[{]")
+                .unwrap_err()
+                .contains("GitLab MR JSON")
+        );
+        assert!(
+            parse_github_rest_pr_list(b"not json", "all")
+                .unwrap_err()
+                .contains("GitHub REST PR JSON")
+        );
+        assert_eq!(
+            parse_github_rest_pr_list(br#"{"message":"Not Found"}"#, "open").unwrap_err(),
+            "GitHub API: Not Found"
+        );
+
+        let gh = parse_gh_pr_list(br#"[{"number":1,"title":"t","author":{"name":"Only Name"}}]"#)
+            .unwrap();
+        assert_eq!(
+            gh,
+            [PullRequestItem {
+                number: 1,
+                title: "t".to_string(),
+                author: "Only Name".to_string(),
+                head_ref: String::new(),
+                base_ref: String::new(),
+                state: PullRequestState::Closed,
+                is_draft: false,
+                url: String::new(),
+                updated_at: String::new(),
+            }]
+        );
+        let gl = parse_glab_mr_list(
+            br#"[{"iid":2,"title":"t","author":{"name":"N"},"state":"merged","draft":true},
+                 {"iid":3,"title":"u","author":null,"state":"closed"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            gl.iter()
+                .map(|i| (i.author.as_str(), i.state, i.is_draft))
+                .collect::<Vec<_>>(),
+            [
+                ("N", PullRequestState::Merged, true),
+                ("unknown", PullRequestState::Closed, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_github_rest_list_keeps_what_the_filter_asks_for() {
+        let json = br#"[
+            {"number": 1, "title": "open", "state": "open"},
+            {"number": 2, "title": "merged", "state": "closed", "merged_at": "2026-11-01T00:00:00Z",
+             "user": {"name": "No Login"}},
+            {"number": 3, "title": "closed", "state": "closed", "draft": true}
+        ]"#;
+        let numbers = |filter: &str| {
+            parse_github_rest_pr_list(json, filter)
+                .unwrap()
+                .iter()
+                .map(|i| (i.number, i.state))
+                .collect::<Vec<_>>()
+        };
+        use PullRequestState::*;
+        assert_eq!(numbers("all"), [(1, Open), (2, Merged), (3, Closed)]);
+        assert_eq!(
+            numbers("open"),
+            [(1, Open), (2, Merged), (3, Closed)],
+            "the server filters"
+        );
+        assert_eq!(numbers("MERGED"), [(2, Merged)]);
+        assert_eq!(numbers("closed"), [(3, Closed)]);
+        let all = parse_github_rest_pr_list(json, "all").unwrap();
+        assert_eq!(all[1].author, "No Login");
+        assert_eq!(all[0].author, "unknown");
+        assert!(all[2].is_draft);
+    }
+
+    #[test]
+    fn azure_lists_give_states_authors_and_page_addresses() {
+        let json = br#"{"value": [
+            {"pullRequestId": 1, "title": "a", "status": "completed",
+             "createdBy": {"uniqueName": "u@corp"}, "sourceRefName": "topic",
+             "targetRefName": "refs/heads/main"},
+            {"pullRequestId": 2, "title": "b", "status": "abandoned", "isDraft": true}
+        ]}"#;
+        let items =
+            parse_azure_devops_pr_list(json, "http://tfs:8080/tfs", "Coll", "P", "R").unwrap();
+        assert_eq!(items[0].state, PullRequestState::Merged);
+        assert_eq!(items[0].author, "u@corp");
+        assert_eq!(items[0].head_ref, "topic", "no refs/heads/ to remove");
+        assert_eq!(items[0].base_ref, "main");
+        assert_eq!(
+            items[0].url,
+            "http://tfs:8080/tfs/Coll/P/_git/R/pullrequest/1"
+        );
+        assert_eq!(items[1].state, PullRequestState::Closed);
+        assert_eq!(items[1].author, "unknown");
+        assert!(items[1].is_draft);
+
+        assert_eq!(
+            parse_azure_devops_pr_list(b"<html>", "h", "o", "p", "r").unwrap_err(),
+            "Server returned an HTML page instead of JSON"
+        );
+        assert_eq!(
+            parse_azure_devops_pr_list(br#"{"message":"TF401019"}"#, "h", "o", "p", "r")
+                .unwrap_err(),
+            "Azure DevOps API: TF401019"
+        );
+        assert!(
+            parse_azure_devops_pr_list(b"[1]", "h", "o", "p", "r")
+                .unwrap_err()
+                .contains("Failed to parse Azure DevOps PR response")
+        );
+        assert!(
+            parse_azure_devops_pr_list(b"{}", "h", "o", "p", "r")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn what_is_refused_before_any_request_says_why() {
+        assert_eq!(
+            test_forge_connection(ForgeProvider::GitHub, "github.com", None, "  ").unwrap_err(),
+            "Personal Access Token cannot be empty"
+        );
+        assert_eq!(
+            test_forge_connection(ForgeProvider::None, "x", None, "t").unwrap_err(),
+            "No forge provider selected"
+        );
+        assert!(
+            test_forge_connection(ForgeProvider::AzureDevOps, "dev.azure.com", Some(" "), "t")
+                .unwrap_err()
+                .contains("requires your organization name")
+        );
+        assert_eq!(
+            fetch_azure_devops_prs_via_rest("dev.azure.com", "onlyrepo", "open", None).unwrap_err(),
+            "Could not determine organization and project for Azure DevOps URL"
+        );
+        let none = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(
+            list_pull_requests(&none, ForgeProvider::None, "open").unwrap_err(),
+            "No supported remote detected for this repository."
+        );
+        assert_eq!(
+            list_pull_requests(&none, ForgeProvider::AzureDevOps, "open").unwrap_err(),
+            "No Azure DevOps remote repository information found"
+        );
+        assert_eq!(
+            checkout_pull_request(&none, ForgeProvider::None, 1, None).unwrap_err(),
+            "No supported forge provider"
+        );
+    }
+
+    #[test]
+    fn cli_candidates_without_a_home_are_the_system_folders() {
+        assert_eq!(
+            cli_candidates("gh", false, None, None, None),
+            [
+                PathBuf::from("/usr/local/bin/gh"),
+                PathBuf::from("/opt/homebrew/bin/gh"),
+                PathBuf::from("/usr/bin/gh"),
+            ]
+        );
+        assert!(cli_candidates("gh", true, None, None, None).is_empty());
+        assert_eq!(find_cli_binary("ctrlgit-no-such-cli-anywhere"), None);
+    }
+}
+
+/// The requests to a forge's REST API, against a server on this computer that answers what the
+/// test says: no request leaves the machine.
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// A server on 127.0.0.1 that answers its requests, one per connection, with `answers` in
+    /// order, then stops.
+    struct Server {
+        base: String,
+        asked: mpsc::Receiver<Vec<String>>,
+    }
+
+    impl Server {
+        fn answering(answers: Vec<String>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (tx, asked) = mpsc::channel();
+            std::thread::spawn(move || {
+                for answer in answers {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        return;
+                    };
+                    let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+                    let mut lines = Vec::new();
+                    let mut length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                        let line = line.trim().to_string();
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                        lines.push(line);
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let _ = stream.write_all(answer.as_bytes());
+                    let _ = tx.send(lines);
+                }
+            });
+            Self { base, asked }
+        }
+
+        /// The request line and headers of each request answered since the last call.
+        fn requests(&self) -> Vec<Vec<String>> {
+            self.asked.try_iter().collect()
+        }
+
+        /// The path of each request answered since the last call.
+        fn paths(&self) -> Vec<String> {
+            self.requests()
+                .iter()
+                .map(|lines| {
+                    lines[0]
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        }
+    }
+
+    fn answer(status: u16, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn header<'a>(request: &'a [String], name: &str) -> Option<&'a str> {
+        request.iter().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
+    #[test]
+    fn a_github_connection_names_the_user_or_says_why_not() {
+        let server = Server::answering(vec![
+            answer(200, r#"{"login":"ada","name":"Ada L"}"#),
+            answer(200, r#"{"login":"bob","name":null}"#),
+            answer(200, r#"{"message":"Bad credentials"}"#),
+            answer(401, r#"{"message":"Bad credentials"}"#),
+            answer(200, "not json"),
+        ]);
+        let connect = || test_forge_connection(ForgeProvider::GitHub, &server.base, None, " tok ");
+        assert_eq!(connect().unwrap(), "Connected as @ada (Ada L)");
+        assert_eq!(connect().unwrap(), "Connected as @bob");
+        assert_eq!(connect().unwrap_err(), "GitHub error: Bad credentials");
+        let refused = connect().unwrap_err();
+        assert!(
+            refused.contains("Authentication failed (HTTP 401)"),
+            "{refused}"
+        );
+        assert!(
+            connect()
+                .unwrap_err()
+                .starts_with("Failed to parse GitHub response")
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), 5);
+        for request in &requests {
+            assert_eq!(request[0], "GET /api/v3/user HTTP/1.1");
+            assert_eq!(header(request, "Authorization"), Some("Bearer tok"));
+            assert_eq!(header(request, "User-Agent"), Some("CtrlGit"));
+        }
+    }
+
+    #[test]
+    fn a_gitlab_token_refused_as_bearer_is_tried_as_a_private_token() {
+        let server = Server::answering(vec![
+            answer(401, r#"{"message":"401 Unauthorized"}"#),
+            answer(200, r#"{"username":"fox","name":"GitLab Fox"}"#),
+            answer(200, r#"{"username":"fox"}"#),
+            answer(200, r#"{"error":"insufficient_scope"}"#),
+            answer(401, "{}"),
+            answer(401, "{}"),
+        ]);
+        let connect = || test_forge_connection(ForgeProvider::GitLab, &server.base, None, "glpat");
+        assert_eq!(connect().unwrap(), "Connected as @fox (GitLab Fox)");
+        assert_eq!(connect().unwrap(), "Connected as @fox");
+        assert_eq!(connect().unwrap_err(), "GitLab error: insufficient_scope");
+        let refused = connect().unwrap_err();
+        assert!(
+            refused.contains("Authentication failed (HTTP 401)"),
+            "{refused}"
+        );
+        let requests = server.requests();
+        let tokens: Vec<_> = requests
+            .iter()
+            .map(|r| {
+                (
+                    r[0].as_str(),
+                    header(r, "Authorization"),
+                    header(r, "PRIVATE-TOKEN"),
+                )
+            })
+            .collect();
+        let bearer = ("GET /api/v4/user HTTP/1.1", Some("Bearer glpat"), None);
+        let private = ("GET /api/v4/user HTTP/1.1", None, Some("glpat"));
+        assert_eq!(
+            tokens,
+            [bearer, private, bearer, bearer, bearer, private],
+            "PRIVATE-TOKEN only after a 401"
+        );
+    }
+
+    #[test]
+    fn an_azure_server_is_probed_where_its_collections_usually_are() {
+        let user =
+            r#"{"authenticatedUser":{"descriptor":"Microsoft;x","providerDisplayName":"Jo"}}"#;
+        let server = Server::answering(vec![
+            answer(404, ""),
+            answer(200, user),
+            // Without a path: the user's collection first, then the usual ones, all missing.
+            answer(404, ""),
+            answer(404, ""),
+            answer(404, ""),
+            answer(404, ""),
+            answer(404, ""),
+            // A refused token stops the probing at once.
+            answer(401, ""),
+            // A message, then twice something that is not JSON.
+            answer(200, r#"{"message":"TF400813"}"#),
+            answer(200, "not json"),
+            answer(200, "not json"),
+        ]);
+        let tfs = format!("{}/tfs", server.base);
+        assert_eq!(
+            test_forge_connection(ForgeProvider::AzureDevOps, &tfs, None, "pat").unwrap(),
+            "Connected to Azure DevOps as Jo"
+        );
+        assert_eq!(
+            server.paths(),
+            [
+                "/tfs/_apis/connectionData",
+                "/tfs/DefaultCollection/_apis/connectionData"
+            ]
+        );
+
+        let error = test_forge_connection(
+            ForgeProvider::AzureDevOps,
+            &server.base,
+            Some("Coll"),
+            "pat",
+        )
+        .unwrap_err();
+        assert!(error.contains("Endpoint not found (HTTP 404)"), "{error}");
+        assert_eq!(
+            server.paths(),
+            [
+                "/Coll/_apis/connectionData",
+                "/_apis/connectionData",
+                "/tfs/_apis/connectionData",
+                "/tfs/DefaultCollection/_apis/connectionData",
+                "/DefaultCollection/_apis/connectionData",
+            ]
+        );
+
+        let error = test_forge_connection(ForgeProvider::AzureDevOps, &tfs, Some("Other"), "pat")
+            .unwrap_err();
+        assert!(
+            error.contains("Authentication failed (HTTP 401)"),
+            "{error}"
+        );
+        assert_eq!(server.paths(), ["/tfs/_apis/connectionData"]);
+
+        let error = test_forge_connection(ForgeProvider::AzureDevOps, &tfs, Some("Coll"), "pat")
+            .unwrap_err();
+        assert_eq!(error, "Azure DevOps returned an unparseable response");
+        let requests = server.requests();
+        assert_eq!(
+            requests.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(),
+            [
+                "GET /tfs/_apis/connectionData HTTP/1.1",
+                "GET /tfs/Coll/_apis/connectionData HTTP/1.1",
+                "GET /tfs/DefaultCollection/_apis/connectionData HTTP/1.1",
+            ]
+        );
+        // `:pat` in Basic authentication: Azure takes the token as the password.
+        assert_eq!(
+            header(&requests[0], "Authorization"),
+            Some("Basic OnBhdA==")
+        );
+    }
+
+    #[test]
+    fn github_pull_requests_are_read_with_the_token_and_without_it_if_refused() {
+        let list = r#"[
+            {"number": 5, "title": "merged", "state": "closed", "merged_at": "2026-11-01T00:00:00Z",
+             "html_url": "https://h/o/r/pull/5"},
+            {"number": 6, "title": "closed", "state": "closed"}
+        ]"#;
+        let server = Server::answering(vec![
+            answer(200, list),
+            answer(401, r#"{"message":"Bad credentials"}"#),
+            answer(200, list),
+            answer(404, r#"{"message":"Not Found"}"#),
+        ]);
+        let numbers =
+            |items: Vec<PullRequestItem>| items.iter().map(|i| i.number).collect::<Vec<_>>();
+        let merged =
+            fetch_github_prs_via_rest(&server.base, "o/r", "merged", Some("tok".to_string()))
+                .unwrap();
+        assert_eq!(numbers(merged), [5]);
+        let closed =
+            fetch_github_prs_via_rest(&server.base, "o/r", "closed", Some("old".to_string()))
+                .unwrap();
+        assert_eq!(numbers(closed), [6]);
+        let error = fetch_github_prs_via_rest(&server.base, "o/r", "open", None).unwrap_err();
+        assert!(error.contains("Endpoint not found (HTTP 404)"), "{error}");
+
+        let closed_path = "GET /api/v3/repos/o/r/pulls?state=closed&per_page=50 HTTP/1.1";
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| (r[0].as_str(), header(r, "Authorization")))
+                .collect::<Vec<_>>(),
+            [
+                (closed_path, Some("Bearer tok")),
+                (closed_path, Some("Bearer old")),
+                (closed_path, None),
+                (
+                    "GET /api/v3/repos/o/r/pulls?state=open&per_page=50 HTTP/1.1",
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn gitlab_merge_requests_are_read_from_the_encoded_project() {
+        let list = r#"[{"iid": 9, "title": "t", "state": "merged"}]"#;
+        let server = Server::answering(vec![
+            answer(200, list),
+            answer(200, r#"{"message":"404 Project Not Found"}"#),
+            answer(500, "<html><title>Oops</title></html>"),
+        ]);
+        let items =
+            fetch_gitlab_mrs_via_rest(&server.base, "group/sub proj", "merged", None).unwrap();
+        assert_eq!(items[0].number, 9);
+        assert_eq!(
+            fetch_gitlab_mrs_via_rest(&server.base, "g/p", "closed", None).unwrap_err(),
+            format!("GitLab ({}): 404 Project Not Found", server.base)
+        );
+        let error = fetch_gitlab_mrs_via_rest(&server.base, "g/p", "all", None).unwrap_err();
+        assert!(error.contains("('Oops') [HTTP 500]"), "{error}");
+        assert_eq!(
+            server.paths(),
+            [
+                "/api/v4/projects/group%2Fsub%20proj/merge_requests?state=merged&per_page=50",
+                "/api/v4/projects/g%2Fp/merge_requests?state=closed&per_page=50",
+                "/api/v4/projects/g%2Fp/merge_requests?state=all&per_page=50",
+            ]
+        );
+    }
+
+    #[test]
+    fn azure_pull_requests_are_read_from_the_collection_of_the_remote() {
+        let list = r#"{"value": [{"pullRequestId": 4, "title": "t", "status": "active"}]}"#;
+        let server = Server::answering(vec![answer(200, list), answer(401, "")]);
+        let tfs = format!("{}/tfs", server.base);
+        let items = fetch_azure_devops_prs_via_rest(
+            &tfs,
+            "tfs/DefaultCollection/Proj/_git/Repo",
+            "merged",
+            Some("pat".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            items[0].url,
+            format!(
+                "{}/tfs/DefaultCollection/Proj/_git/Repo/pullrequest/4",
+                server.base
+            )
+        );
+        let error =
+            fetch_azure_devops_prs_via_rest(&server.base, "Coll/Proj/_git/Repo", "closed", None)
+                .unwrap_err();
+        assert!(
+            error.contains("Authentication failed (HTTP 401)"),
+            "{error}"
+        );
+        let requests = server.requests();
+        assert_eq!(
+            requests.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(),
+            [
+                "GET /tfs/DefaultCollection/Proj/_apis/git/repositories/Repo/pullrequests?searchCriteria.status=completed&api-version=6.0 HTTP/1.1",
+                "GET /Coll/Proj/_apis/git/repositories/Repo/pullrequests?searchCriteria.status=abandoned&api-version=6.0 HTTP/1.1",
+            ]
+        );
+        assert_eq!(
+            header(&requests[0], "Authorization"),
+            Some("Basic OnBhdA==")
+        );
+        assert_eq!(header(&requests[1], "Authorization"), None);
     }
 }

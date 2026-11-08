@@ -14,7 +14,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 0.5 | Basso | Riprodotto | Due dipendenze a versioni ritirate (yanked) | **Corretto** |
 | 0.6 | Basso | Riprodotto | Sei crate non più mantenuti, uno solo eliminabile da noi | **Corretto** (`instant`); gli altri accettati |
 | 0.7 | Basso | Verificato sul codice | Tre dipendenze dichiarate e mai usate | **Corretto** |
-| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | Rimandato alle fasi 1–5 |
+| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | **Corretto per `forge.rs`** (60% → 91% delle righe di `ctrlgit-core`, vedi *Ripresa*); gli altri moduli come prima |
 | 0.9 | Basso | Verificato sul codice | Skill `verify` superata: parla di ~380 test, sono 944 | **Corretto** |
 | 0.10 | Medio | Riprodotto | Shift+click nella lista Staged piatta non seleziona l'intervallo | **Corretto** |
 | 1.1 | Medio | Riprodotto | Un ref che inizia con `-` arriva a git come opzione: `--output=` sovrascrive un file | **Corretto** |
@@ -98,7 +98,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 8.10 | Basso | Verificato sul codice | README, ARCHITECTURE, sei skill ed esempio `bench_syntax` citano ancora `app/e2e_tests.rs` | **Corretto** |
 | 8.11 | Basso | Verificato sul codice | *File History*: rubber band spento sempre, non solo nei frame del salto | **Corretto** |
 | 8.12 | Basso | Verificato sul codice | Il test del portachiavi fermato a metà lascia voci sotto `CtrlGit-test-<pid>` | **Corretto** |
-| 8.13 | Basso | Dedotto | Windows: *Cancel* termina anche i processi che git lascia vivi apposta (demone fsmonitor) | Non corretto (nota) |
+| 8.13 | Basso | Riprodotto | Windows: *Cancel* termina anche i processi che git lascia vivi apposta (demone fsmonitor) | **Corretto** (vedi *Ripresa*) |
 | 9.1 | Medio | Verificato sul codice | Settings, identità git: *Apply* ignora gli errori di `git config` e dice sempre "Updated" | **Corretto** |
 | 9.2 | Basso | Verificato sul codice | `app.rs`: 16.932 righe; `ui()` 3.264 e `render_prompt_modal` 2.763 righe in una funzione | **Corretto** (diviso in `app/`, 7 passi) |
 | 9.3 | Basso | Verificato sul codice | `ops.rs`: 8.241 righe, 197 funzioni pubbliche di 19 argomenti in un file | **Corretto** (diviso in `ops/`) |
@@ -3261,7 +3261,8 @@ difetti di layout delle note della fase 5, 2.8 (letture al clic), 6.5 (ricerca d
 7.5 (aperture su Windows). Restano come sono, accettati: 3.5, 5.8, 6.2, 9.7, 8.6, 8.7. Restano da
 fare su un'altra macchina o in un altro momento: 8.13 e il clic su 7.5 nella finestra su Windows, 7.2 e 7.11
 su macOS, la copertura di `forge.rs` (0.8), le prestazioni dei conflitti da 20.000 righe (note
-della fase 6).
+della fase 6). 8.13, 0.8 e i conflitti sono stati ripresi dopo, su Windows, con il bump di vt100:
+vedi *Seconda ripresa* in fondo.
 
 | Punto | Cosa è cambiato | Test |
 | :--- | :--- | :--- |
@@ -3294,4 +3295,18 @@ binari (su Linux 1041: la differenza sono i test solo `cfg(unix)`). Fra questi
   *Reveal in File Manager*, *Reveal* e 📁, l'editor del rebase a 1280 px con e senza inspector, il
   footer delle Settings, Reflog e Ctrl+P su un repository grande. Il layout è coperto dall'e2e
   sopra, non a occhio.
+
+### Seconda ripresa, su Windows (2026-11-08, da `a4106b2`)
+
+Windows 11 Pro 26300 con antivirus aziendale, git 2.56.0.windows.4. Nessun commit: le modifiche
+sono nel branch `claude/review-leftovers-837642`, da rivedere. `cargo fmt --all --check` e `cargo
+clippy --workspace --all-targets --locked -- -D warnings` puliti; `cargo test --workspace --locked
+--no-fail-fast`: 1052 superati (31 nuovi), 0 falliti, 9 ignorati in 36 binari.
+
+| Punto | Cosa è cambiato | Test e numeri |
+| :--- | :--- | :--- |
+| 8.13 | Riprodotto: Git for Windows avvia il demone fsmonitor senza `CREATE_BREAKAWAY_FROM_JOB` (`compat/mingw.c`), quindi resta nel job del comando che lo ha avviato e `TerminateJobObject` lo fermava. Ora `Job::stop_all` legge i processi del job (`JobObjectBasicProcessIdList`) e li ferma uno a uno con `TerminateProcess`, tranne quelli la cui riga di comando (`NtQueryInformationProcess`, `ProcessCommandLineInformation`) esegue uno dei `GIT_DAEMONS`: `fsmonitor--daemon` e `credential-cache--daemon`. La lista si rilegge finché non porta processi nuovi (al più 20 giri); se non si legge, si ferma tutto il job come prima. `taskkill /T` dopo, come prima. Su Unix niente cambia: il demone fsmonitor esce da sé dal gruppo con `setsid()` quando parte con `--detach` (`builtin/fsmonitor--daemon.c`), il demone di credential-cache no, e lì un Cancel lo ferma ancora. Feature `windows-sys` aggiunte: `Wdk_System_Threading`, `Win32_System_Threading` (nessun crate nuovo nel lockfile). Regola nuova *Cancel* nella skill `git-semantics`; `USER_GUIDE.md` lo dice. | `a_cancelled_command_leaves_the_fsmonitor_daemon_running` (Windows e macOS: un alias `!git status; sleep 30` avvia il demone, Cancel quando `git fsmonitor--daemon status` lo trova; prima falliva su Windows, ora passa, 5 giri su 5); `a_cancelled_command_stops_what_outlived_its_parent` passa ancora (nessun `sleep` rimasto dopo); `the_daemons_git_leaves_running_are_recognised_by_their_command_line` |
+| 0.8 | `forge.rs`: i token passano come argomento a `fetch_github_prs_via_rest`, `fetch_gitlab_mrs_via_rest` e `fetch_azure_devops_prs_via_rest` (`list_pull_requests` li cerca, come prima), così i test non leggono configurazione né portachiavi. Il ripiego con git di `checkout_pull_request` è `checkout_pull_request_with_git`, pubblico: i due test di `test_repo.rs` che lo provavano erano saltati sulle macchine con `gh` o `az` (questa ha `gh`) e ora girano ovunque. 39 test in `forge.rs` (prima 13): `pure_tests` (URL di ogni forma e provider, `origin`/`upstream`/primo remote anche dal `.git/config`, coordinate Azure, percent-encoding, endpoint e schema, base64, uscita di curl, HTML e titolo, ogni errore HTTP in parole, escape della config di curl, liste illeggibili e campi mancanti, filtri della lista REST di GitHub, liste Azure, i rifiuti prima di ogni richiesta) e `rest_tests`, contro un server HTTP su 127.0.0.1 che risponde quello che dice il test: *Test Connection* di GitHub, GitLab (`PRIVATE-TOKEN` solo dopo un 401) e Azure (i percorsi provati in ordine, il 401 che ferma la ricerca, `Basic :pat`), le liste delle tre forge con e senza token. Niente rete. Più `a_gitlab_merge_request_is_checked_out_and_then_moved_forward` in `test_repo.rs`. | `cargo llvm-cov -p ctrlgit-core` (solo i test di `ctrlgit-core`; la tabella sopra contava tutto il workspace su Linux): `forge.rs` **60,2% → 90,9% delle righe** (scoperte 644 → 212), funzioni 60,3% → 91,9%; `ctrlgit-core` 83,8% → 86,2%. Restano scoperte le chiamate a `gh`/`glab`/`az` di `list_pull_requests` e `checkout_pull_request`, e `get_saved_forge_token` oltre ai casi di `forge_env_tokens.rs` |
+| Conflitti da 20.000 righe (note della fase 6) | Il bottone *Auto-resolve with AI* chiedeva a ogni conflitto se era aperto (`is_resolved` in un ciclo): ogni domanda confronta tutto l'output con il testo da cui è fatto il layout, per sapere se è ancora valido. Con un conflitto aperto il ciclo si fermava presto; con tutti risolti erano 500 confronti dell'intero file a frame. Ora usa il conteggio già fatto per il toolbar (`resolved < total`). | `bench_conflicts` (release, `big-conflicts`), prima → dopo (due giri): **tutto risolto, frame fermo 5,64 → 1,56 / 1,74 ms**; *Take all* 19,5 → 16,2 / 15,5 ms; fermo con i conflitti aperti 1,64 → 1,55 / 1,40 ms; scroll, apertura e salvataggio nel rumore (±15%). Test `a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_resolved` (300 conflitti: meno di 20 confronti a frame; senza la correzione 307). I 3,1 ms "fermo" delle note erano su Linux, qui 1,4–1,6 ms. Non toccato: *pick e conflitto dopo* resta ~17 ms per 4 frame (ogni scelta ricostruisce l'output, O(file), dentro il budget di un clic) |
+| vt100 0.16.2 → 0.18.1 (PR Dependabot #3) | La CI falliva per l'API: `Parser::new_with_callbacks` e `set_size` vogliono `NonZeroU16`, `Screen::size` li restituisce. `grid_size` fa la conversione (il cassetto chiede almeno 2 righe e 10 colonne; 1 è solo una guardia); il resize passa da `Parser::set_size`. Cambia quello che si vede: accorciando il terminale le righe sopra il prompt vanno nello scrollback e tornano quando si allunga (prima si perdevano le ultime righe). La PR #3 non è stata toccata. | `a_shorter_terminal_keeps_the_prompt_and_scrolls_back_the_lines_above`; i test del terminale e i tre e2e con una shell vera (`e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph` e i due dei conflitti) |
 

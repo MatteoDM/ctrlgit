@@ -32,6 +32,6 @@ syntect = { workspace = true }
 two-face = { workspace = true }
 image = { workspace = true }
 portable-pty = "0.9"
-vt100 = "0.16"
+vt100 = "0.18"
 
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }

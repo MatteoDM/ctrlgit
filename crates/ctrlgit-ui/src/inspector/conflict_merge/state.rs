@@ -217,7 +217,11 @@ impl ConflictEditorState {
         }
     }
 
+    /// Compares the whole output with the text the layout was built from: a frame asks it a few
+    /// times, never once per conflict.
     fn layout_is_current(&self) -> bool {
+        #[cfg(test)]
+        WHOLE_TEXT_CHECKS.with(|checks| checks.set(checks.get() + 1));
         self.layout_key.as_ref().is_some_and(|(version, text)| {
             *version == self.selections_version && *text == self.proposal
         })
@@ -616,6 +620,12 @@ impl ConflictEditorState {
         text.clone_from(&self.proposal);
         self.layout_key = Some((self.selections_version, text));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread compared the whole output to know if the layout is current.
+    pub(super) static WHOLE_TEXT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn side_slot(side: Side) -> usize {

@@ -237,6 +237,14 @@ main worktree (`ops::default_worktree_path`), and the new worktree's submodules 
 clones). Tests: `tests/test_worktree_ops.rs`, `tests/worktree_submodules.rs`,
 `e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`.
 
+**Cancel.** A Cancel stops the git command and what it started for itself (ssh, git-lfs, a
+hook's programs, even after their parent ended), never what git leaves running on purpose for
+the commands after (`git::exec::GIT_DAEMONS`: the fsmonitor daemon, the credential cache). On
+Windows the job's processes are stopped one by one, sparing those; on Unix the fsmonitor daemon
+has left the process group by itself (`setsid`).
+Tests: `a_cancelled_command_stops_what_outlived_its_parent`,
+`a_cancelled_command_leaves_the_fsmonitor_daemon_running`.
+
 **Environment.** Anything CtrlGit writes outside the repository (temporary files, helper
 directories) goes in a per-user location and is checked to belong to the user before use.
 

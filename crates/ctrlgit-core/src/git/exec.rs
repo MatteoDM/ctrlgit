@@ -294,13 +294,32 @@ impl ProcessTree {
 }
 
 /// A Windows job object holding a started process: what it starts joins the job, and stopping
-/// the job stops all of them at once. `taskkill /T` walks parent ids instead, and misses a
-/// process whose parent has already gone (a shell killed while it started `sleep`, a hook that
-/// left a program in the background), which then holds git's output pipes open: CtrlGit waited
-/// for it until it ended. Closing the handle stops nothing: a `git gc --auto` left running by a
-/// command that ended goes on.
+/// the job stops all of them. `taskkill /T` walks parent ids instead, and misses a process whose
+/// parent has already gone (a shell killed while it started `sleep`, a hook that left a program
+/// in the background), which then holds git's output pipes open: CtrlGit waited for it until it
+/// ended. Closing the handle stops nothing: a `git gc --auto` left running by a command that
+/// ended goes on.
 #[cfg(windows)]
 struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+/// The git commands that stay running on purpose after the command that started them, for the
+/// commands after: the fsmonitor daemon (`core.fsmonitor=true`, set by Scalar) and the
+/// credential cache. Git for Windows starts them in the job of the command that started them,
+/// so stopping a command spares them by name. On Unix the fsmonitor daemon leaves the process
+/// group by itself (`setsid`); the credential cache does not, and stops with the group.
+const GIT_DAEMONS: [&str; 2] = ["fsmonitor--daemon", "credential-cache--daemon"];
+
+/// Whether `command_line`, as Windows keeps it, runs one of the [`GIT_DAEMONS`]: as an argument
+/// of git (`git.exe fsmonitor--daemon run --detach`) or as its own program
+/// (`git-fsmonitor--daemon.exe`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn runs_a_git_daemon(command_line: &str) -> bool {
+    command_line
+        .split_whitespace()
+        .map(|word| word.trim_matches('"'))
+        .map(|word| word.strip_suffix(".exe").unwrap_or(word))
+        .any(|word| GIT_DAEMONS.iter().any(|daemon| word.ends_with(daemon)))
+}
 
 #[cfg(windows)]
 impl Job {
@@ -320,10 +339,145 @@ impl Job {
         assigned.then_some(job)
     }
 
+    /// Stops every process in the job but the [`GIT_DAEMONS`]. One by one, not with
+    /// `TerminateJobObject`, which would stop those too. A process may start another between
+    /// the listing and its end: the listing is read again until it brings nothing new.
     fn stop_all(&self) {
-        // SAFETY: the handle is open until `drop`.
-        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+        let mut stopped = std::collections::HashSet::new();
+        for _ in 0..20 {
+            let Some(ids) = self.process_ids() else {
+                // The list could not be read: everything, daemons too, rather than nothing.
+                // SAFETY: the handle is open until `drop`.
+                unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+                return;
+            };
+            let new: Vec<u32> = ids.into_iter().filter(|id| !stopped.contains(id)).collect();
+            if new.is_empty() {
+                return;
+            }
+            for id in new {
+                stop_unless_git_daemon(id);
+                stopped.insert(id);
+            }
+        }
     }
+
+    /// The ids of the processes still running in the job.
+    fn process_ids(&self) -> Option<Vec<u32>> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList, QueryInformationJobObject,
+        };
+        let header = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+        let word = std::mem::size_of::<usize>();
+        let mut room = 64;
+        for _ in 0..8 {
+            // `usize` words: the alignment the list needs.
+            let mut buffer = vec![0usize; header.div_ceil(word) + room];
+            let bytes = u32::try_from(buffer.len() * word).ok()?;
+            // SAFETY: the handle is open until `drop`; `buffer` has `bytes` writable bytes,
+            // aligned for the list.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicProcessIdList,
+                    buffer.as_mut_ptr().cast(),
+                    bytes,
+                    std::ptr::null_mut(),
+                )
+            } != 0;
+            // SAFETY: the buffer starts with the list's header, filled in or still zero.
+            let list = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            let (assigned, listed) = (
+                list.NumberOfAssignedProcesses as usize,
+                list.NumberOfProcessIdsInList as usize,
+            );
+            if ok && listed >= assigned {
+                let ids = &buffer[header / word..header / word + listed];
+                return Some(
+                    ids.iter()
+                        .filter_map(|&id| u32::try_from(id).ok())
+                        .collect(),
+                );
+            }
+            if !ok && assigned == 0 {
+                return None; // Not a list too small: the header was not filled in.
+            }
+            // Too small (`ERROR_MORE_DATA`): again with room for all of them, and a few more.
+            room = assigned.max(room) + 16;
+        }
+        None
+    }
+}
+
+/// Stops the process `id`, unless it runs one of the [`GIT_DAEMONS`]. A process that is gone
+/// already, or that cannot be opened, is left as it is.
+#[cfg(windows)]
+fn stop_unless_git_daemon(id: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    };
+    // SAFETY: plain integers in, a handle or null out.
+    let process =
+        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    if process.is_null() {
+        return;
+    }
+    if !command_line(process).is_some_and(|line| runs_a_git_daemon(&line)) {
+        // SAFETY: the handle was just opened with `PROCESS_TERMINATE`.
+        unsafe { TerminateProcess(process, 1) };
+    }
+    // SAFETY: opened above, closed only here.
+    unsafe { CloseHandle(process) };
+}
+
+/// The command line `process` was started with, `None` when Windows does not give it.
+#[cfg(windows)]
+fn command_line(process: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    let mut needed = 0u32;
+    // SAFETY: an empty buffer: Windows only writes the size it needs to `needed`.
+    unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessCommandLineInformation,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    let words = (needed as usize)
+        .div_ceil(8)
+        .max(std::mem::size_of::<UNICODE_STRING>() / 8 + 1);
+    // `u64` words: the alignment `UNICODE_STRING` needs.
+    let mut buffer = vec![0u64; words];
+    let bytes = u32::try_from(buffer.len() * 8).ok()?;
+    // SAFETY: `buffer` has `bytes` writable bytes, aligned for `UNICODE_STRING`.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            bytes,
+            &mut needed,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // SAFETY: on success the buffer starts with a `UNICODE_STRING` whose text follows it, in
+    // the same buffer, `Length` bytes long.
+    let text = unsafe {
+        let string = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        if string.Buffer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(string.Buffer, usize::from(string.Length) / 2)
+    };
+    Some(String::from_utf16_lossy(text))
 }
 
 #[cfg(windows)]
@@ -338,8 +492,9 @@ impl Drop for Job {
 /// whatever it started: a CLI is often a shim that hands over to another program, git starts ssh
 /// and git-lfs. On Unix the group first gets `SIGTERM`, which git answers by removing its lock
 /// files (`index.lock`, a ref's lock) before it exits; what is still there after a moment gets
-/// `SIGKILL`. On Windows the job ([`Job`]) is stopped, then `taskkill /T` for what started before
-/// the process joined it.
+/// `SIGKILL`. On Windows the processes of the job ([`Job`]) are stopped, but for the daemons git
+/// leaves running on purpose ([`GIT_DAEMONS`]), then `taskkill /T` for what started before the
+/// process joined it.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
     #[cfg(unix)]
@@ -1167,6 +1322,75 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "waited for the orphan: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_daemons_git_leaves_running_are_recognised_by_their_command_line() {
+        for line in [
+            r#""C:\Program Files\Git\mingw64\bin\git.exe" fsmonitor--daemon run --detach --ipc-threads=8"#,
+            "git fsmonitor--daemon start",
+            r"C:\Git\mingw64\libexec\git-core\git-credential-cache--daemon.exe C:\Users\u\.cache\git\credential\socket",
+            "git credential-cache--daemon /tmp/socket",
+        ] {
+            assert!(runs_a_git_daemon(line), "{line}");
+        }
+        for line in [
+            r#""C:\Program Files\Git\mingw64\bin\git.exe" status --porcelain"#,
+            "git fetch origin",
+            "sh -c sleep 30",
+            "git credential-cache store",
+            "",
+        ] {
+            assert!(!runs_a_git_daemon(line), "{line}");
+        }
+    }
+
+    /// Git leaves its fsmonitor daemon running on purpose (`core.fsmonitor=true`), for the
+    /// commands after: a Cancel stops the command and what it started for itself, not the
+    /// daemon. On Unix the daemon leaves the process group with `setsid`; on Windows it is in
+    /// the job of the command that started it.
+    #[test]
+    fn a_cancelled_command_leaves_the_fsmonitor_daemon_running() {
+        if !cfg!(any(windows, target_os = "macos")) {
+            return; // Git has no built-in fsmonitor daemon on Linux.
+        }
+        let repo = scratch_repo("cancel_fsmonitor");
+        git_exec(&repo.0, &["config", "core.fsmonitor", "true"]).unwrap();
+        /// Stops the daemon before the repository is removed: it holds the folder open.
+        struct StopDaemon(PathBuf);
+        impl Drop for StopDaemon {
+            fn drop(&mut self) {
+                let _ = git_exec(&self.0, &["fsmonitor--daemon", "stop"]);
+            }
+        }
+        let _daemon = StopDaemon(repo.0.clone());
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        let root = repo.0.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline
+                && git_exec(&root, &["fsmonitor--daemon", "status"]).is_err()
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            set.store(true, Ordering::Relaxed);
+        });
+        let result = cancellable(cancel, || {
+            git_exec(
+                &repo.0,
+                &["-c", "alias.slow=!git status >/dev/null; sleep 30", "slow"],
+            )
+        });
+        assert!(
+            matches!(&result, Err(AppError::GitError(e)) if is_cancelled(e)),
+            "{result:?}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            git_exec(&repo.0, &["fsmonitor--daemon", "status"]).is_ok(),
+            "the daemon git started for the commands after is still running"
         );
     }
 

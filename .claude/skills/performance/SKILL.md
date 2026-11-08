@@ -128,7 +128,10 @@ somebody's repository.
   text change (`refresh_layout` compares the text it was built from, so typing invalidates
   it), and draw the gutter only for the rows inside `ui.clip_rect()`. Use
   `response.changed()` rather than cloning the text every frame to compare. A 20 000-line
-  conflict went from **24 ms to 1.3 ms per frame**.
+  conflict went from **24 ms to 1.3 ms per frame**. Whether the layout is current is itself a
+  comparison of the whole output: ask it a few times a frame, never once per conflict
+  (`resolved_count`, not `is_resolved` in a loop; test
+  `a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_resolved`).
 - **Bulk actions do the expensive step once**: "Take all" picked each conflict and rebuilt the
   output after each (O(conflicts × file)); pick all, rebuild once (120 ms → 15 ms).
 
@@ -275,6 +278,7 @@ machine, after the work that introduced this skill:
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
+| 20 000-line conflict, every conflict resolved: idle frame (Windows) | 1.5 ms (was 5.6 ms: the AI button asked each of the 500 conflicts whether it was open, each time comparing the whole output) |
 | click a changed Rust file until its side-by-side diff is drawn, worst of 39 (Linux) | 10 ms (was 44 ms lining up every block on the UI thread) |
 | syntax colours of a 6 655-line Rust file: all / the first lines shown (Linux, i3-1215U: 2 performance + 4 efficiency cores) | 274 ms / 99 ms (was 717 ms, all at once) |
 | syntax colours of a 5 600-line C++ file (all in a namespace) / 3 250-line TypeScript | 558 ms / 203 ms (was 959 ms / 292 ms) |
