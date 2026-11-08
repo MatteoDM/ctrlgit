@@ -17,66 +17,140 @@ CtrlGit was designed from first principles to be:
 ## 2. Workspace Layout & Crates
 
 ```
-ctrlgit-app/
+ctrlgit/
 ├── Cargo.toml                    # Root workspace manifest
 ├── apps/
-│   └── ctrlgit/                  # Desktop executable runner
+│   └── ctrlgit/                  # Desktop executable
 │       ├── assets/               # Application icons
-│       └── src/main.rs           # Native window init and event loop
+│       ├── build.rs              # Windows: the icon and version information embedded in ctrlgit.exe
+│       ├── src/main.rs           # Native window, or the askpass / credential helper when git starts CtrlGit
+│       └── tests/askpass.rs      # The executable answering git as askpass and credential helper
 └── crates/
     ├── ctrlgit-core/             # Headless domain engine
     │   ├── src/
+    │   │   ├── lib.rs            # Crate root and re-exports
+    │   │   ├── ai.rs             # AI assistant: providers (CLI agents, Ollama, HTTP APIs), commit messages, conflict resolutions and their checks
     │   │   ├── askpass.rs        # Questions of git and ssh (passwords, passphrases, host keys) answered in the window
-    │   │   ├── credential_cache.rs # Credentials the remote accepted, in memory and in the system keychain
-    │   │   ├── secrets.rs        # Forge tokens and AI keys of Settings, in memory and in the system keychain
+    │   │   ├── avatars.rs        # Authors' profile pictures: lookup, download and cache
     │   │   ├── bisect.rs         # git bisect: start, mark, reset, and where the search stands
     │   │   ├── config.rs         # Persistent settings & JSON serialization
-    │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
-    │   │   ├── inline_diff.rs    # Changed characters inside replaced lines (VS Code's algorithm)
-    │   │   ├── error.rs          # AppError & AppResult error types
-    │   │   ├── git/
-    │   │   │   ├── exec.rs       # Git CLI execution, logging, and safe UTF-8 boundaries
-    │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
-    │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
-    │   │   │   └── parse.rs      # High-performance zero-copy parsers
-    │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
-    │   │   ├── ops/              # Git operations, one module per subject; partial patch generator in patch.rs
     │   │   ├── conflict_text.rs  # Conflict markers, and conflicts with each side whole (in process)
-    │   │   ├── repo.rs           # State assembler & commit graph builder
+    │   │   ├── credential_cache.rs # Credentials the remote accepted, in memory and in the system keychain
+    │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
+    │   │   ├── error.rs          # AppError & AppResult error types
+    │   │   ├── forge.rs          # GitHub and GitLab: pull / merge requests through gh, glab and their REST APIs
+    │   │   ├── fuzzy.rs          # Fuzzy matching for the command palette and the file search
+    │   │   ├── git/
+    │   │   │   ├── mod.rs        # The git layer's modules
+    │   │   │   ├── discover.rs   # Finding repositories in folders, canonical paths
+    │   │   │   ├── exec.rs       # Git CLI execution, environment, cancellation, the command log
+    │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
+    │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
+    │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
+    │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
+    │   │   │   └── parse.rs      # Parsers of git's output into the domain types
+    │   │   ├── hex_diff.rs       # Hex dump diff of binary files: aligned 16-byte rows
+    │   │   ├── inline_diff.rs    # Changed characters inside replaced lines (VS Code's algorithm)
+    │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
+    │   │   ├── launch_env.rs     # macOS: the PATH and locale an app opened from the Dock lacks
+    │   │   ├── mergetool.rs      # External 3-way merge tools: presets, command template, running one
+    │   │   ├── ops/              # Every Git operation, one module per subject, re-exported as `ops::*`
+    │   │   │   ├── mod.rs        # Shared helpers and the re-exports
+    │   │   │   ├── branch.rs     # Checkout (with autostash), fast-forward, create, rename, delete
+    │   │   │   ├── clone.rs      # Cloning
+    │   │   │   ├── conflict.rs   # Conflicts: versions, resolving, markers left, line endings, rerere
+    │   │   │   ├── diff.rs       # Diffs of the working tree, of commits and of a comparison
+    │   │   │   ├── gitignore.rs  # Adding paths to .gitignore
+    │   │   │   ├── history.rs    # Blame, files at a revision, a file's history, the reflog, commit search
+    │   │   │   ├── index.rs      # Stage, unstage, discard, assume-unchanged, skip-worktree, commit
+    │   │   │   ├── lfs.rs        # Git LFS: install, track, locks, prune, pull
+    │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
+    │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
+    │   │   │   ├── remote.rs     # Fetch, pull, push (with its lease), the remotes
+    │   │   │   ├── replay.rs     # Merge, rebase, reset, cherry-pick, revert
+    │   │   │   ├── reword.rs     # Rewording a commit and rewriting the commits after it
+    │   │   │   ├── stash.rs      # The stash
+    │   │   │   ├── submodule.rs  # Submodules
+    │   │   │   ├── tag.rs        # Tags, their signatures, tags on remotes
+    │   │   │   ├── tools.rs      # External tools: terminal and editor
+    │   │   │   ├── undo.rs       # Undo and redo of the last action that moved HEAD
+    │   │   │   ├── worktree.rs   # Linked worktrees
+    │   │   │   └── *tests.rs     # Unit tests (tests, platform_tests, editor_name_tests, rerere_and_lfs_tests)
+    │   │   ├── prefetch.rs       # Reads ahead of the click: diffs of the selected commit, details around it
+    │   │   ├── remote_tags.rs    # Tags published on remotes, listed after every fetch and cached
+    │   │   ├── repo.rs           # State assembler, incremental refresh, history pages
+    │   │   ├── secrets.rs        # Forge tokens and AI keys of Settings, in memory and in the system keychain
+    │   │   ├── text_diff.rs      # Line diffs between two texts in memory
+    │   │   ├── trust.rs          # Which repositories may run their own commands (config, hooks)
     │   │   ├── types.rs          # Domain data models
-    │   │   └── watcher.rs        # Crossbeam filesystem event listener
-    │   └── tests/                # Automated integration tests
+    │   │   └── watcher.rs        # Filesystem watcher of the Git directories, debounced
+    │   └── tests/                # Integration tests on temporary repositories
     └── ctrlgit-ui/               # Immediate-mode desktop UI
-        └── src/
-            ├── app.rs            # Main eframe::App workbench lifecycle & modal router
-            ├── askpass_dialog.rs # The dialog that answers git's and ssh's questions
-            ├── app/compare_view.rs # Compare tab: virtualized diff stream, prioritized diff reads, image previews
-            ├── console.rs        # Live Git diagnostic command log drawer
-            ├── dialog.rs         # Safe native dialog launcher
-            ├── graph/
-            │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
-            │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
-            │   └── mod.rs        # Graph view state
-            ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
-            ├── buttons.rs        # Solid, tinted and segment buttons
-            ├── toolbar.rs        # The file bars' controls: one icon, tooltip and place per action
-            ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
-            ├── inspector/
-            │   ├── blame_view.rs # Interactive blame viewer and the file view
-            │   ├── code_editor.rs # The file editor: TextEdit with line numbers, colours, word completion, save
-            │   ├── code_view.rs  # Shared by diff and file views: wrapping, highlights, overview ruler
-            │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
-            │   ├── file_tree.rs  # Stage file tree & flat file list
-            │   ├── history_view.rs # A file's history: its commits and the diff of the one selected
-            │   └── mod.rs        # Stage controls & commit details
-            ├── modals/           # Add Worktree, clone, open-repository and preferences modals
-            │                     # (prompt/confirmation modals live in app/prompt_modal.rs)
-            ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
-            ├── settings/         # Settings content, category navigation, search filter; a module per group of sections
-            ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)
-            ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
-            ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts
-            └── theme_picker.rs   # Settings > Appearance theme gallery and custom editor
+        ├── src/
+        │   ├── lib.rs            # Crate root
+        │   ├── app.rs            # CtrlGitApp: its state, construction, the frame (`logic`, `ui`), commit selection, job queues, action toolbar
+        │   ├── app/
+        │   │   ├── actions.rs    # What sidebar, branch, drop and command palette actions do
+        │   │   ├── bisect.rs     # Bisect: start, mark, the view kept in step, the banner
+        │   │   ├── compare_view.rs # Compare tab: virtualized diff stream, prioritized diff reads, image previews
+        │   │   ├── conflicts.rs  # Operations stopped on conflicts: banner, mark resolved, restart, merge tool, AI
+        │   │   ├── diffs.rs      # A file's diff, contents, blame and history: read, settings, patches, drawn
+        │   │   ├── e2e_tests/    # Headless end-to-end tests, one file per topic, harness in mod.rs
+        │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
+        │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
+        │   │   ├── latest.rs     # A reader thread that reads only the latest request
+        │   │   ├── messages.rs   # What `logic()` does each frame: settings, timers, background threads' answers
+        │   │   ├── prompt_modal.rs # Prompt and confirmation dialogs (PromptModal, DestructiveAction)
+        │   │   ├── ref_picker.rs # Compare tab's revision picker
+        │   │   ├── reflog_view.rs # Reflog tab
+        │   │   ├── refresh.rs    # Refreshes, history pages, auto-fetch, hidden refs, solo
+        │   │   ├── repo_tabs.rs  # Opening, switching and closing repositories and the window
+        │   │   ├── repo_view.rs  # What belongs to one repository: searches, filters, commit message, comparison
+        │   │   ├── repo_work.rs  # One write at a time per repository; the local Git worker
+        │   │   ├── shortcuts.rs  # Keyboard shortcuts
+        │   │   ├── status_bar.rs # Status bar
+        │   │   ├── tabs.rs       # Tabs of the title bar and the bars below it
+        │   │   └── top_bar.rs    # Title bar: menus, primary tabs, zoom; the repository tabs bar
+        │   ├── askpass_dialog.rs # The dialog that answers git's and ssh's questions
+        │   ├── avatars.rs        # Authors' avatars: picture or initials
+        │   ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
+        │   ├── branch_menu.rs    # A local branch's menu and drag, shared by the graph and the sidebar
+        │   ├── buttons.rs        # Solid, tinted and segment buttons
+        │   ├── console.rs        # Live Git diagnostic command log drawer
+        │   ├── dialog.rs         # Safe native dialog launcher
+        │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
+        │   ├── graph/
+        │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
+        │   │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
+        │   │   └── mod.rs        # Graph view state
+        │   ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
+        │   ├── inspector/
+        │   │   ├── mod.rs        # The right panel: commit details, working changes, stage controls
+        │   │   ├── blame_view.rs # Interactive blame viewer and the file view
+        │   │   ├── code_editor.rs # The file editor: TextEdit with line numbers, colours, word completion, save
+        │   │   ├── code_view.rs  # Shared by diff and file views: wrapping, highlights, overview ruler
+        │   │   ├── commit_info.rs # The selected commit's information card
+        │   │   ├── conflict_merge/ # Three-way merge tool: state, ai, layout, find, render; tests/
+        │   │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
+        │   │   ├── file_tree.rs  # Stage file tree & flat file list
+        │   │   ├── hex_diff.rs   # Hex dump diff viewer
+        │   │   ├── history_view.rs # A file's history: its commits and the diff of the one selected
+        │   │   ├── image_diff.rs # Image diff: 2-Up, Swipe, Onion Skin
+        │   │   ├── operation_panel.rs # The conflicts panel while an operation is in progress
+        │   │   ├── panel_kit.rs  # Building blocks shared by the right-hand panels
+        │   │   └── word_completion.rs # Completion from the words of the text being edited
+        │   ├── modals/           # Add Worktree, clone, command palette and preferences dialogs
+        │   │                     # (prompt/confirmation dialogs live in app/prompt_modal.rs)
+        │   ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
+        │   ├── settings/         # Settings page: mod.rs (categories, state, sidebar), widgets.rs, and
+        │   │                     # general, appearance, git, lfs, shortcuts, ai, integrations sections
+        │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders
+        │   ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
+        │   ├── terminal.rs       # Integrated terminal: shells in pseudo-terminals, in a drawer
+        │   ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts
+        │   ├── theme_picker.rs   # Settings > Appearance theme gallery and custom editor
+        │   └── toolbar.rs        # The file bars' controls: one icon, tooltip and place per action
+        └── tests/                # Public-API UI tests and the conflict editor's
 ```
 
 ---
@@ -86,21 +160,21 @@ ctrlgit-app/
 ### 3.1 Command Runner & Safe UTF-8 Truncation (`git/exec.rs`)
 `ctrlgit-core` communicates directly with the system Git binary via `std::process::Command`. To prevent UI freezes and memory spikes:
 - Output is captured via `Stdio::piped()`.
-- Multibyte Boundary Slicing: CLI logging limits long output strings to 100,000 characters. Instead of raw byte indexing (which panics if split inside a multi-byte UTF-8 character), CtrlGit uses `safe_truncate_str`:
+- Multibyte Boundary Slicing: the command log keeps at most 8,000 bytes of a command's stdout and 4,000 of its stderr. Instead of raw byte indexing (which panics if split inside a multi-byte UTF-8 character), it cuts with the private `safe_truncate_str`:
   ```rust
-  pub fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
+  fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
       if s.len() <= max_bytes {
           s
       } else {
-          let mut end = max_bytes;
-          while end > 0 && !s.is_char_boundary(end) {
-              end -= 1;
+          let mut idx = max_bytes;
+          while idx > 0 && !s.is_char_boundary(idx) {
+              idx -= 1;
           }
-          &s[..end]
+          &s[..idx]
       }
   }
   ```
-- Command Diagnostic Log: Every execution is logged to a thread-safe ring buffer recording command line, timestamp, execution latency in milliseconds, exit status, and truncated stdout/stderr.
+- Command Diagnostic Log: the last 120 commands (`MAX_LOG_ENTRIES`) are kept in a thread-safe ring buffer with command line, timestamp, execution latency in milliseconds, exit status, and the truncated stdout/stderr.
 - Questions (`askpass.rs`): git never prompts on a terminal (`GIT_TERMINAL_PROMPT=0`). A command the user started gets `GIT_ASKPASS` and `SSH_ASKPASS` pointing at the CtrlGit executable, with `SSH_ASKPASS_REQUIRE=force`; started that way (`CTRLGIT_ASKPASS_SOCKET` set), `main` runs `askpass::run_as_askpass` instead of the window: it sends the question and a 256-bit token to the `AskpassServer` of the window that started git — a Unix socket in a new `0700` folder under `XDG_RUNTIME_DIR` (or the temporary directory), a loopback TCP port on Windows — and prints the answer. The UI thread shows one question at a time (`askpass_dialog.rs`). Nothing typed is logged, and answers are overwritten once sent. `git_exec_without_prompts` (background fetch, remote tags) and any git started on the UI thread (which would wait for itself) forbid every prompt instead: empty `GIT_ASKPASS`, `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never`, and on Unix a session of its own (`setsid`) so ssh can't reach a terminal.
 - Session credentials (`credential_cache.rs`): every git CtrlGit starts, prompts allowed or not, also gets CtrlGit as its last `credential.helper`, added through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (after any entries already there, and inherited by the git processes it starts, such as a submodule's clone) as `!'<ctrlgit>' --git-credential`. Started with that argument, `main` runs `askpass::run_as_credential_helper`, which sends git's `get`/`store`/`erase` lines to the same server with `CTRLGIT_CREDENTIAL_TOKEN` — a second token that allows only these exchanges, so the git that may not ask gets it too. The server's own threads answer them from a `CredentialCache` in memory (matched as git's `credential_match` does; an `erase` removes the entry only with the refused password), never through the UI thread, and, with `ctrlgit.git.saveCredentials` (`askpass::set_save_credentials`, set every frame like the other git switches), from the system's keychain through the `keyring` crate (`credential_cache::SystemKeychain`, service `CtrlGit`): per URL, an entry `git:<protocol>://<host>[/<path>] <user>` with the password, one `git:<protocol>://<host>[/<path>]` naming the last user (git asks without one unless the URL has it), and `git:saved` listing them for **Forget Saved Credentials** (`AskpassServer::forget_credentials`, on a thread of its own). A credential read from the keychain and stored again is not rewritten; a keychain error is logged once and leaves the memory only for the session. The user's helpers come first; nothing is written to CtrlGit's own files.
 - Settings secrets (`secrets.rs`): the forge tokens (`ForgeAccountConfig::token`) and the AI key (`AiConfig::api_key`) are `skip_serializing` — read from old files only. `config::parse_config` fills them from a process-wide `SecretStore` and `save_config` hands them back to it; the store keeps them by keychain entry (`forge:<forge_host_name>`, `ai:<provider>`, and `settings:saved` listing them) and one `ctrlgit-secrets` thread reads the keychain at startup (`secrets::use_keychain`, called by `main` only, so tests never reach the real keychain) and writes only what changed, 400 ms after the last change; `on_exit` flushes it. A config file that still holds secrets is migrated (`secrets::migrate`): once the keychain has them, `config::remove_secrets_from_files` strips them from `config.json` and its `.bak` copies. A keychain error, or no answer within 5 s, leaves the memory only for the session (`secrets::status`, shown in Settings).
@@ -163,8 +237,8 @@ diffs left to git are counted by reason. `tests/inproc_setting.rs` checks that w
 off every read runs its `git` command and gives the same result, and that a chosen `git` with
 another system configuration gets its own results.
 
-### 3.3 High-Performance Streaming Parsers (`git/parse.rs`)
-CtrlGit uses custom parsing pipelines designed for minimal allocation:
+### 3.3 Parsers (`git/parse.rs`)
+The parsers read git's machine formats (NUL-separated fields and records, porcelain output) into owned domain types (`String` fields, nothing borrowed from git's output), so names with spaces or newlines are read right:
 - **`parse_log`**: Uses null-byte delimiter (`%x00`) to parse raw commit logs into `Row` structs without string mangling.
 - **`parse_diff_stat`**: Parses `--name-status -z` outputs into `FileChange` structs.
 - **`parse_status`**: Parses `git status --porcelain=v1 -z` into unstaged, staged, untracked, and conflicting sets.
@@ -172,16 +246,17 @@ CtrlGit uses custom parsing pipelines designed for minimal allocation:
 - **`parse_worktrees`**: Parses `git worktree list --porcelain` into `Worktree` records with branch, path, and lock indicators.
 
 ### 3.4 Partial Diff Patch Generation (`ops/patch.rs`)
-When a user selects specific lines in the diff viewer to stage or discard:
+When a user selects specific lines in the diff viewer to stage, unstage or discard:
 1. `build_selected_patch` receives:
    - The original file diff
-   - The selected line numbers
-   - A boolean indicating staging vs discarding
-2. It parses the unidiff hunk headers (`@@ -old,len +new,len @@`).
-3. For **Staging**: Selected addition (`+`) and unchanged context (` `) lines are included. Unselected addition lines are omitted. Selected deletion (`-`) lines are emitted as deletions; unselected deletion lines are emitted as context lines (` `).
-4. The constructed unified patch is piped via stdin to:
-   - Staging: `git apply --cached --recount --whitespace=nowarn -`
-   - Discarding: `git apply --reverse --whitespace=nowarn -`
+   - The selected lines as `(hunk, line)` pairs, numbered as the diff view numbers them (see 4.3, *Hunk lines*)
+   - A `SelectedPatchMode`: `Stage`, `Unstage` or `Discard`
+2. It reads the hunks (`@@ -old,len +new,len @@`); the header before the first `@@` only says whether the file is new or deleted.
+3. Selected lines keep their `-` or `+`. An unselected removed line becomes context when staging (it stays in the index) and is left out otherwise; an unselected added line becomes context when unstaging or discarding (it stays in the file) and is left out when staging. A run of removed lines and the added lines after it is walked row by row, as the side-by-side view pairs them, so what is staged of a row lands where the row is. Hunks without a selected change are left out, and the headers are rewritten with the new counts and offsets. A new file of which some lines stay, or a deleted file of which some lines go, is patched as a change instead of created or deleted.
+4. The patch is piped via stdin to:
+   - Staging: `git apply --cached --recount -`
+   - Unstaging: `git apply --cached --reverse --recount -`
+   - Discarding: `git apply --reverse --recount -`
 5. This guarantees that only the user-selected lines are modified, preserving untouched surrounding changes.
 
 ---
@@ -218,7 +293,7 @@ The commit graph uses a multi-lane routing algorithm:
 - **Overview ruler** (`code_view::overview_ruler`): replaces the vertical scrollbar of the diff and file views, in three lanes like VS Code's diff editor (removed and added lines under the view's slider on the right; caret, occurrences and find matches on the left), and scrolls by setting the `ScrollArea` offset on the next frame. Each lane joins its marks per pixel row on its own, so a unified diff whose removed and added lines alternate draws a few hundred rectangles, not one per line. Sideways scrolling is per column with a slide bar, or off when lines wrap.
 - **Text selection and find** (`code_view::CodeViewState`, `CodeDocument`): both views implement `CodeDocument` (a diff's lines in order, side by side the removed ones only on the left and the added ones only on the right) so the caret, the selection, the keyboard, Ctrl+C, the occurrences of the selection and the Ctrl+F bar are one implementation. One `interact` over the visible content turns presses, drags and multi-clicks into positions (`hit_test`, `nearest_byte`), found once a frame. Searches run once per query over the whole document (`find_all`, capped at 19 999 matches) and are cached with the layout (`MatchCache`); a frame looks up the visible lines' matches by binary search. In a working-tree diff, the lines the selection touches (and those picked with Ctrl+click) are what the stage, unstage and discard actions take (`selected_lines`), derived again only when the selection, the picked lines or the layout change. The occurrences of a selection are searched once the drag ends, not on every move.
 - **Hunk lines**: `parse_diff` and `ops::build_selected_patch` read a file header (`diff`, `index`, `---`, `+++`) only before a file's first `@@`; inside a hunk, `--- x` is the removed line `-- x`. Both number a hunk's lines the same way (without `\ No newline` lines), which is what the selection's `(hunk, line)` pairs refer to.
-- **Graph search** (`CtrlGitApp::update_graph_search`): matches the loaded commits in memory when the query changes or the rows are read again (a full refresh can bring as many commits with the same first one, a side branch rewritten); the canvas dims the others (`GraphCanvasState::search_matches`). The funnel button switches to the git-side `Filter::Message` over the whole history.
+- **Graph search** (`CtrlGitApp::update_graph_search`, `app/graph_search.rs`): matches the loaded commits in memory when the query changes or the rows are read again (a full refresh can bring as many commits with the same first one, a side branch rewritten); the canvas dims the others (`GraphCanvasState::search_matches`). The funnel button switches to the git-side `Filter::Message` over the whole history.
 - **Encodings** (`ctrlgit_core::encoding`): diffs and files read as UTF-8 unless one is picked; another encoding reads the diff through `git diff` as bytes (`ops::get_change_diff_in_encoding`) on the diff worker thread, and guessing uses byte order marks, UTF-8 validity and `chardetng`.
 - **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.
 
@@ -248,7 +323,7 @@ A comparison can change thousands of files, so the tab costs what is on screen:
   down to the title bar's edge, so it opens into the band below. A new side or top panel picks
   the frame of its layer instead of the default one.
 - **Presets** (`PRESETS`) and the custom theme come from `ctrlgit.ui.theme` /
-  `ctrlgit.ui.customTheme` via `resolve_theme`; `CtrlGitApp::logic` re-applies on change.
+  `ctrlgit.ui.customTheme` via `resolve_theme`; `logic()` (`app/messages.rs`) re-applies on change.
   `apply_theme` installs the same egui visuals for the light and the dark OS theme and pins the
   preference, so the operating system's mode never changes the app.
 - **Buttons**: plain buttons take egui's visuals; colored ones come from `buttons.rs`
@@ -295,19 +370,21 @@ added to them.
 1. **Filesystem Watcher**: Runs in a separate background thread using `notify::RecommendedWatcher`. It watches the worktree's Git directory (`HEAD`, `MERGE_HEAD`, ...), the common directory (`packed-refs`) and `refs/` recursively, resolving `gitdir:`/`commondir` so linked worktrees and submodules watch the right place. `FETCH_HEAD`, `ORIG_HEAD`, `index` and lock files are ignored. Debounced events (500 ms after the last change, at most one every 1.5 s) are sent over an unbounded `crossbeam_channel` and polled on every UI frame without locking; they only trigger an incremental refresh, and only when they name the repository shown. The thread sleeps until an event or the end of the debounce (no polling); `WatcherHandle` owns the `notify` watcher, so dropping it closes the thread's channel and the thread ends.
 2. **Safe Terminal Spawning**: Spawns external terminals in an independent POSIX process group (`process_group(0)`) with `Stdio::null()` for stdin/stdout/stderr, ensuring GUI stability even if the terminal process exits or fails.
 3. **Guardrails for Destructive Git Actions**: Rebase, force push, hard reset, and discard operations require explicit interactive confirmations.
-4. **Background Work**: Repository refreshes, slow Git actions (fetch, pull, push, stash, merge, clone) and the periodic remote fetch run on named worker threads (`ctrlgit-bg-refresh`, `ctrlgit-git-action`, `ctrlgit-auto-fetch`). Results come back over crossbeam channels drained in `CtrlGitApp::logic` each frame; a refresh epoch discards snapshots that are stale because the repository, a Git action or a local job changed it in the meantime. One user Git action runs at a time per repository (`git_actions`); a full refresh requested while another refresh runs is queued, not dropped. The threads that must answer (refresh, Git actions, local jobs, Compare's readers, the diff and details readers) run their work inside `repo_work::run_caught`: a panic becomes an error that still answers, so no "running" flag stays set forever.
+4. **Background Work**: Repository refreshes, slow Git actions (fetch, pull, push, stash, merge, clone) and the periodic remote fetch run on named worker threads (`ctrlgit-bg-refresh`, `ctrlgit-git-action`, `ctrlgit-auto-fetch`). Results come back over crossbeam channels drained in `logic()` (`app/messages.rs`) each frame; a refresh epoch discards snapshots that are stale because the repository, a Git action or a local job changed it in the meantime. One user Git action runs at a time per repository (`git_actions`); a full refresh requested while another refresh runs is queued, not dropped. The threads that must answer (refresh, Git actions, local jobs, Compare's readers, the diff and details readers) run their work inside `repo_work::run_caught`: a panic becomes an error that still answers, so no "running" flag stays set forever.
 5. **Incremental Refresh** (`repo::refresh_repo_state`): every refresh returns a `RefreshCursor`. The next one first hashes the history from the filesystem alone (`git/gitdir.rs::history_fingerprint`: `HEAD`, loose refs, `packed-refs`, the stash reflog and `config`, by size and mtime). If it moved, or there is no cursor, the whole `RepoState` is rebuilt (`RefreshOutcome::Full`). Otherwise only `git status` runs: an unchanged status, operation and submodule fingerprint gives `Unchanged`, anything else a `WorkingSnapshot` applied with `RepoState::apply_working`, keeping the commit rows. Submodules are re-inspected only when one of them moved; clean submodules are resolved without extra processes (one `ls-tree` for all gitlinks, branch read from their `HEAD` file). An idle repository costs one `git status` per tick. Explicit refreshes (F5, after Git actions, filter changes, opening a repository) are always full; the timer, the watcher, window focus and background fetches use the incremental path. The timer slows to 30 seconds while the window is unfocused.
 6. **Background Fetch**: every `ctrlgit.fetch.autoIntervalMinutes` (default 5, first run 3 seconds after opening a repository with remotes) `ops::fetch_in_background` runs `git fetch --all --prune --no-write-fetch-head --quiet` through `git_exec_without_prompts` (`askpass::forbid_prompts`), so a remote that needs a password fails silently instead of opening a dialog. Failures are reported once in the status bar; new remote commits move `refs/remotes`, which triggers a full refresh with updated ahead/behind counts.
 7. **Remote Tags** (`remote_tags.rs`): Git keeps no refs for tags on remotes, so after every fetch `git ls-remote --tags <remote>` runs for each remote and the result (remote, tag, peeled commit) is cached in `<common git dir>/ctrlgit/remote-tags`. The file is rewritten only when its content changes, and it is part of the history fingerprint, so a new or vanished remote tag triggers a full refresh and an unchanged fetch does not. `RepoState::remote_only_tags` lists cached tags with no local ref; push/delete-remote-tag update the cache without network.
 8. **Keeping Git off the UI thread**: clicking a file starts `get_file_diff` on a `ctrlgit-diff` worker; answers carry a request id and path, and anything older than the latest request or for a file no longer selected is dropped. The sidebar's *Files* tab lists tracked files on a `ctrlgit-list-files` worker only when the tab is shown. The `git` binary on PATH is resolved once (`exec::find_system_git`); `exec::find_git` returns the executable chosen in Settings instead when one is set (`exec::set_git_executable`, applied every frame like the in-process reader toggle; Settings changes it once a typed path is confirmed with Enter, not at every key). Commit details load on a `ctrlgit-commit-detail` worker (the inspector shows a spinner; stale answers are dropped). The diff and the details readers are `latest::LatestReader`s: one thread each, and a new request replaces the one waiting, so holding an arrow key reads the commit it stops at instead of a read per commit passed. Local operations that change the index or working tree — stage/unstage (files, all, selected lines), commit, checkout, the dialogs' jobs and confirmed destructive actions — go through a `ctrlgit-local-git` worker per repository (`queue_local_job`, `app/repo_work.rs`): they never block the window, run strictly in click order (a commit cannot overtake the staging clicked before it), and trigger a single refresh when the repository's queue drains, dropping the refresh that was in flight. Network operations keep using `run_git_action_async`. Every write to a repository — local job, Git action, background fetch — first takes that repository's write lock (`repo_work::WriteLocks`), so two git commands that write never run at once in one repository (they used to collide on `index.lock`); the few short writes still made on the UI thread (marking a conflict resolved, *Use this version*, toggling rerere) take it with `try_lock` and are refused with a message while CtrlGit writes there. The writes run inside `exec::cancellable` with the repository's cancel flag: the toolbar's **Cancel** sets it, the git running stops with what it started (its process group gets `SIGTERM`, so git removes its lock files, then `SIGKILL`; `taskkill /T /F` on Windows), and what is queued after it fails at once. *Remove Git Lock File* is offered only while no git of CtrlGit's runs in the repository. Leaving a repository lets go of what the in-process reader keeps of it (`inproc::forget_repository`: its pooled gix handles and their caches, its cached reads).
 9. **Loading more commits** (`repo::load_more_history`): a full refresh leaves in `RepoState::history` a `HistoryCursor`: the in-process walk (`inproc_state::LogWalk`: its date-ordered queue and the commits seen) or, when git walks, the commits shown so it continues with `git log --skip`, plus the commits walked past the last row and the history fingerprint. Scrolling to the end (or selecting a commit not loaded) takes the cursor out of the state and reads the next page on a `ctrlgit-bg-history` thread; the page is appended to the rows (tagged with `graph_rows_epoch`, so a page for rows read again meanwhile is dropped) and the canvas continues the lanes from where the last row left them (`lanes::GraphLanes::extend`) instead of laying out every row again. A page gives exactly the rows a full read with the larger limit gives; where it can't — the fingerprint moved, a commit of the page has a parent already shown (clock skew, which `children_before_parents` would reorder across the pages), a stash based on a commit of the page in solo mode (a tip of the full read), an in-process walk that git must take over — it answers `Reload` and the state is read again whole, as before. A message search (several `git log`s merged by date) has no cursor and is always read again. `tests/history_pages.rs` compares every page with a full read, in process and with git.
-10. **Repository Cache**: when the app switches repository (into a submodule and back, or between recent repositories) it keeps up to 8 recently left `RepoState`s with their `RefreshCursor`. Returning shows the cached state immediately and starts an incremental refresh; the cursor's fingerprints decide whether history, the working tree or submodules changed while the repository was not shown.
+10. **Repository Cache**: when the app switches repository (into a submodule and back, or between recent repositories) it keeps up to 16 recently left `RepoState`s (`REPO_CACHE_SIZE`) with their `RefreshCursor`. Returning shows the cached state immediately and starts an incremental refresh; the cursor's fingerprints decide whether history, the working tree or submodules changed while the repository was not shown.
 
 ---
 
 ## 6. UI Event Flow
 
-Panels never run Git commands themselves. `render_sidebar`, `render_graph_canvas` and `render_inspector` return action enums (`SidebarAction`, `GraphAction`, `InspectorAction`); `app.rs` matches on them and calls `ctrlgit-core`. Actions that need input open a `PromptModal`; actions that can lose work go through `DestructiveAction` and `request_destructive`, which asks for confirmation unless the matching `ctrlgit.confirm.*` setting is turned off.
+Panels don't change the repository themselves. `render_sidebar`, `render_graph_canvas` and `render_inspector` return action enums (`SidebarAction`, `GraphAction`, `InspectorAction`); the app matches on them — `SidebarAction` in `dispatch_sidebar_action` (`app/actions.rs`), `GraphAction` and `InspectorAction` in `app/graph_tab.rs` — and calls `ctrlgit-core`. The Settings page asks the same way: what it wants run (`request_identity_apply`, `request_lfs_action`, `request_forget_credentials`, the folder and file pickers) is taken by `ui()` on the next frame. Actions that need input open a `PromptModal`; actions that can lose work go through `DestructiveAction` and `request_destructive`, which asks for confirmation unless the matching `ctrlgit.confirm.*` setting is turned off.
+
+The exception is Settings' *Git Line Ending Conversion* card, which runs `git config core.autocrlf` itself: it reads the value on the UI thread once per repository and writes it when another value is picked. Panels also read on their own, without changing anything: from files on the UI thread, cached (the rerere cache and `MERGE_RR` in the conflicts panel, `.gitattributes` for Git LFS), and with git on threads of their own (the command palette's file list, the Git LFS state in Settings).
 
 ---
 
