@@ -93,24 +93,24 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 8.5 | Basso | Riprodotto | Un test e2e aspetta il nome del branch ma non la fine del lavoro | **Corretto** |
 | 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite | **Corretto in parte** (131 s) |
 | 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione | Non corretto |
-| 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` | Rimandato alla fase 9 |
+| 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` | **Corretto** (9.12) |
 | 8.9 | Basso | Verificato sul codice | CHANGELOG e `DEVELOPMENT.md`: `\b` nei path di Windows scritto come carattere di controllo | **Corretto** |
 | 8.10 | Basso | Verificato sul codice | README, ARCHITECTURE, sei skill ed esempio `bench_syntax` citano ancora `app/e2e_tests.rs` | **Corretto** |
 | 8.11 | Basso | Verificato sul codice | *File History*: rubber band spento sempre, non solo nei frame del salto | **Corretto** |
 | 8.12 | Basso | Verificato sul codice | Il test del portachiavi fermato a metà lascia voci sotto `CtrlGit-test-<pid>` | **Corretto** |
 | 8.13 | Basso | Dedotto | Windows: *Cancel* termina anche i processi che git lascia vivi apposta (demone fsmonitor) | Non corretto (nota) |
-| 9.1 | Medio | Verificato sul codice | Settings, identità git: *Apply* ignora gli errori di `git config` e dice sempre "Updated" | Da decidere |
-| 9.2 | Basso | Verificato sul codice | `app.rs`: 16.932 righe; `ui()` 3.264 e `render_prompt_modal` 2.763 righe in una funzione | Da decidere (proposta di divisione) |
-| 9.3 | Basso | Verificato sul codice | `ops.rs`: 8.241 righe, 197 funzioni pubbliche di 19 argomenti in un file | Da decidere (proposta di divisione) |
-| 9.4 | Basso | Verificato sul codice | `conflict_merge.rs`: 6.433 righe, di cui 2.702 di test | Da decidere (proposta di divisione) |
-| 9.5 | Basso | Verificato sul codice | `settings.rs`: 5.058 righe, 13 sezioni delle Settings in un file | Da decidere (proposta di divisione) |
-| 9.6 | Basso | Riprodotto | Codice morto in `ctrlgit-ui`: 7 varianti di azione mai create, 6 funzioni mai chiamate | Da decidere |
-| 9.7 | Basso | Verificato sul codice | API di `ctrlgit-core`: 7 funzioni pubbliche mai usate, circa 160 `pub` usati solo nel crate | Da decidere |
-| 9.8 | Basso | Verificato sul codice | Funzioni copiate: `split_remote_branch`, formato dei byte, helper git dei test | Da decidere |
-| 9.9 | Basso | Verificato sul codice | 11 commenti di documentazione sopra l'elemento sbagliato | Da decidere |
-| 9.10 | Basso | Verificato sul codice | `ARCHITECTURE.md`: albero dei file incompleto, cache di 8 repository (sono 16), patch delle righe superata | Da decidere |
-| 9.11 | Basso | Verificato sul codice | `DEVELOPMENT.md`: Rust 1.85 (è 1.95), Git 2.30 (è 2.35), CI "a ogni push" | Da decidere |
-| 9.12 | Basso | Verificato sul codice | L'allocatore dei benchmark vale per tutti i test di `ctrlgit-ui` (da 8.8) | Da decidere |
+| 9.1 | Medio | Verificato sul codice | Settings, identità git: *Apply* ignora gli errori di `git config` e dice sempre "Updated" | **Corretto** |
+| 9.2 | Basso | Verificato sul codice | `app.rs`: 16.932 righe; `ui()` 3.264 e `render_prompt_modal` 2.763 righe in una funzione | Non fatto: proposta di divisione, da decidere |
+| 9.3 | Basso | Verificato sul codice | `ops.rs`: 8.241 righe, 197 funzioni pubbliche di 19 argomenti in un file | **Corretto** (diviso in `ops/`) |
+| 9.4 | Basso | Verificato sul codice | `conflict_merge.rs`: 6.433 righe, di cui 2.702 di test | Non fatto: proposta di divisione, da decidere |
+| 9.5 | Basso | Verificato sul codice | `settings.rs`: 5.058 righe, 13 sezioni delle Settings in un file | Non fatto: proposta di divisione, da decidere |
+| 9.6 | Basso | Riprodotto | Codice morto in `ctrlgit-ui`: 7 varianti di azione mai create, 6 funzioni mai chiamate | **Corretto** (*Prune Worktrees* nella palette) |
+| 9.7 | Basso | Verificato sul codice | API di `ctrlgit-core`: 7 funzioni pubbliche mai usate, circa 160 `pub` usati solo nel crate | **Corretto in parte** (vedi sotto) |
+| 9.8 | Basso | Verificato sul codice | Funzioni copiate: `split_remote_branch`, formato dei byte, helper git dei test | **Corretto** (gli helper dei test del core restano) |
+| 9.9 | Basso | Verificato sul codice | 11 commenti di documentazione sopra l'elemento sbagliato | **Corretto** |
+| 9.10 | Basso | Verificato sul codice | `ARCHITECTURE.md`: albero dei file incompleto, cache di 8 repository (sono 16), patch delle righe superata | Rimandato: dopo le divisioni (aggiornate le righe di `ops`) |
+| 9.11 | Basso | Verificato sul codice | `DEVELOPMENT.md`: Rust 1.85 (è 1.95), Git 2.30 (è 2.35), CI "a ogni push" | **Corretto** |
+| 9.12 | Basso | Verificato sul codice | L'allocatore dei benchmark vale per tutti i test di `ctrlgit-ui` (da 8.8) | **Corretto** (feature `heap-count`) |
 
 ---
 
@@ -3226,3 +3226,20 @@ giri ciascuno); un benchmark con e senza la feature su un repository di
    meccanico), 9.5 `settings.rs` (funzioni libere), 9.4 `conflict_merge.rs` (soprattutto i
    test), 9.2 `app.rs` a passi, cominciando da `render_prompt_modal`.
 3. **9.10** per ultima, quando l'albero dei file è quello finale.
+
+### Correzioni applicate (fase 9)
+
+Approvate le correzioni piccole e la divisione di `ops.rs` (9.3). Le altre tre divisioni (9.2,
+9.4, 9.5) restano proposte; 9.10 aspetta l'albero dei file finale.
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 9.1 | La pagina chiede (`request_identity_apply`, `IdentityScope`); `app.rs` mette le due scritture nella coda locale del repository (`apply_identity`, `JobFollowUp::IdentitySettings`), sotto il suo lock; la pagina mostra la risposta di git. Nome o email vuoti: rifiutati prima di git. `--global` senza repository aperto parte dalla cartella temporanea. | e2e `e2e_the_identity_applied_from_settings_says_when_git_refuses_it` (con `.git/config.lock`: messaggio d'errore, `user.name` uguale; senza: scritto) |
+| 9.6 | Tolte le 7 varianti e i loro rami, `file_status_name`, `byte_at_pos`, `is_tag_muted`, i colori `bg_selected_inactive` e `purple_fill`, gli alias `RowLayout` e `LaneConnection` (trovati al secondo giro del controllo). `focus_border` resta: le visuals di egui leggono il campo, non la funzione. `handle_sidebar_action`, `word_occurrences` e `contains_word` sotto `#[cfg(test)]`. *Git: Prune Worktrees* nella palette (`USER_GUIDE.md` aggiornato, riga nel CHANGELOG). | e2e `e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted` |
+| 9.7 | Tolte le 7 funzioni; togliere `credential_endpoint` ha mostrato anche il campo `AskpassServer::credential_token`, letto solo da lei (tolto). `ended_flag` e `for_test` sotto `#[cfg(test)]` (con il campo `ended`). `pub(crate)` per quello che il crate solo usa in `git/exec.rs`, `git/inproc_cache.rs` e `askpass.rs`: nessun altro avviso. | clippy, la suite |
+| 9.8 | `split_remote_branch` (la UI usa quella di `ops`, con il commento più preciso), `format_byte_size`, `git_stdout`: una copia ciascuna. | la suite |
+| 9.9 | Gli 11 commenti tornati al loro elemento; i doppioni di `DiffMessage` e `short_hash` tolti. Lo script ora trova 48 candidati invece di 59, tutti frasi che continuano. | — |
+| 9.11 | Rust 1.95, Git 2.35 (con la nota su 2.31), CI su pull request e push su `main`. | — |
+| 9.12 | Feature `heap-count` di `ctrlgit-ui`: l'allocatore che conta c'è solo con lei; senza, i benchmark stampano NaN e lo dicono all'inizio. Comandi dei benchmark aggiornati in `DEVELOPMENT.md`, nella skill `performance` e nei commenti di `bench.rs`. | i 529 test di `ctrlgit-ui`: circa 16,6 s con l'allocatore, 14,1 s senza (due giri ciascuno, Linux); `bench_graph` stampa i MB con la feature e NaN senza |
+| 9.3 | `ops.rs` → `ops/`: `mod.rs` (gli `use`, `not_an_option`, `needs_newer_git`, `config_bool`, un `pub use` per modulo) e 19 moduli (`remote`, `branch`, `tag`, `replay`, `stash`, `operation`, `conflict`, `index`, `submodule`, `diff`, `patch`, `gitignore`, `history`, `undo`, `reword`, `worktree`, `tools`, `clone`, `lfs`), da 92 a 729 righe; i quattro moduli di test nei loro file con lo stesso percorso (`ops::tests::...`). Solo spostamenti: le righe di prima e di dopo sono le stesse, a parte i separatori delle sezioni, le intestazioni `//!` e 17 `pub(super)` (10 funzioni, `FileHistoryParser` e tre suoi metodi, le tre varianti di piattaforma di `make_link`) su quello che serve a un altro modulo o ai test. L'API non cambia: nessun file fuori da `ops/` è cambiato, tranne i riferimenti nei documenti (README, `ARCHITECTURE.md`, skill `add-git-operation`) e il file di default di `bench_syntax` (ora `ai.rs`). | la suite; `cargo doc` senza link rotti |
+
