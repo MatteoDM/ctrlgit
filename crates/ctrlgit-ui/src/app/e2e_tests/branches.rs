@@ -1957,3 +1957,361 @@ fn e2e_a_hidden_branch_checked_out_keeps_its_label_in_the_graph() {
         },
     );
 }
+
+#[test]
+fn e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced() {
+    run_isolated!(
+        "e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "side", "side.txt");
+            git(&repo, &["branch", "extra", "side"]);
+            let mut d = Driver::open(&repo);
+            let open_dialog = |d: &mut Driver| {
+                d.context_click_label("side work");
+                d.click_label("🗑 Delete all local branches on this commit (2 branches)...");
+                assert!(
+                    matches!(
+                        d.app.prompt_modal,
+                        Some(PromptModal::DeleteAllBranchesConfirm { .. })
+                    ),
+                    "{:?}",
+                    d.visible_labels()
+                );
+            };
+
+            open_dialog(&mut d);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(local_branches(&repo), ["extra", "main", "side"]);
+
+            // `git branch -d` keeps a branch main does not contain, and says so as a failure.
+            open_dialog(&mut d);
+            d.click_label("Delete All (2 branches)");
+            d.run_until("the refused deletion", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Deleted branches:")
+            });
+            let status = status_text(&d.app);
+            assert!(status.contains("not done: "), "{status}");
+            assert!(is_failure_status(&status), "{status}");
+            assert_eq!(local_branches(&repo), ["extra", "main", "side"]);
+
+            open_dialog(&mut d);
+            d.click_label("Force delete (-D) unmerged branches");
+            d.click_label("Delete All (2 branches)");
+            d.run_until("both branches to go", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.len() == 1)
+            });
+            assert_eq!(local_branches(&repo), ["main"]);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n",
+                "the uncommitted change is kept"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_deleting_all_tags_on_a_commit_asks_first() {
+    run_isolated!("e2e_deleting_all_tags_on_a_commit_asks_first", |area| {
+        let repo = fixture_repo(area);
+        git(&repo, &["tag", "v1", "HEAD~1"]);
+        git(
+            &repo,
+            &["tag", "-a", "-m", "release", "v1-annotated", "HEAD~1"],
+        );
+        let mut d = Driver::open(&repo);
+        let open_dialog = |d: &mut Driver| {
+            d.context_click_label("base");
+            d.click_label("🗑 Delete all tags on this commit (2 tags)...");
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::DeleteAllTagsConfirm { .. })
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+        };
+
+        open_dialog(&mut d);
+        d.click_label("Cancel (Esc)");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+        assert_eq!(git_stdout(&repo, &["tag"]), "v1\nv1-annotated\n");
+
+        open_dialog(&mut d);
+        d.click_label("Delete All (2 tags)");
+        d.run_until("the tags to go", |app| {
+            app.local_jobs_pending == 0
+                && app.repo_state.as_ref().is_some_and(|r| r.tags.is_empty())
+        });
+        assert_eq!(git_stdout(&repo, &["tag"]), "");
+        assert_eq!(status_text(&d.app), "Deleted tags: 2");
+    });
+}
+
+#[test]
+fn e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation() {
+    run_isolated!(
+        "e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "merged", "HEAD~1"]);
+            commit_on_branch(&repo, "unmerged", "unmerged.txt");
+            for tag in ["t1", "t2", "t3"] {
+                git(&repo, &["tag", tag]);
+            }
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+            let picked = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::DeleteBranches(picked(&["merged", "unmerged"])),
+            );
+            d.settle();
+            assert!(d.has("Delete Branches"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(local_branches(&repo), ["main", "merged", "unmerged"]);
+
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::DeleteBranches(picked(&["merged", "unmerged"])),
+            );
+            d.settle();
+            d.click_label("Delete branches");
+            d.run_until("the merged branch to go", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.iter().all(|b| b.name != "merged"))
+            });
+            assert_eq!(
+                local_branches(&repo),
+                ["main", "unmerged"],
+                "`-d` keeps the branch with commits main does not have"
+            );
+            assert!(is_failure_status(&status_text(&d.app)));
+
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::DeleteTags(picked(&["t1", "t2"])));
+            d.settle();
+            assert!(d.has("Delete Tags"), "{:?}", d.visible_labels());
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(git_stdout(&repo, &["tag"]), "t1\nt2\nt3\n");
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::DeleteTags(picked(&["t1", "t2"])));
+            d.settle();
+            d.click_label("Delete tags");
+            d.run_until("two tags to go", |app| {
+                app.local_jobs_pending == 0
+                    && app.repo_state.as_ref().is_some_and(|r| r.tags.len() == 1)
+            });
+            assert_eq!(git_stdout(&repo, &["tag"]), "t3\n");
+
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::DeleteTag("t3".to_string()));
+            d.settle();
+            assert!(d.has("Delete Tag"), "{:?}", d.visible_labels());
+            d.click_label("Delete tag");
+            d.run_until("the last tag to go", |app| {
+                app.local_jobs_pending == 0
+                    && app.repo_state.as_ref().is_some_and(|r| r.tags.is_empty())
+            });
+            assert_eq!(status_text(&d.app), "Deleted tag 't3'");
+        },
+    );
+}
+
+#[test]
+fn e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out() {
+    run_isolated!(
+        "e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out",
+        |area| {
+            // The drop menu offers "Merge 'topic' into 'other'" with `other` not checked out: the
+            // merge checks `other` out first, like `git checkout other && git merge topic`.
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            commit_on_branch(&repo, "other", "other.txt");
+            let main_before = git_stdout(&repo, &["rev-parse", "main"]);
+            let mut d = Driver::open(&repo);
+
+            d.drag_label_onto("Local branch topic", "Local branch other");
+            assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
+            d.click_label("Merge 'topic' into 'other'");
+            d.run_until("the merge on other", |app| {
+                app.branch_drop_menu.is_none()
+                    && app.local_jobs_pending == 0
+                    && current_branch_is("other")(app)
+            });
+            assert!(git_output_ok(
+                &repo,
+                &["merge-base", "--is-ancestor", "topic", "other"]
+            ));
+            assert_eq!(git_stdout(&repo, &["rev-parse", "main"]), main_before);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n",
+                "the uncommitted change goes along to 'other'"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_branch_menu_fast_forwards_and_rebases_the_current_branch() {
+    run_isolated!(
+        "e2e_branch_menu_fast_forwards_and_rebases_the_current_branch",
+        |area| {
+            let repo = fixture_repo(area);
+            let ahead = commit_on_branch(&repo, "ahead", "ahead.txt");
+            git(&repo, &["branch", "upstream", "main"]);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "upstream"]);
+            fs::write(repo.join("upstream.txt"), "upstream\n").expect("write upstream.txt");
+            git(&repo, &["add", "upstream.txt"]);
+            git(&repo, &["commit", "-qm", "upstream work"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::FastForward("ahead".to_string()));
+            d.run_until("main to reach ahead", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.head.as_deref() == Some(ahead.as_str()))
+            });
+            assert_eq!(head_hash(&repo), ahead);
+
+            // Like `git rebase upstream`: refused with unstaged changes, nothing touched...
+            let rebase = |d: &mut Driver| {
+                d.app.handle_branch_action(
+                    &ctx,
+                    BranchAction::RebaseCurrentOnto("upstream".to_string()),
+                );
+                d.run_until("the rebase to end", |app| {
+                    app.local_jobs_pending == 0 && status_text(app).starts_with("Rebase")
+                });
+                status_text(&d.app)
+            };
+            let status = rebase(&mut d);
+            assert!(is_failure_status(&status), "{status}");
+            assert!(status.contains("unstaged changes"), "{status}");
+            assert_eq!(head_hash(&repo), ahead);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n"
+            );
+
+            // ...unless the user's git configuration says to stash them around it.
+            git(&repo, &["config", "rebase.autoStash", "true"]);
+            d.app.status_message = None;
+            let status = rebase(&mut d);
+            assert!(status.starts_with("Rebased onto"), "{status}");
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "-2", "main"]),
+                "ahead work\nupstream work\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n",
+                "the uncommitted change survives the rebase"
+            );
+        },
+    );
+}
+
+#[test]
+fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
+    run_isolated!(
+        "e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it",
+        |area| {
+            let repo = fixture_repo(area);
+            let side = repo.parent().unwrap().join("side-tree");
+            git(
+                &repo,
+                &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+            );
+            fs::write(side.join("work.txt"), "not committed\n").expect("write work.txt");
+            let side_path = canonical_path(&side)
+                .expect("canonical worktree")
+                .to_string_lossy()
+                .into_owned();
+            let mut d = Driver::open(&repo);
+            d.run_until("the worktree to be listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 2)
+            });
+            let ctx = d.ctx.clone();
+            let remove = |d: &mut Driver| {
+                d.app.handle_sidebar_action(
+                    &ctx,
+                    SidebarAction::RemoveWorktree {
+                        path: side_path.clone(),
+                        force: false,
+                    },
+                );
+                d.run_until("the removal to end", |app| app.local_jobs_pending == 0);
+            };
+
+            // Like `git worktree remove`: refused while the worktree has untracked files.
+            remove(&mut d);
+            let status = status_text(&d.app);
+            assert!(is_failure_status(&status), "{status}");
+            assert!(side.join("work.txt").exists());
+
+            fs::remove_file(side.join("work.txt")).expect("remove work.txt");
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::LockWorktreePrompt(side_path.clone()));
+            d.settle();
+            d.type_text("on a USB disk");
+            d.click_label("Cancel");
+            d.settle();
+            assert!(!git_stdout(&repo, &["worktree", "list", "--porcelain"]).contains("locked"));
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::LockWorktreePrompt(side_path.clone()));
+            d.settle();
+            d.type_text("on a USB disk");
+            d.click_label("Lock Worktree");
+            d.run_until("the lock", |app| {
+                app.prompt_modal.is_none() && app.local_jobs_pending == 0
+            });
+            assert!(
+                git_stdout(&repo, &["worktree", "list", "--porcelain"])
+                    .contains("locked on a USB disk"),
+                "{}",
+                status_text(&d.app)
+            );
+
+            remove(&mut d);
+            assert!(side.exists(), "a locked worktree is not removed");
+
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::UnlockWorktree(side_path.clone()));
+            d.run_until("the unlock", |app| app.local_jobs_pending == 0);
+            remove(&mut d);
+            d.run_until("the worktree to go from the list", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.len() == 1)
+            });
+            assert!(!side.exists());
+        },
+    );
+}

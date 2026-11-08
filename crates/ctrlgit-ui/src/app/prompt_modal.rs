@@ -274,14 +274,6 @@ pub enum PromptModal {
         /// A Git command is still running (quitting can wait for it).
         running: bool,
     },
-    ConflictResolver {
-        paths: Vec<String>,
-        selected_path: Option<String>,
-        versions: Option<ConflictVersions>,
-        draft: String,
-        error: Option<String>,
-        confirm_abort: bool,
-    },
 }
 
 /// What a dialog asks the app to run once it closes, so git never runs on the UI thread.
@@ -326,33 +318,6 @@ impl DialogRun {
     fn job(job: Option<QueuedJob>) -> Option<Self> {
         job.map(Self::Job)
     }
-}
-
-fn reload_conflict_resolver(
-    repo_root: &str,
-    paths: &mut Vec<String>,
-    selected_path: &mut Option<String>,
-    versions: &mut Option<ConflictVersions>,
-    draft: &mut String,
-    error: &mut Option<String>,
-) -> Result<(), String> {
-    *paths = get_unresolved_conflict_paths(repo_root).map_err(|e| e.to_string())?;
-    let next_path = selected_path
-        .as_ref()
-        .filter(|path| paths.contains(path))
-        .cloned()
-        .or_else(|| paths.first().cloned());
-    *selected_path = next_path.clone();
-    *versions = next_path
-        .as_deref()
-        .map(|path| get_conflict_versions(repo_root, path).map_err(|e| e.to_string()))
-        .transpose()?;
-    *draft = versions
-        .as_ref()
-        .and_then(|versions| versions.working.clone())
-        .unwrap_or_default();
-    *error = None;
-    Ok(())
 }
 
 /// Explains what a destructive action will do, and names its confirm button.
@@ -576,9 +541,6 @@ pub(super) fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
     repo_root: &str,
-    editor_command: &str,
-    line_ending: LineEnding,
-    active_operation: Option<&str>,
     folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     patch_file_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     run: &mut Option<DialogRun>,
@@ -677,7 +639,6 @@ pub(super) fn render_prompt_modal(
             PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
             PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
-            PromptModal::ConflictResolver { .. } => "Resolve Conflicts",
             PromptModal::LeaveConfirm {
                 target: LeaveTarget::Quit,
                 ..
@@ -693,7 +654,6 @@ pub(super) fn render_prompt_modal(
             ctx.data_mut(|d| d.insert_temp(focus_key, title));
         }
 
-        let is_resolver = matches!(m, PromptModal::ConflictResolver { .. });
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
         let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
         // The commands of an untrusted repository are long lines of code.
@@ -707,26 +667,20 @@ pub(super) fn render_prompt_modal(
         };
         egui::Window::new(title)
             .collapsible(false)
-            .resizable(is_resolver || is_locally_ignored || is_pr_modal)
-            .default_size(if is_resolver {
-                vec2(1000.0, 760.0)
-            } else if is_pr_modal {
+            .resizable(is_locally_ignored || is_pr_modal)
+            .default_size(if is_pr_modal {
                 vec2(640.0, 440.0)
             } else if is_locally_ignored {
                 vec2(580.0, 380.0)
             } else {
                 vec2(prompt_w, 320.0)
             })
-            .min_width(if is_resolver { 820.0 } else { prompt_w })
+            .min_width(prompt_w)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             // Long branch or path names wrap instead of widening the dialog past its buttons.
-            .max_width(if is_resolver || is_pr_modal { f32::INFINITY } else { prompt_w })
+            .max_width(if is_pr_modal { f32::INFINITY } else { prompt_w })
             .show(ctx, |ui| {
-                if is_resolver {
-                    ui.set_min_width(820.0);
-                } else {
-                    ui.set_width(prompt_w - 2.0 * ui.spacing().window_margin.leftf());
-                }
+                ui.set_width(prompt_w - 2.0 * ui.spacing().window_margin.leftf());
                 match m {
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
@@ -2941,273 +2895,6 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::ConflictResolver {
-                        paths,
-                        selected_path,
-                        versions,
-                        draft,
-                        error,
-                        confirm_abort,
-                    } => {
-                        let mut choose_side = None;
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(220.0);
-                                ui.label(
-                                    egui::RichText::new(format!("Unresolved files ({})", paths.len()))
-                                        .strong()
-                                        .color(warning()),
-                                );
-                                ui.separator();
-                                egui::ScrollArea::vertical()
-                                    .max_height(440.0)
-                                    .show(ui, |ui| {
-                                        for path in paths.iter() {
-                                            if ui
-                                                .selectable_label(
-                                                    selected_path.as_deref() == Some(path.as_str()),
-                                                    path,
-                                                )
-                                                .clicked()
-                                            {
-                                                *selected_path = Some(path.clone());
-                                                match get_conflict_versions(repo_root, path) {
-                                                    Ok(new_versions) => {
-                                                        *draft = new_versions
-                                                            .working
-                                                            .clone()
-                                                            .unwrap_or_default();
-                                                        *versions = Some(new_versions);
-                                                        *error = None;
-                                                    }
-                                                    Err(e) => *error = Some(e.to_string()),
-                                                }
-                                            }
-                                        }
-                                    });
-                            });
-                            ui.separator();
-                            ui.vertical(|ui| {
-                                ui.set_min_width(560.0);
-                                if let (Some(path), Some(file_versions)) =
-                                    (selected_path.as_deref(), versions.as_ref())
-                                {
-                                    ui.label(
-                                        egui::RichText::new(path)
-                                            .font(font_code())
-                                            .strong()
-                                            .color(info()),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        if ui.button("Use Current").clicked() {
-                                            choose_side = Some(true);
-                                        }
-                                        if ui.button("Use Incoming").clicked() {
-                                            choose_side = Some(false);
-                                        }
-                                        if ui.button("Open in External Editor").clicked() {
-                                            let full_path =
-                                                std::path::Path::new(repo_root).join(path);
-                                            let full_path = full_path.to_string_lossy();
-                                            match ctrlgit_core::open_in_editor(
-                                                &full_path,
-                                                editor_command,
-                                            ) {
-                                                Ok(()) => {
-                                                    status_update = Some(format!(
-                                                        "Opened '{}' in external editor",
-                                                        path
-                                                    ));
-                                                }
-                                                Err(e) => *error = Some(e),
-                                            }
-                                        }
-                                    });
-                                    ui.columns(2, |columns| {
-                                        columns[0].label(
-                                            egui::RichText::new("CURRENT (ours)")
-                                                .strong()
-                                                .color(success()),
-                                        );
-                                        columns[1].label(
-                                            egui::RichText::new("INCOMING (theirs)")
-                                                .strong()
-                                                .color(info()),
-                                        );
-                                        let mut current_text = file_versions
-                                            .current
-                                            .clone()
-                                            .unwrap_or_else(|| "(deleted on current side)".into());
-                                        let mut incoming_text = file_versions
-                                            .incoming
-                                            .clone()
-                                            .unwrap_or_else(|| "(deleted on incoming side)".into());
-                                        columns[0].add_enabled(
-                                            false,
-                                            egui::TextEdit::multiline(&mut current_text)
-                                                .desired_rows(9)
-                                                .code_editor()
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                        columns[1].add_enabled(
-                                            false,
-                                            egui::TextEdit::multiline(&mut incoming_text)
-                                                .desired_rows(9)
-                                                .code_editor()
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                    });
-                                    egui::CollapsingHeader::new("Common ancestor (base)")
-                                        .default_open(false)
-                                        .show(ui, |ui| {
-                                            let mut base_text = file_versions
-                                                .base
-                                                .clone()
-                                                .unwrap_or_else(|| {
-                                                    "(no common ancestor version)".into()
-                                                });
-                                            ui.add_enabled(
-                                                false,
-                                                egui::TextEdit::multiline(&mut base_text)
-                                                    .desired_rows(5)
-                                                    .code_editor()
-                                                    .desired_width(f32::INFINITY),
-                                            );
-                                        });
-                                    if let Some(message) = file_versions.working_error.as_deref() {
-                                        ui.colored_label(warning(), message);
-                                    }
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        egui::RichText::new("Resolution")
-                                            .strong()
-                                            .color(text_primary()),
-                                    );
-                                    ui.add(
-                                        egui::TextEdit::multiline(draft)
-                                            .desired_rows(12)
-                                            .code_editor()
-                                            .desired_width(f32::INFINITY),
-                                    );
-                                } else {
-                                    ui.label(
-                                        egui::RichText::new("All conflicts are resolved.")
-                                            .strong()
-                                            .color(success()),
-                                    );
-                                }
-                            });
-                        });
-
-                        if let (Some(use_current), Some(path)) =
-                            (choose_side, selected_path.as_deref())
-                        {
-                            match resolve_conflict_with_side(repo_root, path, use_current) {
-                                Ok(()) => {
-                                    status_update = Some(format!(
-                                        "Used {} version for '{}'",
-                                        if use_current { "current" } else { "incoming" },
-                                        path
-                                    ));
-                                    if let Err(e) = reload_conflict_resolver(
-                                        repo_root,
-                                        paths,
-                                        selected_path,
-                                        versions,
-                                        draft,
-                                        error,
-                                    ) {
-                                        *error = Some(e);
-                                    }
-                                }
-                                Err(e) => *error = Some(e.to_string()),
-                            }
-                        }
-
-                        if let Some(message) = error.as_deref() {
-                            ui.colored_label(danger(), message);
-                        }
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if let Some(path) = selected_path.clone() {
-                                if ui.button("Mark resolved (external editor)").clicked() {
-                                    match mark_conflict_resolved(repo_root, &path) {
-                                        Ok(()) => {
-                                            status_update =
-                                                Some(format!("Marked '{}' as resolved", path));
-                                            if let Err(e) = reload_conflict_resolver(
-                                                repo_root,
-                                                paths,
-                                                selected_path,
-                                                versions,
-                                                draft,
-                                                error,
-                                            ) {
-                                                *error = Some(e);
-                                            }
-                                        }
-                                        Err(e) => *error = Some(e.to_string()),
-                                    }
-                                }
-                                if ui.button("Save resolution & stage").clicked() {
-                                    match save_conflict_resolution_with(repo_root, &path, draft, line_ending) {
-                                        Ok(()) => {
-                                            status_update = Some(format!("Resolved '{}'", path));
-                                            if let Err(e) = reload_conflict_resolver(
-                                                repo_root,
-                                                paths,
-                                                selected_path,
-                                                versions,
-                                                draft,
-                                                error,
-                                            ) {
-                                                *error = Some(e);
-                                            }
-                                        }
-                                        Err(e) => *error = Some(e.to_string()),
-                                    }
-                                }
-                            }
-                            if active_operation == Some("merge") {
-                                if ui
-                                    .add_enabled(
-                                        paths.is_empty(),
-                                        egui::Button::new("Continue merge"),
-                                    )
-                                    .clicked()
-                                {
-                                    match merge_continue(repo_root) {
-                                        Ok(()) => {
-                                            status_update = Some("Merge completed".to_string());
-                                            close = true;
-                                        }
-                                        Err(e) => *error = Some(e.to_string()),
-                                    }
-                                }
-                                if *confirm_abort {
-                                    if ui.button("Confirm abort").clicked() {
-                                        match merge_abort(repo_root) {
-                                            Ok(()) => {
-                                                status_update = Some("Merge aborted".to_string());
-                                                close = true;
-                                            }
-                                            Err(e) => *error = Some(e.to_string()),
-                                        }
-                                    }
-                                    if ui.button("Keep merge").clicked() {
-                                        *confirm_abort = false;
-                                    }
-                                } else if ui.button("Abort merge…").clicked() {
-                                    *confirm_abort = true;
-                                }
-                            }
-                            if ui.button("Close").clicked() {
-                                close = true;
-                            }
-                        });
-                    }
                     PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
@@ -3244,20 +2931,11 @@ Commits on your local branches will not be affected."
 
                                 if ui.add(btn_delete).clicked() {
                                     let (branches, force) = (branches.clone(), *force);
+                                    // Told like the sidebar's: a branch refused is a failure, not news.
                                     *run = DialogRun::job(queue("Deleting branches", None, move |root| {
-                                        let mut deleted = 0;
-                                        let mut errors = Vec::new();
-                                        for b in &branches {
-                                            match delete_branch(root, b, force) {
-                                                Ok(_) => deleted += 1,
-                                                Err(e) => errors.push(format!("{}: {}", b, e)),
-                                            }
-                                        }
-                                        Ok(if errors.is_empty() {
-                                            format!("Deleted all {} local branches", deleted)
-                                        } else {
-                                            format!("Deleted {}/{} branches (errors: {})", deleted, branches.len(), errors.join("; "))
-                                        })
+                                        Ok(run_each(&branches, "Deleted branches:", |b| {
+                                            delete_branch(root, b, force).map_err(|e| e.to_string())
+                                        }))
                                     }));
                                     close = true;
                                 }
@@ -3299,19 +2977,9 @@ Commits on your local branches will not be affected."
                                 if ui.add(btn_delete).clicked() {
                                     let tags = tags.clone();
                                     *run = DialogRun::job(queue("Deleting tags", None, move |root| {
-                                        let mut deleted = 0;
-                                        let mut errors = Vec::new();
-                                        for t in &tags {
-                                            match delete_tag(root, t) {
-                                                Ok(_) => deleted += 1,
-                                                Err(e) => errors.push(format!("{}: {}", t, e)),
-                                            }
-                                        }
-                                        Ok(if errors.is_empty() {
-                                            format!("Deleted all {} tags", deleted)
-                                        } else {
-                                            format!("Deleted {}/{} tags (errors: {})", deleted, tags.len(), errors.join("; "))
-                                        })
+                                        Ok(run_each(&tags, "Deleted tags:", |t| {
+                                            delete_tag(root, t).map_err(|e| e.to_string())
+                                        }))
                                     }));
                                     close = true;
                                 }

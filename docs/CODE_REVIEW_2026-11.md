@@ -14,7 +14,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 0.5 | Basso | Riprodotto | Due dipendenze a versioni ritirate (yanked) | **Corretto** |
 | 0.6 | Basso | Riprodotto | Sei crate non più mantenuti, uno solo eliminabile da noi | **Corretto** (`instant`); gli altri accettati |
 | 0.7 | Basso | Verificato sul codice | Tre dipendenze dichiarate e mai usate | **Corretto** |
-| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | **Corretto per `forge.rs`** (60% → 91% delle righe di `ctrlgit-core`, vedi *Ripresa*); gli altri moduli rimisurati nella *Terza ripresa*, rimandati |
+| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | **Corretto per `forge.rs`** (60% → 91% delle righe di `ctrlgit-core`, vedi *Ripresa*), `app/prompt_modal.rs` (57% → 79%) e `app/actions.rs` (32% → 41%, vedi *Quarta ripresa*); gli altri moduli rimisurati nella *Terza ripresa*, rimandati |
 | 0.9 | Basso | Verificato sul codice | Skill `verify` superata: parla di ~380 test, sono 944 | **Corretto** |
 | 0.10 | Medio | Riprodotto | Shift+click nella lista Staged piatta non seleziona l'intervallo | **Corretto** |
 | 1.1 | Medio | Riprodotto | Un ref che inizia con `-` arriva a git come opzione: `--output=` sovrascrive un file | **Corretto** |
@@ -3346,3 +3346,56 @@ tutto al 74,9% (4.493 su 17.875). I buchi che contano sono due: `app/prompt_moda
 e `to_lowercase` di ogni nome a ogni frame in `sidebar/mod.rs`; le righe fuori dalla vista si
 saltano), 9.7 (circa 130 nomi `pub` del core non nominati fuori dal crate, 97 funzioni: `forge.rs`
 19, `ai.rs` 16, `config.rs` 15, `types.rs` 10; il conteggio è a parole, come la prima volta).
+
+### Quarta ripresa: copertura dei dialoghi e delle azioni, su Windows (2026-11-08, da `ea0434d`)
+
+Ripreso 0.8 per i due buchi indicati nella *Terza ripresa*. Report per riga con
+`cargo llvm-cov nextest -p ctrlgit-ui --locked`; prima della modifica i due file avevano gli stessi
+numeri della misura su `f3889a4`. Prima di scrivere i test, i rami scoperti sono stati scelti con
+l'utente, in quattro gruppi.
+
+| Gruppo | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| Codice morto | La modale `PromptModal::ConflictResolver` (*Use current/incoming*, *Save resolution & stage*, *Abort merge*) non veniva mai aperta: nessuno la costruiva più dopo l'arrivo dell'editor dei conflitti. Tolte la modale (circa 270 righe), `reload_conflict_resolver` e i tre argomenti di `render_prompt_modal` che usava solo lei (`editor_command`, `line_ending`, `active_operation`). | — |
+| Cancellazioni di ref | *Delete all local branches/tags on this commit* (grafo), la selezione multipla della barra laterale (branch, tag, un tag solo), *Delete remote branch* dal grafo, più branch remoti dalla barra laterale, *Delete remote tag*, *Push tags*. **Corretto**: i due *Delete all* del grafo scrivevano "Deleted 0/2 branches (errors: …)", che `is_failure_status` non riconosce, quindi un branch non mergiato rifiutato da `git branch -d` passava come notizia (la classe di 5.8). Ora passano da `run_each`, come la barra laterale: "Deleted branches: 0 of 2; not done: …". | `e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced`, `e2e_deleting_all_tags_on_a_commit_asks_first`, `e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`, `e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation` (remoto bare) |
+| Force push, squash/fixup | I due bottoni del dialogo *Confirm Force Push* non erano mai stati cliccati. Ora, con il commit di un collega mai scaricato, *Force with Lease* rifiuta e il remoto non cambia, mentre *Force* lo sovrascrive. *Squash* e *Fixup* di un commit lasciato su un altro (`CommitDropAction`) e *Create squash! Commit*. | `e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it`, `e2e_a_commit_dropped_on_another_is_squashed_or_fixed_up_only_when_chosen`, `e2e_a_squash_commit_is_created_only_when_confirmed` |
+| Azioni git dei menu | Merge per trascinamento in un branch che non è quello corrente, *Fast-forward* e *Rebase onto* dal menu del branch, *Remove worktree* senza forzare, *Lock*/*Unlock worktree*, *Branch from stash*. | `e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`, `e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`, `e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it`, `e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it` |
+
+Ogni azione distruttiva è provata con Cancel o Esc (sul repository non cambia niente) e con la
+conferma (l'azione avviene, controllata con git sul repository o sul remoto bare). Dove c'è una
+modifica non committata, il test controlla anche che resti.
+
+**Controllato con `git-semantics`**: *Rebase onto* dal menu (`ops::rebase`, cioè `git rebase
+<onto>`) rifiuta con modifiche non committate ("cannot rebase: You have unstaged changes"),
+mentre *Squash*/*Fixup* passano sempre `--autostash` e pull e checkout seguono le impostazioni
+`ctrlgit.*.autostash`. Rifiutare è quello che fa git, e con `rebase.autoStash=true` nella
+configurazione dell'utente il rebase passa e tiene la modifica: la regola "la configurazione
+dell'utente vince" chiede di non forzare `--autostash`. Il test prova entrambi i casi; non si
+cambia niente. Lo stesso vale per il merge per trascinamento in un branch non corrente: prima
+`git checkout` (senza l'autostash di CtrlGit), poi `git merge`, e la modifica non committata
+segue il checkout come farebbe git.
+
+**Copertura** (righe, `cargo llvm-cov nextest -p ctrlgit-ui`, Windows):
+
+| File | Prima | Dopo |
+| :--- | :--- | :--- |
+| `app/prompt_modal.rs` | 57,2% (1.246 scoperte su 2.914) | **78,8%** (557 su 2.623; 291 righe in meno tolte come codice morto) |
+| `app/actions.rs` | 32,4% (668 su 988) | **40,8%** (585 su 988) |
+| `ctrlgit-ui` | 84,8% (10.442 su 68.821) | 86,2% (9.584 su 69.197) |
+
+In `actions.rs` restano scoperte soprattutto le voci che non lanciano git o che lo fanno per
+altre strade già provate: copia del nome negli appunti, mute e solo, apertura di dialoghi, editor
+e terminale esterni, le voci della palette che girano la stessa funzione del pulsante della
+toolbar (Fetch, Pull, Push, Stage All, Unstage All), LFS, rerere, sottomoduli e pull request
+(provati nel core o con altri test e2e).
+
+**Durata**: gli 11 test nuovi durano 1,6–7,5 s ciascuno da soli e 8–30 s nella suite sotto
+coverage, dove girano in parallelo agli altri. Il binario della libreria `ctrlgit-ui` con
+`cargo test` è passato da 106 s a 115 s. La suite sotto `cargo llvm-cov nextest` è passata da
+107 s a 130 s, ma lo stesso giro ha rallentato anche i test che c'erano già (il più lento,
+`e2e_a_commit_deep_in_the_history_is_brought_into_view`, da 55 a 66 s), quindi una parte della
+differenza è carico della macchina.
+
+**Verifica** (Windows 11, antivirus aziendale): `cargo fmt --all --check` e `cargo clippy
+--workspace --all-targets --locked -- -D warnings` puliti; `cargo test --workspace --locked
+--no-fail-fast`: 1065 superati, 0 falliti, 9 ignorati in 36 binari.

@@ -737,6 +737,75 @@ fn commit_on_branch(repo: &Path, name: &str, file: &str) -> String {
     git_stdout(repo, &["rev-parse", name]).trim().to_string()
 }
 
+/// The local branches of `repo`, sorted.
+fn local_branches(repo: &Path) -> Vec<String> {
+    git_stdout(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
+/// A bare `origin.git` and `name`, a clone of it with `a.txt` committed as "base" and pushed to
+/// `main`; returns both, the clone canonicalized.
+fn origin_and_clone(area: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let origin = area.join("origin.git");
+    git(
+        area,
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "-b",
+            "main",
+            origin.to_str().expect("UTF-8"),
+        ],
+    );
+    let me = clone_of(area, &origin, name);
+    fs::write(me.join("a.txt"), "base\n").expect("write a.txt");
+    git(&me, &["add", "."]);
+    git(&me, &["commit", "-qm", "base"]);
+    git(&me, &["push", "-q", "-u", "origin", "main"]);
+    (origin, canonical_path(&me).expect("canonical clone"))
+}
+
+/// Clones `origin` into `area/name` with a test identity.
+fn clone_of(area: &Path, origin: &Path, name: &str) -> PathBuf {
+    let dir = area.join(name);
+    git(
+        area,
+        &[
+            "clone",
+            "-q",
+            "-c",
+            "core.autocrlf=false",
+            origin.to_str().expect("UTF-8"),
+            dir.to_str().expect("UTF-8"),
+        ],
+    );
+    git(&dir, &["config", "user.name", name]);
+    git(&dir, &["config", "user.email", "e2e@example.invalid"]);
+    dir
+}
+
+/// The branches and tags `origin` has, as `git ls-remote` would list them.
+fn remote_refs(origin: &Path) -> Vec<String> {
+    git_stdout(
+        origin,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/tags",
+        ],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
 fn current_branch_is(name: &'static str) -> impl Fn(&CtrlGitApp) -> bool {
     move |app| app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some(name)
 }

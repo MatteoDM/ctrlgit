@@ -1094,3 +1094,124 @@ fn e2e_clicks_read_git_on_a_thread() {
         );
     });
 }
+
+#[test]
+fn e2e_a_commit_dropped_on_another_is_squashed_or_fixed_up_only_when_chosen() {
+    run_isolated!(
+        "e2e_a_commit_dropped_on_another_is_squashed_or_fixed_up_only_when_chosen",
+        |area| {
+            let repo = fixture_repo(area);
+            let commit = |file: &str, subject: &str| {
+                git(&repo, &["stash", "-q"]);
+                fs::write(repo.join(file), format!("{subject}\n")).expect("write");
+                git(&repo, &["add", "--", file]);
+                git(&repo, &["commit", "-qm", subject]);
+                git(&repo, &["stash", "pop", "-q"]);
+                head_hash(&repo)
+            };
+            let second = head_hash(&repo);
+            let third = commit("third.txt", "third");
+            let mut d = Driver::open(&repo);
+            let drop_on_second = |d: &mut Driver, source: &str| {
+                d.app.prompt_modal = Some(PromptModal::CommitDropAction {
+                    source_hash: source.to_string(),
+                    source_summary: "source".to_string(),
+                    target_hash: second.clone(),
+                    target_summary: "second".to_string(),
+                });
+                d.settle();
+            };
+            let subjects = |repo: &Path| git_stdout(repo, &["log", "--format=%s"]);
+
+            drop_on_second(&mut d, &third);
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(subjects(&repo), "third\nsecond\nbase\n");
+
+            drop_on_second(&mut d, &third);
+            d.click_label("⚡ Fixup (Keep Target Message)");
+            d.run_until("the fixup", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Fixed up")
+            });
+            assert_eq!(subjects(&repo), "second\nbase\n");
+            assert_eq!(
+                git_stdout(&repo, &["show", "HEAD:third.txt"]),
+                "third\n",
+                "the fixed-up commit's change is in the target"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n",
+                "the uncommitted change survives the rebase"
+            );
+
+            let second = head_hash(&repo);
+            let fourth = commit("fourth.txt", "fourth");
+            d.run_until("the new commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.head.as_deref() == Some(fourth.as_str()))
+            });
+            d.app.prompt_modal = Some(PromptModal::CommitDropAction {
+                source_hash: fourth,
+                source_summary: "fourth".to_string(),
+                target_hash: second,
+                target_summary: "second".to_string(),
+            });
+            d.settle();
+            d.click_label("🔨 Squash (Combine Messages)");
+            d.run_until("the squash", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Squashed")
+            });
+            assert_eq!(git_stdout(&repo, &["rev-list", "--count", "HEAD"]), "2\n");
+            let message = git_stdout(&repo, &["log", "-1", "--format=%B"]);
+            assert!(
+                message.contains("second") && message.contains("fourth"),
+                "{message}"
+            );
+            assert_eq!(git_stdout(&repo, &["show", "HEAD:fourth.txt"]), "fourth\n");
+        },
+    );
+}
+
+#[test]
+fn e2e_a_squash_commit_is_created_only_when_confirmed() {
+    run_isolated!(
+        "e2e_a_squash_commit_is_created_only_when_confirmed",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            git(&repo, &["add", "dir/b.txt"]);
+            let second = head_hash(&repo);
+            let mut d = Driver::open(&repo);
+            let open_dialog = |d: &mut Driver| {
+                d.app.prompt_modal = Some(PromptModal::CreateSquashCommit {
+                    target: base.clone(),
+                    message: String::new(),
+                });
+                d.settle();
+            };
+
+            open_dialog(&mut d);
+            d.type_text("b changed for base");
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(head_hash(&repo), second);
+
+            open_dialog(&mut d);
+            d.type_text("b changed for base");
+            d.click_label("Commit Squash");
+            d.run_until("the squash commit", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Created squash commit")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%B"]).trim(),
+                "squash! base\n\nb changed for base"
+            );
+            assert_eq!(git_stdout(&repo, &["status", "--porcelain"]), "");
+        }
+    );
+}

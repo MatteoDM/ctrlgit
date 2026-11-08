@@ -28,6 +28,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - A conflict resolved in the merge tool, when the remaining conflicts then can't be read, is
   told as a failure (red, with the link to the Git Console) and names the file, instead of
   passing as news for 5 seconds.
+- **Delete all local branches on this commit** and **Delete all tags on this commit** in the
+  graph tell a branch or tag Git refused (a branch not merged, without *Force delete*) as a
+  failure, naming it, like the same deletion from the sidebar; before, "Deleted 0/2 branches"
+  passed as news for 5 seconds.
 
 ## [0.15.0] - 2026-11-08
 

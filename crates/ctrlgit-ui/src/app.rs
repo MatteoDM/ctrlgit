@@ -3785,20 +3785,11 @@ impl eframe::App for CtrlGitApp {
 
         // Modals
 
-        let active_operation = self
-            .repo_state
-            .as_ref()
-            .and_then(|repo| repo.operation.clone());
-        let editor_command = self.config.editor_command.clone();
-        let line_ending = LineEnding::from_setting(&self.config.editor_line_ending);
         let mut run = None;
         let msg = render_prompt_modal(
             &ctx,
             &mut self.prompt_modal,
             &self.repo_root,
-            &editor_command,
-            line_ending,
-            active_operation.as_deref(),
             &self.clone_dest_pick_tx,
             &self.patch_file_pick_tx,
             &mut run,

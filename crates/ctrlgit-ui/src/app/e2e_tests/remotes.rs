@@ -1124,3 +1124,183 @@ fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
         },
     );
 }
+
+#[test]
+fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
+    run_isolated!(
+        "e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(
+                &me,
+                &[
+                    "push",
+                    "-q",
+                    "origin",
+                    "main:topic1",
+                    "main:topic2",
+                    "main:topic3",
+                ],
+            );
+            git(&me, &["tag", "v1"]);
+            git(&me, &["push", "-q", "origin", "v1"]);
+            git(&me, &["fetch", "-q", "origin"]);
+            git(&me, &["tag", "local1"]);
+            git(&me, &["tag", "local2"]);
+            // The driver waits for a working-tree change before it starts.
+            fs::write(
+                me.join("scratch.txt"),
+                "untracked
+",
+            )
+            .expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+            d.run_until("the remote branches", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_branches.len() >= 4)
+            });
+            let ctx = d.ctx.clone();
+            let has_ref = |name: &str| remote_refs(&origin).iter().any(|r| r == name);
+
+            // One branch, from the graph's menu.
+            d.context_click_label("base");
+            d.click_label("🗑 Delete remote branch 'origin/topic1' from origin...");
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::DeleteRemoteBranchConfirm { .. })
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(has_ref("refs/heads/topic1"));
+            d.context_click_label("base");
+            d.click_label("🗑 Delete remote branch 'origin/topic1' from origin...");
+            d.click_label("Delete from Remote");
+            d.run_until("topic1 to go", |app| {
+                app.local_jobs_pending == 0
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.remote_branches.iter().all(|b| b.name != "origin/topic1")
+                    })
+            });
+            assert!(!has_ref("refs/heads/topic1"));
+
+            // Several, picked in the sidebar.
+            let picked = vec!["origin/topic2".to_string(), "origin/topic3".to_string()];
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::DeleteRemoteBranches(picked.clone()));
+            d.settle();
+            assert!(d.has("Delete Remote Branches"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(has_ref("refs/heads/topic2") && has_ref("refs/heads/topic3"));
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::DeleteRemoteBranches(picked));
+            d.settle();
+            d.click_label("Delete remote branches");
+            d.run_until("topic2 and topic3 to go", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Deleted remote")
+            });
+            assert_eq!(status_text(&d.app), "Deleted remote branches: 2");
+            assert_eq!(remote_refs(&origin), ["refs/heads/main", "refs/tags/v1"]);
+
+            // A tag on the remote; the local one stays.
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::DeleteRemoteTagPrompt("v1".to_string()),
+            );
+            d.settle();
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::DeleteRemoteTagConfirm { .. })
+                ),
+                "{}",
+                status_text(&d.app)
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(has_ref("refs/tags/v1"));
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::DeleteRemoteTagPrompt("v1".to_string()),
+            );
+            d.settle();
+            d.click_label("Delete Tag from Remote");
+            d.run_until("the remote tag to go", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            d.run_until("v1 to leave the remote", |_| !has_ref("refs/tags/v1"));
+            assert!(git_stdout(&me, &["tag"]).contains("v1"));
+
+            // Tags picked together are pushed together.
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::PushTags(vec!["local1".to_string(), "local2".to_string()]),
+            );
+            d.run_until("the tags to be pushed", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Pushed tags:")
+            });
+            assert!(has_ref("refs/tags/local1") && has_ref("refs/tags/local2"));
+        },
+    );
+}
+
+#[test]
+fn e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it() {
+    run_isolated!(
+        "e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "colleague work"]);
+            git(&other, &["push", "-q"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "my work"]);
+            let origin_log = || git_stdout(&origin, &["log", "--format=%s", "main"]);
+            fs::write(
+                me.join("scratch.txt"),
+                "untracked
+",
+            )
+            .expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+            let ctx = d.ctx.clone();
+            let open_dialog = |d: &mut Driver| {
+                d.app
+                    .handle_branch_action(&ctx, BranchAction::ForcePushPrompt("main".to_string()));
+                d.settle();
+                assert!(d.has("Confirm Force Push"), "{:?}", d.visible_labels());
+            };
+
+            open_dialog(&mut d);
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(origin_log(), "colleague work\nbase\n");
+
+            // The lease holds: the colleague's commit was never fetched, let alone integrated.
+            open_dialog(&mut d);
+            d.click_label("Force with Lease (Safe)");
+            d.run_until("the refused push", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none()
+            });
+            let status = status_text(&d.app);
+            assert!(is_failure_status(&status), "{status}");
+            assert_eq!(origin_log(), "colleague work\nbase\n");
+
+            open_dialog(&mut d);
+            d.click_label("Force (--force)");
+            d.run_until("the forced push", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Force-pushed")
+            });
+            assert_eq!(origin_log(), "my work\nbase\n");
+        },
+    );
+}

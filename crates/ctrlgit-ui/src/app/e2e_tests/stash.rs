@@ -795,3 +795,49 @@ fn e2e_a_stash_and_its_files_are_named_where_they_are_shown() {
         },
     );
 }
+
+#[test]
+fn e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it() {
+    run_isolated!(
+        "e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "wip b"]);
+            fs::write(
+                repo.join("scratch.txt"),
+                "untracked
+",
+            )
+            .expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            let ctx = d.ctx.clone();
+            let open_dialog = |d: &mut Driver| {
+                d.app.handle_sidebar_action(
+                    &ctx,
+                    SidebarAction::BranchFromStashPrompt("stash@{0}".to_string()),
+                );
+                d.settle();
+                assert!(d.has("Branch from Stash"), "{:?}", d.visible_labels());
+            };
+
+            open_dialog(&mut d);
+            d.type_text("from-stash");
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(local_branches(&repo), ["main"]);
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+
+            open_dialog(&mut d);
+            d.type_text("from-stash");
+            d.click_label("Create Branch");
+            d.run_until("the branch from the stash", |app| {
+                app.local_jobs_pending == 0 && current_branch_is("from-stash")(app)
+            });
+            assert_eq!(git_stdout(&repo, &["stash", "list"]), "");
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read b.txt"),
+                "bee changed\n"
+            );
+        },
+    );
+}
