@@ -62,15 +62,18 @@ Config round-trips use the isolated-child pattern in `public_api_e2e.rs`
 `--exact <name>` and `XDG_CONFIG_HOME` pointing to a temp dir. It is `#[cfg(target_os = "linux")]`
 because only Linux honours `XDG_CONFIG_HOME`.
 
-## Headless UI end-to-end tests — `crates/ctrlgit-ui/src/app/e2e_tests.rs`
+## Headless UI end-to-end tests — `crates/ctrlgit-ui/src/app/e2e_tests/`
 
 These live inside the crate (`#[cfg(test)] mod e2e_tests;` in `app.rs`) so they can build a
-`CtrlGitApp` with `from_context` and read its private state. Template:
+`CtrlGitApp` with `from_context` and read its private state. The harness and the helpers
+(`Driver`, `run_isolated!`, fixtures) are in `mod.rs`; the tests are in one file per topic
+(`branches.rs`, `changes.rs`, `conflicts.rs`, `diffs.rs`, `stash.rs`, `settings.rs`, ...), and a
+new one goes in the file of its topic. Template:
 
 ```rust
 #[test]
 fn e2e_<area>_<behaviour>() {
-    run_isolated("e2e_<area>_<behaviour>", |area| {   // name MUST equal the fn name
+    run_isolated!("e2e_<area>_<behaviour>", |area| {  // name MUST equal the fn name
         let repo = fixture_repo(area);                 // 2 commits + unstaged edit to dir/b.txt
         let mut d = Driver::open(&repo);               // waits until repo_state has changes
 
@@ -83,9 +86,10 @@ fn e2e_<area>_<behaviour>() {
 }
 ```
 
-- `run_isolated` re-runs the test in a child process with `XDG_CONFIG_HOME` and `HOME` set to a
-  temp area, because the app saves config on many clicks. The string must match the test function
-  name exactly or the child runs nothing and the test passes vacuously.
+- `run_isolated!` re-runs the test in a child process with `XDG_CONFIG_HOME` and `HOME` set to a
+  temp area, because the app saves config on many clicks. The macro adds the test's module
+  (`module_path!()`); the string must match the test function name exactly, and a child that ran
+  no test fails the parent ("ran no test").
 - `Driver` feeds `RawInput` through the same `logic` + `ui` path eframe uses on a 1440×900
   viewport, and finds widgets through AccessKit and painted text. Helpers: `click_label`,
   `click_label_below_toolbar` (when the label also exists in the toolbar), `context_click_label`
@@ -118,10 +122,10 @@ ranking) get plain unit tests in the module's `mod tests`.
 cargo test --workspace --locked --no-fail-fast      # what CI runs (Linux, Windows, macOS)
 cargo test -p ctrlgit-core --test test_conflict_ops # one core integration file
 cargo test -p ctrlgit-ui --lib app::e2e_tests       # all app e2e tests
-cargo test -p ctrlgit-ui --lib app::e2e_tests::e2e_toolbar_stash_then_pop_restores_the_change
+cargo test -p ctrlgit-ui --lib app::e2e_tests::stash::e2e_toolbar_stash_then_pop_restores_the_change
 cargo test -p ctrlgit-ui --test conflict_editor_e2e
 ```
 
 Add `-- --nocapture` to see the `[git] ... $ git ...` lines every command prints, which is the
-fastest way to see what an operation actually ran. Inside `run_isolated` the child's output is
+fastest way to see what an operation actually ran. Inside `run_isolated!` the child's output is
 only shown when it fails.

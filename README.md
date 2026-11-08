@@ -142,7 +142,7 @@ ctrlgit-app/
 │       ├── tests/                # Headless UI tests (conflict editor, public widgets)
 │       └── src/
 │           ├── app.rs            # Top-level CtrlGitApp, workbench layout, prompt modals, routing
-│           ├── app/e2e_tests.rs  # Headless end-to-end tests driving the whole app
+│           ├── app/e2e_tests/    # Headless end-to-end tests driving the whole app, by topic
 │           ├── console.rs        # Diagnostic Git command log drawer
 │           ├── dialog.rs         # Safe native folder dialog launcher
 │           ├── graph/

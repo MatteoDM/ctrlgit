@@ -166,6 +166,6 @@ codice che coprono è cambiato.
 | 5. Layer UI | fatta e corretta (2026-11-07): 1 punto alto, 5 medi, 2 bassi |
 | 6. Prestazioni | fatta e corretta (2026-11-07): 3 punti medi, 3 bassi |
 | 7. Piattaforme | fatta e corretta (2026-11-07): 3 punti medi, 8 bassi; verificata su Windows (2026-11-07): 3 medi e 2 bassi in più, corretti; macOS da confermare |
-| 8. Test | fatta e corretta (2026-11-08, su Windows): 2 punti medi, 6 bassi |
+| 8. Test | fatta e corretta (2026-11-08, su Windows; verificata su Linux): 2 punti medi, 10 bassi |
 | 9. Manutenibilità | da fare |
 | 10. CI | da fare |

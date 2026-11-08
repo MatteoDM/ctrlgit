@@ -248,7 +248,7 @@ a node per row and the numbers are 2× too slow. Turn it on only for the untimed
 finds a widget to click.
 
 They print median/p90/max frame times (with tessellation, as the window does) and the heap the
-test binary holds (`live_mb`, a counting allocator in `e2e_tests.rs`). Run them before and after
+test binary holds (`live_mb`, a counting allocator in `e2e_tests/mod.rs`). Run them before and after
 a change and put both numbers in the commit message. Reference numbers on the Windows 11 dev
 machine, after the work that introduced this skill:
 

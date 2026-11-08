@@ -197,7 +197,7 @@ release workflow (next section).
 - **Run tasks fail on Linux with Wayland/X11 or GPU errors**: the system libraries from the setup
   section are missing, or the task was started without a graphical session.
 - **`bash` not found, or the demo task fails, on Windows**: the demo task runs Git Bash from its
-  default folder (`C:\Program Files\Gitinash.exe`), not the `bash` on `PATH`, which may be
+  default folder (`C:\Program Files\Git\bin\bash.exe`), not the `bash` on `PATH`, which may be
   WSL's. The other tasks work from any default terminal, Command Prompt included.
 - **`nfpm` or `appimagetool` not found**: install them as described in the Package section, or
   point the `NFPM` and `APPIMAGETOOL` environment variables at them.

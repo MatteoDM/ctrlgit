@@ -694,6 +694,17 @@ fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let service = format!("CtrlGit-test-{}", std::process::id());
     assert!(ctrlgit_core::credential_cache::use_keychain_service_for_tests(service.clone()));
+    // A test stopped halfway would leave its entries under a service no later run uses (the
+    // process id is in its name): they go when it ends, whatever happened. The service is the
+    // test's own, so this forgets nothing of the user's.
+    struct ForgetTheTestEntries;
+    impl Drop for ForgetTheTestEntries {
+        fn drop(&mut self) {
+            let _ = ctrlgit_core::credential_cache::CredentialCache::default()
+                .forget_all(&ctrlgit_core::credential_cache::SystemKeychain);
+        }
+    }
+    let _forget = ForgetTheTestEntries;
     let dir = temp_dir("keychain");
     init_repo(&dir);
     let config = isolated_config(&dir);

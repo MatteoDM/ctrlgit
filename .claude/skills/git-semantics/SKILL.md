@@ -249,7 +249,7 @@ directories) goes in a per-user location and is checked to belong to the user be
   file contents, `rev-parse HEAD^{tree}`, the remote's log — not only on `Ok(())`.
 - For refusals, assert both the error and that nothing changed.
 - A shortcut or destructive flow also gets a headless e2e test in
-  `crates/ctrlgit-ui/src/app/e2e_tests.rs`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/` (the topic's file).
 
 ## 4. Docs
 

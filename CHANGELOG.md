@@ -71,8 +71,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `node` or `python3` your hooks run — and the integrated terminal starts in UTF-8. Such an app
   gets the system's minimum `PATH` and no `LANG`, unlike one started from a terminal.
 - Windows: Git LFS installed with Git for Windows is found when only Git's `bin` folder, or an
-  older Git for Windows, is on `PATH`: Git for Windows keeps `git-lfs.exe` in `ucrt64in`
-  (`mingw64in` before 2.56), so CtrlGit said Git LFS was not installed and left its files,
+  older Git for Windows, is on `PATH`: Git for Windows keeps `git-lfs.exe` in `ucrt64\bin`
+  (`mingw64\bin` before 2.56), so CtrlGit said Git LFS was not installed and left its files,
   locks and auto-prune off; it now also looks next to the `git` it runs.
 - **Ctrl+P** opens at once and finds files added since it was last opened: it listed the
   repository's files with Git before showing (37 ms with 80 000 files, far longer under an

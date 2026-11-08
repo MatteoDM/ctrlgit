@@ -71,10 +71,10 @@ background work must be cloned into the closure (see how `refresh_state_with_sta
 
 - Core, in `config.rs`'s `mod tests`: deserialize an older JSON that lacks the key and assert the
   default, like `older_config_files_get_the_readable_default_zoom`.
-- UI, in `crates/ctrlgit-ui/src/app/e2e_tests.rs`: open Settings (`d.key(Key::Comma, Modifiers::CTRL)`),
+- UI, in `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs`: open Settings (`d.key(Key::Comma, Modifiers::CTRL)`),
   click the category and the row label, assert `d.app.config.<field>`, then check the behaviour
   changed (see `e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly`). These tests
-  run under `run_isolated`, so saving never touches the real config — never call `save_config` from
+  run under `run_isolated!`, so saving never touches the real config — never call `save_config` from
   a test outside it.
 
 ## 5. Docs

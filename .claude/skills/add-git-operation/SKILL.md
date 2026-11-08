@@ -150,7 +150,7 @@ Other conventions:
 
 ## 4. UI test
 
-Add a headless end-to-end test in `crates/ctrlgit-ui/src/app/e2e_tests.rs` that clicks the real
+Add a headless end-to-end test in the topic's file of `crates/ctrlgit-ui/src/app/e2e_tests/` that clicks the real
 widget by its visible label and checks the repository afterwards (`write-tests` skill). Destructive
 actions need both the "cancel keeps the data" and the "confirm runs it" paths.
 

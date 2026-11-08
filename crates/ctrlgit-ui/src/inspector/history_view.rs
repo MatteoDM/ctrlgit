@@ -344,15 +344,16 @@ pub fn render_file_history(
             }
         });
         let row_h = ui_px(44.0);
-        // A jump set past last frame's end (the commit opened from, in a batch read after the
-        // first rows) must not spring back towards it: on a slow frame it went all the way back.
-        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let mut list = egui::ScrollArea::vertical()
             .id_salt(("file_history_list", &state.path))
             .auto_shrink([false, false]);
         let row_step = row_h + ui.spacing().item_spacing.y;
         let jumped = std::mem::take(&mut state.jump);
         if jumped {
+            // A jump set past last frame's end (the commit opened from, in a batch read after
+            // the first rows) must not spring back towards it: on a slow frame it went all the
+            // way back. Only on the frames that jump: a trackpad still bounces at the edges.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
             list = list.vertical_scroll_offset(state.selected as f32 * row_step);
         }
         let shown = list.show_rows(ui, row_h, entries.len(), |ui, rows| {

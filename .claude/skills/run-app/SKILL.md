@@ -54,7 +54,7 @@ writes `~/.config/ctrlgit/config.json` (macOS `~/Library/Application Support/ctr
 ## Prefer a headless test when possible
 
 Most UI behaviour can be checked without a window by an e2e test in
-`crates/ctrlgit-ui/src/app/e2e_tests.rs` (see the `write-tests` skill) — faster, deterministic, and
+`crates/ctrlgit-ui/src/app/e2e_tests/` (see the `write-tests` skill) — faster, deterministic, and
 it runs in CI. Use the real window for visual/layout questions, GPU/windowing issues, native
 dialogs (`rfd` folder picker), external terminal/editor launching and file-manager reveal, which
 the headless driver cannot exercise.

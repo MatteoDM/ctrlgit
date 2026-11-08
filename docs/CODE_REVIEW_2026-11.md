@@ -94,6 +94,11 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite | **Corretto in parte** (131 s) |
 | 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione | Non corretto |
 | 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` | Rimandato alla fase 9 |
+| 8.9 | Basso | Verificato sul codice | CHANGELOG e `DEVELOPMENT.md`: `\b` nei path di Windows scritto come carattere di controllo | **Corretto** |
+| 8.10 | Basso | Verificato sul codice | README, ARCHITECTURE, sei skill ed esempio `bench_syntax` citano ancora `app/e2e_tests.rs` | **Corretto** |
+| 8.11 | Basso | Verificato sul codice | *File History*: rubber band spento sempre, non solo nei frame del salto | **Corretto** |
+| 8.12 | Basso | Verificato sul codice | Il test del portachiavi fermato a metà lascia voci sotto `CtrlGit-test-<pid>` | **Corretto** |
+| 8.13 | Basso | Dedotto | Windows: *Cancel* termina anche i processi che git lascia vivi apposta (demone fsmonitor) | Non corretto (nota) |
 
 ---
 
@@ -2684,8 +2689,8 @@ parallelo (20 su 20). Il rubber band è riprodotto in modo deterministico da un 
 frame di un secondo (`RawInput::time`): due blocchi di 30 commit, il commit di partenza nel
 secondo; fallisce 3 volte su 3 senza la correzione.
 
-**Correzione**: il rubber band spento sulla lista (come già in diff, blame, Compare e conflitti:
-la skill `performance` lo chiede dove si imposta l'offset a mano); dopo il frame del salto, se
+**Correzione**: il rubber band spento sulla lista nei frame del salto (come già in diff, blame,
+Compare e conflitti: la skill `performance` lo chiede dove si imposta l'offset a mano; 8.11); dopo il frame del salto, se
 la riga selezionata non è in vista, il salto si ripete al frame dopo, al massimo 8 volte, così
 non combatte mai con lo scorrimento dell'utente. Lo stesso spegnimento del rubber band, solo nei
 frame che impostano l'offset, nel grafo (l'area di scorrimento è condivisa dai repository: la
@@ -2784,7 +2789,7 @@ i benchmark in un binario loro è un lavoro per la fase 9.
 
 | Punto | Cosa è cambiato | Test |
 | :--- | :--- | :--- |
-| 8.1 | `history_view.rs`: rubber band spento sulla lista; il salto si ripete finché la riga è in vista (al massimo 8 frame). `graph/canvas.rs`, `code_editor.rs`: rubber band spento nei frame che impostano l'offset. | `the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch` (fallisce 3 su 3 senza) |
+| 8.1 | `history_view.rs`: rubber band spento sulla lista nei frame del salto (8.11); il salto si ripete finché la riga è in vista (al massimo 8 frame). `graph/canvas.rs`, `code_editor.rs`: rubber band spento nei frame che impostano l'offset. | `the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch` (fallisce 3 su 3 senza) |
 | 8.2 | `use_keychain_service_for_tests`; il test usa `CtrlGit-test-<pid>` e controlla di non lasciare niente. | eseguito su Windows, credenziali vere intatte |
 | 8.3 | `run_isolated!` con `module_path!()`; il padre controlla "running 1 test". | tutti i test e2e |
 | 8.4 | `app/e2e_tests/` con `mod.rs` e 15 file per argomento. | tutti i test e2e |
@@ -2804,3 +2809,37 @@ so dire quale. Clippy con `-D warnings` pulito, `cargo fmt` fatto.
   su Windows.
 - La copertura: `forge.rs` resta il file del core più scoperto (620 righe), poi `app.rs` in
   assoluto (4.073).
+
+## Verifica su Linux dei commit delle fasi 7–8 (2026-11-08)
+
+I 10 commit da `a0617bc` a `9ab1006` (verifica su Windows della fase 7, fase 8), rivisti su Linux.
+`/verify` sul codice com'era arrivato: `cargo fmt --check` e clippy con `-D warnings` puliti,
+**1026 superati, 0 falliti, 9 ignorati**: il codice solo Unix e Linux spostato in `e2e_tests/`
+compila e passa. Nessuna regressione dei punti delle fasi 1–7. La divisione degli e2e (8.4)
+controllata riga per riga: gli stessi 280 test e 367 funzioni, le sole differenze sono quelle
+descritte.
+
+- **8.9** — `CHANGELOG.md` (`ucrt64\bin`, `mingw64\bin`) e `docs/DEVELOPMENT.md`
+  (`Git\bin\bash.exe`): il `\b` era diventato un backspace (0x08), e su GitHub le note di
+  rilascio avrebbero mostrato "ucrt64in". Riscritti; nessun altro carattere di controllo nei
+  file di testo del repository.
+- **8.10** — Dopo 8.4 restavano riferimenti a `app/e2e_tests.rs`: `README.md`,
+  `ARCHITECTURE.md`, le skill `write-tests`, `add-git-operation`, `add-setting`, `git-semantics`,
+  `run-app`, `performance`. La skill `write-tests` mostrava ancora `run_isolated(...)` e un
+  comando con un percorso di test che non trova più niente
+  (`app::e2e_tests::e2e_toolbar_stash_…`, ora `app::e2e_tests::stash::…`). `bench_syntax`
+  misurava di default il file sparito ("unreadable"): ora `ops.rs` (8.241 righe).
+- **8.11** — In `history_view.rs` il rubber band era spento sempre sulla lista, a differenza
+  del grafo e dell'editor: il trackpad non rimbalzava mai ai bordi. Ora solo nei frame del
+  salto, compresi quelli ripetuti. `the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch`
+  e `e2e_a_commit_deep_in_the_history_is_brought_into_view` passano.
+- **8.12** — Il test del portachiavi (8.2), se si ferma a metà, lasciava le sue voci sotto
+  `CtrlGit-test-<pid>`, un nome che nessun giro dopo usa più. Ora una guardia le cancella alla
+  fine in ogni caso (`forget_all` sul servizio del test, mai su `CtrlGit`); il controllo finale
+  che `forget_credentials` non lasci niente resta prima della guardia. Non eseguito qui: senza
+  un portachiavi su questa macchina il test resta ignorato.
+- **8.13** — Su Windows lo stop di 7.13 termina tutto il job: anche i processi che git avvia
+  per restare vivi, come il demone fsmonitor con `core.fsmonitor=true`, che su Unix escono dal
+  gruppo con `setsid`. Succede solo su *Cancel*, e il demone riparte al comando dopo. Dedotto
+  dal codice, non provato: da guardare solo se si vede su Windows (Git for Windows potrebbe
+  già avviarlo con `CREATE_BREAKAWAY_FROM_JOB`).

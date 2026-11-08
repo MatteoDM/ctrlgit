@@ -23,7 +23,7 @@ fn main() {
     let mut files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if files.is_empty() {
         files = [
-            "crates/ctrlgit-ui/src/app/e2e_tests.rs",
+            "crates/ctrlgit-core/src/ops.rs",
             "crates/ctrlgit-ui/src/inspector/diff_view.rs",
             "Cargo.lock",
             "scripts/bench_repos.py",

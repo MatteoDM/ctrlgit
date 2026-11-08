@@ -315,7 +315,7 @@ Panels never run Git commands themselves. `render_sidebar`, `render_graph_canvas
 
 All tests use the real `git` binary on temporary repositories and never touch the user's repositories or configuration:
 - `crates/ctrlgit-core/tests/`: integration tests for operations, parsers, conflicts, push/stash workflows, configuration and the watcher.
-- `crates/ctrlgit-ui/src/app/e2e_tests.rs`: headless end-to-end tests. A `Driver` feeds synthetic pointer and keyboard events through the same `logic` + `ui` path eframe uses and locates widgets through AccessKit labels. Each test runs in a child process with `XDG_CONFIG_HOME`/`HOME` pointing to a temporary folder.
+- `crates/ctrlgit-ui/src/app/e2e_tests/`: headless end-to-end tests, one file per topic (`branches.rs`, `diffs.rs`, `stash.rs`, ...) and the harness in `mod.rs`. A `Driver` feeds synthetic pointer and keyboard events through the same `logic` + `ui` path eframe uses and locates widgets through AccessKit labels. Each test runs in a child process with `XDG_CONFIG_HOME`/`HOME` pointing to a temporary folder.
 - `crates/ctrlgit-ui/tests/`: component-level UI tests such as the conflict editor.
 
 CI runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS before any release build.
