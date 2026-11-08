@@ -12,13 +12,14 @@ pub struct WatcherHandle {
     /// Dropped with the handle: its callback holds the thread's channel, which then closes.
     _watcher: RecommendedWatcher,
     /// Set by the thread when it ends.
+    #[cfg(test)]
     ended: Arc<AtomicBool>,
 }
 
 impl WatcherHandle {
-    /// Whether the watcher's thread has ended (for tests).
-    #[doc(hidden)]
-    pub fn ended_flag(&self) -> Arc<AtomicBool> {
+    /// Whether the watcher's thread has ended.
+    #[cfg(test)]
+    fn ended_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.ended)
     }
 }
@@ -111,6 +112,7 @@ pub fn start_watcher(root: &str, changed_tx: Sender<String>) -> AppResult<Watche
 
     Ok(WatcherHandle {
         _watcher: watcher,
+        #[cfg(test)]
         ended,
     })
 }

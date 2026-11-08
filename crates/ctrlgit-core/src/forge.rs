@@ -40,15 +40,6 @@ impl ForgeProvider {
             ForgeProvider::None => "Pull Request",
         }
     }
-
-    pub fn item_name_plural(&self) -> &'static str {
-        match self {
-            ForgeProvider::GitHub => "Pull Requests",
-            ForgeProvider::GitLab => "Merge Requests",
-            ForgeProvider::AzureDevOps => "Pull Requests",
-            ForgeProvider::None => "Pull Requests",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,11 +152,6 @@ pub fn parse_azure_devops_coords(project_path: &str) -> Option<(String, String, 
 pub fn is_gh_installed() -> bool {
     static GH_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *GH_INSTALLED.get_or_init(|| find_cli_binary("gh").is_some())
-}
-
-pub fn is_glab_installed() -> bool {
-    static GLAB_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GLAB_INSTALLED.get_or_init(|| find_cli_binary("glab").is_some())
 }
 
 /// Parses a Git remote URL (HTTPS, SSH, or git://) into `(ForgeProvider, host, project_path)`.

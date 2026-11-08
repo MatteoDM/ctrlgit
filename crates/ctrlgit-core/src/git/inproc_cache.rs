@@ -95,13 +95,13 @@ static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 /// diff context. Taken before the read, so a setting changed while it runs never files its
 /// result under the other mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ReadMode {
+pub(crate) struct ReadMode {
     in_process: bool,
     context_lines: u32,
 }
 
 /// The mode reads run in now.
-pub fn read_mode() -> ReadMode {
+pub(crate) fn read_mode() -> ReadMode {
     ReadMode {
         in_process: crate::git::inproc::enabled(),
         context_lines: crate::ops::diff_context_lines(),
@@ -109,7 +109,7 @@ pub fn read_mode() -> ReadMode {
 }
 
 /// Whether `rev` is a full object id, so that what it names can never change.
-pub fn is_object_id(rev: &str) -> bool {
+pub(crate) fn is_object_id(rev: &str) -> bool {
     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -220,7 +220,7 @@ pub fn commit_detail(root: &str, hash: &str) -> Option<CommitDetail> {
 }
 
 /// Remembers the details of commit `hash`.
-pub fn put_commit_detail(root: &str, mode: ReadMode, hash: &str, detail: &CommitDetail) {
+pub(crate) fn put_commit_detail(root: &str, mode: ReadMode, hash: &str, detail: &CommitDetail) {
     if !is_object_id(hash) {
         return;
     }
@@ -255,7 +255,7 @@ pub fn file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> Option
 }
 
 /// Whether the diff of `path` between `from` and `to` is cached, without counting as a use.
-pub fn has_file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> bool {
+pub(crate) fn has_file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> bool {
     let Some(key) = diff_key(from, to, path) else {
         return false;
     };
@@ -269,7 +269,7 @@ pub fn has_file_diff(root: &str, from: Option<&str>, to: &str, path: &str) -> bo
 }
 
 /// Remembers the diff of `path` between `from` and `to`.
-pub fn put_file_diff(
+pub(crate) fn put_file_diff(
     root: &str,
     mode: ReadMode,
     from: Option<&str>,
@@ -302,7 +302,7 @@ fn blame_key(root: &str, path: &str, ignore_whitespace_and_moves: bool) -> Optio
 
 /// The cached blame of the working-tree file `path`, if neither `HEAD` nor the file changed
 /// since it was read.
-pub fn file_blame(
+pub(crate) fn file_blame(
     root: &str,
     path: &str,
     ignore_whitespace_and_moves: bool,
@@ -319,7 +319,7 @@ pub fn file_blame(
 
 /// Remembers the blame of the working-tree file `path`. Call it with the `HEAD` and file read
 /// before running the blame, so that a change made meanwhile is never hidden.
-pub fn put_file_blame(key: BlameKey, blame: &FileBlameResult) {
+pub(crate) fn put_file_blame(key: BlameKey, blame: &FileBlameResult) {
     let BlameKey { root, mode, key } = key;
     let bytes =
         blame.content.iter().map(|l| l.len() + 24).sum::<usize>() + blame.lines.len() * 160 + 256;
@@ -330,7 +330,7 @@ pub fn put_file_blame(key: BlameKey, blame: &FileBlameResult) {
 }
 
 /// Where a blame about to be read will be cached; see [`put_file_blame`].
-pub struct BlameKey {
+pub(crate) struct BlameKey {
     root: String,
     mode: ReadMode,
     key: Key,
@@ -338,7 +338,7 @@ pub struct BlameKey {
 
 /// The cache key of the blame of `path` as the repository is now; `None` when it can't be
 /// cached (in-process reads off, unborn `HEAD`).
-pub fn blame_cache_key(
+pub(crate) fn blame_cache_key(
     root: &str,
     path: &str,
     ignore_whitespace_and_moves: bool,
@@ -362,7 +362,7 @@ fn blame_at_key(commit: &str, path: &str, ignore_whitespace_and_moves: bool) -> 
 }
 
 /// The cached blame of `path` as committed in `commit`.
-pub fn file_blame_at(
+pub(crate) fn file_blame_at(
     root: &str,
     commit: &str,
     path: &str,
@@ -379,7 +379,7 @@ pub fn file_blame_at(
 }
 
 /// Remembers the blame of `path` as committed in `commit`.
-pub fn put_file_blame_at(
+pub(crate) fn put_file_blame_at(
     root: &str,
     mode: ReadMode,
     commit: &str,
@@ -416,7 +416,13 @@ pub fn compare_files(root: &str, from: &str, to: &str) -> Option<Vec<FileChange>
 }
 
 /// Remembers the files changed between commits `from` and `to`.
-pub fn put_compare_files(root: &str, mode: ReadMode, from: &str, to: &str, files: &[FileChange]) {
+pub(crate) fn put_compare_files(
+    root: &str,
+    mode: ReadMode,
+    from: &str,
+    to: &str,
+    files: &[FileChange],
+) {
     let Some(key) = files_key(from, to) else {
         return;
     };
@@ -440,7 +446,7 @@ fn compare_diff_key(from: &str, to: &str, path: &str) -> Option<Key> {
 }
 
 /// The cached Compare-tab diff of `path` between commits `from` and `to`.
-pub fn compare_file_diff(root: &str, from: &str, to: &str, path: &str) -> Option<String> {
+pub(crate) fn compare_file_diff(root: &str, from: &str, to: &str, path: &str) -> Option<String> {
     let key = compare_diff_key(from, to, path)?;
     match with_repo(root, None, |cache, root| cache.get(root, &key))?? {
         Value::Diff(diff) => Some(diff),
@@ -492,7 +498,7 @@ pub fn forget_compare_diffs() {
 }
 
 /// Remembers the Compare-tab diff of `path` between commits `from` and `to`.
-pub fn put_compare_file_diff(
+pub(crate) fn put_compare_file_diff(
     root: &str,
     mode: ReadMode,
     from: &str,

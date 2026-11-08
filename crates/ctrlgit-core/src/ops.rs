@@ -63,15 +63,6 @@ impl PullMode {
         }
     }
 
-    pub fn setting_value(self) -> &'static str {
-        match self {
-            PullMode::GitConfig => "gitConfig",
-            PullMode::Merge => "merge",
-            PullMode::Rebase => "rebase",
-            PullMode::FastForwardOnly => "ffOnly",
-        }
-    }
-
     /// The menu label, saying what the pull does.
     pub fn label(self) -> &'static str {
         match self {
@@ -780,18 +771,6 @@ pub fn create_tag(
     args.push(at);
     git_exec(root, &args)?;
     Ok(())
-}
-
-pub fn create_tag_annotated(root: &str, name: &str, at: &str, message: &str) -> AppResult<()> {
-    not_an_option(name, "tag name")?;
-    not_an_option(at, "revision")?;
-    create_tag(root, name, at, Some(message), false)
-}
-
-pub fn create_tag_signed(root: &str, name: &str, at: &str, message: Option<&str>) -> AppResult<()> {
-    not_an_option(name, "tag name")?;
-    not_an_option(at, "revision")?;
-    create_tag(root, name, at, message, true)
 }
 
 /// Reads detailed information for a local tag, including annotation and cryptographic signature.

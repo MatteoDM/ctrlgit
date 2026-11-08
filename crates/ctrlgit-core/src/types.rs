@@ -74,13 +74,6 @@ impl SignatureStatus {
     pub fn is_verified(self) -> bool {
         matches!(self, Self::Good | Self::GoodUntrusted)
     }
-
-    pub fn is_warning(self) -> bool {
-        matches!(
-            self,
-            Self::Bad | Self::Expired | Self::ExpiredKey | Self::RevokedKey | Self::Error
-        )
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

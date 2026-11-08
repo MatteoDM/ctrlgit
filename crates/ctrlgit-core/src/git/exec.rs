@@ -167,7 +167,7 @@ pub fn clear_git_command_log() {
 
 /// Why [`run_stoppable`] brought no output back.
 #[derive(Debug)]
-pub enum RunStop {
+pub(crate) enum RunStop {
     /// It could not be started.
     Failed(std::io::Error),
     TimedOut,
@@ -177,7 +177,7 @@ pub enum RunStop {
 /// Runs `cmd` with `input` on its standard input, to its end, and stops it with everything it
 /// started when `timeout` passes or `cancel` is set. What it is given never shows in a process
 /// list, unlike an argument, and has no length limit: Windows allows about 32 KB of those.
-pub fn run_stoppable(
+pub(crate) fn run_stoppable(
     mut cmd: Command,
     input: &[u8],
     timeout: Duration,
@@ -340,7 +340,7 @@ fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
 
 /// Stops a console program started from the GUI from opening its own console window on
 /// Windows. Every `git` call would otherwise flash a `cmd` window. No-op elsewhere.
-pub fn hide_console_window(cmd: &mut Command) {
+pub(crate) fn hide_console_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -354,7 +354,7 @@ pub fn hide_console_window(cmd: &mut Command) {
 /// Whether Windows runs `program` through `cmd.exe`: a `.cmd` or `.bat` shim such as VS Code's
 /// `code.cmd`. That `cmd.exe` is a console program, whose window [`hide_console_window`] keeps
 /// from opening next to the editor or merge tool it starts.
-pub fn runs_through_cmd(program: &Path) -> bool {
+pub(crate) fn runs_through_cmd(program: &Path) -> bool {
     program
         .extension()
         .and_then(|extension| extension.to_str())
@@ -440,7 +440,7 @@ pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
 
 /// [`git_exec_stdin`] returning the output as git wrote it (`git cat-file --batch`, whose
 /// objects may hold bytes that aren't UTF-8).
-pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
+pub(crate) fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
     stdin_data: &str,
@@ -456,7 +456,7 @@ pub fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(
 }
 
 /// [`git_exec_stdin`] passing standard input as bytes: a patch whose files may not be UTF-8.
-pub fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
+pub(crate) fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
     stdin_data: &[u8],
@@ -468,7 +468,7 @@ pub fn git_exec_stdin_raw<P: AsRef<Path>, S: AsRef<str>>(
 }
 
 /// Executes a git command and returns both (stdout, stderr) as Strings.
-pub fn git_exec_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
+pub(crate) fn git_exec_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
 ) -> AppResult<(String, String)> {
@@ -569,7 +569,7 @@ fn git_command(
 /// Runs git and hands over what it writes as it comes, for a read too long to wait for. Setting
 /// `cancel`, also from `on_output`, ends git at once, even while it writes nothing, and is not an
 /// error. The console logs the command, not what it wrote.
-pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
+pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],
     envs: &[(&str, &str)],
@@ -665,7 +665,7 @@ pub fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
 }
 
 /// What a git command cancelled with [`cancellable`] fails with.
-pub const GIT_CANCELLED: &str = "Cancelled before it finished";
+pub(crate) const GIT_CANCELLED: &str = "Cancelled before it finished";
 
 /// Whether an error, as the operation that ran the git command words it ("Pull failed: Git
 /// error: …"), is the one a [`cancellable`] command stopped with.
@@ -891,7 +891,7 @@ fn git_exec_raw<S: AsRef<str>>(
 /// the messages changes: every other category (the character set of file names, of what hooks
 /// print) stays the user's. A `LC_ALL`, which overrides every category, moves to `LANG`, the
 /// lowest level, so `LC_MESSAGES` can override it.
-pub fn english_messages(cmd: &mut Command) {
+pub(crate) fn english_messages(cmd: &mut Command) {
     english_messages_from(
         cmd,
         std::env::var_os("LC_ALL"),

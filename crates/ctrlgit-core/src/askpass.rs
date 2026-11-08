@@ -37,17 +37,17 @@ use std::time::Duration;
 
 /// Where the askpass client finds the CtrlGit that asks: a socket path, or `127.0.0.1:port` on
 /// Windows. Its presence is what makes the executable run as the askpass client.
-pub const SOCKET_ENV: &str = "CTRLGIT_ASKPASS_SOCKET";
+pub(crate) const SOCKET_ENV: &str = "CTRLGIT_ASKPASS_SOCKET";
 /// The token the client presents, so that no other program can ask the user in CtrlGit's name.
-pub const TOKEN_ENV: &str = "CTRLGIT_ASKPASS_TOKEN";
+pub(crate) const TOKEN_ENV: &str = "CTRLGIT_ASKPASS_TOKEN";
 /// Where the credential helper finds the CtrlGit whose credentials it reads; given also to the
 /// git that may not ask.
-pub const CREDENTIAL_SOCKET_ENV: &str = "CTRLGIT_CREDENTIAL_SOCKET";
+pub(crate) const CREDENTIAL_SOCKET_ENV: &str = "CTRLGIT_CREDENTIAL_SOCKET";
 /// The token of the credential helper: it reads and stores credentials, and asks nothing.
-pub const CREDENTIAL_TOKEN_ENV: &str = "CTRLGIT_CREDENTIAL_TOKEN";
+pub(crate) const CREDENTIAL_TOKEN_ENV: &str = "CTRLGIT_CREDENTIAL_TOKEN";
 /// The first argument git passes when it runs CtrlGit as its credential helper, before the
 /// action (`get`, `store`, `erase`).
-pub const CREDENTIAL_HELPER_ARG: &str = "--git-credential";
+pub(crate) const CREDENTIAL_HELPER_ARG: &str = "--git-credential";
 
 /// A question or an answer longer than this is not one.
 const MAX_MESSAGE: u64 = 64 * 1024;
@@ -89,7 +89,7 @@ impl PromptKind {
 }
 
 /// Reads what is asked from the question git or ssh passes, and `SSH_ASKPASS_PROMPT`.
-pub fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
+pub(crate) fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     match hint {
         Some("none") => return PromptKind::Notice,
         Some("confirm") => return PromptKind::Confirm,
@@ -233,7 +233,8 @@ impl AskpassRequest {
     }
 
     /// A question used in a test, answered through `reply`.
-    pub fn for_test(prompt: &str) -> (Self, Receiver<Option<String>>) {
+    #[cfg(test)]
+    fn for_test(prompt: &str) -> (Self, Receiver<Option<String>>) {
         let (reply, answers) = crossbeam_channel::bounded(1);
         (
             Self {
@@ -300,7 +301,6 @@ fn keychain() -> Option<&'static dyn Keychain> {
 pub struct AskpassServer {
     requests: Receiver<AskpassRequest>,
     endpoint: Endpoint,
-    credential_token: String,
     credentials: Arc<Mutex<CredentialCache>>,
     stop: Arc<AtomicBool>,
     /// The private folder holding the socket.
@@ -367,14 +367,13 @@ impl AskpassServer {
             *active = Some(Active {
                 program,
                 endpoint: endpoint.clone(),
-                credential_token: credential_token.clone(),
+                credential_token,
                 answering: std::thread::current().id(),
             });
         }
         Ok(Self {
             requests,
             endpoint,
-            credential_token,
             credentials,
             stop,
             #[cfg(unix)]
@@ -418,15 +417,6 @@ impl AskpassServer {
             });
         if let Err(error) = spawned {
             log::warn!("Could not forget the credentials: {error}");
-        }
-    }
-
-    /// Where the credential helper connects, with the token that only reads and stores
-    /// credentials.
-    pub fn credential_endpoint(&self) -> Endpoint {
-        Endpoint {
-            address: self.endpoint.address.clone(),
-            token: self.credential_token.clone(),
         }
     }
 }
@@ -646,7 +636,7 @@ pub fn run_as_credential_helper() -> Option<i32> {
 
 /// One exchange of git's credential helper protocol with the CtrlGit at `endpoint`: what `get`
 /// finds, as lines for git; `None` otherwise.
-pub fn credential_exchange(
+pub(crate) fn credential_exchange(
     endpoint: &Endpoint,
     action: &str,
     input: &str,
@@ -696,7 +686,7 @@ pub fn wipe(secret: String) {
 /// (HTTPS user name and password), `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force` for ssh's
 /// (passphrases, unknown hosts), even when CtrlGit was started from a terminal. Without a
 /// server, or on the thread that answers, git is left as it was / forbidden to ask.
-pub fn let_git_ask(cmd: &mut Command) {
+pub(crate) fn let_git_ask(cmd: &mut Command) {
     let guard = ACTIVE
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -754,7 +744,7 @@ fn credential_helper_command(program: &std::path::Path) -> String {
 /// `GIT_ASKPASS` also hides `core.askPass` and `SSH_ASKPASS` from git), none for ssh, no Git
 /// Credential Manager window. On Unix git runs in a session of its own, so ssh cannot open the
 /// terminal CtrlGit was started from either. A remote that needs an answer fails instead.
-pub fn forbid_prompts(cmd: &mut Command) {
+pub(crate) fn forbid_prompts(cmd: &mut Command) {
     cmd.env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never")
