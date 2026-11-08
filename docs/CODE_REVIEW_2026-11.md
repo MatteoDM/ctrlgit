@@ -103,7 +103,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 9.2 | Basso | Verificato sul codice | `app.rs`: 16.932 righe; `ui()` 3.264 e `render_prompt_modal` 2.763 righe in una funzione | Non fatto: proposta di divisione, da decidere |
 | 9.3 | Basso | Verificato sul codice | `ops.rs`: 8.241 righe, 197 funzioni pubbliche di 19 argomenti in un file | **Corretto** (diviso in `ops/`) |
 | 9.4 | Basso | Verificato sul codice | `conflict_merge.rs`: 6.433 righe, di cui 2.702 di test | Non fatto: proposta di divisione, da decidere |
-| 9.5 | Basso | Verificato sul codice | `settings.rs`: 5.058 righe, 13 sezioni delle Settings in un file | Non fatto: proposta di divisione, da decidere |
+| 9.5 | Basso | Verificato sul codice | `settings.rs`: 5.058 righe, 13 sezioni delle Settings in un file | **Corretto** (diviso in `settings/`) |
 | 9.6 | Basso | Riprodotto | Codice morto in `ctrlgit-ui`: 7 varianti di azione mai create, 6 funzioni mai chiamate | **Corretto** (*Prune Worktrees* nella palette) |
 | 9.7 | Basso | Verificato sul codice | API di `ctrlgit-core`: 7 funzioni pubbliche mai usate, circa 160 `pub` usati solo nel crate | **Corretto in parte** (vedi sotto) |
 | 9.8 | Basso | Verificato sul codice | Funzioni copiate: `split_remote_branch`, formato dei byte, helper git dei test | **Corretto** (gli helper dei test del core restano) |
@@ -3229,8 +3229,8 @@ giri ciascuno); un benchmark con e senza la feature su un repository di
 
 ### Correzioni applicate (fase 9)
 
-Approvate le correzioni piccole e la divisione di `ops.rs` (9.3). Le altre tre divisioni (9.2,
-9.4, 9.5) restano proposte; 9.10 aspetta l'albero dei file finale.
+Approvate le correzioni piccole e le divisioni di `ops.rs` (9.3) e di `settings.rs` (9.5). Le
+altre due (9.2, 9.4) restano proposte; 9.10 aspetta l'albero dei file finale.
 
 | Punto | Cosa è cambiato | Test |
 | :--- | :--- | :--- |
@@ -3242,4 +3242,4 @@ Approvate le correzioni piccole e la divisione di `ops.rs` (9.3). Le altre tre d
 | 9.11 | Rust 1.95, Git 2.35 (con la nota su 2.31), CI su pull request e push su `main`. | — |
 | 9.12 | Feature `heap-count` di `ctrlgit-ui`: l'allocatore che conta c'è solo con lei; senza, i benchmark stampano NaN e lo dicono all'inizio. Comandi dei benchmark aggiornati in `DEVELOPMENT.md`, nella skill `performance` e nei commenti di `bench.rs`. | i 529 test di `ctrlgit-ui`: circa 16,6 s con l'allocatore, 14,1 s senza (due giri ciascuno, Linux); `bench_graph` stampa i MB con la feature e NaN senza |
 | 9.3 | `ops.rs` → `ops/`: `mod.rs` (gli `use`, `not_an_option`, `needs_newer_git`, `config_bool`, un `pub use` per modulo) e 19 moduli (`remote`, `branch`, `tag`, `replay`, `stash`, `operation`, `conflict`, `index`, `submodule`, `diff`, `patch`, `gitignore`, `history`, `undo`, `reword`, `worktree`, `tools`, `clone`, `lfs`), da 92 a 729 righe; i quattro moduli di test nei loro file con lo stesso percorso (`ops::tests::...`). Solo spostamenti: le righe di prima e di dopo sono le stesse, a parte i separatori delle sezioni, le intestazioni `//!` e 17 `pub(super)` (10 funzioni, `FileHistoryParser` e tre suoi metodi, le tre varianti di piattaforma di `make_link`) su quello che serve a un altro modulo o ai test. L'API non cambia: nessun file fuori da `ops/` è cambiato, tranne i riferimenti nei documenti (README, `ARCHITECTURE.md`, skill `add-git-operation`) e il file di default di `bench_syntax` (ora `ai.rs`). | la suite; `cargo doc` senza link rotti |
-
+| 9.5 | `settings.rs` → `settings/`: `mod.rs` (categorie, `SettingsState`, sidebar, contenuto; 895 righe) e `widgets.rs` (controlli comuni), `general.rs` (*General*, *Confirmations*, merge tool), `appearance.rs` (*Appearance*, *Graph View*, *Diff & Blame*), `git.rs` (*Git & Identity*, *Editor*, *Submodules & Worktrees*), `lfs.rs`, `shortcuts.rs`, `ai.rs`, `integrations.rs`, da 331 a 888 righe; i test in `settings/tests.rs`. Il merge tool resta in `general.rs`, che lo disegna (non in `git.rs` come proposto). Solo spostamenti, controllati come per `ops`: le sezioni diventano `pub(super)` per `mod.rs`, `ShortcutDef` per i test, `lfs_lock_owner_text` passa da `settings` con `pub(crate) use`. Aggiornati README, `ARCHITECTURE.md` e le skill `add-setting`, `add-git-operation`, `verify`. | la suite |
