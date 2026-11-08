@@ -188,6 +188,31 @@ fn e2e_force_removing_a_worktree_asks_first() {
 }
 
 #[test]
+fn e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted() {
+    run_isolated!(
+        "e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted",
+        |area| {
+            // Only a sidebar action nobody created ran `git worktree prune` (docs/CODE_REVIEW_2026-11.md, 9.6).
+            let repo = fixture_repo(area);
+            let side = repo.parent().unwrap().join("gone-tree");
+            git(
+                &repo,
+                &["worktree", "add", "-q", "--detach", side.to_str().unwrap()],
+            );
+            fs::remove_dir_all(&side).expect("delete the worktree's folder");
+            let mut d = Driver::open(&repo);
+            assert!(git_stdout(&repo, &["worktree", "list"]).contains("gone-tree"));
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::PruneWorktrees,
+            );
+            d.run_until("the prune to finish", |app| app.local_jobs_pending == 0);
+            assert_eq!(status_text(&d.app), "Pruned stale worktrees");
+            assert!(!git_stdout(&repo, &["worktree", "list"]).contains("gone-tree"));
+        },
+    );
+}
+
+#[test]
 fn e2e_graph_context_menu_creates_a_branch_at_a_commit() {
     run_isolated!(
         "e2e_graph_context_menu_creates_a_branch_at_a_commit",

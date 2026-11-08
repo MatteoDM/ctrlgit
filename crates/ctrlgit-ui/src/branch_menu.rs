@@ -737,12 +737,6 @@ pub fn is_tags_hidden(repo: &RepoState) -> bool {
     }
 }
 
-/// Whether the tag is muted in the graph: listed, or all tags hidden and not listed.
-pub fn is_tag_muted(repo: &RepoState, name: &str) -> bool {
-    is_tags_hidden(repo)
-        != muted_scope_tags(repo).is_some_and(|tags| tags.iter().any(|t| t == name))
-}
-
 /// Whether stashes are hidden in the loaded graph scope.
 pub fn is_stashes_hidden(repo: &RepoState) -> bool {
     match &repo.scope {

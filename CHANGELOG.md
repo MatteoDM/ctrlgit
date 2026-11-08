@@ -13,6 +13,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Git: Prune Worktrees** in the command palette forgets the worktrees whose folder was deleted
+  (`git worktree prune`).
 - **Cancel** in the Git action bar stops the Git command running in the repository shown — a
   fetch, pull or push that a server doesn't answer, a Git LFS download — with the ssh or Git LFS
   it started, and the commands waiting after it. A running action no longer blocks the actions of

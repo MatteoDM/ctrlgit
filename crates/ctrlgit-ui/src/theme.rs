@@ -716,12 +716,12 @@ macro_rules! palette {
 }
 
 palette! {
-    bg_primary, chrome, bg_secondary, bg_tertiary, bg_hover, bg_active, bg_selected, bg_selected_inactive,
+    bg_primary, chrome, bg_secondary, bg_tertiary, bg_hover, bg_active, bg_selected,
     selection_bg, selection_border, selection_stripe,
     text_primary, text_secondary, text_muted, text_bright, text_dim,
     accent, accent_hover, focus_border, on_accent,
     border, border_subtle,
-    danger, warning, success, info, link_hover, purple, purple_bg, purple_fill, conflict,
+    danger, warning, success, info, link_hover, purple, purple_bg, conflict,
     diff_code_bg, diff_gutter_bg, diff_gutter_sep, diff_empty_bg, diff_linenum,
     diff_add, diff_add_code_bg, diff_add_gutter_bg, diff_add_text,
     diff_del, diff_del_code_bg, diff_del_gutter_bg, diff_del_text,
@@ -790,7 +790,6 @@ impl Palette {
             bg_hover: c.bg_hover,
             bg_active: mix(c.bg_tertiary, c.accent, 0.1 * strength),
             bg_selected: c.bg_selected,
-            bg_selected_inactive: c.bg_hover,
             selection_bg: mix(c.bg_primary, c.accent, 0.4 * strength),
             selection_border: c.info,
             selection_stripe: mix(c.info, c.text_bright, 0.15),
@@ -812,7 +811,6 @@ impl Palette {
             link_hover: mix(c.info, c.text_bright, 0.25),
             purple: c.purple,
             purple_bg: mix(c.bg_primary, c.purple, 0.22 * strength),
-            purple_fill: mix(c.bg_primary, c.purple, 0.55 + 0.25 * (1.0 - strength)),
             conflict: c.conflict,
             diff_code_bg: c.code_bg,
             diff_gutter_bg,

@@ -44,6 +44,7 @@ pub enum PaletteCommand {
     AddSubmodule,
     SyncAllSubmodules,
     UpdateAllSubmodules,
+    PruneWorktrees,
     OpenReflog,
     ApplyPatch,
     ExportWorkingPatch,
@@ -101,6 +102,7 @@ impl PaletteCommand {
         PaletteCommand::AddSubmodule,
         PaletteCommand::SyncAllSubmodules,
         PaletteCommand::UpdateAllSubmodules,
+        PaletteCommand::PruneWorktrees,
         PaletteCommand::OpenReflog,
         PaletteCommand::OpenCompare,
         PaletteCommand::ApplyPatch,
@@ -161,6 +163,9 @@ impl PaletteCommand {
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
             PaletteCommand::UpdateAllSubmodules => {
                 "Git: Update All Submodules (git submodule update --init --recursive)"
+            }
+            PaletteCommand::PruneWorktrees => {
+                "Git: Prune Worktrees (forget worktrees whose folder was deleted)"
             }
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
             PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
@@ -253,6 +258,7 @@ impl PaletteCommand {
             PaletteCommand::AddSubmodule => Codicon::Folder,
             PaletteCommand::SyncAllSubmodules => Codicon::Refresh,
             PaletteCommand::UpdateAllSubmodules => Codicon::Refresh,
+            PaletteCommand::PruneWorktrees => Codicon::Folder,
             PaletteCommand::OpenReflog => Codicon::History,
             PaletteCommand::OpenCompare => Codicon::GitCompare,
             PaletteCommand::ApplyPatch => Codicon::DiffUnified,

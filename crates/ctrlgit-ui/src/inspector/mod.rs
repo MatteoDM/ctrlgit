@@ -62,7 +62,6 @@ pub enum InspectorAction {
         skip: bool,
     },
     ClearAllLocallyIgnored,
-    OpenLocallyIgnoredModal,
     GenerateAiCommitMessage,
     Commit {
         message: String,

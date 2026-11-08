@@ -242,20 +242,6 @@ pub fn file_status_color(status: &str) -> Color32 {
     }
 }
 
-/// What a status letter means, for tooltips and screen readers.
-pub fn file_status_name(status: &str) -> &'static str {
-    match status {
-        "C" | "U" => "Conflicted",
-        "A" => "Added",
-        "?" => "Untracked",
-        "D" => "Deleted",
-        "M" => "Modified",
-        "R" => "Renamed",
-        "T" => "Type changed",
-        _ => "Changed",
-    }
-}
-
 /// A file's status as a small tinted square with a symbol: a pencil for modified, + added,
 /// - deleted, an arrow renamed, a warning in conflict; untracked files are + like added ones.
 pub fn paint_file_status(painter: &egui::Painter, rect: Rect, status: &str) {

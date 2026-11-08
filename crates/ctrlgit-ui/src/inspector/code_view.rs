@@ -92,10 +92,8 @@ pub fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
 }
 
 /// Where `word` occurs in `text` as a whole word.
-pub fn word_occurrences<'a>(
-    text: &'a str,
-    word: &'a str,
-) -> impl Iterator<Item = Range<usize>> + 'a {
+#[cfg(test)]
+fn word_occurrences<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     text.match_indices(word).filter_map(move |(at, _)| {
         let end = at + word.len();
         let clear_before = !text[..at].chars().next_back().is_some_and(is_word_char);
@@ -105,7 +103,8 @@ pub fn word_occurrences<'a>(
 }
 
 /// Whether `word` occurs in `text` as a whole word.
-pub fn contains_word(text: &str, word: &str) -> bool {
+#[cfg(test)]
+fn contains_word(text: &str, word: &str) -> bool {
     !word.is_empty() && word_occurrences(text, word).next().is_some()
 }
 
@@ -275,38 +274,6 @@ pub fn nearest_byte(painter: &Painter, row_h: f32, line: &CodeLine, pos: Pos2) -
             .char_indices()
             .nth(chars)
             .map_or(row_text.len(), |(i, _)| i)
-}
-
-/// The byte of `line.text` under `pos`, if `pos` is on its text.
-pub fn byte_at_pos(painter: &Painter, row_h: f32, line: &CodeLine, pos: Pos2) -> Option<usize> {
-    let wanted = ((pos.y - line.top) / row_h).floor();
-    if wanted < 0.0 {
-        return None;
-    }
-    let (mut index, mut found) = (0, None);
-    for_each_wrapped_row(line.text, line.wrap, |range| {
-        if index == wanted as usize {
-            found = Some(range);
-        }
-        index += 1;
-    });
-    let range = found?;
-    let row_text = &line.text[range.clone()];
-    let galley = painter.layout_no_wrap(row_text.to_string(), font_editor(), line.color);
-    if pos.x < line.x || pos.x > line.x + galley.size().x {
-        return None;
-    }
-    let chars = galley
-        .cursor_from_pos(vec2(pos.x - line.x, galley.size().y * 0.5))
-        .index
-        .0;
-    Some(
-        range.start
-            + row_text
-                .char_indices()
-                .nth(chars)
-                .map_or(row_text.len(), |(i, _)| i),
-    )
 }
 
 /// What a mark in the overview ruler stands for.

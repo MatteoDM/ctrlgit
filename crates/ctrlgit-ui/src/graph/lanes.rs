@@ -19,10 +19,6 @@ pub struct GraphRowLayout {
     pub bottom: Vec<GraphLine>,
 }
 
-// Backward compatibility alias for canvas
-pub type RowLayout = GraphRowLayout;
-pub type LaneConnection = GraphLine;
-
 /// Faithful port of the battle-tested Git Graph / VS Code lane allocation algorithm.
 /// Assigns commits to lanes one row at a time with correct convergence and branch continuity.
 pub struct GraphLayout {

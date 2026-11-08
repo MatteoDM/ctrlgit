@@ -82,11 +82,8 @@ pub enum SidebarAction {
     RemoveRemotePrompt(String),
     PruneRemote(String),
     FetchRemote(String),
-    PruneAllRemotes,
     // Patch & Archive Actions
     ExportArchive(String),
-    ApplyPatchPrompt,
-    ExportWorkingPatchPrompt,
     // Repo Header & Switcher Actions
     OpenRepo(String),
     AddRepoPrompt,
@@ -101,7 +98,6 @@ pub enum SidebarAction {
     },
     LockWorktreePrompt(String),
     UnlockWorktree(String),
-    PruneWorktrees,
     // Forge / Pull Request Actions
     /// A pull request's number and its source branch.
     CheckoutPullRequest(u64, String),

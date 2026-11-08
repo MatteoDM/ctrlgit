@@ -4100,6 +4100,13 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Submodule update failed: {e}"))
                 });
             }
+            PaletteCommand::PruneWorktrees => {
+                self.queue_local_job("Pruning worktrees", None, |root| {
+                    worktree_prune(root)
+                        .map(|_| "Pruned stale worktrees".to_string())
+                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                });
+            }
             PaletteCommand::OpenCompare => {
                 self.active_tab = AppTab::Compare;
                 self.bisect_open = false;
@@ -6993,8 +7000,8 @@ impl CtrlGitApp {
         self.inspector_state.is_staged = false;
     }
 
-    /// Runs an action chosen from a branch's menu (graph label or sidebar row) or a drag and drop.
-    #[allow(dead_code)]
+    /// Runs a sidebar action as a click in the sidebar would, for tests that skip its menus.
+    #[cfg(test)]
     pub(crate) fn handle_sidebar_action(&mut self, ctx: &egui::Context, action: SidebarAction) {
         let mut next_open_repo = None;
         self.dispatch_sidebar_action(ctx, action, &mut next_open_repo);
@@ -7409,15 +7416,8 @@ impl CtrlGitApp {
             SidebarAction::FetchRemote(name) => {
                 self.fetch_remote_named(&name, self.config.fetch_auto_prune)
             }
-            SidebarAction::PruneAllRemotes => self.prune_all_remotes(),
             SidebarAction::ExportArchive(tree_ish) => {
                 self.open_export_archive_prompt(&tree_ish);
-            }
-            SidebarAction::ApplyPatchPrompt => {
-                self.open_apply_patch_prompt();
-            }
-            SidebarAction::ExportWorkingPatchPrompt => {
-                self.open_export_working_patch_prompt(false);
             }
             SidebarAction::AddRepoPrompt => {
                 spawn_safe_folder_dialog(
@@ -7453,13 +7453,6 @@ impl CtrlGitApp {
                     worktree_unlock(root, &path)
                         .map(|_| format!("Unlocked worktree '{path}'"))
                         .map_err(|e| format!("Error unlocking worktree: {e}"))
-                });
-            }
-            SidebarAction::PruneWorktrees => {
-                self.queue_local_job("Pruning worktrees", None, |root| {
-                    worktree_prune(root)
-                        .map(|_| "Pruned stale worktrees".to_string())
-                        .map_err(|e| format!("Error pruning worktrees: {e}"))
                 });
             }
             SidebarAction::OpenFile(path) => {
@@ -10741,14 +10734,6 @@ impl eframe::App for CtrlGitApp {
                                                 Ok(format!("Restored tracking for {} assume-unchanged and {} skip-worktree file(s)", c1, c2))
                                             });
                                         }
-                                        InspectorAction::OpenLocallyIgnoredModal => {
-                                            let repo_path = self.repo_root.clone();
-                                            let files = ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
-                                            self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
-                                                filter: String::new(),
-                                                files,
-                                            });
-                                        }
                                         InspectorAction::LfsLockFile(path) => self.lfs_lock(path, true),
                                         InspectorAction::LfsUnlockFile(path) => self.lfs_lock(path, false),
                                         InspectorAction::LfsTrackPattern(pattern) => {
@@ -11809,17 +11794,8 @@ impl eframe::App for CtrlGitApp {
                                 GraphAction::Branch(action) => {
                                     self.handle_branch_action(ui.ctx(), action);
                                 }
-                                GraphAction::ForceDeleteBranchPrompt(name) => {
-                                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
-                                        name,
-                                        unmerged: true,
-                                    });
-                                }
                                 GraphAction::DeleteRemoteBranchPrompt(name) => {
                                     self.prompt_modal = Some(PromptModal::DeleteRemoteBranchConfirm { name });
-                                }
-                                GraphAction::DeleteRemoteBranch(name) => {
-                                    self.request_destructive(DestructiveAction::DeleteRemoteBranches { names: vec![name] });
                                 }
                                 GraphAction::DeleteTag(name) => {
                                     self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
