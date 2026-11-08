@@ -3259,7 +3259,7 @@ finale.
 Dei punti rimasti aperti si è scelto il gruppo che l'utente vede, con un lavoro contenuto: i due
 difetti di layout delle note della fase 5, 2.8 (letture al clic), 6.5 (ricerca della palette) e
 7.5 (aperture su Windows). Restano come sono, accettati: 3.5, 5.8, 6.2, 9.7, 8.6, 8.7. Restano da
-fare su un'altra macchina o in un altro momento: 8.13 e la conferma di 7.5 su Windows, 7.2 e 7.11
+fare su un'altra macchina o in un altro momento: 8.13 e il clic su 7.5 nella finestra su Windows, 7.2 e 7.11
 su macOS, la copertura di `forge.rs` (0.8), le prestazioni dei conflitti da 20.000 righe (note
 della fase 6).
 
@@ -3268,5 +3268,27 @@ della fase 6).
 | Layout (note della fase 5) | **Editor del rebase**: i pulsanti a destra, le scorciatoie a capo nella larghezza alla loro sinistra se restano almeno 420 punti, altrimenti su una riga intera sopra i pulsanti (con l'inspector aperto a 1280 punti erano una colonna di dieci righe); l'altezza del piede si misura a ogni frame (prima 64 fissi). **Settings**: versione, *Export…*, *Import…*, il bottone della cartella e *Reset Defaults* stanno sotto le categorie, fermi, quando tutte le categorie ci stanno sopra; in una finestra più bassa seguono le categorie nella lista che scorre, come prima. Le etichette sono più corte (*Export…*, *Import…*, 📁 sulla riga della versione) perché il piede resti basso. | e2e `e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window` (1280×820, 1366×768, 1100×700; prima falliva con le scorciatoie sotto i quattro pulsanti); provato nella finestra su Xvfb a 1280×820, con e senza inspector |
 | 2.8 | `app/click_reads.rs`: `read_then` fa la lettura su un thread e applica la risposta in `logic()`, se il repository è lo stesso; un panic nella lettura diventa un messaggio; il puntatore mostra l'attesa. Passano di lì: il piano del rebase interattivo (con il soggetto della base e se i commit sono pubblicati), il piano del cherry-pick, i commit di merge di un revert o cherry-pick (`replay_commits`, che sostituisce `ask_merge_parent`), il messaggio del dialogo *Reword*, la spunta *Amend* (scarta la risposta se nel frattempo è stata tolta o HEAD è cambiato), il reflog (scarta la risposta se nel frattempo si è scelto un altro ref) e il file di un commit nella vista file ("Reading the file…"). `Driver::settle` aspetta queste letture. Restano sul thread UI, come prima: il controllo di fiducia, il salvataggio di un conflitto e la lettura del file aperto nell'editor (dal disco; da git solo se il file non c'è più). | e2e `e2e_clicks_read_git_on_a_thread` (rebase, reword, amend, reflog: al ritorno della chiamata niente è aperto e una lettura è in corso; dopo, il dialogo o la lista); la suite; provato nella finestra (rebase interattivo, *Edit commit message…*, Reflog) |
 | 6.5 | Ogni ricerca ricorda il suo testo e tutti i file trovati; un testo che comincia con quello precedente cerca solo fra quelli (una sottosequenza del testo lungo lo è anche del corto). Si ordinano solo i 150 mostrati. | `a_longer_pattern_searches_the_last_matches_and_finds_the_same` (stessi risultati, nello stesso ordine, della ricerca su tutti i file); misurato con 80.000 file (release): 3ª lettera 31 → 14 ms, 4ª 30 → 2,7 ms, 5ª 35 ms → 0,4 ms; la prima lettera resta ~50 ms (trova tutti i file) |
-| 7.5 | Feature `shellexecute-on-windows` di `open` (aggiunge `dunce`, già nel lockfile). Le 9 aperture della UI passano da `crate::external::open`, che chiama `open::that_detached` su un thread; un errore torna alla barra di stato in `logic()`. `render_file_editor_view` non restituisce più l'errore. Non provato su Windows: la verifica della fase 7 dice che *Open Folder* apre la cartella stessa e che la chiamata blocca 0,4 s, che ora pesano sul thread. | `a_failure_comes_back_once`; clippy e la suite su Linux |
+| 7.5 | Feature `shellexecute-on-windows` di `open` (aggiunge `dunce`, già nel lockfile). Le 9 aperture della UI passano da `crate::external::open`, che chiama `open::that_detached` su un thread; un errore torna alla barra di stato in `logic()`. `render_file_editor_view` non restituisce più l'errore. Non provato su Windows: la verifica della fase 7 dice che *Open Folder* apre la cartella stessa e che la chiamata blocca 0,4 s, che ora pesano sul thread. | `a_failure_comes_back_once`; clippy e la suite su Linux; su Windows 11 (vedi sotto) `open::that_detached` 5.4.4 con la feature, da un programma a parte, su una cartella: apre la cartella stessa (letta da `Shell.Application`), nessun processo PowerShell, 0,87 s a freddo e 0,29–0,44 s dopo |
+
+### Verifica su Windows (2026-11-08, 94ed05c)
+
+Windows 11 Pro 26300, con antivirus aziendale. `cargo fmt --all --check` e `cargo clippy --workspace
+--all-targets --locked -- -D warnings` puliti (il codice sotto `cfg(windows)` compreso);
+`cargo test --workspace --locked --no-fail-fast`: 1021 superati, 0 falliti, 9 ignorati in 36
+binari (su Linux 1041: la differenza sono i test solo `cfg(unix)`). Fra questi
+`on_windows_clis_are_looked_for_under_userprofile_with_their_extension`,
+`e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window`,
+`e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console` e
+`e2e_the_reflog_list_follows_an_arrow_key_held_down`.
+
+- **CLI di Claude**: `where.exe claude` non la trova; sulla macchina c'è solo Claude Desktop, che ne
+  tiene una copia sua in `%LOCALAPPDATA%\Claude-Data\<pacchetto>\claude-code\<versione>\<hash>\claude.exe`.
+  Il percorso cambia a ogni aggiornamento e CtrlGit giustamente non lo cerca; *AI Generate* con
+  Claude non è stato provato.
+- **7.5**: confermato fuori dall'app (riga sopra). Le 9 aperture passano tutte da
+  `external::open`; non restano chiamate a PowerShell né `explorer /select,`.
+- **Non provato nella finestra** (la sessione non poteva comandare il desktop): i clic su *Folder*,
+  *Reveal in File Manager*, *Reveal* e 📁, l'editor del rebase a 1280 px con e senza inspector, il
+  footer delle Settings, Reflog e Ctrl+P su un repository grande. Il layout è coperto dall'e2e
+  sopra, non a occhio.
 
