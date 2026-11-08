@@ -469,6 +469,9 @@ pub fn render_code_editor(
     if let Some(target_line) = editor.pending_scroll_line.take() {
         let scroll_y =
             ((target_line.saturating_sub(1)) as f32 * row_h - available.height() * 0.3).max(0.0);
+        // Past last frame's end (a text read again, longer) it must not spring back towards
+        // it, the more the slower the frame; only on this frame, a trackpad still bounces.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         area = area.vertical_scroll_offset(scroll_y);
 
         let at = char_offset_of_line(&editor.text, target_line);

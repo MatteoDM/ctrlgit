@@ -64,6 +64,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   empty console window open while you resolve the conflict.
 - Windows: **Terminal**, without Windows Terminal installed, opens the Command Prompt without first
   flashing a second, empty console window.
+- **File History** opened from an old commit shows that commit on a busy machine too: the jump
+  to it could be pulled back, leaving the list on its first commits. Coming back to a repository
+  keeps its place in the graph, and *Go to line* its line, the same way.
 - macOS: opened from the Dock or the Finder, CtrlGit finds Homebrew's programs — Git LFS, and the
   `node` or `python3` your hooks run — and the integrated terminal starts in UTF-8. Such an app
   gets the system's minimum `PATH` and no `LANG`, unlike one started from a terminal.

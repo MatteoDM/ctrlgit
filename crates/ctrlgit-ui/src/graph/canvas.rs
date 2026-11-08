@@ -2274,6 +2274,11 @@ pub fn render_graph_canvas(
 
     let mut scroll_area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if let Some(offset) = scroll_offset_y {
+        // An offset set past last frame's end must not spring back towards it, the more the
+        // slower the frame: the scroll area is shared by the repositories, so the position of
+        // one coming back is checked against the bounds of the one shown before. Only on the
+        // frames that set it: a trackpad still bounces at the edges.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         scroll_area = scroll_area.vertical_scroll_offset(offset);
     }
 

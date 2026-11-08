@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// How long the first diff waits for the commit it was opened from to come along, instead of
 /// reading the newest commit's diff for an instant.
 pub const VIEWED_COMMIT_WAIT: Duration = Duration::from_millis(250);
+/// How many more frames a jump to the selected row is set again when it did not hold.
+const JUMP_RETRIES: u8 = 8;
 
 /// The history of one file, as it is read, and the diff of the commit selected in it. Dropping
 /// it ends the reading.
@@ -45,6 +47,8 @@ pub struct FileHistoryState {
     /// Scroll the list to the selected row wherever it is: one that isn't drawn can't reveal
     /// itself, as the commit opened from can be anywhere in the list.
     jump: bool,
+    /// Frames the jump was set again because the row was not in view after it.
+    jump_retries: u8,
     /// `at` is still to be found, and the user hasn't chosen another commit meanwhile.
     awaiting_viewed: bool,
     /// How far `at` was looked for.
@@ -77,6 +81,7 @@ impl FileHistoryState {
             cancel: Arc::new(AtomicBool::new(false)),
             reveal: true,
             jump: true,
+            jump_retries: 0,
             awaiting_viewed,
             searched: 0,
             diff_started: false,
@@ -339,15 +344,18 @@ pub fn render_file_history(
             }
         });
         let row_h = ui_px(44.0);
+        // A jump set past last frame's end (the commit opened from, in a batch read after the
+        // first rows) must not spring back towards it: on a slow frame it went all the way back.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let mut list = egui::ScrollArea::vertical()
             .id_salt(("file_history_list", &state.path))
             .auto_shrink([false, false]);
-        if std::mem::take(&mut state.jump) {
-            list = list.vertical_scroll_offset(
-                state.selected as f32 * (row_h + ui.spacing().item_spacing.y),
-            );
+        let row_step = row_h + ui.spacing().item_spacing.y;
+        let jumped = std::mem::take(&mut state.jump);
+        if jumped {
+            list = list.vertical_scroll_offset(state.selected as f32 * row_step);
         }
-        list.show_rows(ui, row_h, entries.len(), |ui, rows| {
+        let shown = list.show_rows(ui, row_h, entries.len(), |ui, rows| {
             for index in rows {
                 let entry = &entries[index];
                 let selected = index == state.selected;
@@ -421,6 +429,23 @@ pub fn render_file_history(
                 }
             }
         });
+        // egui can still move an offset set this frame: a scroll animation running toward
+        // another row goes on, and a list that grew this frame is held to last frame's bounds
+        // (seen on Windows under load: the list left at the top). Set again until the row is in
+        // view, a few frames at most, so it never fights the user's own scrolling.
+        if jumped {
+            let top = shown.state.clamped_offset().y;
+            let row_top = state.selected as f32 * row_step;
+            let in_view =
+                row_top + 1.0 >= top && row_top + row_h <= top + shown.inner_rect.height() + 1.0;
+            if in_view || state.jump_retries >= JUMP_RETRIES {
+                state.jump_retries = 0;
+            } else {
+                state.jump_retries += 1;
+                state.jump = true;
+                ui.ctx().request_repaint();
+            }
+        }
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(diff_rect), |ui| {
@@ -467,4 +492,85 @@ pub fn render_file_history(
     });
     ui.advance_cursor_after_rect(available);
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(number: usize) -> FileHistoryEntry {
+        FileHistoryEntry {
+            hash: format!("{number:040x}"),
+            parents: Vec::new(),
+            author: "A".into(),
+            email: "a@example.invalid".into(),
+            date: 1_700_000_000 + number as i64,
+            subject: format!("step {number}"),
+            status: "M".into(),
+            path: "long.txt".into(),
+            old_path: None,
+        }
+    }
+
+    /// The texts a frame painted. Each frame lasts a second, as on a machine too busy to draw:
+    /// egui's scrolling moves by how long a frame took.
+    fn painted(ctx: &egui::Context, state: &mut FileHistoryState) -> Vec<String> {
+        let mut mode = DiffMode::Unified;
+        let options = DiffViewOptions {
+            word_wrap: false,
+            ignore_trim_whitespace: false,
+            whitespace_only_hidden: false,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1200.0, 700.0),
+            )),
+            time: Some(ctx.input(|i| i.time) + 1.0),
+            predicted_dt: 1.0,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            render_file_history(ui, state, &mut mode, options, &mut |_, _| {});
+        });
+        output.textures_delta.clear();
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The commit a history was opened from can come in a later batch than the first rows. The
+    /// jump to it was set while the list's scroll area still had the bounds of the rows before,
+    /// and egui's rubber band pulled it back to them, the more the longer the frame: on a busy
+    /// machine the list stayed at the first rows (`e2e_a_commit_deep_in_the_history_is_brought_into_view`
+    /// failed so under a full parallel run on Windows).
+    #[test]
+    fn the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch() {
+        let ctx = egui::Context::default();
+        // Newest first: "step 59" at the top, "step 0" (the commit opened from) at the bottom.
+        let mut state = FileHistoryState::new("long.txt", Some(entry(0).hash), 1);
+        state.append((30..60).rev().map(entry).collect());
+        state.settle();
+        for _ in 0..3 {
+            painted(&ctx, &mut state);
+        }
+        state.append((0..30).rev().map(entry).collect());
+        assert!(state.settle(), "the commit opened from is found");
+        assert_eq!(state.selected, 59);
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            shown = painted(&ctx, &mut state);
+        }
+        let row = |subject: &str| shown.iter().any(|text| text == subject);
+        assert!(row("step 0") && !row("step 59"), "{shown:?}");
+    }
 }
