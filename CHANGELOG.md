@@ -56,6 +56,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   names together.
 - The status bar no longer shortens the branch name to its first letter when a notification is
   shown next to it.
+- **Show Full File** keeps the change in view: switching from the changes only no longer jumps
+  to the file's first line, and a diff opened on the whole file, the Previous/Next Change
+  arrows and F7 bring the change to the middle of the view. Compare does the same with whole
+  files: it opens on the first change, and a file clicked or stepped to shows its first change
+  instead of its first line.
+- The Reflog, File History and command palette lists follow an arrow key held down: the
+  selection no longer runs out of view while the list stays where it was. The interactive
+  rebase's list now scrolls to the row the arrow keys select or move.
 - *Settings → Git & Identity → Apply to Current Repository* and *Apply Globally* say what Git
   answered when it refuses the name or email (another Git holding the configuration, a file that
   can't be written) instead of "Updated" in any case, and write them in the background, after the

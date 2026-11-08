@@ -1278,3 +1278,78 @@ fn e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once() {
         },
     );
 }
+
+#[test]
+fn e2e_compare_shows_the_changes_of_whole_files_in_the_middle() {
+    run_isolated!(
+        "e2e_compare_shows_the_changes_of_whole_files_in_the_middle",
+        |area| {
+            // With the whole files, Compare opened on the first file's first line and a file
+            // clicked in the list showed its first line, the changes far below out of view.
+            let repo = fixture_repo(area);
+            let alpha: String = (1..=300).map(|i| format!("alpha line {i}\n")).collect();
+            let beta: String = (1..=300).map(|i| format!("beta line {i}\n")).collect();
+            fs::write(repo.join("alpha.txt"), &alpha).expect("write alpha");
+            fs::write(repo.join("beta.txt"), &beta).expect("write beta");
+            git(&repo, &["add", "alpha.txt", "beta.txt"]);
+            git(&repo, &["commit", "-qm", "long files"]);
+            fs::write(
+                repo.join("alpha.txt"),
+                alpha.replace("alpha line 200\n", "alpha line 200 edited\n"),
+            )
+            .expect("edit alpha");
+            fs::write(
+                repo.join("beta.txt"),
+                beta.replace("beta line 250\n", "beta line 250 edited\n"),
+            )
+            .expect("edit beta");
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-qm",
+                    "edits far down",
+                    "--",
+                    "alpha.txt",
+                    "beta.txt",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.app.config.flow_diff_collapse_unchanged = false;
+            d.app.apply_diff_context_setting();
+            open_compare(&mut d);
+            for _ in 0..5 {
+                d.settle();
+            }
+            let place = place_in_view(&d, "alpha line 200 edited")
+                .expect("the first file's change is in view");
+            assert!(
+                (0.3..=0.7).contains(&place),
+                "in the middle of the view: {place}"
+            );
+
+            d.click_label("beta.txt");
+            for _ in 0..5 {
+                d.settle();
+            }
+            let place = place_in_view(&d, "beta line 250 edited")
+                .expect("the clicked file's change is in view");
+            assert!(
+                (0.3..=0.7).contains(&place),
+                "in the middle of the view: {place}"
+            );
+
+            // Back to a file drawn already: its change too, not its first line.
+            d.click_label("alpha.txt");
+            for _ in 0..5 {
+                d.settle();
+            }
+            let place = place_in_view(&d, "alpha line 200 edited")
+                .expect("the file clicked again shows its change");
+            assert!(
+                (0.3..=0.7).contains(&place),
+                "in the middle of the view: {place}"
+            );
+        },
+    );
+}

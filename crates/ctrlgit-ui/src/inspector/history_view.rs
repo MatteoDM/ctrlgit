@@ -49,6 +49,9 @@ pub struct FileHistoryState {
     jump: bool,
     /// Frames the jump was set again because the row was not in view after it.
     jump_retries: u8,
+    /// The list's scroll offset and height last frame, to bring a row stepped to with the
+    /// arrow keys into view: the list draws only the rows in view.
+    list_view: (f32, f32),
     /// `at` is still to be found, and the user hasn't chosen another commit meanwhile.
     awaiting_viewed: bool,
     /// How far `at` was looked for.
@@ -82,6 +85,7 @@ impl FileHistoryState {
             reveal: true,
             jump: true,
             jump_retries: 0,
+            list_view: (0.0, 0.0),
             awaiting_viewed,
             searched: 0,
             diff_started: false,
@@ -355,6 +359,13 @@ pub fn render_file_history(
             // way back. Only on the frames that jump: a trackpad still bounces at the edges.
             ui.spacing_mut().scroll.kinetic.rubber_band = false;
             list = list.vertical_scroll_offset(state.selected as f32 * row_step);
+        } else if std::mem::take(&mut state.reveal) {
+            let (offset, view_h) = state.list_view;
+            if let Some(offset) =
+                super::panel_kit::reveal_row_offset(state.selected, row_step, offset, view_h)
+            {
+                list = list.vertical_scroll_offset(offset);
+            }
         }
         let shown = list.show_rows(ui, row_h, entries.len(), |ui, rows| {
             for index in rows {
@@ -362,10 +373,6 @@ pub fn render_file_history(
                 let selected = index == state.selected;
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                if state.reveal && selected {
-                    response.scroll_to_me(None);
-                    state.reveal = false;
-                }
                 let fill = if selected {
                     bg_selected()
                 } else if response.hovered() {
@@ -434,6 +441,7 @@ pub fn render_file_history(
         // another row goes on, and a list that grew this frame is held to last frame's bounds
         // (seen on Windows under load: the list left at the top). Set again until the row is in
         // view, a few frames at most, so it never fights the user's own scrolling.
+        state.list_view = (shown.state.clamped_offset().y, shown.inner_rect.height());
         if jumped {
             let top = shown.state.clamped_offset().y;
             let row_top = state.selected as f32 * row_step;

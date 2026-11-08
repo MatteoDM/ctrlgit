@@ -14,7 +14,11 @@ pub struct ReflogState {
     /// The entry selected, by its selector (`HEAD@{3}`): several entries can be one commit.
     pub selected: Option<String>,
     pub selected_hash: Option<String>,
-    pub scroll_to_selected: bool,
+    /// The row an arrow key moved the selection to, to scroll into view: the list draws only
+    /// the rows in view, so a row out of it can't bring itself there.
+    pub reveal_row: Option<usize>,
+    /// The list's scroll offset and height last frame.
+    pub list_view: (f32, f32),
     pub dirty: bool,
     /// What the entries were read for: the reference and where HEAD and it pointed then. A
     /// commit, checkout or reset changes it, so the list follows them without a read per frame.
@@ -31,7 +35,8 @@ impl Default for ReflogState {
             filtered_indices: Vec::new(),
             selected: None,
             selected_hash: None,
-            scroll_to_selected: false,
+            reveal_row: None,
+            list_view: (0.0, 0.0),
             dirty: true,
             loaded_key: None,
         }
@@ -387,7 +392,7 @@ impl CtrlGitApp {
                                 entry.selector.clone(),
                                 entry.full_hash.clone(),
                             ));
-                            self.reflog_state.scroll_to_selected = true;
+                            self.reflog_state.reveal_row = Some(next_idx);
                         }
                     }
                 } else if enter_pressed && let Some(hash) = self.reflog_state.selected_hash.clone()
@@ -418,296 +423,291 @@ impl CtrlGitApp {
             } else {
                 let row_height = ui_px(26.0);
 
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show_rows(ui, row_height, total_rows, |ui, row_range| {
-                        let now = chrono::Utc::now().timestamp();
-                        for idx in row_range {
-                            let entry = if is_filter_empty {
-                                &self.reflog_state.entries[idx]
-                            } else {
-                                &self.reflog_state.entries[self.reflog_state.filtered_indices[idx]]
-                            };
-                            let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), row_height),
-                                Sense::click(),
-                            );
-                            let is_selected =
-                                self.reflog_state.selected.as_deref() == Some(&entry.selector);
-                            let is_hovered = resp.hovered();
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(row) = self.reflog_state.reveal_row.take() {
+                    let (offset, view_h) = self.reflog_state.list_view;
+                    let pitch = row_height + ui.spacing().item_spacing.y;
+                    if let Some(offset) =
+                        crate::inspector::panel_kit::reveal_row_offset(row, pitch, offset, view_h)
+                    {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                }
+                let shown = area.show_rows(ui, row_height, total_rows, |ui, row_range| {
+                    let now = chrono::Utc::now().timestamp();
+                    for idx in row_range {
+                        let entry = if is_filter_empty {
+                            &self.reflog_state.entries[idx]
+                        } else {
+                            &self.reflog_state.entries[self.reflog_state.filtered_indices[idx]]
+                        };
+                        let (row_rect, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            Sense::click(),
+                        );
+                        let is_selected =
+                            self.reflog_state.selected.as_deref() == Some(&entry.selector);
+                        let is_hovered = resp.hovered();
 
-                            if is_selected {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(3),
-                                    bg_active(),
-                                );
-                                if self.reflog_state.scroll_to_selected {
-                                    resp.scroll_to_me(None);
-                                    self.reflog_state.scroll_to_selected = false;
-                                }
-                            } else if is_hovered {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(3),
-                                    bg_hover(),
-                                );
-                            }
-
-                            let sel_start = row_rect.left() + 6.0;
-                            let act_start = sel_start + sel_w + 8.0;
-                            let hash_start = act_start + act_w + 10.0;
-                            let msg_start = hash_start + hash_w + 12.0;
-
-                            let author_x =
-                                (row_rect.right() - author_w - 6.0).max(msg_start + 180.0);
-                            let time_x = (author_x - time_w - 8.0).max(msg_start + 80.0);
-
-                            // 1. Selector chip (e.g. HEAD@{0} or branch@{0})
-                            let sel_rect = Rect::from_min_size(
-                                pos2(sel_start, row_rect.center().y - 8.0),
-                                vec2(sel_w, 16.0),
-                            );
-                            ui.painter().rect_filled(
-                                sel_rect,
-                                CornerRadius::same(3),
-                                Color32::from_rgba_unmultiplied(120, 100, 200, 30),
-                            );
-                            let sel_clip = ui
-                                .painter()
-                                .with_clip_rect(sel_rect.intersect(ui.clip_rect()));
-                            crate::fit::paint_elided(
-                                &sel_clip,
-                                pos2(sel_rect.left() + 5.0, sel_rect.center().y),
-                                Align::Min,
-                                &entry.selector,
-                                font_small(),
-                                purple(),
-                                sel_w - 10.0,
-                            );
-
-                            // 2. Action badge
-                            let act_rect = Rect::from_min_size(
-                                pos2(act_start, row_rect.center().y - 8.0),
-                                vec2(act_w, 16.0),
-                            );
-                            let act_lower = entry.action.to_lowercase();
-                            let (bg_color, fg_color) = if act_lower.starts_with("commit") {
-                                (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success())
-                            } else if act_lower.starts_with("checkout") {
-                                (
-                                    Color32::from_rgba_unmultiplied(60, 130, 240, 35),
-                                    Color32::from_rgb(100, 170, 255),
-                                )
-                            } else if act_lower.starts_with("merge") {
-                                (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple())
-                            } else if act_lower.starts_with("rebase") {
-                                (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning())
-                            } else if act_lower.starts_with("reset") {
-                                (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger())
-                            } else if act_lower.starts_with("cherry-pick") {
-                                (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning())
-                            } else if act_lower.starts_with("pull")
-                                || act_lower.starts_with("fetch")
-                            {
-                                (
-                                    Color32::from_rgba_unmultiplied(40, 200, 200, 35),
-                                    Color32::from_rgb(80, 220, 220),
-                                )
-                            } else if act_lower.starts_with("branch") {
-                                (Color32::from_rgba_unmultiplied(60, 180, 220, 35), accent())
-                            } else {
-                                (
-                                    Color32::from_rgba_unmultiplied(120, 120, 120, 35),
-                                    text_muted(),
-                                )
-                            };
+                        if is_selected {
                             ui.painter()
-                                .rect_filled(act_rect, CornerRadius::same(3), bg_color);
-                            let act_clip = ui
-                                .painter()
-                                .with_clip_rect(act_rect.intersect(ui.clip_rect()));
-                            crate::fit::paint_elided(
-                                &act_clip,
-                                pos2(act_rect.left() + 5.0, act_rect.center().y),
-                                Align::Min,
-                                &entry.action,
-                                font_small(),
-                                fg_color,
-                                act_w - 10.0,
-                            );
+                                .rect_filled(row_rect, CornerRadius::same(3), bg_active());
+                        } else if is_hovered {
+                            ui.painter()
+                                .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        }
 
-                            // 3. Short hash
-                            let hash_clip = ui.painter().with_clip_rect(
-                                Rect::from_min_size(
-                                    pos2(hash_start, row_rect.top()),
-                                    vec2(hash_w, row_height),
-                                )
-                                .intersect(ui.clip_rect()),
-                            );
-                            crate::fit::paint_elided(
-                                &hash_clip,
-                                pos2(hash_start, row_rect.center().y),
-                                Align::Min,
-                                &entry.short_hash,
-                                font_small(),
+                        let sel_start = row_rect.left() + 6.0;
+                        let act_start = sel_start + sel_w + 8.0;
+                        let hash_start = act_start + act_w + 10.0;
+                        let msg_start = hash_start + hash_w + 12.0;
+
+                        let author_x = (row_rect.right() - author_w - 6.0).max(msg_start + 180.0);
+                        let time_x = (author_x - time_w - 8.0).max(msg_start + 80.0);
+
+                        // 1. Selector chip (e.g. HEAD@{0} or branch@{0})
+                        let sel_rect = Rect::from_min_size(
+                            pos2(sel_start, row_rect.center().y - 8.0),
+                            vec2(sel_w, 16.0),
+                        );
+                        ui.painter().rect_filled(
+                            sel_rect,
+                            CornerRadius::same(3),
+                            Color32::from_rgba_unmultiplied(120, 100, 200, 30),
+                        );
+                        let sel_clip = ui
+                            .painter()
+                            .with_clip_rect(sel_rect.intersect(ui.clip_rect()));
+                        crate::fit::paint_elided(
+                            &sel_clip,
+                            pos2(sel_rect.left() + 5.0, sel_rect.center().y),
+                            Align::Min,
+                            &entry.selector,
+                            font_small(),
+                            purple(),
+                            sel_w - 10.0,
+                        );
+
+                        // 2. Action badge
+                        let act_rect = Rect::from_min_size(
+                            pos2(act_start, row_rect.center().y - 8.0),
+                            vec2(act_w, 16.0),
+                        );
+                        let act_lower = entry.action.to_lowercase();
+                        let (bg_color, fg_color) = if act_lower.starts_with("commit") {
+                            (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success())
+                        } else if act_lower.starts_with("checkout") {
+                            (
+                                Color32::from_rgba_unmultiplied(60, 130, 240, 35),
+                                Color32::from_rgb(100, 170, 255),
+                            )
+                        } else if act_lower.starts_with("merge") {
+                            (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple())
+                        } else if act_lower.starts_with("rebase") {
+                            (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning())
+                        } else if act_lower.starts_with("reset") {
+                            (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger())
+                        } else if act_lower.starts_with("cherry-pick") {
+                            (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning())
+                        } else if act_lower.starts_with("pull") || act_lower.starts_with("fetch") {
+                            (
+                                Color32::from_rgba_unmultiplied(40, 200, 200, 35),
+                                Color32::from_rgb(80, 220, 220),
+                            )
+                        } else if act_lower.starts_with("branch") {
+                            (Color32::from_rgba_unmultiplied(60, 180, 220, 35), accent())
+                        } else {
+                            (
+                                Color32::from_rgba_unmultiplied(120, 120, 120, 35),
                                 text_muted(),
-                                hash_w,
-                            );
+                            )
+                        };
+                        ui.painter()
+                            .rect_filled(act_rect, CornerRadius::same(3), bg_color);
+                        let act_clip = ui
+                            .painter()
+                            .with_clip_rect(act_rect.intersect(ui.clip_rect()));
+                        crate::fit::paint_elided(
+                            &act_clip,
+                            pos2(act_rect.left() + 5.0, act_rect.center().y),
+                            Align::Min,
+                            &entry.action,
+                            font_small(),
+                            fg_color,
+                            act_w - 10.0,
+                        );
 
-                            // Columns on right: Time and Author
-                            let time_clip = ui.painter().with_clip_rect(
-                                Rect::from_min_size(
-                                    pos2(time_x, row_rect.top()),
-                                    vec2(time_w, row_height),
+                        // 3. Short hash
+                        let hash_clip = ui.painter().with_clip_rect(
+                            Rect::from_min_size(
+                                pos2(hash_start, row_rect.top()),
+                                vec2(hash_w, row_height),
+                            )
+                            .intersect(ui.clip_rect()),
+                        );
+                        crate::fit::paint_elided(
+                            &hash_clip,
+                            pos2(hash_start, row_rect.center().y),
+                            Align::Min,
+                            &entry.short_hash,
+                            font_small(),
+                            text_muted(),
+                            hash_w,
+                        );
+
+                        // Columns on right: Time and Author
+                        let time_clip = ui.painter().with_clip_rect(
+                            Rect::from_min_size(
+                                pos2(time_x, row_rect.top()),
+                                vec2(time_w, row_height),
+                            )
+                            .intersect(ui.clip_rect()),
+                        );
+                        crate::fit::paint_elided(
+                            &time_clip,
+                            pos2(time_x, row_rect.center().y),
+                            Align::Min,
+                            &crate::inspector::commit_info::relative_age(entry.timestamp, now),
+                            font_small(),
+                            text_dim(),
+                            time_w,
+                        );
+
+                        let author_clip = ui.painter().with_clip_rect(
+                            Rect::from_min_size(
+                                pos2(author_x, row_rect.top()),
+                                vec2(author_w, row_height),
+                            )
+                            .intersect(ui.clip_rect()),
+                        );
+                        crate::fit::paint_elided(
+                            &author_clip,
+                            pos2(author_x, row_rect.center().y),
+                            Align::Min,
+                            &entry.author_name,
+                            font_small(),
+                            text_muted(),
+                            author_w,
+                        );
+
+                        // 4. Message
+                        let msg_max_w = (time_x - 10.0 - msg_start).max(0.0);
+                        if msg_max_w > 0.0 {
+                            let msg_clip = ui.painter().with_clip_rect(
+                                Rect::from_min_max(
+                                    pos2(msg_start, row_rect.top()),
+                                    pos2(time_x - 10.0, row_rect.bottom()),
                                 )
                                 .intersect(ui.clip_rect()),
                             );
-                            crate::fit::paint_elided(
-                                &time_clip,
-                                pos2(time_x, row_rect.center().y),
-                                Align::Min,
-                                &crate::inspector::commit_info::relative_age(entry.timestamp, now),
+                            crate::fit::paint_elided_clipped(
+                                &msg_clip,
+                                pos2(msg_start, row_rect.center().y),
+                                &entry.message,
                                 font_small(),
-                                text_dim(),
-                                time_w,
+                                if is_selected {
+                                    text_bright()
+                                } else {
+                                    text_primary()
+                                },
                             );
+                        }
 
-                            let author_clip = ui.painter().with_clip_rect(
-                                Rect::from_min_size(
-                                    pos2(author_x, row_rect.top()),
-                                    vec2(author_w, row_height),
-                                )
-                                .intersect(ui.clip_rect()),
-                            );
-                            crate::fit::paint_elided(
-                                &author_clip,
-                                pos2(author_x, row_rect.center().y),
-                                Align::Min,
-                                &entry.author_name,
-                                font_small(),
-                                text_muted(),
-                                author_w,
-                            );
+                        if resp.clicked() {
+                            requested_action = Some(ReflogAction::SelectCommit(
+                                entry.selector.clone(),
+                                entry.full_hash.clone(),
+                            ));
+                        }
+                        if resp.double_clicked() {
+                            requested_action =
+                                Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
+                        }
 
-                            // 4. Message
-                            let msg_max_w = (time_x - 10.0 - msg_start).max(0.0);
-                            if msg_max_w > 0.0 {
-                                let msg_clip = ui.painter().with_clip_rect(
-                                    Rect::from_min_max(
-                                        pos2(msg_start, row_rect.top()),
-                                        pos2(time_x - 10.0, row_rect.bottom()),
-                                    )
-                                    .intersect(ui.clip_rect()),
-                                );
-                                crate::fit::paint_elided_clipped(
-                                    &msg_clip,
-                                    pos2(msg_start, row_rect.center().y),
-                                    &entry.message,
-                                    font_small(),
-                                    if is_selected {
-                                        text_bright()
-                                    } else {
-                                        text_primary()
-                                    },
-                                );
+                        let full_h = entry.full_hash.clone();
+                        let short_h = entry.short_hash.clone();
+                        let sel_text = entry.selector.clone();
+
+                        resp.context_menu(|ui| {
+                            ui.set_min_width(220.0);
+                            if ui.button("View in Commit Graph").clicked() {
+                                requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
+                                ui.close();
                             }
-
-                            if resp.clicked() {
-                                requested_action = Some(ReflogAction::SelectCommit(
-                                    entry.selector.clone(),
-                                    entry.full_hash.clone(),
-                                ));
+                            if ui.button(format!("Checkout Commit ({short_h})")).clicked() {
+                                requested_action = Some(ReflogAction::Checkout(full_h.clone()));
+                                ui.close();
                             }
-                            if resp.double_clicked() {
-                                requested_action =
-                                    Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
+                            if ui.button("Create Branch at this Entry...").clicked() {
+                                requested_action = Some(ReflogAction::CreateBranch {
+                                    hash: full_h.clone(),
+                                    name: String::new(),
+                                });
+                                ui.close();
                             }
-
-                            let full_h = entry.full_hash.clone();
-                            let short_h = entry.short_hash.clone();
-                            let sel_text = entry.selector.clone();
-
-                            resp.context_menu(|ui| {
-                                ui.set_min_width(220.0);
-                                if ui.button("View in Commit Graph").clicked() {
-                                    requested_action =
-                                        Some(ReflogAction::ViewInGraph(full_h.clone()));
-                                    ui.close();
-                                }
-                                if ui.button(format!("Checkout Commit ({short_h})")).clicked() {
-                                    requested_action = Some(ReflogAction::Checkout(full_h.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("Create Branch at this Entry...").clicked() {
-                                    requested_action = Some(ReflogAction::CreateBranch {
+                            ui.separator();
+                            ui.menu_button("Reset to this Entry...", |ui| {
+                                if ui
+                                    .button("Soft Reset (--soft - keep changes staged)")
+                                    .clicked()
+                                {
+                                    requested_action = Some(ReflogAction::Reset {
                                         hash: full_h.clone(),
-                                        name: String::new(),
+                                        mode: "soft",
                                     });
                                     ui.close();
                                 }
-                                ui.separator();
-                                ui.menu_button("Reset to this Entry...", |ui| {
-                                    if ui
-                                        .button("Soft Reset (--soft - keep changes staged)")
-                                        .clicked()
-                                    {
-                                        requested_action = Some(ReflogAction::Reset {
-                                            hash: full_h.clone(),
-                                            mode: "soft",
-                                        });
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button("Mixed Reset (--mixed - keep changes unstaged)")
-                                        .clicked()
-                                    {
-                                        requested_action = Some(ReflogAction::Reset {
-                                            hash: full_h.clone(),
-                                            mode: "mixed",
-                                        });
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button(
-                                            egui::RichText::new(
-                                                "Hard Reset (--hard - discard changes)...",
-                                            )
-                                            .color(danger()),
+                                if ui
+                                    .button("Mixed Reset (--mixed - keep changes unstaged)")
+                                    .clicked()
+                                {
+                                    requested_action = Some(ReflogAction::Reset {
+                                        hash: full_h.clone(),
+                                        mode: "mixed",
+                                    });
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(
+                                        egui::RichText::new(
+                                            "Hard Reset (--hard - discard changes)...",
                                         )
-                                        .clicked()
-                                    {
-                                        requested_action = Some(ReflogAction::Reset {
-                                            hash: full_h.clone(),
-                                            mode: "hard",
-                                        });
-                                        ui.close();
-                                    }
-                                });
-                                ui.separator();
-                                if ui.button("Export Entry as Patch...").clicked() {
-                                    requested_action =
-                                        Some(ReflogAction::ExportPatch(full_h.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("Export Entry as Archive...").clicked() {
-                                    requested_action =
-                                        Some(ReflogAction::ExportArchive(full_h.clone()));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Copy Commit Hash").clicked() {
-                                    requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
-                                    ui.close();
-                                }
-                                if ui.button("Copy Reflog Selector").clicked() {
-                                    requested_action =
-                                        Some(ReflogAction::CopySelector(sel_text.clone()));
+                                        .color(danger()),
+                                    )
+                                    .clicked()
+                                {
+                                    requested_action = Some(ReflogAction::Reset {
+                                        hash: full_h.clone(),
+                                        mode: "hard",
+                                    });
                                     ui.close();
                                 }
                             });
-                        }
-                    });
+                            ui.separator();
+                            if ui.button("Export Entry as Patch...").clicked() {
+                                requested_action = Some(ReflogAction::ExportPatch(full_h.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Export Entry as Archive...").clicked() {
+                                requested_action =
+                                    Some(ReflogAction::ExportArchive(full_h.clone()));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Copy Commit Hash").clicked() {
+                                requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Copy Reflog Selector").clicked() {
+                                requested_action =
+                                    Some(ReflogAction::CopySelector(sel_text.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                self.reflog_state.list_view =
+                    (shown.state.clamped_offset().y, shown.inner_rect.height());
             }
         });
 

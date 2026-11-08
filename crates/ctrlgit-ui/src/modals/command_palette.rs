@@ -304,6 +304,11 @@ pub struct CommandPaletteModal {
     last_query: String,
     /// The repository's files being listed on a thread, for `last_repo_root`.
     files_rx: Option<crossbeam_channel::Receiver<(String, Vec<String>)>>,
+    /// The row and row count the list was last scrolled for, and its scroll offset and
+    /// height last frame: the list draws only the rows in view, so a row the arrow keys moved
+    /// out of it is brought back from these.
+    revealed: Option<(usize, usize)>,
+    list_view: (f32, f32),
 }
 
 impl Default for CommandPaletteModal {
@@ -327,6 +332,8 @@ impl CommandPaletteModal {
             filter_dirty: true,
             last_query: String::new(),
             files_rx: None,
+            revealed: None,
+            list_view: (0.0, 0.0),
         }
     }
 
@@ -357,6 +364,7 @@ impl CommandPaletteModal {
         self.last_query = self.query.clone();
         self.filter_dirty = true;
         self.selected_index = 0;
+        self.revealed = None;
         self.focus_input = true;
         self.is_open = true;
     }
@@ -540,163 +548,168 @@ impl CommandPaletteModal {
                     });
                     ui.add_space(12.0);
                 } else {
-                    egui::ScrollArea::vertical()
+                    let mut area = egui::ScrollArea::vertical()
                         .max_height(320.0)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 28.0, total_items, |ui, row_range| {
-                            let available_w = ui.available_width();
-                            let row_h = 28.0;
+                        .auto_shrink([false, false]);
+                    let wanted = (self.selected_index, total_items);
+                    if self.revealed != Some(wanted) {
+                        self.revealed = Some(wanted);
+                        let (offset, view_h) = self.list_view;
+                        let pitch = 28.0 + ui.spacing().item_spacing.y;
+                        if let Some(offset) = crate::inspector::panel_kit::reveal_row_offset(
+                            self.selected_index,
+                            pitch,
+                            offset,
+                            view_h,
+                        ) {
+                            area = area.vertical_scroll_offset(offset);
+                        }
+                    }
+                    let shown = area.show_rows(ui, 28.0, total_items, |ui, row_range| {
+                        let available_w = ui.available_width();
+                        let row_h = 28.0;
 
-                            if is_commands_mode {
-                                for idx in row_range {
-                                    let cmd = self.matching_commands[idx];
-                                    let is_selected = idx == self.selected_index;
-                                    let (row_rect, row_resp) = ui.allocate_exact_size(
-                                        vec2(available_w, row_h),
-                                        Sense::click(),
+                        if is_commands_mode {
+                            for idx in row_range {
+                                let cmd = self.matching_commands[idx];
+                                let is_selected = idx == self.selected_index;
+                                let (row_rect, row_resp) = ui
+                                    .allocate_exact_size(vec2(available_w, row_h), Sense::click());
+
+                                if is_selected {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(4),
+                                        bg_selected(),
                                     );
-
-                                    if is_selected {
-                                        row_resp.scroll_to_me(None);
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            CornerRadius::same(4),
-                                            bg_selected(),
-                                        );
-                                    } else if row_resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            CornerRadius::same(4),
-                                            bg_hover(),
-                                        );
-                                    }
-
-                                    if row_resp.clicked() {
-                                        chosen_action = Some(PaletteAction::ExecuteCommand(cmd));
-                                    }
-
-                                    // Draw command icon
-                                    let icon_rect = Rect::from_min_size(
-                                        pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
-                                        vec2(14.0, 14.0),
+                                } else if row_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(4),
+                                        bg_hover(),
                                     );
-                                    paint_codicon(
-                                        ui.painter(),
-                                        icon_rect,
-                                        cmd.icon(),
-                                        if is_selected {
-                                            text_primary()
-                                        } else {
-                                            text_muted()
-                                        },
-                                    );
-
-                                    // Draw title
-                                    let text_pos =
-                                        pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
-                                    let title_color = text_primary();
-                                    ui.painter().text(
-                                        text_pos,
-                                        egui::Align2::LEFT_TOP,
-                                        cmd.title(),
-                                        egui::FontId::proportional(13.0),
-                                        title_color,
-                                    );
-
-                                    // Draw shortcut hint on right
-                                    if let Some(sc) = cmd.shortcut() {
-                                        let sc_pos =
-                                            pos2(row_rect.right() - 8.0, row_rect.top() + 7.0);
-                                        ui.painter().text(
-                                            sc_pos,
-                                            egui::Align2::RIGHT_TOP,
-                                            sc,
-                                            egui::FontId::proportional(11.0),
-                                            text_dim(),
-                                        );
-                                    }
                                 }
-                            } else {
-                                for idx in row_range {
-                                    let file_path = &self.matching_files[idx];
-                                    let is_selected = idx == self.selected_index;
-                                    let (row_rect, row_resp) = ui.allocate_exact_size(
-                                        vec2(available_w, row_h),
-                                        Sense::click(),
-                                    );
 
+                                if row_resp.clicked() {
+                                    chosen_action = Some(PaletteAction::ExecuteCommand(cmd));
+                                }
+
+                                // Draw command icon
+                                let icon_rect = Rect::from_min_size(
+                                    pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
+                                    vec2(14.0, 14.0),
+                                );
+                                paint_codicon(
+                                    ui.painter(),
+                                    icon_rect,
+                                    cmd.icon(),
                                     if is_selected {
-                                        row_resp.scroll_to_me(None);
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            CornerRadius::same(4),
-                                            bg_selected(),
-                                        );
-                                    } else if row_resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            CornerRadius::same(4),
-                                            bg_hover(),
-                                        );
-                                    }
+                                        text_primary()
+                                    } else {
+                                        text_muted()
+                                    },
+                                );
 
-                                    if row_resp.clicked() {
-                                        chosen_action =
-                                            Some(PaletteAction::OpenFile(file_path.clone()));
-                                    }
+                                // Draw title
+                                let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
+                                let title_color = text_primary();
+                                ui.painter().text(
+                                    text_pos,
+                                    egui::Align2::LEFT_TOP,
+                                    cmd.title(),
+                                    egui::FontId::proportional(13.0),
+                                    title_color,
+                                );
 
-                                    // Draw file icon
-                                    let icon_rect = Rect::from_min_size(
-                                        pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
-                                        vec2(14.0, 14.0),
+                                // Draw shortcut hint on right
+                                if let Some(sc) = cmd.shortcut() {
+                                    let sc_pos = pos2(row_rect.right() - 8.0, row_rect.top() + 7.0);
+                                    ui.painter().text(
+                                        sc_pos,
+                                        egui::Align2::RIGHT_TOP,
+                                        sc,
+                                        egui::FontId::proportional(11.0),
+                                        text_dim(),
                                     );
-                                    paint_codicon(
-                                        ui.painter(),
-                                        icon_rect,
-                                        Codicon::File,
-                                        if is_selected {
-                                            text_primary()
-                                        } else {
-                                            text_muted()
-                                        },
-                                    );
-
-                                    // Split into basename and directory
-                                    let path_obj = Path::new(file_path);
-                                    let basename = path_obj
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or(file_path);
-                                    let dir = path_obj
-                                        .parent()
-                                        .and_then(|p| p.to_str())
-                                        .filter(|d| !d.is_empty())
-                                        .unwrap_or("");
-
-                                    let text_pos =
-                                        pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
-                                    let galley_name = ui.painter().layout_no_wrap(
-                                        basename.to_string(),
-                                        egui::FontId::proportional(13.0),
-                                        text_primary(),
-                                    );
-                                    let name_w = galley_name.size().x;
-                                    ui.painter().galley(text_pos, galley_name, Color32::WHITE);
-
-                                    if !dir.is_empty() {
-                                        let dir_pos =
-                                            pos2(text_pos.x + name_w + 8.0, text_pos.y + 1.5);
-                                        ui.painter().text(
-                                            dir_pos,
-                                            egui::Align2::LEFT_TOP,
-                                            dir,
-                                            egui::FontId::proportional(11.5),
-                                            text_muted(),
-                                        );
-                                    }
                                 }
                             }
-                        });
+                        } else {
+                            for idx in row_range {
+                                let file_path = &self.matching_files[idx];
+                                let is_selected = idx == self.selected_index;
+                                let (row_rect, row_resp) = ui
+                                    .allocate_exact_size(vec2(available_w, row_h), Sense::click());
+
+                                if is_selected {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(4),
+                                        bg_selected(),
+                                    );
+                                } else if row_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(4),
+                                        bg_hover(),
+                                    );
+                                }
+
+                                if row_resp.clicked() {
+                                    chosen_action =
+                                        Some(PaletteAction::OpenFile(file_path.clone()));
+                                }
+
+                                // Draw file icon
+                                let icon_rect = Rect::from_min_size(
+                                    pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
+                                    vec2(14.0, 14.0),
+                                );
+                                paint_codicon(
+                                    ui.painter(),
+                                    icon_rect,
+                                    Codicon::File,
+                                    if is_selected {
+                                        text_primary()
+                                    } else {
+                                        text_muted()
+                                    },
+                                );
+
+                                // Split into basename and directory
+                                let path_obj = Path::new(file_path);
+                                let basename = path_obj
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(file_path);
+                                let dir = path_obj
+                                    .parent()
+                                    .and_then(|p| p.to_str())
+                                    .filter(|d| !d.is_empty())
+                                    .unwrap_or("");
+
+                                let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
+                                let galley_name = ui.painter().layout_no_wrap(
+                                    basename.to_string(),
+                                    egui::FontId::proportional(13.0),
+                                    text_primary(),
+                                );
+                                let name_w = galley_name.size().x;
+                                ui.painter().galley(text_pos, galley_name, Color32::WHITE);
+
+                                if !dir.is_empty() {
+                                    let dir_pos = pos2(text_pos.x + name_w + 8.0, text_pos.y + 1.5);
+                                    ui.painter().text(
+                                        dir_pos,
+                                        egui::Align2::LEFT_TOP,
+                                        dir,
+                                        egui::FontId::proportional(11.5),
+                                        text_muted(),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                    self.list_view = (shown.state.clamped_offset().y, shown.inner_rect.height());
                 }
 
                 // Footer

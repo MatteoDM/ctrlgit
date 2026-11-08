@@ -1039,6 +1039,15 @@ fn long_names_conflict_repo(area: &Path) -> PathBuf {
     canonical_path(&repo).expect("canonicalize repository")
 }
 
+/// Where `needle` is drawn in its view, from 0 (top) to 1 (bottom), if it is in view.
+fn place_in_view(d: &Driver, needle: &str) -> Option<f32> {
+    d.texts
+        .iter()
+        .filter(|hit| hit.text.contains(needle))
+        .map(|hit| (hit.rect.center().y - hit.clip.top()) / hit.clip.height())
+        .find(|place| (0.0..=1.0).contains(place))
+}
+
 /// git commands run in `repo` since the log entry `after`.
 fn git_commands_since(repo: &Path, after: u64) -> Vec<String> {
     ctrlgit_core::get_git_command_log()

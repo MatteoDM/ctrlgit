@@ -58,6 +58,8 @@ pub struct RebaseEditorState {
     editing_message: bool,
     /// Where each row was drawn in the last frame.
     row_rects: Vec<egui::Rect>,
+    /// The arrow keys moved the selection (or the selected row): scroll it into view.
+    reveal: bool,
 }
 
 pub enum RebaseEditorAction {
@@ -96,6 +98,7 @@ impl RebaseEditorState {
             focus_exec: None,
             editing_message: false,
             row_rects: Vec::new(),
+            reveal: false,
         }
     }
 
@@ -332,6 +335,10 @@ pub fn render_rebase_editor(
         .show(ui, |ui| {
             for index in 0..state.rows.len() {
                 let rect = render_row(ui, state, index);
+                if state.reveal && index == state.selected {
+                    state.reveal = false;
+                    ui.scroll_to_rect(rect, None);
+                }
                 row_rects.push(rect);
             }
             if let (Some(from), Some(pointer)) = (state.dragging, ui.ctx().pointer_interact_pos()) {
@@ -410,12 +417,16 @@ fn handle_keys(
     ui.input_mut(|input| {
         if input.consume_key(Modifiers::COMMAND, Key::ArrowUp) && selected > 0 {
             state.move_row(selected, selected - 1);
+            state.reveal = true;
         } else if input.consume_key(Modifiers::COMMAND, Key::ArrowDown) {
             state.move_row(selected, selected + 1);
+            state.reveal = true;
         } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
             state.selected = selected.saturating_sub(1);
+            state.reveal = true;
         } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
             state.selected = (selected + 1).min(state.rows.len() - 1);
+            state.reveal = true;
         } else if input.consume_key(Modifiers::NONE, Key::Escape) {
             // egui drops the focus of a text box on Escape before this runs: that Escape only
             // leaves the message, it does not throw the whole plan away.

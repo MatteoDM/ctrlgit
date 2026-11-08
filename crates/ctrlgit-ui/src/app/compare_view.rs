@@ -392,6 +392,9 @@ pub(super) struct Stream {
     pub(super) active_change: Option<(usize, usize)>,
     /// A file a step went to before it was drawn, and the step's direction.
     pending_change: Option<(usize, bool)>,
+    /// A file brought into view while the whole files are shown: once it is drawn, its first
+    /// change comes to the middle of the view instead of the file's first line.
+    pending_first_change: Option<usize>,
 }
 
 /// Where a step through the stream's changes lands.
@@ -447,17 +450,23 @@ impl Stream {
         Some((body + top, body + bottom))
     }
 
-    /// How far above a change the view starts when stepped to it: past the pinned header, and
-    /// a little of what comes before it, as in the diff view.
-    fn change_margin(&self) -> f32 {
-        (self.view_height * 0.25).max(HEADER_H + 2.0 * editor_row_height())
-    }
-
-    /// Scrolls to a change and makes it the one stepped to.
+    /// Scrolls to a change and makes it the one stepped to: in the middle of the view, as in
+    /// the diff view, or from past the pinned header and a little of what comes before it when
+    /// it is taller than the view.
     fn go_to_change(&mut self, file: usize, block: usize) {
-        if let Some((top, _)) = self.change_span(file, block) {
+        if let Some((top, bottom)) = self.change_span(file, block) {
             self.active_change = Some((file, block));
-            self.scroll_to = Some((top - self.change_margin()).max(0.0));
+            // In place of a jump to the file's top still waiting for the next frame.
+            self.jump = None;
+            let margin = HEADER_H + 2.0 * editor_row_height();
+            // Under the pinned header: the view's part below it is where the change is centred.
+            let below_header = (self.view_height - HEADER_H).max(0.0);
+            self.scroll_to = Some(crate::inspector::panel_kit::centred_offset(
+                top - HEADER_H,
+                bottom - HEADER_H,
+                below_header,
+                margin - HEADER_H,
+            ));
         }
     }
 
@@ -777,6 +786,19 @@ impl CtrlGitApp {
         self.compare_stream.computed = vec![None; files];
     }
 
+    /// The whole files replaced the changes only: the file whose start was at the top of the
+    /// view would now show its first line, far from its changes; its first change comes to the
+    /// middle instead, once it is drawn again.
+    pub(super) fn compare_show_first_change_of_top_file(&mut self) {
+        if let Some((file, below)) = self.compare_stream.anchor
+            && below > -2.0 * HEADER_H
+            && file < self.compare_files.len()
+        {
+            self.compare_stream.pending_change = None;
+            self.compare_stream.pending_first_change = Some(file);
+        }
+    }
+
     /// Frees what the Compare tab holds once it is no longer shown: its diffs, the copies the
     /// core cache keeps of them, and the spare repository handles that read them. The files,
     /// and where the view was, stay for when the tab is shown again.
@@ -856,6 +878,9 @@ impl CtrlGitApp {
         self.compare_collapsed_files.remove(&file.path);
         if let Some(&idx) = self.compare_index.get(&file.path) {
             self.compare_stream.jump = Some(idx);
+            self.compare_stream.pending_change = None;
+            self.compare_stream.pending_first_change =
+                (!self.config.flow_diff_collapse_unchanged).then_some(idx);
         }
         // In the edit mode the file stepped or clicked to is the one edited.
         if self.compare_editing.is_some() {
@@ -948,6 +973,7 @@ impl CtrlGitApp {
 
     /// Ends a step that went to a file not drawn yet, now that it is.
     fn finish_compare_step(&mut self) {
+        self.finish_first_change();
         let Some((file, forward)) = self.compare_stream.pending_change else {
             return;
         };
@@ -965,6 +991,28 @@ impl CtrlGitApp {
             } else {
                 // Nothing to show here (a binary file, an empty diff): on to the next one.
                 self.compare_step_change(forward);
+            }
+        }
+    }
+
+    /// Brings the first change of the file jumped to in the whole-file view to the middle,
+    /// once the file is drawn and its changes are known. A file with none stays at its top.
+    fn finish_first_change(&mut self) {
+        let Some(file) = self.compare_stream.pending_first_change else {
+            return;
+        };
+        let Some(path) = self.compare_files.get(file).map(|f| f.path.clone()) else {
+            self.compare_stream.pending_first_change = None;
+            return;
+        };
+        if self.compare_collapsed_files.contains(&path) {
+            self.compare_stream.pending_first_change = None;
+        } else if self.compare_diff_cache.contains_key(&path)
+            && self.compare_stream.measured[file].is_some()
+        {
+            self.compare_stream.pending_first_change = None;
+            if !self.compare_stream.blocks(file).is_empty() {
+                self.compare_stream.go_to_change(file, 0);
             }
         }
     }
@@ -1088,6 +1136,10 @@ impl CtrlGitApp {
                         self.compare_stream = Stream::new(files.len());
                         self.compare_stream.previews =
                             files.iter().map(|f| Preview::of(&f.path)).collect();
+                        // The whole files: the first change, not the first file's first line.
+                        if !self.config.flow_diff_collapse_unchanged && !files.is_empty() {
+                            self.compare_stream.pending_first_change = Some(0);
+                        }
                         self.compare_selected_file = files.first().cloned();
                         self.compare_files = files;
                     }

@@ -1295,3 +1295,70 @@ fn e2e_holding_an_arrow_key_reads_one_commit_at_a_time() {
         },
     );
 }
+
+/// An arrow key held down walks the Reflog list faster than its rows are drawn: the list
+/// draws only the rows in view, so the selected one, out of it, never scrolled itself back
+/// into view and the list stayed where it was.
+#[test]
+fn e2e_the_reflog_list_follows_an_arrow_key_held_down() {
+    run_isolated!(
+        "e2e_the_reflog_list_follows_an_arrow_key_held_down",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 0..80 {
+                git(
+                    &repo,
+                    &["commit", "-q", "--allow-empty", "-m", &format!("empty {i}")],
+                );
+            }
+            let mut d = Driver::open(&repo);
+            d.app.active_tab = AppTab::Reflog;
+            d.app.load_reflog_if_needed();
+            d.settle();
+            assert!(d.app.reflog_state.entries.len() > 80);
+
+            // As a held key repeats: a press every frame, without waiting for the list.
+            for _ in 0..60 {
+                d.step(vec![Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: Some(Key::ArrowDown),
+                    pressed: true,
+                    repeat: true,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            d.step(vec![Event::Key {
+                key: Key::ArrowDown,
+                physical_key: Some(Key::ArrowDown),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            d.settle();
+            let selected = d.app.reflog_state.selected.clone().expect("a selection");
+            assert_eq!(selected, "HEAD@{59}");
+            assert!(
+                place_in_view(&d, &selected).is_some(),
+                "the selected entry is in view"
+            );
+
+            // And back up.
+            for _ in 0..50 {
+                d.step(vec![Event::Key {
+                    key: Key::ArrowUp,
+                    physical_key: Some(Key::ArrowUp),
+                    pressed: true,
+                    repeat: true,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            d.settle();
+            let selected = d.app.reflog_state.selected.clone().expect("a selection");
+            assert_eq!(selected, "HEAD@{9}");
+            assert!(
+                place_in_view(&d, &selected).is_some(),
+                "the selected entry is in view"
+            );
+        },
+    );
+}

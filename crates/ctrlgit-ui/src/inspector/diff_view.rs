@@ -1,4 +1,5 @@
 use super::code_view::*;
+use crate::inspector::panel_kit;
 use crate::syntax::{Highlights, SyntaxLine, colored_ranges, highlights};
 use crate::theme::*;
 #[cfg(test)]
@@ -1351,6 +1352,28 @@ impl DiffLayout {
             (anchor.into / anchor.row_h * row.height).min(row.height - 1.0)
         };
         Some((row.top + into).max(0.0))
+    }
+
+    /// The change block to bring into view when `anchor`, taken at the very top of another
+    /// layout, was the start of a hunk in the middle of the file (the changes only): the first
+    /// block from that line on. `None` when the view was at the file's start, or elsewhere.
+    fn hunk_start_block(&self, anchor: &ScrollAnchor) -> Option<usize> {
+        if !anchor.at_top || (anchor.old_num <= 1 && anchor.new_num <= 1) {
+            return None;
+        }
+        let line_top = self.offset_of(&ScrollAnchor {
+            at_top: false,
+            into: 0.0,
+            ..*anchor
+        })?;
+        // Already in view from the top: the line at the top stays where it is.
+        if line_top <= 0.5 {
+            return None;
+        }
+        (0..self.blocks.len()).find(|&block| {
+            self.block_span(block)
+                .is_some_and(|(top, _)| top >= line_top - 0.5)
+        })
     }
 
     /// Where line `index` sits in the content: its row's top and bottom.
@@ -2718,24 +2741,29 @@ fn render_scrolled_diff(
         .id_salt(("diff_v_scroll", mode, file_path))
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    // A change block brought to the middle of the view (from its top when taller than it).
+    let focus_offset = |block: usize, view_h: f32| {
+        layout.block_span(block).map_or(0.0, |(top, bottom)| {
+            panel_kit::centred_offset(top, bottom, view_h, 2.0 * row_h)
+        })
+    };
+    let relaid = state.anchor.filter(|anchor| anchor.serial != layout.serial);
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
-    } else if let Some(offset) = state
-        .anchor
-        .filter(|anchor| anchor.serial != layout.serial)
-        .and_then(|anchor| layout.offset_of(&anchor))
-    {
+    } else if let Some(block) = relaid.and_then(|anchor| layout.hunk_start_block(&anchor)) {
+        // The changes only, shown from their first hunk, became the whole file, where that
+        // hunk is far down: its change comes to the middle rather than the file's first line.
+        state.initial_focus = true;
+        state.active_change = Some(block);
+        area = area.vertical_scroll_offset(focus_offset(block, scroll_rect.height()));
+    } else if let Some(offset) = relaid.and_then(|anchor| layout.offset_of(&anchor)) {
         // A new layout of the diff on screen: the same line stays at the top.
         state.initial_focus = true;
         area = area.vertical_scroll_offset(offset);
     } else if !state.initial_focus && !layout.blocks.is_empty() {
         state.initial_focus = true;
         state.active_change = Some(0);
-        let margin = (scroll_rect.height() * 0.25).max(2.0 * row_h);
-        let target = layout
-            .block_span(0)
-            .map_or(0.0, |(top, _)| (top - margin).max(0.0));
-        area = area.vertical_scroll_offset(target);
+        area = area.vertical_scroll_offset(focus_offset(0, scroll_rect.height()));
     }
     let mut requested_action = None;
     let output = ui
@@ -2780,12 +2808,7 @@ fn render_scrolled_diff(
         && !layout.blocks.is_empty()
     {
         let count = layout.blocks.len();
-        let margin = (view_h * 0.25).max(2.0 * row_h);
-        let desired_offset = |index: usize| {
-            layout
-                .block_span(index)
-                .map_or(0.0, |(top, _)| (top - margin).max(0.0))
-        };
+        let desired_offset = |index: usize| focus_offset(index, view_h);
         let next = if let Some(current) = state.active_change {
             if forward {
                 (current + 1) % count

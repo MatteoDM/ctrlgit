@@ -2306,3 +2306,84 @@ fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
         },
     );
 }
+
+#[test]
+fn e2e_the_whole_file_shows_its_change_in_the_middle() {
+    run_isolated!(
+        "e2e_the_whole_file_shows_its_change_in_the_middle",
+        |area| {
+            // Showing the whole file from the changes only went to its first line, the change
+            // 200 lines below out of view; and a diff opened on the whole file had its change a
+            // quarter down the view rather than in the middle.
+            let repo = fixture_repo(area);
+            let original: String = (1..=300).map(|i| format!("long line {i}\n")).collect();
+            fs::write(repo.join("long.txt"), &original).expect("write");
+            git(&repo, &["add", "long.txt"]);
+            git(&repo, &["commit", "-qm", "long file"]);
+            fs::write(
+                repo.join("long.txt"),
+                original.replace("long line 200\n", "long line 200 edited\n"),
+            )
+            .expect("edit");
+            let mut d = Driver::open(&repo);
+            assert!(d.app.config.flow_diff_collapse_unchanged);
+            d.click_label("long.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("edited"))
+            });
+            d.settle();
+            assert!(
+                place_in_view(&d, "200 edited").is_some(),
+                "the change shows"
+            );
+
+            d.click_label("Show Full File");
+            d.run_until("the whole file", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains(" long line 1\n"))
+            });
+            d.settle();
+            let place = place_in_view(&d, "200 edited").expect("the change is still in view");
+            assert!(
+                (0.35..=0.65).contains(&place),
+                "in the middle of the view: {place}"
+            );
+
+            // Opened again on the whole file: in the middle too.
+            d.click_label("b.txt");
+            d.settle();
+            d.click_label("long.txt");
+            d.run_until("the whole file again", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains(" long line 1\n") && t.contains("edited"))
+            });
+            d.settle();
+            let place = place_in_view(&d, "200 edited").expect("the change is in view");
+            assert!(
+                (0.35..=0.65).contains(&place),
+                "in the middle of the view: {place}"
+            );
+
+            // Back to the changes only: the change still shows.
+            d.click_label("Show Changes Only");
+            d.run_until("the changes only", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| !t.contains(" long line 1\n"))
+            });
+            d.settle();
+            assert!(
+                place_in_view(&d, "200 edited").is_some(),
+                "the change shows"
+            );
+        },
+    );
+}

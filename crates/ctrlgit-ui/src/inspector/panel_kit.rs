@@ -95,6 +95,37 @@ pub fn split_message(message: &str) -> (String, String) {
     (summary, description)
 }
 
+/// The scroll offset that puts `top..bottom` (a change, a row) in the middle of a view `view_h`
+/// tall. One taller than the view starts `margin` below the view's top instead, so its
+/// beginning shows rather than its middle.
+pub fn centred_offset(top: f32, bottom: f32, view_h: f32, margin: f32) -> f32 {
+    let centred = (top + bottom - view_h) * 0.5;
+    centred.min(top - margin).max(0.0)
+}
+
+/// The scroll offset that brings row `row` of a list (rows `pitch` apart) into a view `view_h`
+/// tall now scrolled to `offset`, or `None` when it is in view. A row near the view (an arrow
+/// key, held down) scrolls just enough to show it at the edge; one farther away comes to the
+/// middle. For lists that draw only the rows in view, where the row can't reveal itself.
+pub fn reveal_row_offset(row: usize, pitch: f32, offset: f32, view_h: f32) -> Option<f32> {
+    let top = row as f32 * pitch;
+    let bottom = top + pitch;
+    if view_h <= 0.0 {
+        return Some(top);
+    }
+    if top >= offset - 0.5 && bottom <= offset + view_h + 0.5 {
+        return None;
+    }
+    let near = view_h * 0.5;
+    if top < offset && top >= offset - near {
+        Some(top)
+    } else if bottom > offset + view_h && bottom <= offset + view_h + near {
+        Some(bottom - view_h)
+    } else {
+        Some(centred_offset(top, bottom, view_h, 0.0))
+    }
+}
+
 /// Takes the space of a `height`-point row without drawing it when it is out of view, and
 /// returns `true` then: a list of thousands of files costs what its visible rows cost.
 pub fn skip_offscreen_row(ui: &mut Ui, height: f32) -> bool {
@@ -167,6 +198,33 @@ fn skip_rows(ui: &mut Ui, rows: usize, pitch: f32, spacing: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_comes_to_the_middle_unless_it_is_taller_than_the_view() {
+        // 20 points tall, far down a 400-point view: its middle at the view's middle.
+        assert_eq!(centred_offset(1000.0, 1020.0, 400.0, 30.0), 810.0);
+        // Near the start: never above the content.
+        assert_eq!(centred_offset(50.0, 70.0, 400.0, 30.0), 0.0);
+        // Taller than the view: its start shows, `margin` below the view's top.
+        assert_eq!(centred_offset(1000.0, 1600.0, 400.0, 30.0), 970.0);
+    }
+
+    #[test]
+    fn a_row_stepped_to_scrolls_just_into_view_and_one_far_away_to_the_middle() {
+        let (pitch, view_h) = (20.0, 200.0);
+        // Rows 10..20 are in view at offset 200.
+        assert_eq!(reveal_row_offset(12, pitch, 200.0, view_h), None);
+        // The rows just below and above: shown at the edge, as an arrow key held down walks.
+        assert_eq!(reveal_row_offset(20, pitch, 200.0, view_h), Some(220.0));
+        assert_eq!(reveal_row_offset(9, pitch, 200.0, view_h), Some(180.0));
+        // A few rows past the edge (several key presses in one frame): still at the edge.
+        assert_eq!(reveal_row_offset(23, pitch, 200.0, view_h), Some(280.0));
+        // Far away: in the middle.
+        assert_eq!(reveal_row_offset(100, pitch, 200.0, view_h), Some(1910.0));
+        assert_eq!(reveal_row_offset(0, pitch, 2000.0, view_h), Some(0.0));
+        // The list not laid out yet: the row at the top.
+        assert_eq!(reveal_row_offset(7, pitch, 0.0, 0.0), Some(140.0));
+    }
 
     /// 50 000 rows: only those in view are drawn, each where a list drawing every row would
     /// put it, the content keeps the height of all of them, and the row to bring into view is
