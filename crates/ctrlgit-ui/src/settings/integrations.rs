@@ -281,7 +281,9 @@ fn render_forge_account_form(
             .on_hover_text(format!("Open {token_url}"))
             .clicked()
         {
-            let _ = open::that_detached(token_url);
+            crate::external::open(ui.ctx(), token_url, |error| {
+                format!("Could not open the browser: {error}")
+            });
         }
     });
     ui.add_space(8.0);

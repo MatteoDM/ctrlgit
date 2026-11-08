@@ -42,7 +42,7 @@ regex = "1.11"
 # Reading files and diffs in other encodings than UTF-8, and guessing which one a file uses
 encoding_rs = "0.8"
 chardetng = "1.0"
-open = "5"
+open = { version = "5", features = ["shellexecute-on-windows"] }
 # Syntax highlighting: Sublime Text grammars (syntect) and bat's extra ones (two-face), with the
 # pure Rust regex engine so no C library is built on any platform
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }

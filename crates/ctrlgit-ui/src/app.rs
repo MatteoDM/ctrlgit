@@ -832,6 +832,11 @@ pub struct CtrlGitApp {
     tag_detail_rx: crossbeam_channel::Receiver<TagDetailAnswer>,
     reword_impact_tx: crossbeam_channel::Sender<RewordImpactAnswer>,
     reword_impact_rx: crossbeam_channel::Receiver<RewordImpactAnswer>,
+    /// Reads a click asked for, done on a thread (`app/click_reads.rs`).
+    read_answers_tx: crossbeam_channel::Sender<click_reads::ReadAnswer>,
+    read_answers_rx: crossbeam_channel::Receiver<click_reads::ReadAnswer>,
+    /// How many of them are still reading.
+    pub(crate) reads_pending: usize,
 }
 
 type SignatureAnswer = (
@@ -936,6 +941,7 @@ impl CtrlGitApp {
         let (lfs_locks_tx, lfs_locks_rx) = unbounded();
         let (tag_detail_tx, tag_detail_rx) = unbounded();
         let (reword_impact_tx, reword_impact_rx) = unbounded();
+        let (read_answers_tx, read_answers_rx) = unbounded();
 
         let clone_dir = if !config.clone_default_folder.trim().is_empty() {
             Some(PathBuf::from(config.clone_default_folder.trim()))
@@ -1197,6 +1203,9 @@ impl CtrlGitApp {
             tag_detail_rx,
             reword_impact_tx,
             reword_impact_rx,
+            read_answers_tx,
+            read_answers_rx,
+            reads_pending: 0,
         };
 
         // A repository that runs commands of its own opens once the user trusts it.
@@ -1989,10 +1998,10 @@ impl CtrlGitApp {
                 let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", true, compact)
                     .on_hover_text("Open the repository folder in the file manager");
                 if folder_button.clicked() {
-                    match open::that_detached(&self.repo_root) {
-                        Ok(()) => self.set_status("Opened repository in file manager"),
-                        Err(e) => self.set_status(format!("Could not open file manager: {}", e)),
-                    }
+                    self.set_status("Opened repository in file manager");
+                    crate::external::open(ui.ctx(), &self.repo_root, |e| {
+                        format!("Could not open file manager: {e}")
+                    });
                 }
 
                 ui.separator();
@@ -2075,13 +2084,18 @@ impl CtrlGitApp {
     /// Opens the reword dialog with the commit's full message and, for an older commit, what
     /// rewriting it involves.
     fn open_reword_prompt(&mut self, hash: String) {
-        let message = match commit_message(&self.repo_root, &hash) {
-            Ok(message) => message,
-            Err(error) => {
-                self.set_status(format!("Could not read the commit message: {error}"));
-                return;
-            }
-        };
+        let asked = hash.clone();
+        self.read_then(
+            "commit message",
+            move |root| commit_message(root, &asked),
+            move |app, message| match message {
+                Ok(message) => app.show_reword_prompt(hash, message),
+                Err(error) => app.set_status(format!("Could not read the commit message: {error}")),
+            },
+        );
+    }
+
+    fn show_reword_prompt(&mut self, hash: String, message: String) {
         let is_head =
             self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
         let impact = if is_head {
@@ -2120,18 +2134,61 @@ impl CtrlGitApp {
         }
     }
 
-    /// When `hashes` has merge commits, opens the dialog that asks which parent's side a revert
-    /// (`revert`) or cherry-pick keeps, as `git revert -m` / `git cherry-pick -m` need, and
-    /// returns true; a merge cannot be replayed without it.
-    fn ask_merge_parent(&mut self, revert: bool, hashes: &[String]) -> bool {
-        let merges = match merge_commits_among(&self.repo_root, hashes) {
-            Ok(merges) if !merges.is_empty() => merges,
-            Ok(_) => return false,
-            Err(error) => {
-                self.set_status(format!("Could not read the selected commits: {error}"));
-                return true;
-            }
-        };
+    /// Reverts or cherry-picks `hashes`. When they have merge commits, first opens the dialog
+    /// that asks which parent's side a revert (`revert`) or cherry-pick keeps, as
+    /// `git revert -m` / `git cherry-pick -m` need: a merge cannot be replayed without it.
+    fn replay_commits(&mut self, revert: bool, hashes: Vec<String>) {
+        let asked = hashes.clone();
+        self.read_then(
+            "selected commits",
+            move |root| {
+                let merges = merge_commits_among(root, &asked)?;
+                // The subject of each parent of the first merge, for the dialog.
+                let subjects: Vec<String> = merges
+                    .first()
+                    .map(|(_, parents)| {
+                        parents
+                            .iter()
+                            .map(|parent| {
+                                commit_message(root, parent)
+                                    .ok()
+                                    .and_then(|message| message.lines().next().map(str::to_string))
+                                    .unwrap_or_default()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok::<_, ctrlgit_core::AppError>((merges, subjects))
+            },
+            move |app, read| match read {
+                Ok((merges, _)) if merges.is_empty() => app.replay_without_merges(revert, hashes),
+                Ok((merges, subjects)) => app.ask_merge_parent(revert, hashes, merges, subjects),
+                Err(error) => {
+                    app.set_status(format!("Could not read the selected commits: {error}"))
+                }
+            },
+        );
+    }
+
+    fn replay_without_merges(&mut self, revert: bool, hashes: Vec<String>) {
+        if revert {
+            self.queue_local_job("Reverting", None, move |root| {
+                revert_multiple(root, &hashes)
+                    .map(|_| format!("Reverted {} commit(s)", hashes.len()))
+                    .map_err(|e| format!("Revert failed: {e}"))
+            });
+        } else {
+            self.open_cherry_pick_editor(&hashes);
+        }
+    }
+
+    fn ask_merge_parent(
+        &mut self,
+        revert: bool,
+        hashes: Vec<String>,
+        merges: Vec<(String, Vec<String>)>,
+        subjects: Vec<String>,
+    ) {
         let (merge, parent_ids) = merges[0].clone();
         let branches = |hash: &str| -> Vec<String> {
             self.repo_state
@@ -2147,11 +2204,8 @@ impl CtrlGitApp {
         };
         let parents = parent_ids
             .iter()
-            .map(|parent| {
-                let subject = commit_message(&self.repo_root, parent)
-                    .ok()
-                    .and_then(|message| message.lines().next().map(str::to_string))
-                    .unwrap_or_default();
+            .zip(subjects.iter().chain(std::iter::repeat(&String::new())))
+            .map(|(parent, subject)| {
                 let at = branches(parent);
                 let at = if at.is_empty() {
                     String::new()
@@ -2163,26 +2217,33 @@ impl CtrlGitApp {
             .collect();
         self.prompt_modal = Some(PromptModal::ReplayMerge {
             revert,
-            hashes: hashes.to_vec(),
+            hashes,
             merge,
             merges: merges.len(),
             parents,
             mainline: 1,
         });
-        true
     }
 
     /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
     /// them right away when cherry-picks are not to be confirmed.
     fn open_cherry_pick_editor(&mut self, hashes: &[String]) {
-        let commits = match cherry_pick_plan(&self.repo_root, hashes) {
-            Ok(commits) if !commits.is_empty() => commits,
-            Ok(_) => return,
-            Err(error) => {
-                self.set_status(format!("Cannot cherry-pick: {error}"));
-                return;
-            }
-        };
+        let asked = hashes.to_vec();
+        self.read_then(
+            "cherry-pick plan",
+            move |root| cherry_pick_plan(root, &asked),
+            |app, plan| match plan {
+                Ok(commits) if !commits.is_empty() => app.show_cherry_pick_editor(commits),
+                Ok(_) => {}
+                Err(error) => app.set_status(format!("Cannot cherry-pick: {error}")),
+            },
+        );
+    }
+
+    fn show_cherry_pick_editor(
+        &mut self,
+        commits: Vec<ctrlgit_core::interactive_rebase::PlanCommit>,
+    ) {
         let onto = self.cherry_pick_onto();
         self.active_tab = AppTab::Graph;
         self.rebase_editor = Some(RebaseEditorState::new(
@@ -2199,13 +2260,6 @@ impl CtrlGitApp {
     /// Opens the interactive rebase editor for the current branch, from the oldest of `hashes`
     /// to HEAD; with `reword` those commits start as Reword.
     fn open_branch_rebase_editor_ext(&mut self, hashes: &[String], reword: bool, autosquash: bool) {
-        let (base, commits) = match branch_rebase_plan(&self.repo_root, hashes) {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.set_status(format!("Cannot rebase: {error}"));
-                return;
-            }
-        };
         let Some(branch) = self
             .repo_state
             .as_ref()
@@ -2214,47 +2268,65 @@ impl CtrlGitApp {
             self.set_status("Check out a branch to rebase it.");
             return;
         };
-        let base_label = match base.as_deref() {
-            Some(base) => {
-                let subject = commit_message(&self.repo_root, base)
-                    .ok()
-                    .and_then(|message| message.lines().next().map(str::to_string))
-                    .unwrap_or_default();
-                format!("{} {subject}", &base[..7.min(base.len())])
-            }
-            None => "its root commit".to_string(),
-        };
-        let published = commits.first().is_some_and(|oldest| {
-            reword_impact(&self.repo_root, &oldest.hash).is_ok_and(|impact| impact.published)
-        });
-        let reworded: HashSet<String> = if reword {
-            commits
-                .iter()
-                .filter(|commit| {
-                    hashes
-                        .iter()
-                        .any(|hash| commit.hash.starts_with(hash.as_str()))
-                })
-                .map(|commit| commit.hash.clone())
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        self.active_tab = AppTab::Graph;
-        let mut editor = RebaseEditorState::new(
-            RebaseEditorKind::Branch {
-                branch,
-                base,
-                base_label,
-                published,
+        let hashes = hashes.to_vec();
+        let asked = hashes.clone();
+        self.read_then(
+            "rebase plan",
+            move |root| {
+                let (base, commits) = branch_rebase_plan(root, &asked)?;
+                let base_label = match base.as_deref() {
+                    Some(base) => {
+                        let subject = commit_message(root, base)
+                            .ok()
+                            .and_then(|message| message.lines().next().map(str::to_string))
+                            .unwrap_or_default();
+                        format!("{} {subject}", &base[..7.min(base.len())])
+                    }
+                    None => "its root commit".to_string(),
+                };
+                let published = commits.first().is_some_and(|oldest| {
+                    reword_impact(root, &oldest.hash).is_ok_and(|impact| impact.published)
+                });
+                Ok::<_, ctrlgit_core::AppError>((base, base_label, published, commits))
             },
-            commits,
-            &reworded,
+            move |app, plan| {
+                let (base, base_label, published, commits) = match plan {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        app.set_status(format!("Cannot rebase: {error}"));
+                        return;
+                    }
+                };
+                let reworded: HashSet<String> = if reword {
+                    commits
+                        .iter()
+                        .filter(|commit| {
+                            hashes
+                                .iter()
+                                .any(|hash| commit.hash.starts_with(hash.as_str()))
+                        })
+                        .map(|commit| commit.hash.clone())
+                        .collect()
+                } else {
+                    HashSet::new()
+                };
+                app.active_tab = AppTab::Graph;
+                let mut editor = RebaseEditorState::new(
+                    RebaseEditorKind::Branch {
+                        branch,
+                        base,
+                        base_label,
+                        published,
+                    },
+                    commits,
+                    &reworded,
+                );
+                if autosquash {
+                    editor.apply_autosquash();
+                }
+                app.rebase_editor = Some(editor);
+            },
         );
-        if autosquash {
-            editor.apply_autosquash();
-        }
-        self.rebase_editor = Some(editor);
     }
 
     fn open_branch_rebase_editor(&mut self, hashes: &[String], reword: bool) {
@@ -2573,22 +2645,43 @@ impl CtrlGitApp {
         let Some(head) = self.repo_state.as_ref().and_then(|repo| repo.head.clone()) else {
             return;
         };
-        state.amend_published =
-            reword_impact(&self.repo_root, &head).is_ok_and(|impact| impact.published);
-        if state.commit_message.trim().is_empty() && state.commit_description.trim().is_empty() {
-            match commit_message(&self.repo_root, &head) {
-                Ok(message) => {
-                    let (summary, description) =
-                        crate::inspector::panel_kit::split_message(&message);
-                    state.commit_message = summary.clone();
-                    state.commit_description = description.clone();
-                    state.amend_prefill = Some((summary, description));
+        let asked = head.clone();
+        self.read_then(
+            "last commit",
+            move |root| {
+                let published = reword_impact(root, &asked).is_ok_and(|impact| impact.published);
+                (published, commit_message(root, &asked))
+            },
+            move |app, (published, message)| {
+                let state = &mut app.inspector_state;
+                // Unticked meanwhile, or another commit is the last one now.
+                let head_now = app
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.head.as_deref());
+                if !state.amend || head_now != Some(head.as_str()) {
+                    return;
                 }
-                Err(error) => {
-                    self.set_status(format!("Could not read the last commit message: {error}"))
+                state.amend_published = published;
+                if !state.commit_message.trim().is_empty()
+                    || !state.commit_description.trim().is_empty()
+                {
+                    return;
                 }
-            }
-        }
+                match message {
+                    Ok(message) => {
+                        let (summary, description) =
+                            crate::inspector::panel_kit::split_message(&message);
+                        state.commit_message = summary.clone();
+                        state.commit_description = description.clone();
+                        state.amend_prefill = Some((summary, description));
+                    }
+                    Err(error) => {
+                        app.set_status(format!("Could not read the last commit message: {error}"))
+                    }
+                }
+            },
+        );
     }
 
     /// Puts back the message of a commit git refused. Something typed since then is kept, with
@@ -2831,13 +2924,11 @@ impl CtrlGitApp {
         } else {
             std::path::PathBuf::from(&self.repo_root)
         };
-        match open::that_detached(&target_dir) {
-            Ok(()) => self.set_status(format!("Opened '{}' in file manager", rel_path)),
-            Err(e) => self.set_status(format!(
-                "Could not reveal '{}' in file manager: {}",
-                rel_path, e
-            )),
-        }
+        self.set_status(format!("Opened '{rel_path}' in file manager"));
+        let shown = rel_path.to_string();
+        crate::external::open(&self.repaint, target_dir, move |e| {
+            format!("Could not reveal '{shown}' in file manager: {e}")
+        });
     }
 
     fn load_commit_detail_view(&mut self, hash: &str) {
@@ -2930,12 +3021,13 @@ impl CtrlGitApp {
             }
             ctrlgit_core::forge::ForgeProvider::None => format!("https://{host}/{project}"),
         };
-        match open::that_detached(&pr_url) {
-            Ok(()) => self.set_status(format!(
-                "Opened the browser to create a pull request: {clean_head} → {clean_base}"
-            )),
-            Err(e) => self.set_status(format!("Could not open the browser for {pr_url}: {e}")),
-        }
+        self.set_status(format!(
+            "Opened the browser to create a pull request: {clean_head} → {clean_base}"
+        ));
+        let shown = pr_url.clone();
+        crate::external::open(&self.repaint, pr_url, move |e| {
+            format!("Could not open the browser for {shown}: {e}")
+        });
     }
 
     /// Deletes a local branch, asking before discarding unmerged commits.
@@ -3403,6 +3495,11 @@ impl eframe::App for CtrlGitApp {
         }
         self.code_view_settled =
             self.code_view_open() && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));
+
+        // A click is waiting for a read (`app/click_reads.rs`): the pointer says so.
+        if self.reads_pending > 0 {
+            ctx.set_cursor_icon(egui::CursorIcon::Progress);
+        }
 
         // Keyboard Shortcuts
         self.handle_shortcuts(ui, &mut next_open_repo, &mut next_close_tab);
@@ -4961,6 +5058,7 @@ mod tests {
 
 mod actions;
 mod bisect;
+mod click_reads;
 mod compare_view;
 mod conflicts;
 mod diffs;

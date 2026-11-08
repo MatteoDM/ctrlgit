@@ -302,6 +302,9 @@ pub struct CommandPaletteModal {
     pub matching_files: Vec<String>,
     pub filter_dirty: bool,
     last_query: String,
+    /// The pattern of the last file search and every file it matched (indices into
+    /// `cached_files`): a longer pattern that starts with it only searches those.
+    file_candidates: Option<(String, Vec<usize>)>,
     /// The repository's files being listed on a thread, for `last_repo_root`.
     files_rx: Option<crossbeam_channel::Receiver<(String, Vec<String>)>>,
     /// The row and row count the list was last scrolled for, and its scroll offset and
@@ -331,6 +334,7 @@ impl CommandPaletteModal {
             matching_files: Vec::new(),
             filter_dirty: true,
             last_query: String::new(),
+            file_candidates: None,
             files_rx: None,
             revealed: None,
             list_view: (0.0, 0.0),
@@ -429,14 +433,19 @@ impl CommandPaletteModal {
                     .collect();
                 self.matching_files.clear();
             } else {
-                self.matching_files =
-                    ctrlgit_core::fuzzy_search(&self.cached_files, effective_pattern, |s| {
-                        s.as_str()
+                let candidates = self
+                    .file_candidates
+                    .take()
+                    .filter(|(previous, _)| {
+                        !self.filter_dirty
+                            && !previous.is_empty()
+                            && effective_pattern.starts_with(previous.as_str())
                     })
-                    .into_iter()
-                    .take(150)
-                    .map(|(_, s)| s.clone())
-                    .collect();
+                    .map(|(_, matched)| matched);
+                let (shown, matched) =
+                    search_files(&self.cached_files, candidates, effective_pattern);
+                self.matching_files = shown;
+                self.file_candidates = Some((effective_pattern.to_string(), matched));
                 self.matching_commands.clear();
             }
             self.filter_dirty = false;
@@ -740,10 +749,84 @@ impl CommandPaletteModal {
     }
 }
 
+/// The best 150 files for `pattern`, and every file it matches. `candidates` are the files a
+/// shorter start of `pattern` matched: a file `pattern` matches is among them (it holds the
+/// shorter pattern's characters in the same order), so typing one more letter searches what
+/// is left instead of every file of a large repository again (docs/CODE_REVIEW_2026-11.md, 6.5).
+fn search_files(
+    files: &[String],
+    candidates: Option<Vec<usize>>,
+    pattern: &str,
+) -> (Vec<String>, Vec<usize>) {
+    if pattern.is_empty() {
+        let shown = files.iter().take(150).cloned().collect();
+        return (shown, (0..files.len()).collect());
+    }
+    let candidates = candidates.unwrap_or_else(|| (0..files.len()).collect());
+    let mut scored: Vec<(i32, usize)> = candidates
+        .into_iter()
+        .filter_map(|index| {
+            let file = files.get(index)?;
+            ctrlgit_core::fuzzy::fuzzy_match(pattern, file).map(|score| (score, index))
+        })
+        .collect();
+    // As `fuzzy_search`: the best score first, then by name. Only the 150 shown are sorted.
+    let order = |(score_a, a): &(i32, usize), (score_b, b): &(i32, usize)| {
+        score_b.cmp(score_a).then_with(|| files[*a].cmp(&files[*b]))
+    };
+    if scored.len() > 150 {
+        scored.select_nth_unstable_by(150, order);
+    }
+    let best = scored.len().min(150);
+    scored[..best].sort_by(order);
+    let shown = scored
+        .iter()
+        .take(150)
+        .map(|(_, index)| files[*index].clone())
+        .collect();
+    (shown, scored.into_iter().map(|(_, index)| index).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Event, RawInput};
+
+    /// Each letter typed searches the last matches only, and finds what a search of every file
+    /// finds, in the same order.
+    #[test]
+    fn a_longer_pattern_searches_the_last_matches_and_finds_the_same() {
+        let files: Vec<String> = (0..3000)
+            .map(|i| {
+                format!(
+                    "src/m{}/{}_{i}.rs",
+                    i % 17,
+                    ["main", "mod", "lib", "app"][i % 4]
+                )
+            })
+            .chain(["README.md".to_string(), "src/main.rs".to_string()])
+            .collect();
+        let mut candidates = None;
+        let mut last = String::new();
+        for pattern in ["m", "ma", "mai", "main", "main_", "main_1", "main_12"] {
+            let carried = candidates
+                .take()
+                .filter(|_| pattern.starts_with(last.as_str()));
+            let (shown, matched) = search_files(&files, carried, pattern);
+            let full: Vec<String> = ctrlgit_core::fuzzy_search(&files, pattern, |s| s.as_str())
+                .into_iter()
+                .take(150)
+                .map(|(_, s)| s.clone())
+                .collect();
+            assert_eq!(shown, full, "pattern {pattern}");
+            candidates = Some(matched);
+            last = pattern.to_string();
+        }
+        assert!(
+            candidates.is_some_and(|m| m.len() < 200),
+            "the matches narrow down"
+        );
+    }
 
     #[test]
     fn test_modal_open_and_close() {

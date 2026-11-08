@@ -6,6 +6,7 @@ pub mod branch_menu;
 pub mod buttons;
 pub mod console;
 pub mod dialog;
+pub mod external;
 pub mod fit;
 pub mod graph;
 pub mod icons;

@@ -257,6 +257,9 @@ pub struct SettingsState {
     pub feedback_message: Option<(String, Instant)>,
     /// *Reset Defaults* was pressed and waits for its confirmation.
     pub confirm_reset: bool,
+    /// Height of the sidebar's footer (version, folder, export, import, reset) in the last
+    /// frame: the categories scroll above it, and it stays in view in a short window.
+    sidebar_footer_height: f32,
     /// *Clear All Recent Repositories* was pressed and waits for its confirmation.
     pub confirm_clear_repositories: bool,
     pub git_name_input: String,
@@ -321,6 +324,7 @@ impl Default for SettingsState {
             last_saved_time: None,
             feedback_message: None,
             confirm_reset: false,
+            sidebar_footer_height: 90.0,
             confirm_clear_repositories: false,
             git_name_input: String::new(),
             git_email_input: String::new(),
@@ -496,184 +500,205 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
         ui.separator();
         ui.add_space(4.0);
 
-        // Categories List
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for cat in SettingsCategory::all() {
-                    let is_selected = state.active_category == *cat;
-                    let full_w = ui.available_width() - 8.0;
-                    let item_h = 32.0;
-
-                    let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
-                    let hovered = resp.hovered();
-
-                    if ui.is_rect_visible(rect) {
-                        let bg = if is_selected {
-                            bg_selected()
-                        } else if hovered {
-                            bg_hover()
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-
-                        if bg != Color32::TRANSPARENT {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-                        }
-
-                        if is_selected {
-                            // Left accent bar
-                            let bar_rect = Rect::from_min_max(
-                                pos2(rect.left(), rect.top() + 4.0),
-                                pos2(rect.left() + 3.0, rect.bottom() - 4.0),
-                            );
-                            ui.painter()
-                                .rect_filled(bar_rect, CornerRadius::same(1), accent());
-                        }
-
-                        // Icon
-                        let icon_color = if is_selected {
-                            info()
-                        } else if hovered {
-                            text_bright()
-                        } else {
-                            text_primary()
-                        };
-                        let icon_rect = Rect::from_min_size(
-                            pos2(rect.left() + 10.0, rect.center().y - 7.0),
-                            vec2(14.0, 14.0),
-                        );
-                        paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
-
-                        // Title
-                        let text_color = if is_selected || hovered {
-                            text_bright()
-                        } else {
-                            text_primary()
-                        };
-                        let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
-                        ui.painter().text(
-                            text_pos,
-                            Align2::LEFT_CENTER,
-                            cat.title(),
-                            font_body(),
-                            text_color,
-                        );
-                    }
-
-                    if resp.clicked() {
-                        state.active_category = *cat;
-                    }
-                }
-
-                ui.add_space(20.0);
-                ui.separator();
-                ui.add_space(8.0);
-
-                // Bottom utilities
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "CtrlGit v{} · Schema v{}",
-                            APP_VERSION, CONFIG_SCHEMA_VERSION
-                        ))
-                        .font(font_small())
-                        .color(text_muted()),
-                    );
-                });
-                ui.add_space(4.0);
-
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .button("📁 Config Folder")
-                        .on_hover_text("Open configuration directory in OS file manager")
-                        .clicked()
-                    {
-                        let config_file = get_config_path();
-                        if let Some(parent) = config_file.parent() {
-                            let _ = open::that_detached(parent);
-                        }
-                    }
-                });
-
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .button("📤 Export Settings…")
-                        .on_hover_text(
-                            "Export all settings and custom themes to a versioned JSON file",
-                        )
-                        .clicked()
-                    {
-                        state.request_export_settings_picker = true;
-                    }
-                });
-
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .button("📥 Import Settings…")
-                        .on_hover_text("Import settings and custom themes from a JSON file")
-                        .clicked()
-                    {
-                        state.request_import_settings_picker = true;
-                    }
-                });
-
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    if !state.confirm_reset
-                        && ui
-                            .button("↺ Reset Defaults")
-                            .on_hover_text("Reset all application settings to factory defaults")
-                            .clicked()
-                    {
-                        state.confirm_reset = true;
-                    }
-                });
-                // Asked in place: the preferences cannot be brought back.
-                let mut reset_now = false;
-                if state.confirm_reset {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Reset every preference to its default? Repositories, categories, trusted repositories and forge accounts are kept.",
-                            )
-                            .color(warning()),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
-                        if ui.button("Cancel").clicked() {
-                            state.confirm_reset = false;
-                        }
-                        if ui.button("Reset preferences").clicked() {
-                            state.confirm_reset = false;
-                            reset_now = true;
-                        }
-                    });
-                }
-                if reset_now {
-                    *config = ctrlgit_core::config::preferences_reset(config);
-                    // The default AI provider's key, if one is saved, as at startup.
-                    ctrlgit_core::secrets::fill(config);
-                    state.sync_inputs_from_config(config);
-                    crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
-                    apply_theme(ui.ctx(), &resolve_config_theme(config));
-                    crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
-                    let _ = save_config(config);
-                    state.last_saved_time = Some(Instant::now());
-                    state.feedback_message =
-                        Some(("Reset the preferences to their defaults".to_string(), Instant::now()));
-                }
-            });
+        // The categories scroll; the footer (version, export, import, reset) stays in view under
+        // them when they all fit above it, or else follows them in the scrolling list.
+        let row_pitch = 32.0 + ui.spacing().item_spacing.y;
+        let categories_height = SettingsCategory::all().len() as f32 * row_pitch + 8.0;
+        let pinned = ui.available_height() - state.sidebar_footer_height >= categories_height;
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if pinned {
+            scroll = scroll.max_height(ui.available_height() - state.sidebar_footer_height);
+        }
+        scroll.show(ui, |ui| {
+            render_settings_categories(ui, state);
+            if !pinned {
+                ui.add_space(12.0);
+                render_settings_footer(ui, state, config);
+            }
+        });
+        if pinned {
+            render_settings_footer(ui, state, config);
+        }
     });
+}
+
+fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
+    for cat in SettingsCategory::all() {
+        let is_selected = state.active_category == *cat;
+        let full_w = ui.available_width() - 8.0;
+        let item_h = 32.0;
+
+        let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
+        let hovered = resp.hovered();
+
+        if ui.is_rect_visible(rect) {
+            let bg = if is_selected {
+                bg_selected()
+            } else if hovered {
+                bg_hover()
+            } else {
+                Color32::TRANSPARENT
+            };
+
+            if bg != Color32::TRANSPARENT {
+                ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+            }
+
+            if is_selected {
+                // Left accent bar
+                let bar_rect = Rect::from_min_max(
+                    pos2(rect.left(), rect.top() + 4.0),
+                    pos2(rect.left() + 3.0, rect.bottom() - 4.0),
+                );
+                ui.painter()
+                    .rect_filled(bar_rect, CornerRadius::same(1), accent());
+            }
+
+            // Icon
+            let icon_color = if is_selected {
+                info()
+            } else if hovered {
+                text_bright()
+            } else {
+                text_primary()
+            };
+            let icon_rect = Rect::from_min_size(
+                pos2(rect.left() + 10.0, rect.center().y - 7.0),
+                vec2(14.0, 14.0),
+            );
+            paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
+
+            // Title
+            let text_color = if is_selected || hovered {
+                text_bright()
+            } else {
+                text_primary()
+            };
+            let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
+            ui.painter().text(
+                text_pos,
+                Align2::LEFT_CENTER,
+                cat.title(),
+                font_body(),
+                text_color,
+            );
+        }
+
+        if resp.clicked() {
+            state.active_category = *cat;
+        }
+    }
+}
+
+/// Version, export, import and reset, under the categories. Remembers its height.
+fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut CtrlGitConfig) {
+    let footer_top = ui.cursor().top();
+    ui.separator();
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "CtrlGit v{} · Schema v{}",
+                APP_VERSION, CONFIG_SCHEMA_VERSION
+            ))
+            .font(font_small())
+            .color(text_muted()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            if ui
+                .small_button("📁")
+                .on_hover_text("Open the configuration folder in the file manager")
+                .clicked()
+            {
+                let config_file = get_config_path();
+                if let Some(parent) = config_file.parent() {
+                    crate::external::open(ui.ctx(), parent, |error| {
+                        format!("Could not open the configuration folder: {error}")
+                    });
+                }
+            }
+        });
+    });
+    ui.add_space(4.0);
+
+    // Short labels, two to a row: the footer stays in view under the categories, and leaves
+    // them the height.
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(6.0);
+        if ui
+            .button("📤 Export…")
+            .on_hover_text("Export all settings and custom themes to a versioned JSON file")
+            .clicked()
+        {
+            state.request_export_settings_picker = true;
+        }
+        if ui
+            .button("📥 Import…")
+            .on_hover_text("Import settings and custom themes from a JSON file")
+            .clicked()
+        {
+            state.request_import_settings_picker = true;
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        if !state.confirm_reset
+            && ui
+                .button("↺ Reset Defaults")
+                .on_hover_text("Reset all application settings to factory defaults")
+                .clicked()
+        {
+            state.confirm_reset = true;
+        }
+    });
+    // Asked in place: the preferences cannot be brought back.
+    let mut reset_now = false;
+    if state.confirm_reset {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "Reset every preference to its default? Repositories, categories, trusted repositories and forge accounts are kept.",
+                )
+                .color(warning()),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            if ui.button("Cancel").clicked() {
+                state.confirm_reset = false;
+            }
+            if ui.button("Reset preferences").clicked() {
+                state.confirm_reset = false;
+                reset_now = true;
+            }
+        });
+    }
+    if reset_now {
+        *config = ctrlgit_core::config::preferences_reset(config);
+        // The default AI provider's key, if one is saved, as at startup.
+        ctrlgit_core::secrets::fill(config);
+        state.sync_inputs_from_config(config);
+        crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
+        apply_theme(ui.ctx(), &resolve_config_theme(config));
+        crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
+        let _ = save_config(config);
+        state.last_saved_time = Some(Instant::now());
+        state.feedback_message = Some((
+            "Reset the preferences to their defaults".to_string(),
+            Instant::now(),
+        ));
+    }
+    let footer_height = ui.cursor().top() - footer_top;
+    if (footer_height - state.sidebar_footer_height).abs() > 0.5 {
+        state.sidebar_footer_height = footer_height;
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Renders the central settings content area. Returns true if exit was requested.

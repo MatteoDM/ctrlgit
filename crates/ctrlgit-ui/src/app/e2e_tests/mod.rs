@@ -377,6 +377,16 @@ impl Driver {
     fn settle(&mut self) {
         self.step(Vec::new());
         self.step(Vec::new());
+        // A click's reads run on a thread (`app/click_reads.rs`): their answers are part of
+        // what the click does.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self.app.reads_pending > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            self.step(Vec::new());
+        }
+        if self.app.reads_pending == 0 {
+            self.step(Vec::new());
+        }
     }
 
     /// Steps frames until the drawn texts stay put for a while: results from background git

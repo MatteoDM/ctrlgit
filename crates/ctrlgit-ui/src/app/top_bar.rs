@@ -232,14 +232,13 @@ impl CtrlGitApp {
                                     ui.separator();
                                     if ui.button("Reveal in File Manager").clicked() {
                                         let root = self.repo_root.clone();
-                                        match open::that_detached(&root) {
-                                            Ok(()) => self.set_status(format!(
-                                                "Opened '{root}' in file manager"
-                                            )),
-                                            Err(e) => self.set_status(format!(
-                                                "Could not reveal '{root}' in file manager: {e}"
-                                            )),
-                                        }
+                                        self.set_status(format!("Opened '{root}' in file manager"));
+                                        let shown = root.clone();
+                                        crate::external::open(&ctx, root, move |e| {
+                                            format!(
+                                                "Could not reveal '{shown}' in file manager: {e}"
+                                            )
+                                        });
                                         ui.close();
                                     }
                                     if ui.button("Open in Terminal").clicked() {

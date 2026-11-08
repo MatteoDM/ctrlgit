@@ -388,6 +388,10 @@ impl CtrlGitApp {
             }
         }
 
+        self.apply_read_answers();
+        for failure in crate::external::take_failures() {
+            self.set_status(failure);
+        }
         while let Ok((root, asked, found)) = self.reword_impact_rx.try_recv() {
             if let Some(PromptModal::RewordCommit { hash, impact, .. }) = self.prompt_modal.as_mut()
                 && root == self.repo_root

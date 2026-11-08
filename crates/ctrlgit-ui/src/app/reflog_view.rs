@@ -91,7 +91,22 @@ impl CtrlGitApp {
             return;
         }
         self.reflog_state.dirty = false;
-        self.reflog_state.loaded_key = Some(key);
+        self.reflog_state.loaded_key = Some(key.clone());
+        // Read on a thread: up to 1,000 entries (`app/click_reads.rs`).
+        self.read_then(
+            "reflog",
+            move |root| ctrlgit_core::ops::read_reflog(root, Some(&target_ref), 1000),
+            move |app, read| {
+                // Another reference was picked, or HEAD moved, while it read: that read follows.
+                if app.reflog_state.loaded_key.as_deref() != Some(key.as_str()) {
+                    return;
+                }
+                app.show_reflog_entries(read);
+            },
+        );
+    }
+
+    fn show_reflog_entries(&mut self, read: ctrlgit_core::AppResult<Vec<ReflogEntry>>) {
         // The filter's indices point into the old entries.
         self.reflog_state.last_filter.clear();
         self.reflog_state.filtered_indices.clear();
@@ -108,7 +123,7 @@ impl CtrlGitApp {
                 entry.message.clone(),
             ))
         });
-        match ctrlgit_core::ops::read_reflog(&self.repo_root, Some(&target_ref), 1000) {
+        match read {
             Ok(entries) => {
                 self.reflog_state.selected = was_selected.and_then(|(hash, at, message)| {
                     let same = |e: &&ReflogEntry| {

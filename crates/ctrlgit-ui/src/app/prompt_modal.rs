@@ -2836,7 +2836,9 @@ Commits on your local branches will not be affected."
                                                     if ctrlgit_core::forge::is_web_url(&pr.url)
                                                         && ui.small_button("Web").on_hover_text("Open in Web Browser").clicked()
                                                     {
-                                                        let _ = open::that_detached(&pr.url);
+                                                        crate::external::open(ctx, pr.url.clone(), |error| {
+                                                            format!("Could not open the browser: {error}")
+                                                        });
                                                     }
                                                     if ui.small_button("Copy").on_hover_text("Copy URL").clicked() {
                                                         ctx.copy_text(pr.url.clone());

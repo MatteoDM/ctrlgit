@@ -64,6 +64,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The Reflog, File History and command palette lists follow an arrow key held down: the
   selection no longer runs out of view while the list stays where it was. The interactive
   rebase's list now scrolls to the row the arrow keys select or move.
+- The interactive rebase's buttons no longer cover the line of shortcuts in a laptop window: the
+  shortcuts wrap beside them, or above them when the window is narrow.
+- *Reset Defaults* and *Import…* stay in view under the Settings categories instead of below the
+  window's edge; in a short window they follow the categories in the scrolling list.
+- A click that reads with Git — opening the interactive rebase, a cherry-pick, a revert or the
+  Reword dialog, ticking Amend, the Reflog, a commit's file view — no longer stops the window
+  while Git starts (a second or more under an antivirus): the read runs in the background and
+  the dialog or list comes when it is in.
+- Searching files in the command palette (Ctrl+P) keeps up with typing in a large repository:
+  each letter searches only the files the previous letters matched.
+- Windows: *Open Folder*, *Reveal in File Manager* and the links to pull requests and tokens
+  open about a second sooner, without starting PowerShell, and a folder or page that cannot be
+  opened says so in the status bar.
 - *Settings → Git & Identity → Apply to Current Repository* and *Apply Globally* say what Git
   answered when it refuses the name or email (another Git holding the configuration, a file that
   can't be written) instead of "Updated" in any case, and write them in the background, after the

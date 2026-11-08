@@ -307,32 +307,29 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
         render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);
-        assert!(
-            render_file_editor_view(
-                ui,
-                "/tmp",
-                "src/file.rs",
-                &file_text,
-                Some(&blame),
-                false,
-                true,
-                heat,
-                &mut toggle_blame,
-                &mut close,
-                &mut selected_commit,
-                &TextOptions {
-                    word_wrap: true,
-                    encoding: "UTF-8",
-                    encoding_guessed: false,
-                    invalid_text: false,
-                    history_active: false,
-                    image_shown: false,
-                },
-                &mut TextRequests::default(),
-                &mut CodeViewState::default(),
-                &mut |_| {},
-            )
-            .is_none()
+        render_file_editor_view(
+            ui,
+            "/tmp",
+            "src/file.rs",
+            &file_text,
+            Some(&blame),
+            false,
+            true,
+            heat,
+            &mut toggle_blame,
+            &mut close,
+            &mut selected_commit,
+            &TextOptions {
+                word_wrap: true,
+                encoding: "UTF-8",
+                encoding_guessed: false,
+                invalid_text: false,
+                history_active: false,
+                image_shown: false,
+            },
+            &mut TextRequests::default(),
+            &mut CodeViewState::default(),
+            &mut |_| {},
         );
 
         let mut scroll = false;

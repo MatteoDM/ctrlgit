@@ -92,6 +92,7 @@ ctrlgit/
         │   ├── app/
         │   │   ├── actions.rs    # What sidebar, branch, drop and command palette actions do
         │   │   ├── bisect.rs     # Bisect: start, mark, the view kept in step, the banner
+        │   │   ├── click_reads.rs # Reads a click asks for (rebase plan, commit message, reflog): git on a thread, the answer applied in logic()
         │   │   ├── compare_view.rs # Compare tab: virtualized diff stream, prioritized diff reads, image previews
         │   │   ├── conflicts.rs  # Operations stopped on conflicts: banner, mark resolved, restart, merge tool, AI
         │   │   ├── diffs.rs      # A file's diff, contents, blame and history: read, settings, patches, drawn
@@ -118,6 +119,7 @@ ctrlgit/
         │   ├── buttons.rs        # Solid, tinted and segment buttons
         │   ├── console.rs        # Live Git diagnostic command log drawer
         │   ├── dialog.rs         # Safe native dialog launcher
+        │   ├── external.rs       # Opens folders, files and links with the system's program, on a thread
         │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
         │   ├── graph/
         │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters

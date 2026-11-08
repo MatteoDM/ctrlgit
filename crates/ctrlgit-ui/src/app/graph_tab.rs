@@ -1070,7 +1070,7 @@ impl CtrlGitApp {
                     close_editor = true;
                 }
 
-                let external_open_error = render_file_editor_view(
+                render_file_editor_view(
                     ui,
                     &self.repo_root,
                     file_path,
@@ -1135,9 +1135,6 @@ impl CtrlGitApp {
                         self.editor_edit_mode = false;
                         self.open_file_history(file_path, None);
                     }
-                }
-                if let Some(error) = external_open_error {
-                    self.set_status(error);
                 }
                 if text_requests.toggle_wrap {
                     self.toggle_word_wrap();
@@ -1363,11 +1360,7 @@ impl CtrlGitApp {
                         GraphAction::ApplyPatch => {
                             self.open_apply_patch_prompt();
                         }
-                        GraphAction::CherryPick(hashes) => {
-                            if !self.ask_merge_parent(false, &hashes) {
-                                self.open_cherry_pick_editor(&hashes);
-                            }
-                        }
+                        GraphAction::CherryPick(hashes) => self.replay_commits(false, hashes),
                         GraphAction::RewordCommits(hashes) => {
                             self.open_branch_rebase_editor(&hashes, true);
                         }
@@ -1404,15 +1397,7 @@ impl CtrlGitApp {
                                 target_summary,
                             });
                         }
-                        GraphAction::Revert(hashes) => {
-                            if !self.ask_merge_parent(true, &hashes) {
-                                self.queue_local_job("Reverting", None, move |root| {
-                                    revert_multiple(root, &hashes)
-                                        .map(|_| format!("Reverted {} commit(s)", hashes.len()))
-                                        .map_err(|e| format!("Revert failed: {e}"))
-                                });
-                            }
-                        }
+                        GraphAction::Revert(hashes) => self.replay_commits(true, hashes),
                         GraphAction::Merge(hash) => {
                             self.queue_local_job("Merging", None, move |root| {
                                 merge(root, &hash)

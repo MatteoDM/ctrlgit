@@ -346,12 +346,12 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
 
             // Verify clicking the Export / Import buttons requests the OS file dialogs
             let dialogs_before = crate::dialog::DIALOGS_REQUESTED.with(|c| c.get());
-            d.click_label("📤 Export Settings…");
+            d.click_label("📤 Export…");
             assert_eq!(
                 crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
                 dialogs_before + 1
             );
-            d.click_label("📥 Import Settings…");
+            d.click_label("📥 Import…");
             assert_eq!(
                 crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
                 dialogs_before + 2

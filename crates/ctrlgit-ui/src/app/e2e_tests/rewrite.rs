@@ -14,11 +14,13 @@ fn e2e_cherry_pick_without_prompt_applies_right_away() {
             let second = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
 
             d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+            d.settle();
             assert!(d.app.rebase_editor.is_some(), "prompted by default");
             d.app.rebase_editor = None;
 
             d.app.config.cherry_pick_prompt_confirmation = false;
             d.app.open_cherry_pick_editor(std::slice::from_ref(&second));
+            d.settle();
             assert!(
                 d.app.rebase_editor.is_none(),
                 "no editor when the prompt is off"
@@ -1026,5 +1028,69 @@ fn e2e_instant_squash_and_autosquash() {
             .unwrap();
         let log_fixup_str = String::from_utf8_lossy(&log_fixup.stdout);
         assert!(log_fixup_str.starts_with("fixup!"));
+    });
+}
+
+/// What a click reads with git (the plan of a rebase, a commit message, the reflog) is read on
+/// a thread: the click returns at once, and the dialog or list comes with the answer
+/// (docs/CODE_REVIEW_2026-11.md, 2.8).
+#[test]
+fn e2e_clicks_read_git_on_a_thread() {
+    run_isolated!("e2e_clicks_read_git_on_a_thread", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.settle();
+        let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let older = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+            .trim()
+            .to_string();
+
+        d.app
+            .open_branch_rebase_editor(std::slice::from_ref(&older), false);
+        assert!(
+            d.app.rebase_editor.is_none() && d.app.reads_pending == 1,
+            "the rebase plan is read on a thread"
+        );
+        d.settle();
+        assert_eq!(d.app.reads_pending, 0);
+        assert_eq!(
+            d.app.rebase_editor.as_ref().map(|editor| editor.rows.len()),
+            Some(2),
+            "the editor opens with the plan"
+        );
+        d.app.rebase_editor = None;
+
+        d.app.open_reword_prompt(head.clone());
+        assert!(
+            d.app.prompt_modal.is_none(),
+            "the message is read on a thread"
+        );
+        d.settle();
+        assert!(
+            matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::RewordCommit { message, .. }) if message == "second"
+            ),
+            "the reword dialog opens with the message"
+        );
+        d.app.prompt_modal = None;
+
+        d.app.inspector_state.amend = true;
+        d.app.amend_toggled(true);
+        assert!(d.app.inspector_state.commit_message.is_empty());
+        d.settle();
+        assert_eq!(d.app.inspector_state.commit_message, "second");
+
+        d.app.active_tab = AppTab::Reflog;
+        d.app.load_reflog_if_needed();
+        assert!(
+            d.app.reflog_state.entries.is_empty() && d.app.reads_pending == 1,
+            "the reflog is read on a thread"
+        );
+        d.settle();
+        assert!(
+            !d.app.reflog_state.entries.is_empty(),
+            "the reflog is listed"
+        );
     });
 }

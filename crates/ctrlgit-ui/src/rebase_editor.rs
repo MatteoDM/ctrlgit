@@ -60,6 +60,10 @@ pub struct RebaseEditorState {
     row_rects: Vec<egui::Rect>,
     /// The arrow keys moved the selection (or the selected row): scroll it into view.
     reveal: bool,
+    /// Height of the footer in the last frame: the shortcuts wrap in a narrow window.
+    footer_height: f32,
+    /// Width of the footer's buttons in the last frame.
+    buttons_width: f32,
 }
 
 pub enum RebaseEditorAction {
@@ -99,6 +103,8 @@ impl RebaseEditorState {
             editing_message: false,
             row_rects: Vec::new(),
             reveal: false,
+            footer_height: 64.0,
+            buttons_width: 480.0,
         }
     }
 
@@ -324,8 +330,7 @@ pub fn render_rebase_editor(
     });
     ui.add_space(8.0);
 
-    let footer_height = 64.0;
-    let list_height = (ui.available_height() - footer_height).max(80.0);
+    let list_height = (ui.available_height() - state.footer_height).max(80.0);
     let mut row_rects = Vec::with_capacity(state.rows.len());
     let mut drag_target = None;
     egui::ScrollArea::vertical()
@@ -366,25 +371,43 @@ pub fn render_rebase_editor(
         }
     }
 
-    // Footer: shortcuts, then Reset / Cancel / Start.
+    // Footer: Autosquash / Reset / Cancel / Start on the right. The shortcuts wrap in the width
+    // left of them, or, when that is too narrow (the inspector open in a laptop window), take
+    // a row of their own above them: on one line the buttons covered them.
     let problem = ctrlgit_core::validate_rebase_steps(&state.steps(), &state.target());
+    let footer_top = ui.cursor().top();
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            if let Some(problem) = &problem {
-                ui.label(RichText::new(problem).font(font_small()).color(warning()));
-            }
-            ui.label(RichText::new("Shortcuts:").font(font_small()).color(text_muted()));
-            let cmd = command_key();
-            ui.label(
+    let cmd = command_key();
+    let shortcuts = |ui: &mut egui::Ui| {
+        if let Some(problem) = &problem {
+            ui.add(
+                egui::Label::new(RichText::new(problem).font(font_small()).color(warning())).wrap(),
+            );
+        }
+        ui.label(
+            RichText::new("Shortcuts:")
+                .font(font_small())
+                .color(text_muted()),
+        );
+        ui.add(
+            egui::Label::new(
                 RichText::new(format!(
                     "P Pick   R Reword   E Edit   S Squash   F Fixup   D Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(text_secondary()),
-            );
-        });
+            )
+            .wrap(),
+        );
+    };
+    let beside = ui.available_width() - state.buttons_width - 12.0 >= 420.0;
+    if !beside {
+        shortcuts(ui);
+        ui.add_space(4.0);
+    }
+    ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let right = ui.cursor().right();
             if outlined_button(ui, state.start_label(), success(), problem.is_none()).clicked() {
                 result = Some(RebaseEditorAction::Start);
             }
@@ -400,8 +423,18 @@ pub fn render_rebase_editor(
             {
                 state.apply_autosquash();
             }
+            state.buttons_width = right - ui.cursor().right();
+            if beside {
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), shortcuts);
+            }
         });
     });
+    let footer_height = ui.cursor().top() - footer_top + 4.0;
+    if (footer_height - state.footer_height).abs() > 0.5 {
+        state.footer_height = footer_height;
+        ui.ctx().request_repaint();
+    }
     result
 }
 

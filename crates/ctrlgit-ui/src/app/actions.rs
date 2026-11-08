@@ -504,8 +504,11 @@ impl CtrlGitApp {
             SidebarAction::ViewPullRequestWeb(url) => {
                 if !ctrlgit_core::forge::is_web_url(&url) {
                     self.set_status(format!("Not opened: '{url}' is not a web address"));
-                } else if let Err(e) = open::that_detached(&url) {
-                    self.set_status(format!("Could not open the browser for {url}: {e}"));
+                } else {
+                    let shown = url.clone();
+                    crate::external::open(ctx, url, move |e| {
+                        format!("Could not open the browser for {shown}: {e}")
+                    });
                 }
             }
             SidebarAction::CopyPullRequestUrl(url) => {

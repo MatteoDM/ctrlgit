@@ -269,3 +269,72 @@ fn e2e_layout_survives_very_long_names() {
         );
     });
 }
+
+/// The rebase editor's buttons and the Settings sidebar's last button at common laptop sizes
+/// (docs/CODE_REVIEW_2026-11.md, notes of phase 5): the buttons covered the shortcut line, and
+/// *Reset Defaults* was cut under *Import Settings…*. In a shorter window the categories come
+/// first, whole, and the footer follows them in the scrolling list.
+#[test]
+fn e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window() {
+    run_isolated!(
+        "e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut problems = Vec::new();
+            for size in [
+                vec2(1280.0, 820.0),
+                vec2(1366.0, 768.0),
+                vec2(1100.0, 700.0),
+            ] {
+                let mut d = Driver::open(&repo);
+                d.viewport = size;
+                d.settle();
+                let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+                d.app
+                    .open_branch_rebase_editor(std::slice::from_ref(&head), false);
+                d.settle();
+                assert!(d.app.rebase_editor.is_some(), "the rebase editor opens");
+                for problem in d.layout_problems() {
+                    problems.push(format!("[{}x{} rebase editor] {problem}", size.x, size.y));
+                }
+                for label in ["Start Rebase", "⚡ Autosquash", "Drag a row to reorder"] {
+                    if !d
+                        .texts
+                        .iter()
+                        .any(|t| t.text.contains(label) && t.rect.intersect(t.clip).width() > 20.0)
+                    {
+                        problems.push(format!("[{}x{}] `{label}` not visible", size.x, size.y));
+                    }
+                }
+                d.app.rebase_editor = None;
+                d.key(Key::Comma, Modifiers::CTRL);
+                assert_eq!(d.app.active_tab, AppTab::Settings);
+                d.settle();
+                let whole = |d: &Driver, label: &str| {
+                    d.texts.iter().any(|t| {
+                        t.text == label
+                            && (t.rect.intersect(t.clip).height() - t.rect.height()).abs() < 0.5
+                    })
+                };
+                let mut wanted = vec!["Shortcuts (Cheat Sheet)"];
+                if size.y >= 760.0 {
+                    wanted.extend(["📥 Import…", "↺ Reset Defaults"]);
+                }
+                for label in wanted {
+                    if !whole(&d, label) {
+                        problems.push(format!(
+                            "[{}x{}] `{label}` not whole in the Settings sidebar",
+                            size.x, size.y
+                        ));
+                    }
+                }
+            }
+            assert!(
+                problems.is_empty(),
+                "{} layout problems:\n{}",
+                problems.len(),
+                problems.join("\n")
+            );
+        }
+    );
+}

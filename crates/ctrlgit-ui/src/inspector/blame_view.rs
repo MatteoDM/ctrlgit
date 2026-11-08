@@ -57,10 +57,9 @@ pub fn render_file_editor_view(
     requests: &mut TextRequests,
     view_state: &mut CodeViewState,
     other_body: &mut dyn FnMut(&mut Ui),
-) -> Option<String> {
+) {
     let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = line_count(ui, content);
-    let mut external_open_error = None;
     let has_text = !is_raster_image_path(file_path);
 
     ui.vertical(|ui| {
@@ -116,9 +115,9 @@ pub fn render_file_editor_view(
                     let dir = full_path
                         .parent()
                         .unwrap_or(std::path::Path::new(repo_root));
-                    if let Err(error) = open::that_detached(dir) {
-                        external_open_error = Some(format!("Could not open folder: {}", error));
-                    }
+                    crate::external::open(ui.ctx(), dir, |error| {
+                        format!("Could not open folder: {error}")
+                    });
                 }
                 if requests.edit_active {
                     ui.separator();
@@ -190,8 +189,6 @@ pub fn render_file_editor_view(
             render_clean_code(ui, file_path, content, text.word_wrap, view_state);
         }
     });
-
-    external_open_error
 }
 
 /// The cache slot of the file view's layouts and line counts.

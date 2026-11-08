@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// What the file view of a commit says while `git show` reads the file.
+const READING: &str = "Reading the file…";
+
 impl CtrlGitApp {
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
     /// commit (or comparison) shown has it, read-only.
@@ -147,14 +150,30 @@ impl CtrlGitApp {
             .as_ref()
             .is_some_and(|(r, p, _)| *r == rev && *p == path)
         {
-            let contents = ctrlgit_core::ops::file_at_revision(&self.repo_root, &rev, &path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    String::from_utf8(bytes).map_err(|_| "This file is not UTF-8 text.".to_string())
-                })
-                .map(std::sync::Arc::from);
+            // Read on a thread (`git show`); the view says so until it is in.
             self.diff_file_view = CodeViewState::default();
-            self.diff_file_snapshot = Some((rev.clone(), path.clone(), contents));
+            self.diff_file_snapshot = Some((rev.clone(), path.clone(), Err(READING.to_string())));
+            let (asked_rev, asked_path) = (rev.clone(), path.clone());
+            self.read_then(
+                "committed file",
+                move |root| {
+                    ctrlgit_core::ops::file_at_revision(root, &asked_rev, &asked_path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| {
+                            String::from_utf8(bytes)
+                                .map_err(|_| "This file is not UTF-8 text.".to_string())
+                        })
+                        .map(std::sync::Arc::from)
+                },
+                move |app, contents| {
+                    if let Some((r, p, slot)) = app.diff_file_snapshot.as_mut()
+                        && *r == rev
+                        && *p == path
+                    {
+                        *slot = contents;
+                    }
+                },
+            );
         }
         if let Some((_, path, contents)) = self.diff_file_snapshot.as_ref() {
             match contents {
