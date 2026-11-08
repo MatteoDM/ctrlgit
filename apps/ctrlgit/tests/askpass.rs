@@ -686,10 +686,14 @@ fn submodules_on_the_same_host_ask_the_password_once() {
 /// Against the real keychain of the machine (a Secret Service on Linux, the Keychain on macOS,
 /// the Credential Manager on Windows): ignored where there is none, as on CI.
 /// `cargo test -p ctrlgit --test askpass -- --ignored saved_in_the_system_keychain`
+/// Under a keychain service of its own: it ends by forgetting every saved credential, which
+/// under CtrlGit's own service would be those of the machine's user.
 #[test]
 #[ignore]
 fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let service = format!("CtrlGit-test-{}", std::process::id());
+    assert!(ctrlgit_core::credential_cache::use_keychain_service_for_tests(service.clone()));
     let dir = temp_dir("keychain");
     init_repo(&dir);
     let config = isolated_config(&dir);
@@ -749,4 +753,11 @@ fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
     ctrlgit_core::askpass::set_save_credentials(false);
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
+    // Nothing of the test is left in the keychain: not even the list of saved entries.
+    use ctrlgit_core::credential_cache::{Keychain, SystemKeychain};
+    assert_eq!(
+        SystemKeychain.read("git:saved"),
+        Ok(None),
+        "left in {service}"
+    );
 }

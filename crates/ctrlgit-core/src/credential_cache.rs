@@ -98,6 +98,22 @@ pub trait Keychain {
 
 /// The name CtrlGit's entries have in the system's keychain.
 pub const KEYCHAIN_SERVICE: &str = "CtrlGit";
+
+static TEST_SERVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Makes [`SystemKeychain`] keep this process's entries under `service` instead of
+/// [`KEYCHAIN_SERVICE`], for the whole process and once (`false` if a service was already
+/// set). For a test against the real keychain: what it saves, reads and forgets
+/// ([`CredentialCache::forget_all`] forgets every saved credential) is then its own, never the
+/// credentials of the user of the machine. The app never calls it.
+#[doc(hidden)]
+pub fn use_keychain_service_for_tests(service: String) -> bool {
+    TEST_SERVICE.set(service).is_ok()
+}
+
+fn keychain_service() -> &'static str {
+    TEST_SERVICE.get().map_or(KEYCHAIN_SERVICE, String::as_str)
+}
 /// The entry listing the others (no secret in it), so that they can all be forgotten.
 const SAVED_LIST: &str = "git:saved";
 
@@ -107,7 +123,8 @@ pub struct SystemKeychain;
 
 impl Keychain for SystemKeychain {
     fn read(&self, account: &str) -> Result<Option<String>, String> {
-        match keyring::Entry::new(KEYCHAIN_SERVICE, account).and_then(|entry| entry.get_password())
+        match keyring::Entry::new(keychain_service(), account)
+            .and_then(|entry| entry.get_password())
         {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -116,13 +133,13 @@ impl Keychain for SystemKeychain {
     }
 
     fn write(&self, account: &str, secret: &str) -> Result<(), String> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, account)
+        keyring::Entry::new(keychain_service(), account)
             .and_then(|entry| entry.set_password(secret))
             .map_err(|error| error.to_string())
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        match keyring::Entry::new(KEYCHAIN_SERVICE, account)
+        match keyring::Entry::new(keychain_service(), account)
             .and_then(|entry| entry.delete_credential())
         {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
