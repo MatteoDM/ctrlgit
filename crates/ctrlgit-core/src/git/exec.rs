@@ -34,9 +34,36 @@ impl GitCommandLogEntry {
             })
     }
 
+    /// A merge, rebase, cherry-pick, revert, pull, `am` or stash apply that stopped on
+    /// conflicts: git exits 1 and prints `CONFLICT (...)`, but that is the expected stop before
+    /// resolving them, which the app shows on its own (banner, Resolve Conflicts), not a failure.
+    pub fn stopped_on_conflicts(&self) -> bool {
+        if self.success || self.exit_code != Some(1) {
+            return false;
+        }
+        let mut words = self.command.split_whitespace().skip(1); // "git"
+        let mut subcommand = "";
+        while let Some(word) = words.next() {
+            if word == "-c" || word == "-C" {
+                words.next();
+            } else if !word.starts_with('-') {
+                subcommand = word;
+                break;
+            }
+        }
+        matches!(
+            subcommand,
+            "merge" | "rebase" | "cherry-pick" | "revert" | "pull" | "am" | "stash"
+        ) && self
+            .stdout
+            .lines()
+            .chain(self.stderr.lines())
+            .any(|line| line.trim_start().starts_with("CONFLICT ("))
+    }
+
     /// What the console's *Errors & Warnings* lists and counts.
     pub fn needs_attention(&self) -> bool {
-        !self.success || self.has_warning()
+        (!self.success && !self.stopped_on_conflicts()) || self.has_warning()
     }
 }
 
@@ -93,6 +120,21 @@ pub fn log_git_command(
     let now = chrono::Local::now();
     let timestamp_str = now.format("%H:%M:%S%.3f").to_string();
 
+    let mut logged_stdout = if stdout.len() > 8_000 {
+        let truncated = safe_truncate_str(stdout, 8_000);
+        format!(
+            "{}...\n[truncated {} bytes]",
+            truncated,
+            stdout.len() - truncated.len()
+        )
+    } else {
+        stdout.to_string()
+    };
+    // `-z` output separates its records with NULs, which the console can't show: one per line.
+    if logged_stdout.contains('\0') {
+        logged_stdout = logged_stdout.replace('\0', "\n");
+    }
+
     let entry = GitCommandLogEntry {
         id,
         timestamp_str,
@@ -101,16 +143,7 @@ pub fn log_git_command(
         duration_ms,
         success,
         exit_code,
-        stdout: if stdout.len() > 8_000 {
-            let truncated = safe_truncate_str(stdout, 8_000);
-            format!(
-                "{}...\n[truncated {} bytes]",
-                truncated,
-                stdout.len() - truncated.len()
-            )
-        } else {
-            stdout.to_string()
-        },
+        stdout: logged_stdout,
         stderr: if stderr.len() > 4_000 {
             let truncated = safe_truncate_str(stderr, 4_000);
             format!(
@@ -1240,6 +1273,71 @@ mod tests {
         assert!(warned.has_warning() && warned.needs_attention());
         let failed = entry(false, "error: failed to push some refs");
         assert!(!failed.has_warning() && failed.needs_attention());
+    }
+
+    #[test]
+    fn a_stop_on_conflicts_is_not_an_error() {
+        let entry =
+            |command: &str, exit_code: i32, stdout: &str, stderr: &str| GitCommandLogEntry {
+                id: 0,
+                timestamp_str: String::new(),
+                repo_path: String::new(),
+                command: command.into(),
+                duration_ms: 0,
+                success: false,
+                exit_code: Some(exit_code),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            };
+        let conflict = "Auto-merging notes.txt\nCONFLICT (content): Merge conflict in notes.txt\n";
+        let merge = entry(
+            "git merge feature/login",
+            1,
+            conflict,
+            "Recorded preimage for 'notes.txt'\n",
+        );
+        assert!(merge.stopped_on_conflicts() && !merge.needs_attention());
+        // Options before the subcommand, and the conflict on stderr as rebase prints it.
+        let rebase = entry(
+            "git -c core.editor=true rebase main",
+            1,
+            "",
+            &format!("error: could not apply 1234567... msg\n{conflict}"),
+        );
+        assert!(rebase.stopped_on_conflicts());
+        assert!(entry("git stash pop", 1, conflict, "").stopped_on_conflicts());
+
+        // Anything else stays a failure.
+        let refused = entry(
+            "git merge topic",
+            1,
+            "",
+            "error: Your local changes would be overwritten by merge\n",
+        );
+        assert!(!refused.stopped_on_conflicts() && refused.needs_attention());
+        assert!(!entry("git merge topic", 128, conflict, "").stopped_on_conflicts());
+        assert!(!entry("git diff", 1, conflict, "").stopped_on_conflicts());
+    }
+
+    #[test]
+    fn nul_separated_output_is_logged_one_record_per_line() {
+        let marker = "nul-separated-output-test";
+        log_git_command(
+            Path::new("/tmp"),
+            &["diff", "--name-status", "-z", marker],
+            1,
+            true,
+            Some(0),
+            "M\0notes.txt\0A\0src/login.rs\0",
+            "",
+        );
+        let logs = get_git_command_log();
+        let entry = logs
+            .iter()
+            .rev()
+            .find(|entry| entry.command.contains(marker))
+            .expect("logged");
+        assert_eq!(entry.stdout, "M\nnotes.txt\nA\nsrc/login.rs\n");
     }
 
     #[test]

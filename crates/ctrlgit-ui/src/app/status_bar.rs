@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Width of the separator between the repository path and the branch name.
+const STATUS_BRANCH_SEPARATOR_W: f32 = 6.0;
+
 impl CtrlGitApp {
     /// The status bar at the bottom: repository on the left, notification in the middle, tools on
     /// the right.
@@ -92,9 +95,16 @@ impl CtrlGitApp {
                                 .repo_state
                                 .as_ref()
                                 .and_then(|state| state.branch.as_deref());
+                            // Besides the name: the separator, the icon and the gaps between the
+                            // path, separator, icon and name (plus a pixel of rounding).
+                            let branch_chrome = STATUS_BRANCH_SEPARATOR_W
+                                + 13.0
+                                + 3.0 * ui.spacing().item_spacing.x
+                                + 2.0;
                             let branch_room = match branch {
                                 Some(branch) if left_w >= 160.0 => {
-                                    (crate::fit::text_width(ui, branch, font_small()) + 40.0)
+                                    (crate::fit::text_width(ui, branch, font_small())
+                                        + branch_chrome)
                                         .min(left_w * 0.5)
                                 }
                                 _ => 0.0,
@@ -118,7 +128,9 @@ impl CtrlGitApp {
                                 && let Some(branch) =
                                     self.repo_state.as_ref().and_then(|r| r.branch.as_ref())
                             {
-                                ui.separator();
+                                ui.add(
+                                    egui::Separator::default().spacing(STATUS_BRANCH_SEPARATOR_W),
+                                );
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                                 paint_codicon(

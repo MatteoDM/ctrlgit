@@ -50,6 +50,12 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     ui.advance_cursor_after_rect(panel_rect);
 }
 
+/// A command that failed, painted red: not one that only stopped on conflicts, which the app
+/// shows on its own and the console marks as a warning.
+fn is_failure(entry: &GitCommandLogEntry) -> bool {
+    !entry.success && !entry.stopped_on_conflicts()
+}
+
 fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     let all_logs = get_git_command_log();
     let error_count = all_logs.iter().filter(|e| e.needs_attention()).count();
@@ -359,7 +365,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     bg_selected()
                                 } else if resp.hovered() {
                                     bg_hover()
-                                } else if !entry.success {
+                                } else if is_failure(entry) {
                                     danger().gamma_multiply(0.1)
                                 } else {
                                     Color32::TRANSPARENT
@@ -378,7 +384,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     pos2(row_rect.left() + 4.0, row_rect.center().y - 6.0),
                                     vec2(12.0, 12.0),
                                 );
-                                if entry.has_warning() {
+                                if entry.has_warning() || entry.stopped_on_conflicts() {
                                     paint_codicon(
                                         ui.painter(),
                                         icon_r,
@@ -431,7 +437,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     font_code(),
                                     if is_selected {
                                         text_bright()
-                                    } else if !entry.success {
+                                    } else if is_failure(entry) {
                                         danger()
                                     } else {
                                         text_primary()
@@ -501,25 +507,35 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     }
                                 },
                                 |ui| {
-                                    let (status_bg, status_fg, status_text) = if entry.success {
-                                        (
-                                            diff_add_code_bg(),
-                                            success(),
-                                            format!(
-                                                "✔ Success (exit {})",
-                                                entry.exit_code.unwrap_or(0)
-                                            ),
-                                        )
-                                    } else {
-                                        (
-                                            diff_del_code_bg(),
-                                            danger(),
-                                            format!(
-                                                "✘ Failed (exit {})",
-                                                entry.exit_code.unwrap_or(-1)
-                                            ),
-                                        )
-                                    };
+                                    let (status_bg, status_fg, status_text) =
+                                        if entry.stopped_on_conflicts() {
+                                            (
+                                                mix(diff_code_bg(), warning(), 0.15),
+                                                warning(),
+                                                format!(
+                                                    "⚠ Stopped on conflicts (exit {})",
+                                                    entry.exit_code.unwrap_or(1)
+                                                ),
+                                            )
+                                        } else if entry.success {
+                                            (
+                                                diff_add_code_bg(),
+                                                success(),
+                                                format!(
+                                                    "✔ Success (exit {})",
+                                                    entry.exit_code.unwrap_or(0)
+                                                ),
+                                            )
+                                        } else {
+                                            (
+                                                diff_del_code_bg(),
+                                                danger(),
+                                                format!(
+                                                    "✘ Failed (exit {})",
+                                                    entry.exit_code.unwrap_or(-1)
+                                                ),
+                                            )
+                                        };
 
                                     let badge_w =
                                         crate::fit::text_width(ui, &status_text, font_small())
@@ -619,7 +635,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     // A command that worked writes its news on stderr too: not in red.
                                     let (stderr_title, stderr_tone) = if entry.has_warning() {
                                         ("STDERR (Warnings):", warning())
-                                    } else if entry.success {
+                                    } else if entry.success || entry.stopped_on_conflicts() {
                                         ("STDERR (Messages):", text_muted())
                                     } else {
                                         ("STDERR (Errors & Diagnostics):", danger())
@@ -663,13 +679,11 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                     )
                                                     .id_salt("console_stderr_text")
                                                     .font(font_code())
-                                                    .text_color(
-                                                        if entry.success && !entry.has_warning() {
-                                                            text_primary()
-                                                        } else {
-                                                            stderr_tone
-                                                        },
-                                                    )
+                                                    .text_color(if stderr_tone == text_muted() {
+                                                        text_primary()
+                                                    } else {
+                                                        stderr_tone
+                                                    })
                                                     .desired_width(ui.available_width()),
                                                 );
                                             });

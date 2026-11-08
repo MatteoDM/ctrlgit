@@ -1612,3 +1612,53 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
         },
     );
 }
+
+#[test]
+fn e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console() {
+    run_isolated!(
+        "e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console",
+        |area| {
+            // `dir/b.txt` stays changed in the working tree; the merge doesn't touch it.
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "-b", "feat"]);
+            fs::write(repo.join("a.txt"), "one\nfeat\n").expect("write feat side");
+            git(&repo, &["commit", "-qm", "feat side", "--", "a.txt"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("a.txt"), "one\nmain\n").expect("write main side");
+            git(&repo, &["commit", "-qm", "main side", "--", "a.txt"]);
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch feat");
+            d.click_label("Merge 'feat' into 'main'");
+            d.run_until("the merge to stop on its conflict", |app| {
+                !app.git_action_running() && in_merge_with_conflicts(app)
+            });
+            d.settle();
+
+            let merge = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .find(|entry| entry.command == "git merge feat")
+                .expect("the merge is logged");
+            assert!(
+                !merge.success && merge.exit_code == Some(1),
+                "git still reports the stop: {merge:?}"
+            );
+            assert!(
+                merge.stopped_on_conflicts() && !merge.needs_attention(),
+                "but it is no error: {merge:?}"
+            );
+            let (_, attention) = ctrlgit_core::get_git_command_log_summary();
+            assert_eq!(
+                attention, 0,
+                "the status bar's console button is not flagged"
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Git Console (") && !label.contains('⚠')),
+                "{:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}

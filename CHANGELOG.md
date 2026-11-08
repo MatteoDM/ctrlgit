@@ -49,6 +49,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in it.
 
 ### Fixed
+- A merge, rebase, cherry-pick, revert, pull or stash that stops on conflicts no longer counts as
+  an error in the Git Console: it is marked *Stopped on conflicts* with a warning sign, and the
+  status bar's console button stays plain.
+- The Git Console shows the output of `-z` commands one record per line instead of running the
+  names together.
+- The status bar no longer shortens the branch name to its first letter when a notification is
+  shown next to it.
 - *Settings → Git & Identity → Apply to Current Repository* and *Apply Globally* say what Git
   answered when it refuses the name or email (another Git holding the configuration, a file that
   can't be written) instead of "Updated" in any case, and write them in the background, after the
