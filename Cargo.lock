@@ -1035,7 +1035,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "encoding_rs",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "gix",
  "keyring",
  "libc",
