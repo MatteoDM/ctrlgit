@@ -152,7 +152,7 @@ ctrlgit-app/
 │           ├── icons.rs          # Vector-painted Codicons (GitBranch, Stash, Tag, Sync, etc.)
 │           ├── inspector/
 │           │   ├── blame_view.rs # File editor and interactive blame viewer
-│           │   ├── conflict_merge.rs # In-place two-sided merge conflict editor
+│           │   ├── conflict_merge/   # In-place two-sided merge conflict editor (state, layout, ai, find, render)
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls

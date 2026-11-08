@@ -1,0 +1,1339 @@
+//! Drawing the editor: the header, the two panes, the divider, the ruler and the output.
+
+use super::*;
+
+#[derive(Default)]
+struct PaneEvents {
+    toggle_line: Option<(usize, LineRef)>,
+    toggle_block: Option<(usize, Side)>,
+    toggle_side: Option<Side>,
+}
+
+struct PaneSpec<'a> {
+    side: Side,
+    label: &'a str,
+    color: Color32,
+    width: f32,
+    height: f32,
+    row_height: f32,
+    char_width: f32,
+    content_width: f32,
+    /// Per conflict, whether its lines cannot be picked.
+    locked: &'a [bool],
+    active: usize,
+    apply_y: Option<f32>,
+    apply_x: Option<f32>,
+}
+
+/// A filled button in the style of the merge tool's toolbar ("Combine", "Save and mark resolved").
+fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::Response {
+    let text_color = text_on(fill);
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(text).strong().color(text_color))
+            .fill(fill)
+            .corner_radius(CornerRadius::same(3)),
+    )
+}
+
+/// The boxed side letter of the pane headers and the output gutter.
+fn side_letter(ui: &mut Ui, letter: &str, color: Color32) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.5, color),
+        egui::epaint::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        FontId::proportional(15.0),
+        color,
+    );
+    rect
+}
+
+pub fn render_conflict_merge(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+) -> Option<ConflictMergeAction> {
+    let mut action = None;
+    ui.vertical(|ui| {
+        // Panes, output and line numbers follow the editor font size setting.
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Monospace, crate::theme::font_editor());
+        state.refresh_layout();
+        render_header(ui, state, &mut action);
+        ui.separator();
+        if state.conflict_count() == 0 {
+            if let Some(error) = state.versions.working_error.as_deref() {
+                ui.colored_label(Color32::YELLOW, error);
+                ui.label("Choose which version to keep; this stages and resolves the conflict immediately:");
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!("Use current version ({})", state.current_label))
+                        .clicked()
+                    {
+                        action = Some(ConflictMergeAction::UseSide(Side::Current));
+                    }
+                    if ui
+                        .button(format!("Use incoming version ({})", state.incoming_label))
+                        .clicked()
+                    {
+                        action = Some(ConflictMergeAction::UseSide(Side::Incoming));
+                    }
+                });
+            } else {
+                ui.label("No conflict markers detected in this file.");
+            }
+            return;
+        }
+
+        if state.has_manual_edits() {
+            state.delete_on_resolution = None;
+        }
+
+        let rows = Arc::clone(&state.rows);
+        let pane_pitch = pane_row_height(ui);
+        let panes_top = ui.cursor().top();
+        let room = (ui.available_height() - 40.0).max(1.0);
+        let panes_height = panes_height_for(room, state.panes_share);
+        let active = state.active_conflict;
+        if state.focus_request || state.last_scrolled_conflict != Some(active) {
+            state.focus_request = false;
+            state.last_scrolled_conflict = Some(active);
+            // Centre the conflict block in the panes' visible rows.
+            let block_rows = rows.iter().filter(|row| row.conflict == Some(active)).count() as f32;
+            let visible = (panes_height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
+            state.pending_pane_y = rows
+                .iter()
+                .position(|row| row.conflict == Some(active))
+                .map(|row| (row as f32 * pane_pitch - ((visible - block_rows * pane_pitch) / 2.0).max(0.0)).max(0.0));
+            // The output is centred on its real rows once the editor has laid them out.
+            state.pending_output_lines = state
+                .layout
+                .conflict_lines
+                .get(active)
+                .map(|lines| (lines.start, lines.len().max(1), 3));
+        }
+
+        let mut events = PaneEvents::default();
+        // Conflicts typed in by hand keep that text: their lines cannot be picked.
+        let locked = state.layout.edited.clone();
+        render_panes(ui, state, &rows, panes_height, &locked, &mut events);
+        if let Some((conflict, line)) = events.toggle_line {
+            state.active_conflict = conflict;
+            state.last_scrolled_conflict = Some(conflict);
+            state.toggle_line(conflict, line);
+        }
+        if let Some((conflict, side)) = events.toggle_block {
+            state.active_conflict = conflict;
+            state.last_scrolled_conflict = Some(conflict);
+            state.toggle_block(conflict, side);
+        }
+        if let Some(side) = events.toggle_side {
+            state.toggle_side(side);
+        }
+
+        render_divider(ui, state, panes_top, room);
+        state.refresh_layout();
+        let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
+        render_output_toolbar(ui, state, !active_locked, &mut action);
+        render_ai_summary(ui, state, &mut action);
+        render_ai_note(ui, state, &mut action);
+        let (typed, ai_in_view) = {
+            let layout = state.current_layout();
+            (layout.typed, layout.ai_review.contains(&state.active_conflict))
+        };
+        if typed {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    incoming_color(),
+                    if active_locked && !ai_in_view {
+                        "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
+                    } else {
+                        "✎ Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
+                    },
+                );
+                if ui.small_button("Discard edits").clicked() {
+                    state.rebuild_proposal();
+                    state.ai = AiMerge::default();
+                }
+            });
+        }
+        state.refresh_layout();
+        let layout = std::mem::take(&mut state.layout);
+        let output_height = ui.available_height().max(140.0);
+        let focus_lines = state.pending_output_lines.take();
+        if let Some((first, count, frames)) = focus_lines
+            && frames > 1 {
+                state.pending_output_lines = Some((first, count, frames - 1));
+                ui.ctx().request_repaint();
+            }
+        Frame::new()
+            .fill(diff_code_bg())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(FRAME_MARGIN))
+            .show(ui, |ui| {
+                let inner_height = (output_height - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(100.0);
+                render_output_editor(ui, state, &layout, inner_height, focus_lines);
+            });
+        state.layout = layout;
+        render_find(ui, state);
+    });
+
+    action
+}
+
+/// The height of the panes out of the `room` they share with the output. Both keep enough to
+/// work in, and the panes come first in a small window.
+pub(super) fn panes_height_for(room: f32, share: f32) -> f32 {
+    const LEAST_PANES: f32 = 160.0;
+    const LEAST_OUTPUT: f32 = 140.0;
+    (room * share).clamp(LEAST_PANES, (room - LEAST_OUTPUT).max(LEAST_PANES))
+}
+
+/// The grip between the panes and the output. A double click puts it back in the middle.
+fn render_divider(ui: &mut Ui, state: &mut ConflictEditorState, panes_top: f32, room: f32) {
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 6.0),
+        egui::Sense::click_and_drag(),
+    );
+    let active = response.hovered() || response.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let stroke = if active {
+        Stroke::new(2.5, accent())
+    } else {
+        Stroke::new(1.0, border())
+    };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let response =
+        crate::icons::accessible(response, egui::Role::Splitter, None, "Resize the panes")
+            .on_hover_text(
+                "Drag to share the height between the panes and the output; double-click to reset",
+            );
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        state.panes_share = panes_height_for(room, (pointer.y - panes_top) / room) / room;
+        ui.ctx().request_repaint();
+    }
+    if response.double_clicked() {
+        state.panes_share = ctrlgit_core::config::default_conflicts_panes_share();
+    }
+    state.panes_share_dropped |= response.drag_stopped() || response.double_clicked();
+}
+
+/// File name, conflict count and the file-level actions, like the merge tool's title bar.
+fn render_header(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    action: &mut Option<ConflictMergeAction>,
+) {
+    let count = state.conflict_count();
+    let step = crate::fit::row_with_trailing(
+        ui,
+        "merge_tool_header",
+        180.0,
+        |ui| {
+            if ui
+                .add(egui::Button::new("✕").frame(false))
+                .on_hover_text("Close the merge tool (Esc)")
+                .clicked()
+            {
+                *action = Some(ConflictMergeAction::Close);
+            }
+            if state.synthetic_conflict
+                && state.versions.base.is_some()
+                && ui
+                    .button("Keep base version")
+                    .on_hover_text(
+                        "Keep the file as it was before either side changed it, and stage it",
+                    )
+                    .clicked()
+            {
+                *action = Some(ConflictMergeAction::UseBase);
+            }
+            if count > 0 {
+                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save())
+                    .on_hover_text("Write the output to the file and stage it as resolved")
+                    .on_disabled_hover_text(
+                        "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
+                    );
+                if save.clicked() {
+                    *action = Some(ConflictMergeAction::Save);
+                }
+            }
+            let (label, hover) = match (&state.external_tool, state.external_running) {
+                (Some(tool), true) => (
+                    format!("Waiting for {tool}…"),
+                    format!("Save and close {tool} to come back here"),
+                ),
+                (Some(tool), false) => (
+                    format!("Open in {tool}"),
+                    format!(
+                        "Resolve this file in {tool}; when it closes, the file is marked resolved if no conflict markers are left"
+                    ),
+                ),
+                (None, _) => (
+                    "Open in merge tool".to_string(),
+                    "No merge tool found: choose one in Settings → General → Merge Tool"
+                        .to_string(),
+                ),
+            };
+            if ui
+                .add_enabled(!state.external_running, egui::Button::new(label))
+                .on_hover_text(hover)
+                .clicked()
+            {
+                *action = Some(ConflictMergeAction::OpenExternal);
+            }
+        },
+        |ui| {
+            let mut step = None;
+            if let Some((position, files)) = state.file_position.filter(|(_, files)| *files > 1) {
+                step = crate::toolbar::conflict_file_steps(ui, !state.has_unsaved_work());
+                ui.label(
+                    egui::RichText::new(format!("file {} of {files}", position + 1))
+                        .color(conflict()),
+                )
+                .on_hover_text(if state.has_unsaved_work() {
+                    "Save this file before going to another one: your picks are not saved"
+                } else {
+                    "The conflicted files"
+                });
+                ui.add_space(8.0);
+            }
+            let (badge, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+            crate::icons::paint_file_status(ui.painter(), badge, "C");
+            let count_text = (count > 0)
+                .then(|| format!("({} conflict{})", count, if count == 1 { "" } else { "s" }));
+            // The path is shortened with "…" to leave room for the conflict count.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let count_width = count_text.as_deref().map_or(0.0, |text| {
+                crate::fit::text_width(ui, text, body.clone()) + ui.spacing().item_spacing.x
+            });
+            let path_width = (ui.available_width() - count_width).max(0.0);
+            ui.allocate_ui_with_layout(
+                vec2(path_width, ui.available_height()),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&state.path).strong().size(15.0))
+                            .truncate(),
+                    )
+                    .on_hover_text(&state.path);
+                },
+            );
+            if let Some(text) = count_text {
+                ui.label(egui::RichText::new(text).color(conflict()));
+            }
+            step
+        },
+    );
+    if let Some(forward) = step {
+        *action = Some(ConflictMergeAction::StepFile(forward));
+    }
+}
+
+/// "Output" and the conflict navigator, with what ticks alone do not do.
+fn render_output_toolbar(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    selections_enabled: bool,
+    action: &mut Option<ConflictMergeAction>,
+) {
+    let total = state.conflict_count();
+    let active = state.active_conflict;
+    let resolved = state.resolved_count();
+    crate::fit::row_with_trailing(
+        ui,
+        "merge_tool_output_toolbar",
+        200.0,
+        |ui| {
+            if crate::toolbar::find_button(ui, true) {
+                state.request_find();
+            }
+            if !state.synthetic_conflict {
+                let label = if state.ai_running() {
+                    "Asking the AI…"
+                } else {
+                    "Auto-resolve with AI"
+                };
+                let open = (0..state.conflict_count()).any(|conflict| !state.is_resolved(conflict));
+                let why_not = if state.ai_running() {
+                    "Waiting for the answer"
+                } else {
+                    state
+                        .ai_refusal()
+                        .unwrap_or("No conflict is left to resolve")
+                };
+                if ui
+                    .add_enabled(open && !state.ai_running() && state.ai_refusal().is_none(), egui::Button::new(label))
+                    .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
+                    .on_disabled_hover_text(why_not)
+                    .clicked()
+                {
+                    *action = Some(ConflictMergeAction::ResolveWithAi);
+                }
+            }
+            if ui
+                .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
+                .on_hover_text("Remove the lines picked for this conflict")
+                .clicked()
+            {
+                state.clear_conflict(active);
+            }
+            if state.shared_lines(active) > 0 {
+                let label = if state.combined.get(active).copied().unwrap_or(false) {
+                    "✓ Combine"
+                } else {
+                    "Combine"
+                };
+                if tool_button(ui, label, purple(), selections_enabled)
+                    .on_hover_text(
+                        "Keep the changes of both sides, with the lines they have alike only once",
+                    )
+                    .clicked()
+                {
+                    state.combine(active);
+                }
+            }
+            ui.add_space(24.0);
+            if let Some(forward) = crate::toolbar::arrow_steps(
+                ui,
+                14.0,
+                total > 1,
+                "Previous conflict, before the first the last (Shift+F7)",
+                "Next conflict, after the last the first (F7)",
+            ) {
+                state.step_conflict(forward);
+                ui.ctx().request_repaint();
+            }
+            ui.label(
+                egui::RichText::new(format!("conflict {} of {}", active + 1, total))
+                    .color(conflict()),
+            );
+        },
+        |ui| {
+            ui.label(
+                egui::RichText::new("Output")
+                    .size(17.0)
+                    .color(text_primary()),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("{resolved} of {total} resolved"))
+                        .color(Color32::GRAY),
+                )
+                .truncate(),
+            );
+        },
+    );
+}
+
+pub(super) fn monospace_char_width(ui: &Ui) -> f32 {
+    let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap("M".to_string(), font, Color32::WHITE)
+        .size()
+        .x
+}
+
+pub(super) fn monospace_row_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Monospace) + 4.0
+}
+
+/// Pane rows are tall enough for the line checkbox, so all rows keep the same pitch.
+pub(super) fn pane_row_height(ui: &Ui) -> f32 {
+    monospace_row_height(ui).max(SELECT_WIDTH - 4.0)
+}
+
+/// Allocates a cell of exactly `width` x `height`. `allocate_ui_with_layout` alone only reserves
+/// what its content uses: columns would lose their alignment, and an empty row half its height.
+fn fixed_cell<R>(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    layout: egui::Layout,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+        ui.set_min_size(vec2(width, height));
+        add_contents(ui)
+    })
+    .inner
+}
+
+fn render_panes(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    rows: &[AlignedRow],
+    height: f32,
+    locked: &[bool],
+    events: &mut PaneEvents,
+) {
+    let row_height = pane_row_height(ui);
+    let char_width = monospace_char_width(ui);
+    let longest = state.longest_line as f32;
+    let fixed_width = ACCENT_BAR_WIDTH + LINE_NUMBER_WIDTH + SELECT_WIDTH + 16.0;
+    let gap = CELL_GAP + ui.spacing().item_spacing.x;
+    let width = ((ui.available_width() - 2.0 * gap - RULER_W) / 2.0).max(0.0);
+    let inner_width = (width - 2.0 * f32::from(FRAME_MARGIN) - 2.0).max(0.0);
+    let content_width = inner_width.max(longest * char_width + fixed_width);
+    let resized =
+        (height - std::mem::replace(&mut state.output_sync.pane_height, height)).abs() > 0.5;
+    let led = resized || state.pending_pane_y.is_some() || state.output_sync.pane_target.is_some();
+    let apply_y = match state.pending_pane_y.take() {
+        Some(y) => {
+            // A pending focus supersedes any stale sync, which would otherwise scroll back.
+            state.needs_pane_sync = None;
+            state.output_sync.pane_target = None;
+            Some(y)
+        }
+        None => state
+            .output_sync
+            .pane_target
+            .take()
+            .or(state.needs_pane_sync.take()),
+    };
+    let led_x = state.output_sync.pane_target_x.is_some();
+    let apply_x = state
+        .output_sync
+        .pane_target_x
+        .take()
+        .or(state.needs_pane_sync_x.take());
+    let active = state.active_conflict;
+    let labels = (state.current_label.clone(), state.incoming_label.clone());
+
+    let previous = state.pane_scroll_y;
+    let previous_x = state.pane_scroll_x;
+    let mut offsets = (Vec2::ZERO, Vec2::ZERO);
+    let mut range = 0.0;
+    let mut views = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+    let mut ruler_y = None;
+    ui.horizontal_top(|ui| {
+        let left = PaneSpec {
+            side: Side::Current,
+            label: &labels.0,
+            color: current_color(),
+            width,
+            height,
+            row_height,
+            char_width,
+            content_width,
+            locked,
+            active,
+            apply_y,
+            apply_x,
+        };
+        (offsets.0, range, views.0) = render_pane(ui, state, rows, &left, events);
+        ui.add_space(CELL_GAP);
+        // What moved A moves B in the same frame, or the two would wobble apart.
+        let left_moved = (offsets.0.y - previous).abs() > 0.5;
+        let left_moved_x = (offsets.0.x - previous_x).abs() > 0.5;
+        let right = PaneSpec {
+            side: Side::Incoming,
+            label: &labels.1,
+            color: incoming_color(),
+            apply_y: if left_moved {
+                Some(offsets.0.y)
+            } else {
+                apply_y
+            },
+            apply_x: if left_moved_x {
+                Some(offsets.0.x)
+            } else {
+                apply_x
+            },
+            ..left
+        };
+        (offsets.1, _, views.1) = render_pane(ui, state, rows, &right, events);
+        ui.add_space(CELL_GAP);
+        ruler_y = render_ruler(ui, state, height, row_height);
+    });
+
+    // Both panes scroll together: whichever moved last drives the other one.
+    let (left, right) = offsets;
+    let left_moved = (left.y - previous).abs() > 0.5;
+    let driver = if left_moved { left.y } else { right.y };
+    if (left.y - right.y).abs() > 0.5 {
+        state.needs_pane_sync = Some(driver);
+        ui.ctx().request_repaint();
+    }
+    state.pane_scroll_y = driver;
+    state.output_sync.pane_range = range;
+    state.output_sync.pane_view = views.0.size();
+    state.find.zones[0] = Some(views.0);
+    state.find.zones[1] = Some(views.1);
+    // Only a scroll by hand leads: panes that followed the output must not push it back.
+    let moved = (driver - previous).abs();
+    state.output_sync.panes_moved = if led || moved <= 0.5 { 0.0 } else { moved };
+
+    let left_moved_x = (left.x - previous_x).abs() > 0.5;
+    let driver_x = if left_moved_x { left.x } else { right.x };
+    if (left.x - right.x).abs() > 0.5 {
+        state.needs_pane_sync_x = Some(driver_x);
+    }
+    state.pane_scroll_x = driver_x;
+    state.output_sync.panes_moved_x = !led_x && (driver_x - previous_x).abs() > 0.5;
+    if let Some(y) = ruler_y {
+        // As a scroll by hand: the output and A and B follow.
+        state.needs_pane_sync = Some(y);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The conflicts and the matches of the search over the whole file, in rows of the panes, which
+/// is what they are kept in: a change of font doesn't have to find them again. Returns where a
+/// click sends the panes.
+fn render_ruler(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    height: f32,
+    row_height: f32,
+) -> Option<f32> {
+    let (rect, _) = ui.allocate_exact_size(vec2(RULER_W, height), egui::Sense::hover());
+    state.output_sync.ruler = Some(rect);
+    let view = RulerView {
+        content_h: state.rows.len() as f32,
+        view_h: state.output_sync.pane_view.y / row_height,
+        offset: state.pane_scroll_y / row_height,
+    };
+    let matches = state
+        .find
+        .found
+        .as_deref()
+        .filter(|_| state.find.view.find.open);
+    let matches: &[&[RulerMark]] = &[matches.map_or(&[], |found| found.marks.as_slice())];
+    let content = RulerContent {
+        changes: Some(&state.layout.ruler_marks),
+        matches,
+        cursor: None,
+    };
+    overview_ruler(
+        ui,
+        ui.make_persistent_id("merge-ruler"),
+        rect,
+        &view,
+        &content,
+    )
+    .map(|row| row * row_height)
+}
+
+fn render_pane(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    rows: &[AlignedRow],
+    spec: &PaneSpec<'_>,
+    events: &mut PaneEvents,
+) -> (Vec2, f32, egui::Rect) {
+    let mut offset = Vec2::ZERO;
+    let mut range = 0.0;
+    let mut view = egui::Rect::NOTHING;
+    let frame = Frame::new()
+        .fill(diff_code_bg())
+        .stroke(Stroke::new(1.0, border()))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(FRAME_MARGIN));
+    ui.allocate_ui_with_layout(
+        vec2(spec.width, spec.height),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(spec.width - 2.0 * f32::from(FRAME_MARGIN) - 2.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                render_pane_header(ui, state, spec, events);
+                ui.add_space(4.0);
+                let scroll_height =
+                    (spec.height - HEADER_HEIGHT - 2.0 * f32::from(FRAME_MARGIN) - 8.0).max(60.0);
+                // Without rubber-banding a jump past the edge the scroll area remembers from the
+                // last file (every file shares these ids) is clamped. With it, egui springs back
+                // from there and coasts on, drifting away from the conflict.
+                ui.spacing_mut().scroll.kinetic.rubber_band = false;
+                let mut scroll = egui::ScrollArea::both()
+                    .id_salt(("merge-pane", spec.label))
+                    .auto_shrink([false, false])
+                    .max_height(scroll_height);
+                if let Some(y) = spec.apply_y {
+                    scroll = scroll.vertical_scroll_offset(y);
+                }
+                if let Some(x) = spec.apply_x {
+                    scroll = scroll.horizontal_scroll_offset(x);
+                }
+                let output = scroll.show_rows(ui, spec.row_height, rows.len(), |ui, range| {
+                    ui.set_min_width(spec.content_width);
+                    for index in range {
+                        let row = &rows[index];
+                        let line = match spec.side {
+                            Side::Current => row.current.as_ref(),
+                            Side::Incoming => row.incoming.as_ref(),
+                        };
+                        fixed_cell(
+                            ui,
+                            spec.content_width,
+                            spec.row_height,
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| match row.conflict {
+                                Some(conflict) if row.header => {
+                                    block_header_cell(ui, state, spec, conflict, events)
+                                }
+                                _ => pane_cell(ui, state, spec, index, row.conflict, line, events),
+                            },
+                        );
+                    }
+                });
+                offset = output.state.clamped_offset();
+                range = (output.content_size.y - output.inner_rect.height()).max(0.0);
+                view = output.inner_rect;
+            });
+        },
+    );
+    (offset, range, view)
+}
+
+/// "[✓] [A] 1st  Commit abc on main": the tick takes the whole side, as GitKraken has beside A and
+/// B. Tick one and then the other to keep both: the output follows the order of the ticks.
+fn render_pane_header(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    spec: &PaneSpec<'_>,
+    events: &mut PaneEvents,
+) {
+    let letter = side_name(spec.side);
+    fixed_cell(
+        ui,
+        ui.available_width(),
+        HEADER_HEIGHT,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let (cell, _) =
+                ui.allocate_exact_size(vec2(SELECT_WIDTH, HEADER_HEIGHT), egui::Sense::hover());
+            ui.add_space(2.0);
+            let letter_rect = side_letter(ui, letter, spec.color);
+            let enabled = spec.locked.iter().any(|locked| !locked);
+            let taken = state.taken_everywhere(spec.side, spec.locked);
+            let response = ui.interact(
+                cell.union(letter_rect),
+                egui::Id::unique(("merge-side", side_slot(spec.side))),
+                if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            paint_check(ui, cell, taken, spec.color, enabled && response.hovered());
+            if enabled && response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let response = crate::icons::accessible(
+                response,
+                egui::Role::CheckBox,
+                Some(taken == Taken::All),
+                &format!("Take all of {letter}"),
+            )
+            .on_hover_text(if !enabled {
+                "Every conflict was edited by hand in the output; discard the edits to pick lines again".to_string()
+            } else if taken == Taken::All {
+                format!("Remove all of {letter} from the output")
+            } else {
+                format!("Add all of {letter} to the output, after what is there. Tick A and B to keep both, in the order you tick them")
+            });
+            if response.clicked() {
+                events.toggle_side = Some(spec.side);
+            }
+            ui.add_space(6.0);
+            if taken == Taken::All
+                && let Some(first) = state.order_everywhere(spec.side, spec.locked)
+            {
+                ui.label(
+                    egui::RichText::new(if first { "1st" } else { "2nd" })
+                        .size(12.0)
+                        .color(text_primary()),
+                );
+                ui.add_space(2.0);
+            }
+            // "Commit abc on main": the branch gets the side's colour, like a ref label.
+            let (commit, joiner, place) = match spec.label.rsplit_once(" on ") {
+                Some((commit, place)) => (commit, "on", Some(place)),
+                None => match spec.label.rsplit_once(" from ") {
+                    Some((commit, place)) => (commit, "from", Some(place)),
+                    None => (spec.label, "", None),
+                },
+            };
+            // The commit keeps its full width if it can; the branch takes what is left,
+            // shortened, and is left out when not even a few characters would fit.
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            let spacing = ui.spacing().item_spacing.x;
+            let commit_width = crate::fit::text_width(ui, commit, body.clone());
+            if commit_width > ui.available_width() {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(commit).color(text_primary())).truncate(),
+                )
+                .on_hover_text(spec.label);
+            } else {
+                ui.label(egui::RichText::new(commit).color(text_primary()))
+                    .on_hover_text(spec.label);
+                if let Some(place) = place {
+                    let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
+                    let room = ui.available_width() - joiner_width;
+                    if room >= 40.0 {
+                        ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
+                        crate::fit::chip_within(
+                            ui,
+                            None,
+                            place,
+                            spec.color,
+                            body,
+                            ui.available_width(),
+                        );
+                    }
+                }
+            }
+        },
+    );
+}
+
+/// A tick: an outline, filled green with a tick once taken, a dash when only some lines are.
+fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered: bool) {
+    let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+    if taken == Taken::Nothing {
+        ui.painter().rect_stroke(
+            check,
+            CornerRadius::same(3),
+            Stroke::new(
+                1.2,
+                if hovered {
+                    text_bright()
+                } else {
+                    color.linear_multiply(0.9)
+                },
+            ),
+            egui::epaint::StrokeKind::Inside,
+        );
+        return;
+    }
+    ui.painter()
+        .rect_filled(check, CornerRadius::same(3), diff_add());
+    ui.painter().text(
+        check.center(),
+        egui::Align2::CENTER_CENTER,
+        if taken == Taken::All { "✓" } else { "–" },
+        FontId::proportional(12.0),
+        text_on(diff_add()),
+    );
+}
+
+/// The band behind a conflict's rows and the side's colour along its left edge.
+fn paint_block_row(ui: &Ui, rect: egui::Rect, color: Color32, strength: f32) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), color.linear_multiply(strength));
+    let bar = egui::Rect::from_min_size(rect.min, vec2(ACCENT_BAR_WIDTH, rect.height()));
+    ui.painter().rect_filled(bar, CornerRadius::same(0), color);
+}
+
+/// The row above a conflict's lines: the tick of the whole side for this conflict alone. Ticking
+/// both sides keeps both, in the order they were ticked.
+fn block_header_cell(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    spec: &PaneSpec<'_>,
+    conflict: usize,
+    events: &mut PaneEvents,
+) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let row_rect = ui.max_rect();
+    paint_block_row(
+        ui,
+        row_rect,
+        spec.color,
+        if conflict == spec.active { 0.34 } else { 0.18 },
+    );
+    let locked = spec.locked.get(conflict).copied().unwrap_or(false);
+    let response = ui.interact(
+        row_rect,
+        egui::Id::unique(("merge-block", side_slot(spec.side), conflict)),
+        if locked {
+            egui::Sense::hover()
+        } else {
+            egui::Sense::click()
+        },
+    );
+    ui.add_space(ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH);
+    let (cell, _) =
+        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    let taken = state.taken(conflict, spec.side);
+    paint_check(ui, cell, taken, spec.color, response.hovered());
+    ui.add_space(4.0);
+
+    let letter = side_name(spec.side);
+    let lines = state.side_lines(conflict, spec.side).len();
+    let mut text = format!(
+        "Conflict {}: {}",
+        conflict + 1,
+        match lines {
+            0 => "no lines".to_string(),
+            1 => "1 line".to_string(),
+            lines => format!("{lines} lines"),
+        }
+    );
+    let shared = state.shared_lines(conflict);
+    if shared > 0 {
+        text.push_str(&format!(", {shared} alike"));
+    }
+    match state.goes_first(conflict, spec.side) {
+        Some(true) => text.push_str("  ·  1st in the output"),
+        Some(false) => text.push_str("  ·  2nd in the output"),
+        None => {}
+    }
+    ui.add(
+        egui::Label::new(egui::RichText::new(text).size(12.0).color(text_primary()))
+            .selectable(false)
+            .extend(),
+    );
+
+    if response.hovered() && !locked {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let response = crate::icons::accessible(
+        response,
+        egui::Role::CheckBox,
+        Some(taken == Taken::All),
+        &format!("{letter} conflict {}", conflict + 1),
+    )
+    .on_hover_text(if locked {
+        "This conflict was edited by hand in the output; discard the edits to pick its lines again"
+    } else if taken == Taken::All {
+        "Remove all of this side from the output"
+    } else {
+        "Add all of this side to the output, after what is already there"
+    });
+    if response.clicked() {
+        events.toggle_block = Some((conflict, spec.side));
+    }
+}
+
+/// The conflicts out of `count` that `locked` leaves pickable.
+pub(super) fn unlocked(count: usize, locked: &[bool]) -> impl Iterator<Item = usize> + '_ {
+    (0..count).filter(|conflict| !locked.get(*conflict).copied().unwrap_or(false))
+}
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Current => "A",
+        Side::Incoming => "B",
+    }
+}
+
+fn pane_cell(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    spec: &PaneSpec<'_>,
+    row: usize,
+    conflict: Option<usize>,
+    line: Option<&PaneLine>,
+    events: &mut PaneEvents,
+) {
+    // Every column has an exact width, so the default gap would shift text sideways.
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let row_rect = ui.max_rect();
+    if let Some(conflict) = conflict {
+        let strength = match (
+            conflict == spec.active,
+            line.is_some_and(|line| line.shared),
+        ) {
+            (true, false) => 0.20,
+            (false, false) => 0.09,
+            (true, true) => 0.08,
+            (false, true) => 0.04,
+        };
+        paint_block_row(ui, row_rect, spec.color, strength);
+    }
+    ui.add_space(ACCENT_BAR_WIDTH + 2.0);
+    let Some(line) = line else {
+        return;
+    };
+
+    let line_ref = LineRef {
+        side: spec.side,
+        index: line.index_in_conflict,
+    };
+    let selected = conflict.is_some_and(|conflict| state.is_selected(conflict, line_ref));
+
+    fixed_cell(
+        ui,
+        LINE_NUMBER_WIDTH,
+        spec.row_height,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let number = if line.placeholder {
+                String::new()
+            } else {
+                format!("{:>4}", line.number)
+            };
+            ui.label(egui::RichText::new(number).monospace().color(Color32::GRAY));
+        },
+    );
+
+    // The tick: the whole row of a conflict's line answers, not only the box.
+    let locked =
+        conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
+    let (cell, _) =
+        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    ui.add_space(4.0);
+
+    if line.placeholder {
+        ui.label(
+            egui::RichText::new("(no lines on this side)")
+                .italics()
+                .color(Color32::GRAY),
+        );
+    } else {
+        let text = line.text.trim_end_matches(['\r', '\n']);
+        if let Some(found) = state.find.shown(FindZone::Pane(spec.side)) {
+            let (left, rows) = (ui.cursor().left(), row_rect.y_range());
+            match_rects(
+                found,
+                row,
+                &drawn_line(text),
+                left,
+                rows,
+                spec.char_width,
+                |rect, fill| {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+                },
+            );
+        }
+        let color = match (selected, line.shared) {
+            (true, _) => text_bright(),
+            (false, true) => text_muted(),
+            (false, false) => text_primary(),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
+    }
+
+    if let Some(conflict) = conflict {
+        let response = ui.interact(
+            row_rect,
+            egui::Id::unique((
+                "merge-line",
+                side_slot(spec.side),
+                conflict,
+                line.index_in_conflict,
+            )),
+            if locked {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            },
+        );
+        let hovered = response.hovered();
+        paint_check(
+            ui,
+            cell,
+            if selected { Taken::All } else { Taken::Nothing },
+            spec.color,
+            hovered,
+        );
+        if hovered && !locked {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let response = crate::icons::accessible(
+            response,
+            egui::Role::CheckBox,
+            Some(selected),
+            &format!(
+                "{} line {}",
+                side_name(spec.side),
+                if line.placeholder {
+                    "(empty)".to_string()
+                } else {
+                    line.number.to_string()
+                }
+            ),
+        );
+        let response = if locked {
+            response.on_hover_text("This conflict was edited by hand in the output; discard the edits to pick its lines again")
+        } else {
+            response
+        };
+        if response.clicked() {
+            events.toggle_line = Some((conflict, line_ref));
+        }
+    }
+}
+
+pub(super) fn output_text_id() -> egui::Id {
+    egui::Id::unique("merge-output-text")
+}
+
+/// While the list of words is open it has the keys it uses, before the text box sees them.
+fn take_completion_keys(ui: &Ui, state: &mut ConflictEditorState, text_id: egui::Id) {
+    if state.completion.is_none() {
+        return;
+    }
+    let caret = ui.input_mut(|input| {
+        let mut caret = None;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if Completion::uses_key(*key) => {
+                caret = Completion::take_key(&mut state.completion, *key, &mut state.proposal)
+                    .or(caret);
+                false
+            }
+            _ => true,
+        });
+        caret
+    });
+    if let Some(at) = caret {
+        set_caret(ui.ctx(), text_id, at);
+    }
+}
+
+/// The output as an editable code editor. Each line keeps the colour and letter of where it came
+/// from (A, B, common, or typed by hand) and unresolved conflicts are marked in the gutter.
+fn render_output_editor(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    layout: &OutputLayout,
+    height: f32,
+    focus_lines: Option<(usize, usize, u8)>,
+) {
+    let gutter_width = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0;
+    let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
+    // What the editor measured; the font's own height can be a fraction off, too much over a
+    // long file.
+    let char_width = monospace_char_width(ui);
+    let mut line_height = state.output_sync.line_height;
+    if line_height <= 0.0 {
+        line_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    }
+    // As in the panes: offsets are set here, and the rubber band would spring back from them.
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt("merge-output-editor")
+        .auto_shrink([false, false])
+        .max_height(height);
+    let panes_moved = state.output_sync.panes_moved;
+    let followed_x = std::mem::take(&mut state.output_sync.panes_moved_x);
+    if followed_x {
+        scroll = scroll.horizontal_scroll_offset(output_x_for(state.pane_scroll_x));
+    }
+    if let Some((first, count, _)) = focus_lines {
+        // The active conflict's lines (or where an unresolved one would go) in the middle.
+        let middle = (first as f32 + count as f32 / 2.0) * line_height;
+        scroll = scroll.vertical_scroll_offset((middle - height / 2.0).max(0.0));
+    } else if state.output_sync.output_reveal != (None, None) {
+        let (y, x) = std::mem::take(&mut state.output_sync.output_reveal);
+        if let Some(y) = y {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
+        if let Some(x) = x {
+            scroll = scroll.horizontal_scroll_offset(x);
+        }
+    } else if panes_moved > 0.0 {
+        let sync = &mut state.output_sync;
+        sync.off_by *= (-panes_moved / height.max(1.0)).exp();
+        let at_an_end = state.pane_scroll_y <= 0.5 || state.pane_scroll_y >= sync.pane_range - 0.5;
+        if at_an_end {
+            sync.off_by = 0.0;
+        }
+        let off_by = sync.off_by;
+        scroll = scroll
+            .vertical_scroll_offset(output_y_for(state, layout, state.pane_scroll_y) + off_by);
+    }
+    let shown = scroll.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let backgrounds = ui.painter().add(egui::Shape::Noop);
+        let available = ui.available_width();
+        ui.horizontal_top(|ui| {
+            let line_count = layout.origins.len().max(1);
+            let (gutter, _) = ui.allocate_exact_size(
+                vec2(gutter_width, line_count as f32 * line_height),
+                egui::Sense::hover(),
+            );
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = egui::text::LayoutJob::simple(
+                    text.as_str().to_owned(),
+                    font.clone(),
+                    text_primary(),
+                    f32::INFINITY,
+                );
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let text_id = output_text_id();
+            take_completion_keys(ui, state, text_id);
+            if std::mem::take(&mut state.fresh_output) {
+                ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));
+            }
+            let output = egui::TextEdit::multiline(&mut state.proposal)
+                .id(text_id)
+                .code_editor()
+                .frame(Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .min_size(vec2((available - gutter_width).max(100.0), height - 4.0))
+                .layouter(&mut layouter)
+                .show(ui);
+            let _ = crate::icons::accessible(
+                output.response.response.clone(),
+                egui::Role::MultilineTextInput,
+                None,
+                "Merge output",
+            );
+            if output.response.changed() {
+                // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
+                ui.ctx().request_repaint();
+            }
+            show_completion(ui, &mut state.completion, &mut state.proposal, &output, text_id.with("completion"), text_id);
+
+            // Ctrl+F starts from the text selected here, when it is part of a line.
+            if std::mem::take(&mut state.find.view.find.prefill)
+                && let Some(range) = output.cursor_range.map(|range| range.as_sorted_char_range())
+                && !range.is_empty()
+            {
+                let selected: String =
+                    state.proposal.chars().skip(range.start.0).take(range.end.0 - range.start.0).collect();
+                if !selected.contains('\n') {
+                    state.find.view.find.query = selected;
+                }
+            }
+
+            // Gutter and per-line tint from the rows the editor laid out.
+            let galley = &output.galley;
+            if !galley.rows.is_empty() {
+                state.output_sync.line_height = galley.rect.height() / galley.rows.len() as f32;
+            }
+            let mut shapes = Vec::new();
+            let full_right = output.text_clip_rect.right().max(ui.max_rect().right());
+            let row_y = |index: usize| -> Option<(f32, f32)> {
+                galley.rows.get(index).map(|row| {
+                    let rect = row.rect();
+                    (output.galley_pos.y + rect.min.y, output.galley_pos.y + rect.max.y)
+                })
+            };
+            // Only the rows in view: a long output has tens of thousands.
+            let visible = ui.clip_rect();
+            let first = galley
+                .rows
+                .partition_point(|row| output.galley_pos.y + row.rect().max.y < visible.top());
+            for (index, origin) in layout.origins.iter().enumerate().skip(first) {
+                let Some((top, bottom)) = row_y(index) else { break };
+                if top > visible.bottom() {
+                    break;
+                }
+                let (fill, letter, color) = match origin {
+                    Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
+                    Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
+                    Origin::Manual => (None, "✎", Color32::GRAY),
+                    Origin::Ai(confidence) => (Some(ai_color(*confidence)), "AI", ai_color(*confidence)),
+                    Origin::Unresolved(_) => (Some(unresolved_color()), "", Color32::GRAY),
+                    Origin::Common => (None, "", Color32::GRAY),
+                };
+                if let Some(fill) = fill {
+                    shapes.push(egui::Shape::rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(gutter.left(), top), egui::pos2(full_right, bottom)),
+                        CornerRadius::same(0),
+                        fill.linear_multiply(0.16),
+                    ));
+                }
+                if let Some(found) = state.find.shown(FindZone::Output)
+                    && let Some(line) = state.find.lines.get(index).and_then(|line| state.find.text.get(line.clone()))
+                {
+                    let text = drawn_line(line);
+                    let rows = egui::Rangef::new(top, bottom);
+                    match_rects(found, index, &text, output.galley_pos.x, rows, char_width, |rect, fill| {
+                        shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, fill));
+                    });
+                }
+                let mid = (top + bottom) / 2.0;
+                if !letter.is_empty() {
+                    ui.painter().text(
+                        egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, mid),
+                        egui::Align2::CENTER_CENTER,
+                        letter,
+                        FontId::monospace(12.0),
+                        color,
+                    );
+                }
+                ui.painter().text(
+                    egui::pos2(gutter.left() + ORIGIN_WIDTH + LINE_NUMBER_WIDTH, mid),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}", index + 1),
+                    font.clone(),
+                    Color32::GRAY,
+                );
+            }
+            for (line, conflict) in &layout.unresolved {
+                let Some((top, bottom)) = row_y(*line) else { continue };
+                if bottom < visible.top() || top > visible.bottom() {
+                    continue;
+                }
+                let badge = ui.painter().text(
+                    egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, (top + bottom) / 2.0),
+                    egui::Align2::CENTER_CENTER,
+                    "!",
+                    FontId::monospace(12.0),
+                    unresolved_color(),
+                );
+                let hint = egui::Rect::from_min_size(
+                    egui::pos2(gutter.left(), top),
+                    vec2(gutter_width, (bottom - top).max(badge.height())),
+                );
+                ui.interact(hint, ui.scope_id().with(("unresolved", conflict)), egui::Sense::hover())
+                    .on_hover_text(format!(
+                        "Conflict {} is unresolved: pick lines from A or B, or edit its lines here and remove the conflict markers",
+                        conflict + 1
+                    ));
+            }
+            ui.painter().set(backgrounds, egui::Shape::Vec(shapes));
+        });
+    });
+
+    let output_y = shown.state.clamped_offset().y;
+    state.find.zones[2] = Some(shown.inner_rect);
+    let sync = &mut state.output_sync;
+    sync.output_view = shown.inner_rect.size();
+    sync.output_range = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+    let output_x = shown.state.clamped_offset().x;
+    let range_x = (shown.content_size.x - shown.inner_rect.width()).max(0.0);
+    // Pushed back by a shorter text: nobody scrolled, and the panes stay where they are.
+    let narrowed = range_x < sync.output_range_x - 0.5 && output_x >= range_x - 0.5;
+    if !followed_x && !narrowed && (output_x - sync.output_x).abs() > 0.5 {
+        sync.pane_target_x = Some(pane_x_for(output_x));
+        ui.ctx().request_repaint();
+    }
+    sync.output_x = output_x;
+    sync.output_range_x = range_x;
+    let moved = (output_y - sync.output_y).abs();
+    let same_text = sync.output_lines == layout.origins.len();
+    let resized = (height - std::mem::replace(&mut sync.output_height, height)).abs() > 0.5;
+    sync.output_y = output_y;
+    sync.output_lines = layout.origins.len();
+    if focus_lines.is_some() || !same_text || resized {
+        // A jump to a conflict, a pick or a new size: nobody scrolled, but the two no longer agree.
+        sync.off_by_stale = true;
+    } else if panes_moved > 0.0 {
+        // The output followed.
+    } else if moved > 0.5 {
+        sync.off_by *= (-moved / height.max(1.0)).exp();
+        let at_an_end = output_y <= 0.5 || output_y >= sync.output_range - 0.5;
+        if at_an_end {
+            sync.off_by = 0.0;
+        }
+        let off_by = sync.off_by;
+        state.output_sync.pane_target = Some(pane_y_for(state, layout, output_y - off_by));
+        ui.ctx().request_repaint();
+    } else if sync.off_by_stale {
+        sync.off_by_stale = false;
+        let pane_y = state.pane_scroll_y;
+        let off_by = output_y - output_y_for(state, layout, pane_y);
+        state.output_sync.off_by = off_by;
+    }
+}
