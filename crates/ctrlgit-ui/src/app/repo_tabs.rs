@@ -1,0 +1,539 @@
+//! Opening, switching and closing repositories (and the window): the open and clone dialogs,
+//! the repository tabs, what leaving would lose, and the questions asked before opening one.
+
+use super::*;
+
+impl CtrlGitApp {
+    /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
+    /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
+    pub fn open_repository_dialog(&mut self) {
+        let start = std::path::Path::new(&self.repo_root)
+            .parent()
+            .filter(|parent| parent.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.default_clone_dir());
+        spawn_safe_folder_dialog(self.folder_pick_tx.clone(), start);
+    }
+
+    /// File > Clone Repository (Ctrl+Shift+O).
+    pub fn open_clone_dialog(&mut self) {
+        let was_cloning = self.clone_repo_modal.is_cloning;
+        let default_dir = self.default_clone_dir();
+        self.clone_repo_modal.open(default_dir);
+        if !was_cloning {
+            // The Settings default, as it is now (the modal outlives a change to it).
+            self.clone_repo_modal.recurse_submodules = self.config.clone_recurse_submodules;
+        }
+    }
+
+    /// A folder picked in the system dialog to open: the repository it is in (a subfolder of
+    /// a repository opens that repository), or a message when it is in none.
+    pub(super) fn open_picked_folder(&mut self, path: &std::path::Path) {
+        match ctrlgit_core::git::discover::find_repo_root(path) {
+            Some(root) => self.open_repository(root.to_string_lossy().to_string()),
+            None => self.set_status(format!("{} is not a Git repository", path.display())),
+        }
+    }
+
+    pub fn default_clone_dir(&self) -> Option<PathBuf> {
+        if !self.config.clone_default_folder.trim().is_empty() {
+            let p = PathBuf::from(self.config.clone_default_folder.trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        if !self.repo_root.is_empty()
+            && let Some(parent) = std::path::Path::new(&self.repo_root).parent()
+            && parent.is_dir()
+        {
+            return Some(parent.to_path_buf());
+        }
+        std::env::current_dir().ok()
+    }
+
+    pub fn close_repo_tab(&mut self, index: usize) {
+        if index >= self.open_repo_tabs.len() {
+            return;
+        }
+        let is_active = self.open_repo_tabs[index] == self.repo_root;
+        if is_active {
+            let reasons = self.unsaved_work(false);
+            if !reasons.is_empty() {
+                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::CloseTab(index),
+                    reasons,
+                    running: false,
+                });
+                return;
+            }
+        }
+        self.close_repo_tab_confirmed(index);
+    }
+
+    pub fn close_repo_tab_confirmed(&mut self, index: usize) {
+        if index >= self.open_repo_tabs.len() {
+            return;
+        }
+        let is_active = self.open_repo_tabs[index] == self.repo_root;
+        if self.open_repo_tabs.len() <= 1 {
+            self.open_repository_dialog();
+            return;
+        }
+        let removed = self.open_repo_tabs.remove(index);
+        self.repo_cache.retain(|c| c.root != removed);
+        self.repo_work.forget(&removed);
+        ctrlgit_core::git::inproc::forget_repository(&removed);
+        self.repo_views.remove(&removed);
+        if is_active {
+            let next_index = if index >= self.open_repo_tabs.len() {
+                self.open_repo_tabs.len().saturating_sub(1)
+            } else {
+                index
+            };
+            let next_path = self.open_repo_tabs[next_index].clone();
+            self.open_repository_now(next_path);
+        }
+    }
+
+    pub fn next_repo_tab(&mut self) {
+        if self.open_repo_tabs.len() <= 1 {
+            return;
+        }
+        if let Some(pos) = self
+            .open_repo_tabs
+            .iter()
+            .position(|r| r == &self.repo_root)
+        {
+            let next_idx = (pos + 1) % self.open_repo_tabs.len();
+            let target = self.open_repo_tabs[next_idx].clone();
+            self.open_repository(target);
+        }
+    }
+
+    pub fn prev_repo_tab(&mut self) {
+        if self.open_repo_tabs.len() <= 1 {
+            return;
+        }
+        if let Some(pos) = self
+            .open_repo_tabs
+            .iter()
+            .position(|r| r == &self.repo_root)
+        {
+            let prev_idx = if pos == 0 {
+                self.open_repo_tabs.len() - 1
+            } else {
+                pos - 1
+            };
+            let target = self.open_repo_tabs[prev_idx].clone();
+            self.open_repository(target);
+        }
+    }
+
+    pub fn switch_to_repo_tab(&mut self, index: usize) {
+        if let Some(target) = self.open_repo_tabs.get(index).cloned()
+            && target != self.repo_root
+        {
+            self.open_repository(target);
+        }
+    }
+
+    /// Opens the repository at `path`, asking first when leaving the current one would lose work
+    /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
+    pub fn open_repository(&mut self, path: String) {
+        let target = canonical_path(std::path::Path::new(&path))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| path.clone());
+        let reasons = self.unsaved_work(false);
+        if target != self.repo_root && !reasons.is_empty() {
+            self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                target: LeaveTarget::OpenRepository(path),
+                reasons,
+                running: false,
+            });
+            return;
+        }
+        self.open_repository_now(path);
+    }
+
+    /// What leaving the repository (or quitting, with `quitting`) would lose, one sentence each.
+    /// The repository itself keeps any operation in progress and its conflicts either way.
+    pub(super) fn unsaved_work(&self, quitting: bool) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
+            if editor.has_unsaved_work() {
+                reasons.push(format!(
+                    "Your picks and edits in the merge tool for '{}' are not saved; the file keeps its conflict.",
+                    editor.path
+                ));
+            }
+            if quitting && editor.external_running {
+                reasons.push(format!(
+                    "{} is still open on '{}'; CtrlGit will not mark it resolved when it closes.",
+                    editor.external_tool.as_deref().unwrap_or("The merge tool"),
+                    editor.path
+                ));
+            }
+        }
+        if self
+            .rebase_editor
+            .as_ref()
+            .is_some_and(|editor| editor.is_modified())
+        {
+            reasons.push(
+                "The interactive rebase plan you are editing has not been started.".to_string(),
+            );
+        }
+        let mut edited: Vec<&str> = self
+            .editors
+            .values()
+            .filter(|e| e.is_dirty())
+            .map(|e| e.path.as_str())
+            .collect();
+        edited.sort_unstable();
+        for path in edited {
+            reasons.push(format!("'{path}' has edits that are not saved."));
+        }
+        // Kept per repository when switching; only quitting loses it.
+        if quitting && self.operation_message_edited() {
+            reasons.push(
+                "The commit message you edited for the operation in progress is not used yet."
+                    .to_string(),
+            );
+        }
+        if quitting && self.clone_repo_modal.is_cloning {
+            reasons.push(format!(
+                "A repository is still being cloned into {}; quitting cancels the clone.",
+                self.clone_repo_modal.target_directory().display()
+            ));
+        }
+        reasons
+    }
+
+    /// The Git command still running, as a sentence, if any: quitting would stop it midway.
+    fn running_work(&self) -> Option<String> {
+        let what = match (self.git_actions.values().next(), self.local_jobs_pending) {
+            (Some(label), _) => format!("{label} is still running"),
+            (None, 0) => return None,
+            (None, 1) => "A Git command is still running".to_string(),
+            (None, jobs) => format!("{jobs} Git commands are still running"),
+        };
+        Some(format!(
+            "{what}. Quitting now stops Git midway: a rebase, merge or cherry-pick stays in progress, to continue or abort when you reopen the repository."
+        ))
+    }
+
+    /// Handles the window's close button (and File > Quit): quits at once when nothing would be
+    /// lost, otherwise cancels the close and asks.
+    pub(super) fn handle_close_request(&mut self, ctx: &egui::Context, requested: bool) {
+        if requested && !self.quit_confirmed {
+            let running = self.running_work();
+            let mut reasons = self.unsaved_work(true);
+            if let Some(running) = &running {
+                reasons.insert(0, running.clone());
+            }
+            if !reasons.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::Quit,
+                    reasons,
+                    running: running.is_some(),
+                });
+            }
+        }
+        if self.quit_when_idle && self.running_work().is_none() {
+            self.quit_when_idle = false;
+            self.quit_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Asks to remove a lock file an interrupted Git command left in the repository, if there is
+    /// one. Returns whether it asked.
+    pub(super) fn offer_stale_lock_removal(&mut self) -> bool {
+        // A lock of a git CtrlGit runs is alive, however old (a long checkout, an LFS download):
+        // the next write waits for it, nothing is to be removed.
+        if self.repo_busy(&self.repo_root) {
+            return false;
+        }
+        let Some((path, age)) = stale_lock_file(&self.repo_root) else {
+            return false;
+        };
+        self.prompt_modal = Some(PromptModal::RemoveStaleLock {
+            path: path.display().to_string(),
+            minutes: age.as_secs() / 60,
+        });
+        true
+    }
+
+    /// The question to ask before opening the repository at `path`, when its own settings or
+    /// hooks run commands (`trust.rs`) and the user has not trusted it yet.
+    pub(super) fn trust_needed(&mut self, path: &str) -> Option<PromptModal> {
+        let key = ctrlgit_core::trust::trust_key(path)?;
+        if self.trust_checked.contains(&key)
+            || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key)
+        {
+            return None;
+        }
+        let commands = ctrlgit_core::trust::commands_run_by(path);
+        if commands.is_empty() {
+            self.trust_checked.insert(key);
+            return None;
+        }
+        Some(PromptModal::TrustRepository {
+            path: path.to_string(),
+            key,
+            commands,
+        })
+    }
+
+    pub(super) fn open_repository_now(&mut self, path: String) {
+        // A repository deleted or moved since it was listed: forget it and stay on the current
+        // one, or, if that is gone too, open the first listed repository that still exists.
+        if !std::path::Path::new(&path).join(".git").exists() {
+            self.config.remove_repo(&path);
+            let _ = ctrlgit_core::config::save_config(&self.config);
+            let message = format!("{path} is no longer a Git repository; removed from the list");
+            let current_is_valid = std::path::Path::new(&self.repo_root).join(".git").exists();
+            if !current_is_valid {
+                let fallback = self
+                    .config
+                    .recent_repos
+                    .iter()
+                    .chain(
+                        self.config
+                            .repo_groups
+                            .iter()
+                            .flat_map(|group| group.repos.iter()),
+                    )
+                    .find(|repo| std::path::Path::new(repo).join(".git").exists())
+                    .cloned();
+                if let Some(fallback) = fallback {
+                    self.open_repository(fallback);
+                    // Shown once the fallback has loaded, instead of "Repository refreshed".
+                    self.status_after_refresh = Some(message.clone());
+                }
+            }
+            self.set_status(message);
+            return;
+        }
+        let path = canonical_path(std::path::Path::new(&path))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path);
+
+        // Nothing of a repository that runs commands of its own is read before the user trusts
+        // it: the current repository stays open meanwhile.
+        if path != self.repo_root
+            && let Some(ask) = self.trust_needed(&path)
+        {
+            self.prompt_modal = Some(ask);
+            return;
+        }
+
+        if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
+            self.open_repo_tabs.push(path.clone());
+        }
+
+        // A commit message edited for the operation in progress waits for the return.
+        if path != self.repo_root
+            && self.operation_message_edited()
+            && let Some(key) = self.inspector_state.operation_message_key.clone()
+        {
+            self.operation_messages.insert(
+                self.repo_root.clone(),
+                (
+                    key,
+                    std::mem::take(&mut self.inspector_state.operation_summary),
+                    std::mem::take(&mut self.inspector_state.operation_description),
+                ),
+            );
+        }
+
+        self.remember_hidden_refs();
+
+        // Keep the repository being left, unfiltered and at the default depth, for a quick return.
+        let initial_limit = self.config.initial_load_commits as usize;
+        let previous_state = self.repo_state.take();
+        let previous_cursor = self.refresh_cursor.take();
+        if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
+            let unfiltered = self.history_filter().is_none() && self.solo_ref.is_none();
+            if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
+                self.repo_cache
+                    .retain(|cached| cached.root != self.repo_root);
+                self.repo_cache.push(CachedRepo {
+                    root: self.repo_root.clone(),
+                    state,
+                    cursor,
+                });
+                if self.repo_cache.len() > REPO_CACHE_SIZE {
+                    self.repo_cache.remove(0);
+                }
+            }
+        }
+        let cached = self
+            .repo_cache
+            .iter()
+            .position(|cached| cached.root == path)
+            .map(|index| self.repo_cache.remove(index));
+
+        if path != self.repo_root {
+            // The panel compares the key with the operation shown: a stale one is replaced.
+            let restored = self.operation_messages.remove(&path);
+            let state = &mut self.inspector_state;
+            match restored {
+                Some((key, summary, description)) => {
+                    state.operation_message_key = Some(key);
+                    state.operation_summary = summary;
+                    state.operation_description = description;
+                }
+                None => state.operation_message_key = None,
+            }
+        }
+        if path != self.repo_root {
+            self.swap_repo_view(&path);
+            // What the in-process reads keep of the repository left (open handles with up to
+            // 96 MB of caches each, cached diffs): nothing shows it any more.
+            if !self.repo_root.is_empty() {
+                ctrlgit_core::git::inproc::forget_repository(&self.repo_root);
+            }
+        }
+        self.repo_root = path.clone();
+        self.rebase_editor = None;
+        self.last_periodic_refresh = Instant::now();
+        // What this repository hides, as it was left (here, in another tab, before a restart).
+        self.restore_hidden_refs();
+        self.active_diff_source = None;
+        self.image_diff_state.reset_cache();
+        self.hex_diff_state.reset_cache();
+        self.hex_diff_override = None;
+        self.ai_generating = false;
+        self.inspector_state.gpg_sign =
+            ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
+        self.inspector_state.gpg_sign_toggled = false;
+        self.redo_available = false;
+        self.selected_hashes.clear();
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.clear_file_selection();
+        self.inspector_state.last_clicked_file = None;
+        self.inspector_state.cached_multi_tree = None;
+        self.inspector_state.cached_unstaged_tree = None;
+        self.inspector_state.cached_staged_tree = None;
+        self.inspector_state.diff_content = None;
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.diff_selection.clear();
+        self.last_auto_opened_conflict_key = None;
+        self.conflict_sidebar_override = None;
+        // Unsaved edits were confirmed lost before leaving (`unsaved_work`).
+        self.editors.clear();
+        self.diff_file_mode = false;
+        self.diff_file_snapshot = None;
+        self.diff_history_active = false;
+        self.editor_history_active = false;
+        self.editor_edit_mode = false;
+        self.file_history = None;
+        self.compare_files.clear();
+        self.compare_index.clear();
+        self.compare_revs = None;
+        self.compare_list = None;
+        self.compare_error = None;
+        self.compare_editing = None;
+        // The new repository's comparison is read when the tab is next shown.
+        self.compare_last_key = None;
+        self.compare_epoch += 1;
+        self.compare_files_loading = false;
+        self.clear_compare_diffs();
+        self.compare_image = None;
+        self.compare_stream = compare_view::Stream::default();
+        self.editor_file_path = None;
+        self.editor_file_content = None;
+        self.editor_blame_result = None;
+        self.diff_blame_result = None;
+        self.sidebar_state.cached_tree = None;
+        self.sidebar_state.repo_files.clear();
+        self.sidebar_state.expanded_folders.clear();
+        self.sidebar_state.pull_requests.clear();
+        self.sidebar_state.pull_requests_loading = false;
+        self.sidebar_state.pull_requests_loaded = false;
+        self.sidebar_state.pull_requests_error = None;
+        self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
+        self.graph_state.invalidate_cache();
+        self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+        self.commit_limit = self.config.initial_load_commits as usize;
+
+        // Invalidate previous in-flight refreshes
+        self.refresh_epoch += 1;
+        let epoch = self.refresh_epoch;
+        self.is_refreshing = true;
+        self.refresh_cursor = None;
+        self.pending_full_refresh = false;
+        self.next_auto_fetch = Instant::now() + FIRST_AUTO_FETCH_DELAY;
+        self.auto_fetch_failing = false;
+
+        let (tx, rx) = unbounded();
+        self._watcher_handle = start_watcher(&path, tx.clone()).ok();
+        self.watcher_tx = tx;
+        self.watcher_rx = rx;
+
+        // A state read hiding other references than this repository hides now is read again.
+        let scope = self.solo_scope();
+        let cached =
+            cached.filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()));
+        if let Some(cached) = cached {
+            // Show the last known state at once, then revalidate it: the cursor's fingerprints
+            // rebuild history if refs moved while the repository was not shown, and re-read the
+            // working tree and submodules otherwise.
+            let detected_forge =
+                ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
+            self.repo_state = Some(natural_order(cached.state));
+            self.refresh_cursor = Some(cached.cursor);
+            self.is_refreshing = false;
+            self.sidebar_state.forge_provider = detected_forge;
+            if detected_forge != ctrlgit_core::ForgeProvider::None {
+                self.load_pull_requests_async();
+            }
+            self.maybe_auto_open_conflict_view();
+            self.refresh_incremental();
+        } else {
+            let root = path.clone();
+            let limit = self.commit_limit;
+            let config = self.config.clone();
+            let refresh_tx = self.refresh_tx.clone();
+            let filter = self.history_filter();
+
+            std::thread::Builder::new()
+                .name("ctrlgit-bg-refresh".into())
+                .spawn(move || {
+                    let res = repo_work::run_caught(|| {
+                        refresh_repo_state(
+                            &root,
+                            limit,
+                            filter.as_ref(),
+                            scope.as_ref(),
+                            &config,
+                            None,
+                        )
+                        .ok()
+                    })
+                    .ok()
+                    .flatten();
+                    let _ = refresh_tx.send((epoch, root, res, true));
+                })
+                .ok();
+        }
+
+        // Track in recent_repos & repo_groups
+        self.config.ensure_repo_in_group(&path, None);
+        self.config.last_opened_repo = Some(path.clone());
+        if self.config.recent_repos.len() > 15 {
+            self.config.recent_repos.truncate(15);
+        }
+        let _ = ctrlgit_core::config::save_config(&self.config);
+
+        if self.config.auto_open_in_editor
+            && ctrlgit_core::is_editor_available(&self.config.editor_command)
+        {
+            let _ = ctrlgit_core::open_in_editor(&path, &self.config.editor_command);
+        }
+    }
+}

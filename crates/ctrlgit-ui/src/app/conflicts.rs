@@ -1,0 +1,749 @@
+//! Conflicts and the operations that stop on them (merge, rebase, cherry-pick, revert): the
+//! banner and the panel that offer the way out, marking files resolved, restarting them, the
+//! external merge tool, and the AI that proposes resolutions.
+
+use super::*;
+
+impl CtrlGitApp {
+    /// Asks before anything leaves the machine, every time and for this file alone. What the
+    /// answer to that sends is built here, so that what is shown is exactly what goes.
+    pub(super) fn confirm_conflicts_for_ai(&mut self, again: Option<usize>) {
+        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
+            return;
+        };
+        if let Some(refusal) = editor.ai_refusal() {
+            let refusal = refusal.to_string();
+            self.set_status(refusal);
+            return;
+        }
+        let request = match again {
+            Some(conflict) => editor.ai_request_again(conflict),
+            None => editor.ai_request(),
+        };
+        let Some(mut request) = request else { return };
+        request.instructions = self
+            .config
+            .ai_repository_instructions
+            .get(&self.repo_root)
+            .cloned()
+            .unwrap_or_default();
+        match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
+            Ok(send) => {
+                let requests = send.batches.len();
+                let mut text = Vec::new();
+                for (index, request) in send.texts().iter().enumerate() {
+                    if requests > 1 {
+                        text.push(format!("--- Request {} of {requests} ---", index + 1));
+                    }
+                    text.extend(request.lines().map(str::to_string));
+                }
+                self.prompt_modal = Some(PromptModal::ResolveWithAi {
+                    send: Box::new(send),
+                    text,
+                    show_text: false,
+                });
+            }
+            Err(error) => self.set_status(format!("AI resolution not started: {error}")),
+        }
+    }
+
+    /// Sends what the user agreed to on a thread of its own, if that file is still open.
+    pub(super) fn send_conflicts_to_ai(&mut self, send: Box<ctrlgit_core::ai::AiConflictSend>) {
+        let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| editor.path == send.path)
+        else {
+            return;
+        };
+        self.ai_conflicts_request += 1;
+        let id = self.ai_conflicts_request;
+        let (cancel, answered) = editor.ai_asked(id, send.asked.len());
+        editor.ai_hint_taken();
+        self.set_status(format!("Asking {} about '{}'...", send.who, send.path));
+        let (tx, ai_config, repaint, root) = (
+            self.ai_conflicts_tx.clone(),
+            self.config.ai.clone(),
+            self.repaint.clone(),
+            self.repo_root.clone(),
+        );
+        std::thread::spawn(move || {
+            let wake = repaint.clone();
+            let progress = move |count: usize| {
+                answered.store(count, std::sync::atomic::Ordering::Relaxed);
+                wake.request_repaint();
+            };
+            let answer =
+                ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel, &progress);
+            let _ = tx.send((root, send.path.clone(), id, answer));
+            repaint.request_repaint();
+        });
+    }
+
+    /// An answer of the AI goes in the output of its file, if that file is still open.
+    pub(super) fn take_ai_conflicts_answer(&mut self, (root, path, id, answer): AiConflictsAnswer) {
+        let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| root == self.repo_root && editor.path == path)
+        else {
+            return;
+        };
+        if !editor.ai_waits_for(id) {
+            return;
+        }
+        let asked = editor
+            .ai_request()
+            .map_or(0, |request| request.conflicts.len());
+        let result = answer.and_then(|answers| editor.apply_ai(answers));
+        if result.is_err() {
+            editor.ai_failed();
+        }
+        self.set_status(match result {
+            Ok(placed) => format!("The AI resolved {placed} of {asked} conflict(s) in '{path}': review them in the Output"),
+            Err(error) => format!("AI resolution failed: {error}"),
+        });
+    }
+
+    /// While a merge, rebase, cherry-pick or revert is in progress (or files are left in
+    /// conflict), a full-width bar under the toolbar says so and offers the way out: resolve the
+    /// conflicts or continue, restart conflict resolution of the current commit, and abort.
+    pub(super) fn render_operation_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let conflict_count = repo.conflict_files.len();
+        let operation = repo.operation.clone();
+        if conflict_count == 0 && operation.is_none() {
+            return;
+        }
+        if let Some(kind) = operation.as_deref() {
+            let key = crate::inspector::operation_panel::operation_message_key(repo, kind);
+            if self.inspector_state.operation_message_key.as_deref() != Some(key.as_str()) {
+                let raw = repo
+                    .operation_detail
+                    .as_ref()
+                    .and_then(|d| d.message.clone())
+                    .unwrap_or_default();
+                let (summary, description) = crate::inspector::panel_kit::split_message(&raw);
+                self.inspector_state.operation_summary = summary;
+                self.inspector_state.operation_description = description;
+                self.inspector_state.operation_message_key = Some(key);
+            }
+        }
+        let texts = operation
+            .as_deref()
+            .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
+        let step_label = crate::inspector::operation_panel::operation_step_label(repo);
+        let can_restart = !repo.working.staged.is_empty()
+            || self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.has_unsaved_work());
+        let title = match operation.as_deref() {
+            Some("merge") => "Merge in progress",
+            Some("rebase") => "Rebase in progress",
+            Some("am") => "Patch in progress (am)",
+            Some("revert") => "Revert in progress",
+            Some(_) => "Cherry-pick in progress",
+            None => "Conflicts in the working tree",
+        };
+        let status = match conflict_count {
+            0 => "all conflicts resolved".to_string(),
+            1 => "1 conflicted file".to_string(),
+            n => format!("{n} conflicted files"),
+        };
+        let detail = match (&texts, &step_label) {
+            (Some((_, subtitle, _)), Some(step)) => format!("{subtitle} · {step} · {status}"),
+            (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
+            (None, _) => status,
+        };
+        let tone = if conflict_count > 0 {
+            warning()
+        } else {
+            success()
+        };
+
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .fill(tone.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, tone.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                crate::fit::row_with_trailing(
+                    ui,
+                    "operation_banner",
+                    220.0,
+                    |ui| {
+                        // Right to left: the main action ends the row.
+                        let button = if conflict_count > 0 {
+                            solid_button(format!("Resolve Conflicts ({conflict_count})"), Tone::Warning)
+                        } else {
+                            let label = texts
+                                .as_ref()
+                                .map_or("Commit".to_string(), |(_, _, finish)| format!("{finish}…"));
+                            solid_button(label, Tone::Success)
+                        };
+                        let hint = if conflict_count > 0 {
+                            "Show the conflicts panel and open the next conflicted file"
+                        } else {
+                            "Finish this step of the operation with the commit message in the panel"
+                        };
+                        if ui.add(button).on_hover_text(hint).clicked() {
+                            if conflict_count > 0 {
+                                let next_conflict = self
+                                    .inspector_state
+                                    .conflict_editor
+                                    .as_ref()
+                                    .filter(|editor| !editor.has_unsaved_work() && conflict_count > 1)
+                                    .and_then(|editor| {
+                                        let conflicts = &self.repo_state.as_ref()?.working.conflicts;
+                                        let idx = conflicts.iter().position(|f| f.path == editor.path)?;
+                                        conflicts.get((idx + 1) % conflicts.len()).cloned()
+                                    });
+                                self.show_operation_panel();
+                                if let Some(next_file) = next_conflict {
+                                    self.open_conflict_file(next_file);
+                                }
+                            } else if let Some(kind) = operation.clone() {
+                                let summary = self.inspector_state.operation_summary.trim();
+                                if !summary.is_empty() {
+                                    let desc = self.inspector_state.operation_description.trim();
+                                    let message = if desc.is_empty() {
+                                        summary.to_string()
+                                    } else {
+                                        format!("{summary}\n\n{desc}")
+                                    };
+                                    self.continue_operation(kind, Some(message), false);
+                                } else {
+                                    self.show_operation_panel();
+                                    self.set_status("Enter a commit summary in the panel to continue");
+                                }
+                            } else {
+                                self.show_operation_panel();
+                            }
+                        }
+                        if can_restart
+                            && ui
+                                .add(tinted_button("Restart Conflicts", warning()))
+                                .on_hover_text("Reset all conflicts of this commit back to their initial conflicted state")
+                                .clicked()
+                        {
+                            self.prompt_modal =
+                                Some(PromptModal::RestartConflictsConfirm { paths: None });
+                        }
+                        if let Some(kind) = operation.clone()
+                            && ui
+                                .add(tinted_button("Abort", danger()))
+                                .on_hover_text(format!("Stop the {kind} and go back to where it started"))
+                                .clicked()
+                        {
+                            self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation: kind });
+                        }
+                    },
+                    |ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        let icon = if conflict_count > 0 { Codicon::Warning } else { Codicon::Check };
+                        paint_codicon(ui.painter(), icon_rect, icon, tone);
+                        ui.label(egui::RichText::new(title).font(font_body()).strong().color(text_bright()));
+                        let room = ui.available_width();
+                        let galley = crate::fit::elided(ui, &detail, font_small(), text_muted(), room);
+                        let shortened = galley.size().x + 0.5 < crate::fit::text_width(ui, &detail, font_small());
+                        let response = ui.label(galley);
+                        if shortened {
+                            response.on_hover_text(&detail);
+                        }
+                    },
+                );
+            });
+    }
+
+    /// Finishes the in-progress merge, rebase, cherry-pick or revert from the conflicts panel.
+    pub(super) fn continue_operation(
+        &mut self,
+        kind: String,
+        message: Option<String>,
+        skip_hooks: bool,
+    ) {
+        let label = match kind.as_str() {
+            "merge" => "Commit merge",
+            "rebase" => "Continue rebase",
+            "am" => "Continue patch",
+            "revert" => "Continue revert",
+            _ => "Continue cherry-pick",
+        };
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+        self.inspector_state.operation_message_key = None;
+        self.run_git_action_async(label, move |root| {
+            let result = if skip_hooks {
+                continue_operation_without_hooks(&root, &kind, message.as_deref())
+            } else {
+                continue_operation(&root, &kind, message.as_deref())
+            };
+            result.map_err(|error| error.to_string())
+        });
+    }
+
+    /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.
+    /// Files that still look conflicted are not staged; they are listed in a dialog that can
+    /// stage them anyway (`with_markers`), as `git add` would.
+    pub(super) fn mark_conflicts_resolved(&mut self, paths: Vec<String>, with_markers: bool) {
+        let root = self.repo_root.clone();
+        self.while_no_write(&root, "Mark resolved", |app| {
+            app.mark_conflicts_resolved_now(paths, with_markers)
+        });
+    }
+
+    /// Runs `f`, a short write to the repository at `root` that the window waits for (a
+    /// `git add` of a resolved conflict), holding the repository's write lock; when CtrlGit is
+    /// writing there already (a pull, a queued job), `f` doesn't run and the status bar says to
+    /// wait: the two would otherwise collide on `index.lock`.
+    pub(super) fn while_no_write<T>(
+        &mut self,
+        root: &str,
+        what: &str,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let lock = self.repo_work.locks.of(root);
+        let _writing = match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let running = self
+                    .running_here()
+                    .unwrap_or_else(|| "A Git command".into());
+                self.set_status(format!(
+                    "{what}: wait until '{running}' finishes in {}",
+                    repo_display_name(root)
+                ));
+                return None;
+            }
+        };
+        Some(f(self))
+    }
+
+    fn mark_conflicts_resolved_now(&mut self, paths: Vec<String>, with_markers: bool) {
+        let failed = if with_markers {
+            ctrlgit_core::mark_conflicts_resolved_with_markers(&self.repo_root, &paths)
+        } else {
+            ctrlgit_core::mark_conflicts_resolved(&self.repo_root, &paths)
+        };
+        let (with_markers_left, other): (Vec<_>, Vec<_>) = failed
+            .into_iter()
+            .partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
+        let failures: Vec<String> = other
+            .iter()
+            .map(|(path, error)| format!("{path}: {error}"))
+            .collect();
+        let resolved = paths.len() - failures.len() - with_markers_left.len();
+        let all_resolved = failures.is_empty() && with_markers_left.is_empty();
+        if all_resolved {
+            self.set_status(format!("Marked {resolved} file(s) as resolved"));
+        } else if failures.is_empty() {
+            self.set_status(format!(
+                "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
+            ));
+        } else {
+            self.set_status(format!(
+                "Could not mark as resolved: {}",
+                failures.join("; ")
+            ));
+        }
+        if !with_markers_left.is_empty() {
+            self.prompt_modal = Some(PromptModal::MarkResolvedWithMarkers {
+                paths: with_markers_left
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect(),
+            });
+        }
+        let open_resolved = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| paths.contains(&editor.path));
+        if open_resolved && all_resolved {
+            match get_unresolved_conflict_paths(&self.repo_root) {
+                Ok(remaining) => {
+                    if let Some(next_path) = remaining.first() {
+                        self.open_conflict_file(FileChange {
+                            status: "C".to_string(),
+                            path: next_path.clone(),
+                            old_path: None,
+                        });
+                    } else {
+                        self.inspector_state.conflict_editor = None;
+                        self.inspector_state.selected_file = None;
+                        self.inspector_state.diff_content = None;
+                    }
+                }
+                Err(_) => {
+                    self.inspector_state.conflict_editor = None;
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                }
+            }
+        }
+        self.refresh_state();
+    }
+
+    /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
+    /// state and reopens the conflict merge editor.
+    pub(super) fn restart_conflicts(&mut self, paths: Option<Vec<String>>) {
+        let root = self.repo_root.clone();
+        self.while_no_write(&root, "Restart conflict resolution", |app| {
+            app.restart_conflicts_now(paths)
+        });
+    }
+
+    fn restart_conflicts_now(&mut self, paths: Option<Vec<String>>) {
+        let restart_all = paths.is_none();
+        match restart_conflict_resolution(&self.repo_root, paths.as_deref()) {
+            Ok(count) => {
+                if restart_all {
+                    self.inspector_state.operation_message_key = None;
+                }
+                self.inspector_state.conflict_editor = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+                self.last_auto_opened_conflict_key = None;
+                if let Ok(unresolved) = get_unresolved_conflict_paths(&self.repo_root)
+                    && let Some(first) = unresolved.first()
+                {
+                    self.open_conflict_file(FileChange {
+                        status: "C".to_string(),
+                        path: first.clone(),
+                        old_path: None,
+                    });
+                }
+                self.set_status(format!(
+                    "Restarted conflict resolution for {} file(s)",
+                    count.max(1)
+                ));
+                self.refresh_state();
+            }
+            Err(error) => {
+                self.set_status(format!("Could not restart conflict resolution: {error}"));
+            }
+        }
+    }
+
+    /// Opens `path`'s conflict in the external merge tool on a worker thread; the result comes
+    /// back through `merge_tool_rx` when the tool is closed.
+    pub(super) fn launch_merge_tool(&mut self, ctx: &egui::Context, path: String) {
+        let Some(command) = effective_merge_tool(&self.config.merge_tool_command) else {
+            self.set_status("No merge tool found: choose one in Settings → General → Merge Tool");
+            self.settings_state.active_category = crate::settings::SettingsCategory::General;
+            self.settings_state.search_query = "merge tool".to_string();
+            self.active_tab = AppTab::Settings;
+            return;
+        };
+        let tool = merge_tool_name(&command);
+        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+            editor.external_running = true;
+        }
+        self.set_status(format!("Waiting for {tool} to close…"));
+        let root = self.repo_root.clone();
+        let tx = self.merge_tool_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-merge-tool".into())
+            .spawn(move || {
+                let result =
+                    run_merge_tool(&root, &path, &command).map_err(|error| error.to_string());
+                let _ = tx.send((root, path, result));
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.set_status(format!("Could not start {tool}"));
+            if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+                editor.external_running = false;
+            }
+        }
+    }
+
+    /// After the merge tool closed: a file without conflict markers is staged as resolved and the
+    /// next conflict opens; otherwise the editor reloads what the tool saved. A tool opened in a
+    /// repository no longer shown resolves the file there, never in the one on screen.
+    pub(super) fn finish_merge_tool(
+        &mut self,
+        root: String,
+        path: String,
+        result: Result<MergeToolOutcome, String>,
+    ) {
+        if root != self.repo_root {
+            let name = repo_display_name(&root);
+            let message = match result {
+                Ok(outcome) if !outcome.markers_remain => {
+                    match self
+                        .while_no_write(&root, "Mark resolved", |_| {
+                            mark_conflict_resolved(&root, &path)
+                        })
+                        .unwrap_or_else(|| {
+                            Err(ctrlgit_core::AppError::General(
+                                "the repository was busy".into(),
+                            ))
+                        }) {
+                        Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
+                        Err(error) => {
+                            format!("Could not mark '{path}' as resolved in {name}: {error}")
+                        }
+                    }
+                }
+                Ok(outcome) => format!(
+                    "{} closed; '{path}' in {name} still has conflict markers",
+                    outcome.tool
+                ),
+                Err(error) => format!("{error} (in {name})"),
+            };
+            self.repo_cache.retain(|cached| cached.root != root);
+            self.set_status(message);
+            return;
+        }
+        let editing_this = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path);
+        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+            editor.external_running = false;
+        }
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.set_status(error);
+                return;
+            }
+        };
+        if !outcome.markers_remain {
+            let root = self.repo_root.clone();
+            let Some(marked) = self.while_no_write(&root, "Mark resolved", |_| {
+                mark_conflict_resolved(&root, &path)
+            }) else {
+                return;
+            };
+            match marked {
+                Ok(()) => {
+                    // Shown once the refresh lands, instead of "Repository refreshed".
+                    self.status_after_refresh =
+                        Some(format!("Resolved '{path}' in {}", outcome.tool));
+                    self.refresh_state();
+                    if editing_this {
+                        match get_unresolved_conflict_paths(&self.repo_root) {
+                            Ok(paths) if !paths.is_empty() => self.open_conflict_file(FileChange {
+                                status: "C".to_string(),
+                                path: paths[0].clone(),
+                                old_path: None,
+                            }),
+                            _ => {
+                                self.inspector_state.conflict_editor = None;
+                                self.inspector_state.selected_file = None;
+                                self.inspector_state.diff_content = None;
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.set_status(format!("Could not mark '{path}' as resolved: {error}"))
+                }
+            }
+            return;
+        }
+        self.set_status(format!(
+            "{} closed; '{path}' still has conflict markers",
+            outcome.tool
+        ));
+        if editing_this
+            && let Ok(mut editor) =
+                new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve)
+        {
+            editor.external_tool = Some(outcome.tool);
+            self.inspector_state.conflict_editor = Some(editor);
+        }
+    }
+
+    /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
+    /// next conflicted file in the merge tool.
+    fn show_operation_panel(&mut self) {
+        self.active_tab = AppTab::Graph;
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.selected_hashes.clear();
+        self.selected_hashes.insert("WORKTREE".to_string());
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        let already_open_valid =
+            self.inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| {
+                    self.repo_state.as_ref().is_some_and(|repo| {
+                        repo.working.conflicts.iter().any(|f| f.path == editor.path)
+                    })
+                });
+        if !already_open_valid
+            && let Some(file) = self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.working.conflicts.first().cloned())
+        {
+            self.open_conflict_file(file);
+        }
+    }
+
+    /// Goes to the first conflicted file as soon as git stops on it, not once the whole
+    /// repository is read again, which takes seconds on a long history. The refresh then fills
+    /// in the conflicts panel around it.
+    pub(super) fn open_first_conflict_now(&mut self) {
+        if self.inspector_state.conflict_editor.is_some() {
+            return;
+        }
+        let Some(path) = get_unresolved_conflict_paths(&self.repo_root)
+            .ok()
+            .and_then(|paths| paths.into_iter().next())
+        else {
+            return;
+        };
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.open_conflict_file(FileChange {
+            status: "C".to_string(),
+            path,
+            old_path: None,
+        });
+    }
+
+    /// Automatically opens the conflict resolution view as soon as a conflict is detected on a
+    /// commit or working tree, without reopening it on periodic refreshes if the user closed it.
+    pub(super) fn maybe_auto_open_conflict_view(&mut self) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        if repo.working.conflicts.is_empty() {
+            self.last_auto_opened_conflict_key = None;
+            return;
+        }
+        let key = format!(
+            "{}:{}:{}:{:?}",
+            self.repo_root,
+            repo.operation.as_deref().unwrap_or("worktree"),
+            repo.operation_detail
+                .as_ref()
+                .and_then(|d| d.commit.as_deref())
+                .unwrap_or(""),
+            repo.operation_detail.as_ref().and_then(|d| d.current_step),
+        );
+        if self.last_auto_opened_conflict_key.as_deref() != Some(key.as_str()) {
+            self.last_auto_opened_conflict_key = Some(key);
+            self.show_operation_panel();
+        }
+    }
+
+    pub(super) fn open_conflict_file(&mut self, mut file: FileChange) {
+        match new_conflict_editor(
+            &self.repo_root,
+            &file.path,
+            self.config.conflicts_auto_resolve,
+        ) {
+            Ok(mut editor) => {
+                editor.external_tool = effective_merge_tool(&self.config.merge_tool_command)
+                    .map(|command| merge_tool_name(&command));
+                file.status = "C".to_string();
+                self.inspector_state.selected_file = Some(file.clone());
+                self.inspector_state.is_working_tree = true;
+                self.inspector_state.is_staged = false;
+                self.inspector_state.diff_content = None;
+                self.inspector_state.diff_selection.clear();
+                self.inspector_state.conflict_editor = Some(editor);
+                self.inspector_state.clear_file_selection();
+                self.inspector_state.selected_files.insert(file.path);
+                self.selected_hashes.clear();
+                self.selected_hashes.insert("WORKTREE".to_string());
+                self.commit_detail = None;
+                self.multi_commit_detail = None;
+                self.active_tab = AppTab::Graph;
+            }
+            Err(error) => {
+                self.set_status(format!("Could not open conflict: {}", error));
+            }
+        }
+    }
+
+    /// What to say when a merge, rebase, cherry-pick, revert, pull or stash stopped on conflicts:
+    /// git reports that as a failure (or with rerere's "Recorded preimage" first), but it is the
+    /// expected stop before resolving them. `None` when `error` is something else.
+    pub(super) fn conflict_stop_message(&self, error: &str) -> Option<String> {
+        let lower = error.to_lowercase();
+        let about_conflicts = ["conflict", "preimage", "could not apply", "fix them up"]
+            .iter()
+            .any(|hint| lower.contains(hint));
+        if !about_conflicts {
+            return None;
+        }
+        let count = get_unresolved_conflict_paths(&self.repo_root).ok()?.len();
+        (count > 0).then(|| {
+            let files = if count == 1 {
+                "1 conflicted file".to_string()
+            } else {
+                format!("{count} conflicted files")
+            };
+            format!("Stopped on {files}: resolve them (Resolve Conflicts), then continue, or abort")
+        })
+    }
+
+    /// Why committing now would record a submodule in the middle of an operation (its HEAD is
+    /// a half-replayed commit), if a staged submodule is.
+    pub(super) fn unfinished_submodule_staged(&self) -> Option<String> {
+        let repo = self.repo_state.as_ref()?;
+        let submodule = repo.submodules.iter().find(|submodule| {
+            submodule.operation.is_some()
+                && repo
+                    .working
+                    .staged
+                    .iter()
+                    .any(|file| file.path == submodule.path)
+        })?;
+        Some(format!(
+            "Submodule '{}' is in the middle of a {}: finish or abort it there, or unstage it, before committing",
+            submodule.path,
+            submodule.operation.as_deref().unwrap_or("operation")
+        ))
+    }
+
+    /// Whether the commit message in the operation panel differs from the one git prepared.
+    pub(super) fn operation_message_edited(&self) -> bool {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return false;
+        };
+        let Some(kind) = repo.operation.as_deref() else {
+            return false;
+        };
+        let state = &self.inspector_state;
+        if state.operation_message_key.as_deref()
+            != Some(crate::inspector::operation_panel::operation_message_key(repo, kind).as_str())
+        {
+            return false;
+        }
+        let prepared = repo
+            .operation_detail
+            .as_ref()
+            .and_then(|d| d.message.clone())
+            .unwrap_or_default();
+        crate::inspector::panel_kit::split_message(&prepared)
+            != (
+                state.operation_summary.clone(),
+                state.operation_description.clone(),
+            )
+    }
+}

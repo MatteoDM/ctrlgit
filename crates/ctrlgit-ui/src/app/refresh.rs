@@ -1,0 +1,475 @@
+//! Reading the repository again: full and cheap refreshes, the next pages of the history, the
+//! automatic fetch, and what the graph hides or shows alone (muted refs, solo).
+
+use super::*;
+
+impl CtrlGitApp {
+    /// What the graph hides now, as the configuration keeps it.
+    fn hidden_refs(&self) -> HiddenRefs {
+        let sorted = |set: &HashSet<String>| {
+            let mut names: Vec<String> = set.iter().cloned().collect();
+            names.sort();
+            names
+        };
+        HiddenRefs {
+            branches: sorted(&self.muted_branches),
+            tags: sorted(&self.muted_tags),
+            stashes: sorted(&self.muted_stashes),
+            all_tags: self.hide_tags,
+            all_stashes: self.hide_stashes,
+        }
+    }
+
+    /// Keeps what the open repository's graph hides in the configuration, saved when it changed,
+    /// for its next opening: in another tab, or after a restart.
+    pub(super) fn remember_hidden_refs(&mut self) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        let hidden = self.hidden_refs();
+        let kept = self.config.graph_hidden_refs.get(&self.repo_root);
+        if kept.unwrap_or(&HiddenRefs::default()) == &hidden {
+            return;
+        }
+        if hidden.is_empty() {
+            self.config.graph_hidden_refs.remove(&self.repo_root);
+        } else {
+            self.config
+                .graph_hidden_refs
+                .insert(self.repo_root.clone(), hidden);
+        }
+        let _ = ctrlgit_core::config::save_config(&self.config);
+    }
+
+    /// Hides in the graph what the open repository hid when it was last shown.
+    pub(super) fn restore_hidden_refs(&mut self) {
+        let hidden = self
+            .config
+            .graph_hidden_refs
+            .get(&self.repo_root)
+            .cloned()
+            .unwrap_or_default();
+        self.muted_branches = hidden.branches.into_iter().collect();
+        self.muted_tags = hidden.tags.into_iter().collect();
+        self.muted_stashes = hidden.stashes.into_iter().collect();
+        self.hide_tags = hidden.all_tags;
+        self.hide_stashes = hidden.all_stashes;
+        self.sidebar_state.muted_branches = self.muted_branches.clone();
+        self.sidebar_state.muted_tags = self.muted_tags.clone();
+        self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        self.sidebar_state.hide_tags = self.hide_tags;
+        self.sidebar_state.hide_stashes = self.hide_stashes;
+    }
+
+    /// Forgets the hidden branches, tags and stashes `repo` no longer has (deleted, pruned,
+    /// dropped): the banner would go on counting them, and a branch created later under the
+    /// same name would start out hidden.
+    pub(super) fn forget_vanished_mutes(&mut self, repo: &RepoState) {
+        let before = (
+            self.muted_branches.len(),
+            self.muted_tags.len(),
+            self.muted_stashes.len(),
+        );
+        self.muted_branches.retain(|name| {
+            repo.branches.iter().any(|b| &b.name == name)
+                || repo.remote_branches.iter().any(|b| &b.name == name)
+        });
+        self.muted_tags
+            .retain(|name| repo.tags.iter().any(|t| &t.name == name));
+        self.muted_stashes
+            .retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
+        if before
+            != (
+                self.muted_branches.len(),
+                self.muted_tags.len(),
+                self.muted_stashes.len(),
+            )
+        {
+            self.sidebar_state.muted_branches = self.muted_branches.clone();
+            self.sidebar_state.muted_tags = self.muted_tags.clone();
+            self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        }
+    }
+
+    /// Keeps the selection on something `new_state` still shows. Committing or stashing every
+    /// change removes the working-tree row: `HEAD` is selected instead. A selected commit
+    /// rewritten (reword, amend, rebase), reset away or a stash dropped is no longer listed:
+    /// its details close and what is left of the selection, or the changes, show.
+    pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
+        let Some(old_state) = self.repo_state.as_ref() else {
+            return;
+        };
+        let worktree_only =
+            self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
+        if worktree_only {
+            let all_saved = old_state.changes > 0
+                && new_state.changes == 0
+                && new_state.operation.is_none()
+                && self.inspector_state.conflict_editor.is_none();
+            if all_saved && let Some(head) = new_state.head.clone() {
+                self.select_commit_in_graph(head.clone());
+                self.graph_state.scroll_to_hash = Some(head);
+            }
+            return;
+        }
+        let listed = |hash: &str| {
+            hash == "WORKTREE"
+                || new_state.rows.iter().any(|row| row.hash == hash)
+                || new_state.stashes.iter().any(|stash| stash.hash == hash)
+        };
+        // A commit can also fall past the rows loaded; that is only taken for gone when
+        // history moved (HEAD changed) or it was a stash, or when every commit is loaded.
+        let was_stash = |hash: &str| old_state.stashes.iter().any(|stash| stash.hash == hash);
+        let history_moved = old_state.head != new_state.head || !new_state.has_more;
+        let gone: Vec<String> = self
+            .selected_hashes
+            .iter()
+            .filter(|hash| !listed(hash) && (history_moved || was_stash(hash)))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.selected_hashes.retain(|hash| !gone.contains(hash));
+        if self.selected_hashes.is_empty() {
+            if new_state.changes > 0 {
+                self.show_working_changes();
+            } else if let Some(head) = new_state.head.clone() {
+                self.select_commit_in_graph(head.clone());
+                self.graph_state.scroll_to_hash = Some(head);
+            } else {
+                self.commit_detail = None;
+                self.multi_commit_detail = None;
+            }
+        } else {
+            // What is left of a multi-selection is shown on its own.
+            self.update_commit_selection_details();
+        }
+    }
+
+    /// Hides the tag in the graph, or shows it again, also while all tags are hidden: then it
+    /// is listed as shown instead.
+    pub(super) fn toggle_mute_tag(&mut self, tag: String) {
+        let listed = !self.muted_tags.remove(&tag) && self.muted_tags.insert(tag.clone());
+        if self.hide_tags != listed {
+            self.set_status(format!("Hiding tag '{tag}' from graph"));
+        } else {
+            self.set_status(format!("Showing tag '{tag}' in graph"));
+        }
+        self.sidebar_state.muted_tags = self.muted_tags.clone();
+        self.refresh_state();
+    }
+
+    /// [`Self::toggle_mute_tag`] for the stash with commit `hash`, called `name`.
+    pub(super) fn toggle_mute_stash(&mut self, hash: String, name: &str) {
+        let listed = !self.muted_stashes.remove(&hash) && self.muted_stashes.insert(hash);
+        if self.hide_stashes != listed {
+            self.set_status(format!("Hiding stash '{name}' from graph"));
+        } else {
+            self.set_status(format!("Showing stash '{name}' in graph"));
+        }
+        self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        self.refresh_state();
+    }
+
+    pub fn refresh_state(&mut self) {
+        self.refresh_state_with_status(true);
+    }
+
+    pub(super) fn refresh_state_with_status(&mut self, announce: bool) {
+        self.start_refresh(announce, true);
+        if self.sidebar_state.forge_provider != ctrlgit_core::ForgeProvider::None {
+            self.load_pull_requests_async();
+        }
+    }
+
+    /// Cheap refresh for timers, the file watcher and focus changes: rebuilds history only
+    /// when refs moved, otherwise just re-reads the working tree.
+    pub fn refresh_incremental(&mut self) {
+        self.start_refresh(false, false);
+    }
+
+    fn start_refresh(&mut self, announce: bool, full: bool) {
+        if self.repo_root.is_empty() {
+            return;
+        }
+        // Every change of what is hidden reads the graph again: it is kept from here.
+        self.remember_hidden_refs();
+        if self.is_refreshing {
+            // Don't drop an explicit refresh: its filter or commit limit may have changed.
+            self.pending_full_refresh |= full;
+            return;
+        }
+        if full {
+            self.pending_full_refresh = false;
+        }
+        self.is_refreshing = true;
+        self.refresh_epoch += 1;
+        let epoch = self.refresh_epoch;
+        let root = self.repo_root.clone();
+        let limit = self.commit_limit;
+        let config = self.config.clone();
+        let tx = self.refresh_tx.clone();
+        let cursor = if full {
+            None
+        } else {
+            self.refresh_cursor.clone()
+        };
+
+        let scope = self.solo_scope();
+        let filter = self.history_filter();
+
+        std::thread::Builder::new()
+            .name("ctrlgit-bg-refresh".into())
+            .spawn(move || {
+                // A panic still answers (as a failed refresh): otherwise `is_refreshing` would
+                // stay set and the app would never refresh again.
+                let res = repo_work::run_caught(|| {
+                    refresh_repo_state(
+                        &root,
+                        limit,
+                        filter.as_ref(),
+                        scope.as_ref(),
+                        &config,
+                        cursor.as_ref(),
+                    )
+                    .ok()
+                })
+                .ok()
+                .flatten();
+                let _ = tx.send((epoch, root, res, announce));
+            })
+            .ok();
+    }
+
+    /// Loads `count` more commits into the graph: the history continues where its rows end,
+    /// on a background thread, and the page is appended to them. Rows that can only be read
+    /// again whole (a message search, a history that moved) are, with the larger limit.
+    pub(super) fn load_more_commits(&mut self, count: usize) {
+        let busy = self.more_commits_epoch == Some(self.graph_rows_epoch);
+        let Some(repo) = self.repo_state.as_mut() else {
+            return;
+        };
+        if !repo.has_more || count == 0 {
+            return;
+        }
+        let cursor = if self.is_refreshing || busy {
+            None
+        } else {
+            repo.history.take()
+        };
+        let Some(cursor) = cursor else {
+            self.commit_limit += count;
+            self.refresh_state();
+            return;
+        };
+        let root = self.repo_root.clone();
+        let epoch = self.graph_rows_epoch;
+        let tx = self.more_commits_tx.clone();
+        self.more_commits_epoch = Some(epoch);
+        std::thread::Builder::new()
+            .name("ctrlgit-bg-history".into())
+            .spawn(move || {
+                let page = load_more_history(&root, cursor, count);
+                let _ = tx.send((root, epoch, count, page));
+            })
+            .ok();
+    }
+
+    /// Appends a page of commits loaded by [`Self::load_more_commits`] to the rows it continues.
+    pub(super) fn apply_more_commits(&mut self, ctx: &egui::Context) {
+        while let Ok((root, epoch, count, page)) = self.more_commits_rx.try_recv() {
+            if self.more_commits_epoch == Some(epoch) {
+                self.more_commits_epoch = None;
+            }
+            if root != self.repo_root || epoch != self.graph_rows_epoch {
+                continue; // the rows were read again meanwhile, with a cursor of their own
+            }
+            let Some(repo) = self.repo_state.as_mut() else {
+                continue;
+            };
+            match page {
+                HistoryPage::More {
+                    rows,
+                    has_more,
+                    cursor,
+                } => {
+                    repo.rows.extend(rows);
+                    repo.has_more = has_more;
+                    repo.history = cursor;
+                    self.commit_limit += count;
+                    self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                }
+                HistoryPage::Reload => {
+                    self.commit_limit += count;
+                    self.refresh_state();
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// What the graph walks for the solo setting: the soloed branch and its counterpart, as
+    /// known from the loaded refs.
+    pub(super) fn solo_scope(&self) -> Option<Scope> {
+        if let Some(solo) = self.solo_ref.as_deref() {
+            let refs = match &self.repo_state {
+                Some(repo) => crate::branch_menu::solo_refs(repo, solo),
+                None => vec![solo.to_string()],
+            };
+            return Some(Scope::Refs { refs });
+        }
+        if !self.muted_branches.is_empty()
+            || !self.muted_tags.is_empty()
+            || !self.muted_stashes.is_empty()
+            || self.hide_tags
+            || self.hide_stashes
+        {
+            // The branches walked are the ones the refresh reads, not the loaded ones: a branch
+            // deleted, created or fetched since then is left out or walked as it should be.
+            return Some(Scope::Muted {
+                visible_refs: Vec::new(),
+                muted_branches: self.muted_branches.iter().cloned().collect(),
+                muted_tags: self.muted_tags.iter().cloned().collect(),
+                muted_stashes: self.muted_stashes.iter().cloned().collect(),
+                hide_tags: self.hide_tags,
+                hide_stashes: self.hide_stashes,
+            });
+        }
+        None
+    }
+
+    /// Shows only `full_ref`'s history in the graph, or every branch with `None`.
+    pub(super) fn set_solo(&mut self, full_ref: Option<String>) {
+        self.solo_ref = full_ref;
+        self.refresh_state();
+    }
+
+    /// Starts a background `git fetch --all --prune` when the configured interval elapsed.
+    pub(super) fn maybe_start_auto_fetch(&mut self, ctx: &egui::Context) {
+        let minutes = self.config.auto_fetch_interval_minutes;
+        if minutes == 0
+            || self.auto_fetch_running
+            || self.git_action_running()
+            || Instant::now() < self.next_auto_fetch
+            || !self
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| !repo.remotes.is_empty())
+        {
+            return;
+        }
+
+        self.auto_fetch_running = true;
+        self.next_auto_fetch = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+        let root = self.repo_root.clone();
+        let prune = self.config.fetch_auto_prune;
+        let tx = self.auto_fetch_tx.clone();
+        let ctx = ctx.clone();
+        let lock = self.repo_work.locks.of(&root);
+        let cancel = self.repo_work.cancel_flag(&root);
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-auto-fetch".into())
+            .spawn(move || {
+                // A fetch writes refs: after the writes queued in this repository, and never
+                // beside a pull or push the user starts meanwhile.
+                let result = {
+                    let _writing = repo_work::hold(&lock);
+                    repo_work::run_caught(|| {
+                        ctrlgit_core::git::exec::cancellable(cancel, || {
+                            fetch_in_background(&root, prune).map_err(|error| error.to_string())
+                        })
+                    })
+                    .and_then(|result| result)
+                };
+                let _ = tx.send((root, result));
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.auto_fetch_running = false;
+        }
+    }
+
+    pub(super) fn refresh_selected_working_diff(&mut self, repo: &RepoState) -> Option<String> {
+        // The open file is no longer conflicted (operation aborted or skipped, here or from a
+        // terminal): there is nothing left to merge, so the editor closes back to the graph.
+        if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
+            if !repo
+                .working
+                .conflicts
+                .iter()
+                .any(|file| file.path == editor.path)
+            {
+                self.inspector_state.conflict_editor = None;
+                self.inspector_state.selected_file = None;
+                self.inspector_state.diff_content = None;
+            }
+            return None;
+        }
+        if !self.inspector_state.is_working_tree {
+            return None;
+        }
+
+        let selected = self.inspector_state.selected_file.as_ref()?;
+        let staged = repo
+            .working
+            .staged
+            .iter()
+            .find(|file| file.path == selected.path);
+        let unstaged = repo
+            .working
+            .unstaged
+            .iter()
+            .find(|file| file.path == selected.path);
+        let selected = if self.inspector_state.is_staged {
+            staged
+                .map(|file| (file, true))
+                .or_else(|| unstaged.map(|file| (file, false)))
+        } else {
+            unstaged
+                .map(|file| (file, false))
+                .or_else(|| staged.map(|file| (file, true)))
+        };
+        let Some((file, is_staged)) = selected else {
+            self.inspector_state.selected_file = None;
+            self.inspector_state.clear_file_selection();
+            self.inspector_state.diff_content = None;
+            return None;
+        };
+
+        let source = if is_staged {
+            DiffSource::Staged
+        } else {
+            DiffSource::Unstaged
+        };
+        let file = file.clone();
+        self.inspector_state.selected_file = Some(file.clone());
+        if self.inspector_state.is_staged != is_staged {
+            // The file moved to the other section: the lines selected were in the other diff.
+            self.inspector_state.diff_selection.clear();
+        }
+        self.inspector_state.is_staged = is_staged;
+        // The current diff stays visible and is replaced when the new one arrives.
+        self.request_file_diff(source, &file, false);
+        None
+    }
+
+    pub(super) fn refresh_after_git_action(&mut self) {
+        if self.status_after_refresh.is_none() {
+            self.status_after_refresh = self
+                .status_message
+                .as_ref()
+                .map(|(message, _)| message.clone());
+        }
+        self.drop_refresh_in_flight();
+        self.refresh_state();
+    }
+
+    /// Ignores the answer of a refresh still running: it may have read the repository before
+    /// git finished, and would undo what is shown now (a merge tool just opened on a conflict
+    /// that refresh does not list closes, for the next refresh to open it again).
+    pub(super) fn drop_refresh_in_flight(&mut self) {
+        self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
+        self.is_refreshing = false;
+    }
+}
