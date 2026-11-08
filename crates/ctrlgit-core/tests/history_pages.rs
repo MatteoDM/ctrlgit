@@ -141,6 +141,36 @@ fn full_read(
         .expect("read the repository")
 }
 
+type Rows = (Vec<(String, Vec<String>, String)>, bool);
+
+thread_local! {
+    // The rows of the full reads already made, by (repository, in process, limit, filter,
+    // scope): the page sizes reach the same totals again and again, and with git a full read is
+    // a refresh of several processes (the test took 177 s on Windows). The repository doesn't
+    // change while a test reads it, so a read made again would give the same rows.
+    static FULL_READS: std::cell::RefCell<std::collections::HashMap<String, Rows>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn full_read_rows(
+    repo: &TestRepo,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+) -> Rows {
+    let key = format!(
+        "{:?} {} {limit} {filter:?} {scope:?}",
+        repo.root(),
+        inproc::enabled()
+    );
+    if let Some(rows) = FULL_READS.with(|reads| reads.borrow().get(&key).cloned()) {
+        return rows;
+    }
+    let read = rows(&full_read(repo, limit, filter, scope));
+    FULL_READS.with(|reads| reads.borrow_mut().insert(key, read.clone()));
+    read
+}
+
 /// Pages of `sizes` after the first `limit` rows give the rows of a full read with the
 /// larger limit, without ever asking for that full read.
 fn assert_pages_match_full_reads(
@@ -177,7 +207,7 @@ fn assert_pages_match_full_reads(
         loaded += size;
         assert_eq!(
             rows(&state),
-            rows(&full_read(repo, loaded, filter, scope)),
+            full_read_rows(repo, loaded, filter, scope),
             "{loaded} rows loaded in pages ({filter:?}, {scope:?})"
         );
         assert_eq!(state.history.is_some(), state.has_more);
