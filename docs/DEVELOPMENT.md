@@ -8,8 +8,9 @@ code is organised, see [ARCHITECTURE.md](ARCHITECTURE.md); for what the app does
 
 ## 1. Setup
 
-1. **Rust** 1.85 or newer (edition 2024), installed with [rustup](https://rustup.rs).
-2. **Git** 2.30+ on `PATH`. CtrlGit runs the `git` command for every operation.
+1. **Rust** 1.95 or newer (edition 2024; `rust-version` in `Cargo.toml`), installed with [rustup](https://rustup.rs).
+2. **Git** 2.35+ on `PATH`. CtrlGit runs the `git` command for every operation (older versions
+   run, but *Stash staged* needs 2.35 and remembering a password for the session needs 2.31).
 3. **Linux only**: the windowing and GPU libraries listed in the
    [README](../README.md#prerequisites).
 4. **VS Code** with the **rust-analyzer** extension. VS Code proposes it when you open the folder
@@ -109,8 +110,8 @@ what changed.
 | **Test matching a name…** | `cargo test --workspace --locked <text>` | Only the tests whose name contains the text you type, such as `rebase_editor` or `stash`. |
 
 No test touches your repositories: each one creates temporary repositories and deletes them
-afterwards. CI runs **Test everything** on Linux, Windows and macOS for every push, and no release
-is built unless it passes on all three. Tests run on the debug profile.
+afterwards. CI runs **Test everything** on Linux, Windows and macOS for every pull request and
+every push to `main`, and no release is built unless it passes on all three. Tests run on the debug profile.
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
