@@ -4252,6 +4252,8 @@ fn is_failure_status(message: &str) -> bool {
         || first.ends_with(" is not a Git repository")
         || first.starts_with("Not opened: ")
         || (first.starts_with("Created the worktree at ") && first.contains(", but "))
+        // Done, then a step after it failed: "Resolved 'a.txt', but could not load ...".
+        || first.contains(", but could not ")
 }
 
 /// The push Git LFS stopped because someone else locked files it changes, said with the files
@@ -4313,6 +4315,7 @@ mod action_tests {
             "The file's history stopped short: bad object",
             "/home/me/notes is not a Git repository",
             "Not opened: 'file:///etc' is not a web address",
+            "Resolved 'a.txt', but could not load the remaining conflicts: index.lock exists",
         ] {
             assert!(super::is_failure_status(failure), "{failure}");
         }
@@ -4733,10 +4736,55 @@ mod tests {
     /// The diff panel asks up to three times a frame whether the diff is binary, and each
     /// answer read the whole text: 10 ms of a frame on a 100 000-line diff. It is read once per
     /// text now, and the text is let go when the diff closes.
+    /// An empty folder under the temporary directory, removed at the end of the test.
+    struct EmptyFolder(PathBuf);
+
+    impl Drop for EmptyFolder {
+        fn drop(&mut self) {
+            // The app's watcher may still hold the folder for a moment on Windows.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An app with no repository open whose first refresh is over. It starts on an empty
+    /// folder, not on the current directory, which for a test is the developer's checkout of
+    /// CtrlGit; and a test that ended while that first refresh ran left git running behind it
+    /// (docs/CODE_REVIEW_2026-11.md, 8.7).
+    fn app_with_no_repository(ctx: &egui::Context) -> (EmptyFolder, CtrlGitApp) {
+        let folder = EmptyFolder(std::env::temp_dir().join(format!(
+            "ctrlgit_no_repository_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after Unix epoch")
+                .as_nanos()
+        )));
+        fs::create_dir_all(&folder.0).expect("create an empty folder");
+        let mut app =
+            CtrlGitApp::from_context(ctx, Some(folder.0.clone()), CtrlGitConfig::default());
+        let mut frame = eframe::Frame::_new_kittest();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.is_refreshing {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the first refresh of an empty folder never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                eframe::App::logic(&mut app, ui.ctx(), &mut frame);
+            });
+            output.textures_delta.clear();
+        }
+        app.repo_root.clear();
+        app.open_repo_tabs.clear();
+        app.status_message = None;
+        (folder, app)
+    }
+
     #[test]
     fn a_diff_is_checked_for_binary_content_once_per_text() {
         let ctx = egui::Context::default();
-        let mut app = CtrlGitApp::from_context(&ctx, None, CtrlGitConfig::default());
+        let (_folder, mut app) = app_with_no_repository(&ctx);
         let mut text = String::from(
             "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -1,100000 +1,100000 @@\n",
         );
@@ -4789,8 +4837,7 @@ mod tests {
     #[test]
     fn app_logic_ignores_stale_refreshes_and_handles_async_action_results() {
         let ctx = egui::Context::default();
-        let mut app = CtrlGitApp::from_context(&ctx, None, CtrlGitConfig::default());
-        app.repo_root.clear();
+        let (_folder, mut app) = app_with_no_repository(&ctx);
         app.refresh_epoch = 7;
         app.is_refreshing = true;
         app.refresh_tx

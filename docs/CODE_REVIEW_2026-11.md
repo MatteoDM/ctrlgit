@@ -14,7 +14,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 0.5 | Basso | Riprodotto | Due dipendenze a versioni ritirate (yanked) | **Corretto** |
 | 0.6 | Basso | Riprodotto | Sei crate non più mantenuti, uno solo eliminabile da noi | **Corretto** (`instant`); gli altri accettati |
 | 0.7 | Basso | Verificato sul codice | Tre dipendenze dichiarate e mai usate | **Corretto** |
-| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | **Corretto per `forge.rs`** (60% → 91% delle righe di `ctrlgit-core`, vedi *Ripresa*); gli altri moduli come prima |
+| 0.8 | Basso | Riprodotto | Moduli con poca copertura: `forge.rs` (51%) in testa | **Corretto per `forge.rs`** (60% → 91% delle righe di `ctrlgit-core`, vedi *Ripresa*); gli altri moduli rimisurati nella *Terza ripresa*, rimandati |
 | 0.9 | Basso | Verificato sul codice | Skill `verify` superata: parla di ~380 test, sono 944 | **Corretto** |
 | 0.10 | Medio | Riprodotto | Shift+click nella lista Staged piatta non seleziona l'intervallo | **Corretto** |
 | 1.1 | Medio | Riprodotto | Un ref che inizia con `-` arriva a git come opzione: `--output=` sovrascrive un file | **Corretto** |
@@ -63,7 +63,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 5.5 | Medio | Verificato sul codice | *Reset Defaults* azzera senza chiedere anche repository, categorie e repository fidati | **Corretto** |
 | 5.6 | Medio | Riprodotto | Dopo un refresh lo Shift+clic nel grafo parte dalla riga sbagliata | **Corretto** |
 | 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | **Corretto** |
-| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto) |
+| 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto e *Terza ripresa*) |
 | 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 (il controllo "binario o LFS" rilegge tutto il diff) | **Corretto** |
 | 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | **Corretto in parte** (vedi sotto) |
 | 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms con 50.001 file | **Corretto** |
@@ -91,8 +91,8 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 8.3 | Basso | Verificato sul codice | Un test e2e con il nome o il percorso sbagliato passa senza girare | **Corretto** |
 | 8.4 | Basso | Verificato sul codice | `app/e2e_tests.rs`: 18.044 righe e 280 test in un file | **Corretto** (diviso per argomento) |
 | 8.5 | Basso | Riprodotto | Un test e2e aspetta il nome del branch ma non la fine del lavoro | **Corretto** |
-| 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite | **Corretto in parte** (131 s) |
-| 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione | Non corretto |
+| 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite | **Corretto in parte** (131 s, poi 119 → 76–83 s, vedi *Terza ripresa*) |
+| 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione | **Corretto** (vedi *Terza ripresa*) |
 | 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` | **Corretto** (9.12) |
 | 8.9 | Basso | Verificato sul codice | CHANGELOG e `DEVELOPMENT.md`: `\b` nei path di Windows scritto come carattere di controllo | **Corretto** |
 | 8.10 | Basso | Verificato sul codice | README, ARCHITECTURE, sei skill ed esempio `bench_syntax` citano ancora `app/e2e_tests.rs` | **Corretto** |
@@ -3310,3 +3310,39 @@ clippy --workspace --all-targets --locked -- -D warnings` puliti; `cargo test --
 | Conflitti da 20.000 righe (note della fase 6) | Il bottone *Auto-resolve with AI* chiedeva a ogni conflitto se era aperto (`is_resolved` in un ciclo): ogni domanda confronta tutto l'output con il testo da cui è fatto il layout, per sapere se è ancora valido. Con un conflitto aperto il ciclo si fermava presto; con tutti risolti erano 500 confronti dell'intero file a frame. Ora usa il conteggio già fatto per il toolbar (`resolved < total`). | `bench_conflicts` (release, `big-conflicts`), prima → dopo (due giri): **tutto risolto, frame fermo 5,64 → 1,56 / 1,74 ms**; *Take all* 19,5 → 16,2 / 15,5 ms; fermo con i conflitti aperti 1,64 → 1,55 / 1,40 ms; scroll, apertura e salvataggio nel rumore (±15%). Test `a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_resolved` (300 conflitti: meno di 20 confronti a frame; senza la correzione 307). I 3,1 ms "fermo" delle note erano su Linux, qui 1,4–1,6 ms. Non toccato: *pick e conflitto dopo* resta ~17 ms per 4 frame (ogni scelta ricostruisce l'output, O(file), dentro il budget di un clic) |
 | vt100 0.16.2 → 0.18.1 (PR Dependabot #3) | La CI falliva per l'API: `Parser::new_with_callbacks` e `set_size` vogliono `NonZeroU16`, `Screen::size` li restituisce. `grid_size` fa la conversione (il cassetto chiede almeno 2 righe e 10 colonne; 1 è solo una guardia); il resize passa da `Parser::set_size`. Cambia quello che si vede: accorciando il terminale le righe sopra il prompt vanno nello scrollback e tornano quando si allunga (prima si perdevano le ultime righe). La PR #3 non è stata toccata. | `a_shorter_terminal_keeps_the_prompt_and_scrolls_back_the_lines_above`; i test del terminale e i tre e2e con una shell vera (`e2e_the_status_bar_terminal_runs_a_shell_in_the_repository_over_the_graph` e i due dei conflitti) |
 
+### Terza ripresa, su Windows (2026-11-08, da `f3889a4`)
+
+I punti rimasti aperti sono stati riverificati su `main` e decisi uno per uno con l'utente.
+Corretti: 5.8 (la parte piccola), 8.6 (ancora in parte) e 8.7. Lasciati come sono: 3.5 (un nome
+non UTF-8 non può nascere su Windows né su macOS; chiuderlo davvero vuol dire path come byte in
+tutto il core) e 9.7 (si fa un modulo alla volta, quando lo si tocca per altro). Rimandati: 6.2
+(prima una misura su un repository aziendale vero, su Windows) e 0.8 per gli altri moduli.
+
+| Punto | Cosa è cambiato | Test e numeri |
+| :--- | :--- | :--- |
+| 5.8 | Ancora non riconosciuto: "Conflict resolved, but remaining conflicts could not be loaded: …" (`app/graph_tab.rs`, *Use version* e *Save* dell'editor dei conflitti). Ora dice "Resolved '<file>', but could not load the remaining conflicts: …", e `is_failure_status` riconosce ", but could not ". La `set_error` separata resta fuori: `set_status` ha 174 chiamate. | `failures_are_told_apart_from_other_status_news` (un messaggio in più) |
+| 8.7 | La causa: costruita con `from_context(…, None, …)` l'app apre la cartella corrente, che per un test è il checkout di CtrlGit dello sviluppatore, e ci avvia il primo refresh (`git status`, `for-each-ref`, …); i due test finivano mentre quel refresh girava. Ora `app_with_no_repository` (in `app.rs`, `mod tests`) parte da una cartella vuota temporanea, aspetta la fine del primo refresh, poi chiude il repository; la cartella si toglie alla fine del test. | nextest, 3 giri dei due test: nessun LEAK, ogni git nella cartella temporanea, nessuna cartella rimasta |
+| 8.6 | Con git le pagine da una riga si controllano solo senza filtro né ambito (ognuna chiede una lettura completa, cioè un refresh di una dozzina di processi); le altre dimensioni con tutti i filtri e gli ambiti, in process tutto come prima. Misura per combinazione: con git, pagine da una riga 15,7 s senza filtro, il resto della modalità git ~41 s; in process ~12 s in tutto. Per scendere ancora servirebbe un riferimento senza refresh (una lettura della sola storia, o la lettura in process come riferimento delle pagine lette con git). | il test da solo: **119 → 76–83 s** (due giri). Sotto `cargo llvm-cov nextest` prima della correzione durava 368 s. Nella suite completa il binario `history_pages` finisce in 99 s, prima dei test della libreria `ctrlgit-ui` (106 s): non è più lui a decidere la durata |
+
+**Verifica** (Windows 11, antivirus aziendale): `cargo fmt --all --check` e `cargo clippy
+--workspace --all-targets --locked -- -D warnings` puliti; `cargo test --workspace --locked
+--no-fail-fast`: 1054 superati, 0 falliti, 9 ignorati in 36 binari. Il messaggio di 5.8 non è
+stato provato nella finestra: serve un errore di git proprio dopo la risoluzione.
+
+**Copertura rimisurata** (`cargo llvm-cov nextest --workspace --locked --no-fail-fast`, su
+Windows: 1054 superati, 7 lenti, 2 leaky, poi corretti in 8.7). Righe: totale 86,2%,
+`ctrlgit-core` 90,2%, `ctrlgit-ui` 84,8%. I moduli della tabella di 0.8 (prima Linux → ora
+Windows, quindi non del tutto confrontabili per il codice `cfg(unix)` e `cfg(windows)`):
+`sidebar/mod.rs` 68,3 → 70,7% (934 righe scoperte), `inspector/mod.rs` 66,5 → 71,1% (566),
+`graph/canvas.rs` 75,4 → 74,3% (840), `terminal.rs` 74,1 → 74,4% (238), `reflog_view.rs`
+64,6 → 65,3% (215), `avatars.rs` del core 70,9 → 70,5% (105), `ops/` 87,7 → 87,0% (697 su
+5.376; `tools.rs` 67%, `worktree.rs` 76%). `app.rs`, ora diviso, è all'80,5% (741), e `app/` in
+tutto al 74,9% (4.493 su 17.875). I buchi che contano sono due: `app/prompt_modal.rs` al 57,2%
+(1.246 righe: i dialoghi e le conferme delle azioni che buttano lavoro) e `app/actions.rs` al
+32,4% (668: le azioni dei menu della barra laterale). Sono il primo obiettivo quando si riprende
+0.8.
+
+**Riverificati e invariati**: 3.5 (il messaggio è in `ops/index.rs`), 6.2 (`branch_tree::build`
+e `to_lowercase` di ogni nome a ogni frame in `sidebar/mod.rs`; le righe fuori dalla vista si
+saltano), 9.7 (circa 130 nomi `pub` del core non nominati fuori dal crate, 97 funzioni: `forge.rs`
+19, `ai.rs` 16, `config.rs` 15, `types.rs` 10; il conteggio è a parole, come la prima volta).

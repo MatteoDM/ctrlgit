@@ -25,6 +25,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The merge tool on a very long file with every conflict resolved no longer slows down: each
   frame asked every conflict whether it was still open (5.6 ms a frame with 500 conflicts in
   20 000 lines, now 1.5 ms).
+- A conflict resolved in the merge tool, when the remaining conflicts then can't be read, is
+  told as a failure (red, with the link to the Git Console) and names the file, instead of
+  passing as news for 5 seconds.
 
 ## [0.15.0] - 2026-11-08
 

@@ -494,8 +494,8 @@ impl CtrlGitApp {
                                         }
                                     }
                                     Err(error) => self.set_status(format!(
-                                        "Conflict resolved, but remaining conflicts could not be loaded: {}",
-                                        error
+                                        "Resolved '{}', but could not load the remaining conflicts: {}",
+                                        file.path, error
                                     )),
                                 }
                             }
@@ -545,8 +545,8 @@ impl CtrlGitApp {
                                                 }
                                             }
                                             Err(error) => self.set_status(format!(
-                                                "Conflict resolved, but remaining conflicts could not be loaded: {}",
-                                                error
+                                                "Resolved '{}', but could not load the remaining conflicts: {}",
+                                                file.path, error
                                             )),
                                         }
                                     }
