@@ -143,8 +143,11 @@ Other conventions:
 - Panels do not run git themselves: `render_sidebar` returns `SidebarAction`
   (`sidebar/mod.rs`), `render_graph_canvas` returns `GraphAction` (`graph/canvas.rs`) and
   `render_inspector` returns `InspectorAction` (`inspector/mod.rs`). Add a variant to the right
-  enum, emit it from the menu item, and handle it in the matching `match` in `app.rs`. The git
-  action bar is `render_git_action_toolbar` in `app.rs`.
+  enum, emit it from the menu item, and handle it in the matching `match`: `SidebarAction` in
+  `dispatch_sidebar_action`, `BranchAction` / `DropAction` and the command palette's
+  `PaletteCommand` beside it (`app/actions.rs`), `GraphAction` in `render_graph_center` and
+  `InspectorAction` in `render_inspector_panel` (`app/graph_tab.rs`). The git action bar is
+  `render_git_action_toolbar` in `app.rs`.
 - Status messages are short sentences: `"Created tag 'v1'"`, `"Error: {e}"`, `"Pop stash completed"`.
 - Use the palette functions and fonts from `theme.rs` (`text_muted()`, `danger()`, `font_small()`),
   the buttons from `buttons.rs` (`solid_button`, `tinted_button`) and icons from `icons.rs`
