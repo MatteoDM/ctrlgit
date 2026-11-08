@@ -86,6 +86,14 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 7.14 | Medio | Riprodotto (Windows) | I pacchetti non si costruiscono: `cargo about --frozen` vuole i crate di tutte le piattaforme | **Corretto** |
 | 7.15 | Basso | Riprodotto (Windows) | Clippy con `-D warnings` fallisce su Windows: 8 errori sotto `cfg` | **Corretto** |
 | 7.16 | Basso | Riprodotto (Windows) | Due test falliscono su Windows per come sono scritti | **Corretto** |
+| 8.1 | Medio | Riprodotto | *File History* da un commit vecchio: sotto carico la lista resta in cima invece che sul commit | **Corretto** (anche grafo ed editor, Dedotto) |
+| 8.2 | Medio | Riprodotto | Il test del portachiavi di sistema cancella tutte le credenziali vere salvate da CtrlGit | **Corretto** |
+| 8.3 | Basso | Verificato sul codice | Un test e2e con il nome o il percorso sbagliato passa senza girare | **Corretto** |
+| 8.4 | Basso | Verificato sul codice | `app/e2e_tests.rs`: 18.044 righe e 280 test in un file | **Corretto** (diviso per argomento) |
+| 8.5 | Basso | Riprodotto | Un test e2e aspetta il nome del branch ma non la fine del lavoro | **Corretto** |
+| 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite | **Corretto in parte** (131 s) |
+| 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione | Non corretto |
+| 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` | Rimandato alla fase 9 |
 
 ---
 
@@ -2598,3 +2606,201 @@ Quasi tutto è dentro i budget e in linea con la tabella. Da guardare:
   10 ms nel clic su un file: picchi isolati, come in tabella.
 - Conflitti un po' più lenti della tabella (+20–25% su apertura, salvataggio, Take all): senza
   un numero di prima su questa macchina non si può dire se è il codice o la macchina.
+
+## Fase 8 — Test
+
+Review sul commit `3ec7523`, su Windows 11 (la stessa macchina della verifica della fase 7): la CI
+è passata alla fase 10. Strumenti: cargo-nextest 0.9.151 (un processo per test, il tempo di
+ognuno, più giri per trovare i test instabili), cargo-llvm-cov 0.9.1. Otto giri completi della
+suite con nextest (24 test in parallelo), più tre dei soli test di `ctrlgit-ui`.
+
+### Censimento
+
+- **1006 test** (1005 prima di questa fase), 9 ignorati, 4 solo Unix o Linux. Un giro completo
+  con nextest: 360–400 s; la somma dei tempi dei singoli test è 6.580 s. 178 test durano più di
+  10 s ciascuno sotto quel carico, 438 meno di 1 s.
+- **I più lenti**, sotto carico: `pages_give_the_rows_of_a_full_read_in_process_and_with_git`
+  393 s (da solo 177 s: è lui la durata della suite), `whole_conflicts_agree_with_git_on_random_merges`
+  192 s (da solo 49 s), `conflict_reads_match_git_test` 101 s,
+  `ambiguous_edits_align_like_git` 81 s, `a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`
+  79 s. Quasi tutti confrontano le letture in process con git, e su Windows ogni processo
+  costa 30–40 ms.
+- **Instabili** (falliti in un giro, passati negli altri): `e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`
+  (8.5) ed `e2e_a_commit_deep_in_the_history_is_brought_into_view` (8.1). Tutti e due passano
+  da soli e falliscono solo con la suite completa: su Linux non si erano mai visti.
+- **"Leaky"** per nextest (finiti lasciando un processo con le loro pipe aperte), sempre gli
+  stessi due: `app_logic_ignores_stale_refreshes_and_handles_async_action_results` e
+  `a_diff_is_checked_for_binary_content_once_per_text` (8.7).
+- **`app/e2e_tests.rs`**: 18.044 righe, 280 test in un solo file, gli helper sparsi accanto ai
+  test che li hanno usati per primi (8.4).
+- **Copertura** (Windows, `cargo llvm-cov --workspace`): **85,8% delle righe** (13.350 scoperte
+  su 94.145), 86,1% delle funzioni. Fase 0 su Linux: 83,4%. Non del tutto confrontabili: qui il
+  codice solo Unix non conta e quello solo Windows sì.
+
+| Copertura | Righe scoperte | File | Fase 0 (Linux) |
+| ---: | ---: | :--- | ---: |
+| 41,1% | 86 | `ctrlgit-ui/src/dialog.rs` | 22,8% |
+| **60,3%** | **620** | `ctrlgit-core/src/forge.rs` | 50,9% |
+| 62,9% | 227 | `ctrlgit-ui/src/app/reflog_view.rs` | 64,6% |
+| 70,5% | 105 | `ctrlgit-core/src/avatars.rs` | 70,9% |
+| 70,7% | 934 | `ctrlgit-ui/src/sidebar/mod.rs` | 68,3% |
+| 71,1% | 566 | `ctrlgit-ui/src/inspector/mod.rs` | 66,5% |
+| 71,8% | 4.073 | `ctrlgit-ui/src/app.rs` | 69,9% |
+| 72,0% | 236 | `ctrlgit-ui/src/terminal.rs` | 74,1% |
+| 74,3% | 840 | `ctrlgit-ui/src/graph/canvas.rs` | 75,4% |
+| 87,9% | 754 | `ctrlgit-core/src/ops.rs` | 87,7% |
+
+`e2e_tests/bench.rs` (0%) e `apps/ctrlgit/src/main.rs` (19%) sono attesi: benchmark ignorati e
+l'avvio della finestra. Nessuna soglia in CI, come deciso nella fase 0.
+
+| # | Gravità | Stato | Punto |
+| :--- | :--- | :--- | :--- |
+| 8.1 | Medio | Riprodotto | *File History* aperta da un commit vecchio: sotto carico la lista resta in cima invece che sul commit |
+| 8.2 | Medio | Riprodotto | Il test del portachiavi di sistema cancella tutte le credenziali vere salvate da CtrlGit |
+| 8.3 | Basso | Verificato sul codice | Un test e2e con il nome o il percorso sbagliato passa senza girare |
+| 8.4 | Basso | Verificato sul codice | `app/e2e_tests.rs`: 18.044 righe e 280 test in un file |
+| 8.5 | Basso | Riprodotto | Un test e2e aspetta il nome del branch ma non la fine del lavoro |
+| 8.6 | Basso | Riprodotto | Un test da 177 s su Windows decide la durata della suite |
+| 8.7 | Basso | Riprodotto | Due test finiscono lasciando un git in esecuzione |
+| 8.8 | Basso | Verificato sul codice | L'allocatore che conta l'heap dei benchmark vale per tutti i test di `ctrlgit-ui` |
+
+### 8.1 — *File History* da un commit vecchio: sotto carico la lista resta in cima · Medio
+
+**Dove**: `inspector/history_view.rs` (`render_file_history`, `FileHistoryState::settle`).
+
+**Cosa succede**: aperta da un commit vecchio, la storia del file seleziona quel commit quando
+arriva fra le righe lette e porta la lista lì con un salto (`jump`: un offset impostato a mano
+per un frame, perché una riga fuori vista non può farsi vedere da sola). Ma egui può spostare
+l'offset dopo che è stato impostato, nello stesso frame: con il *rubber band* lo riporta verso i
+limiti del frame prima, quando la lista aveva meno righe, e tanto più quanto più il frame è
+durato; un'animazione di scorrimento in corso (`offset_target`, che un offset impostato a mano
+non annulla) continua verso la sua riga. Il salto si consumava in quel frame: la lista restava
+sulle prime righe, con il commit selezionato fuori vista. Su una macchina lenta o occupata
+(frame lunghi, righe lette in più blocchi) chi apre la storia da un commit vecchio non lo vede.
+
+**Riproduzione**: `e2e_a_commit_deep_in_the_history_is_brought_into_view` fallisce in 3 giri
+completi su 6 su Windows (sempre dopo circa 70 s), mai da solo (3 su 3) né con 10 copie in
+parallelo (20 su 20). Il rubber band è riprodotto in modo deterministico da un test nuovo, con
+frame di un secondo (`RawInput::time`): due blocchi di 30 commit, il commit di partenza nel
+secondo; fallisce 3 volte su 3 senza la correzione.
+
+**Correzione**: il rubber band spento sulla lista (come già in diff, blame, Compare e conflitti:
+la skill `performance` lo chiede dove si imposta l'offset a mano); dopo il frame del salto, se
+la riga selezionata non è in vista, il salto si ripete al frame dopo, al massimo 8 volte, così
+non combatte mai con lo scorrimento dell'utente. Lo stesso spegnimento del rubber band, solo nei
+frame che impostano l'offset, nel grafo (l'area di scorrimento è condivisa dai repository: la
+posizione di uno che torna si confrontava con i limiti di quello mostrato prima) e nell'editor
+(*Go to line* su un testo riletto più lungo): Dedotto, non riprodotto.
+
+**Test**: `the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch`
+(`history_view.rs`); l'e2e su più giri, sotto.
+
+### 8.2 — Il test del portachiavi cancella le credenziali vere · Medio
+
+**Dove**: `apps/ctrlgit/tests/askpass.rs`
+(`a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart`, `#[ignore]`),
+`credential_cache.rs` (`SystemKeychain`, servizio `CtrlGit` fisso).
+
+**Cosa succede**: il test, da lanciare a mano su una macchina con un portachiavi, finisce con
+*Forget saved credentials* (`CredentialCache::forget_all`), che cancella **tutte** le credenziali
+salvate da CtrlGit nel portachiavi del sistema, non solo quella del suo host di prova. Su una
+macchina usata davvero si perdono quelle vere (su questa: github.com).
+
+**Riproduzione**: letto il codice; `cmdkey /list` mostrava `git:https://github.com MatteoDM`,
+`git:https://github.com` e la lista `git:saved` sotto il servizio `CtrlGit`. Non eseguito prima
+della correzione.
+
+**Correzione**: `credential_cache::use_keychain_service_for_tests` (`#[doc(hidden)]`, una volta
+per processo; l'app non la chiama): il test usa il servizio `CtrlGit-test-<pid>`, e alla fine
+controlla che non resti niente sotto quel nome. Niente variabili d'ambiente: in Rust 2024
+`set_var` non è sicuro con altri thread in giro.
+
+**Test**: eseguito su Windows: passa; le tre voci di `CtrlGit` uguali prima e dopo, nessuna
+voce `CtrlGit-test-*` rimasta.
+
+### 8.3 — Un test e2e con il percorso sbagliato passa senza girare · Basso
+
+**Dove**: `app/e2e_tests` (`run_isolated`).
+
+**Cosa succede**: ogni test e2e si riavvia in un processo figlio con `--exact
+app::e2e_tests::<nome>`, il nome scritto a mano nel test. Un nome sbagliato (un test rinominato
+senza aggiornarlo) o un modulo diverso fa girare 0 test al figlio, che esce con successo: il test
+passa senza aver fatto niente. Spostare i test in sottomoduli (8.4) li avrebbe fatti passare
+tutti così.
+
+**Correzione**: `run_isolated!` è una macro che passa `module_path!()`, da cui il percorso giusto
+del test, ovunque sia; il padre controlla che il figlio abbia eseguito un test ("running 1
+test"), altrimenti fallisce dicendo di controllare il nome.
+
+**Test**: i 271 test e2e che girano su Windows passano tutti con il controllo, nei giri sotto.
+
+### 8.4 — `app/e2e_tests.rs`: 18.044 righe e 280 test in un file · Basso
+
+Diviso in `app/e2e_tests/`: `mod.rs` (1.442 righe: `run_isolated!`, `Driver`, fixture, tutti gli
+helper, nell'ordine di prima) e un file per argomento, con i test spostati così come erano:
+`branches` 40, `diffs` 39, `changes` 32, `conflicts` 25, `graph` 23, `compare` 21, `rewrite`
+18, `remotes` 16, `stash` 14, `repos` 13, `settings` 13, `tools` 8, `jobs` 5, `layout` 4,
+`bench` 5. L'argomento viene dalle parole del nome del test, con pochi spostamenti a mano. I
+test sono gli stessi: 271 su Windows più 4 solo Unix e 5 benchmark ignorati, 280 in tutto.
+
+### 8.5 — Un test aspetta il nome del branch, non la fine del lavoro · Basso
+
+`e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along` aspettava che il
+branch corrente fosse quello nuovo, poi controllava il messaggio di stato. Il nome si vede appena
+un refresh lo legge, mentre il lavoro riapplica ancora lo stash (`git stash pop --index`): sotto
+carico il messaggio era ancora "Creating 'feature/carried'…". Ora aspetta anche che nessun
+lavoro locale o azione git sia in corso. Gli altri test che aspettano un nome di branch
+controllano solo lo stato di git, che a quel punto è già giusto.
+
+### 8.6 — Un test da 177 s su Windows decide la durata della suite · Basso
+
+`pages_give_the_rows_of_a_full_read_in_process_and_with_git` confronta le pagine della storia
+con una lettura completa dopo ogni pagina, in tutte le combinazioni (in process e con git, 4
+dimensioni di pagina, 7 filtri o ambiti). Con git ogni lettura completa è un refresh intero
+(status, ls-files, worktree, stash, remote, config): circa 3.800 processi git. Le letture
+complete ripetute (le dimensioni delle pagine arrivano alle stesse somme) ora si ricordano per
+repository, modalità, limite, filtro e ambito: il repository non cambia durante il test, quindi
+i controlli sono gli stessi. **177 s → 131 s** su Windows. Il resto sono le pagine stesse e i
+refresh: una lettura della sola storia richiederebbe un'API nuova di `ctrlgit-core`, non
+giustificata da un test; e non si può dividere in due test paralleli perché
+`inproc::set_enabled` vale per tutto il processo.
+
+### 8.7 — Due test finiscono lasciando un git in esecuzione · Basso
+
+`app_logic_ignores_stale_refreshes_and_handles_async_action_results` e
+`a_diff_is_checked_for_binary_content_once_per_text` finiscono mentre un git avviato dall'app su
+un thread lavora ancora, con le pipe aperte: nextest li segna "leaky" in ogni giro. Non cambia i
+risultati. Non corretto.
+
+### 8.8 — L'allocatore dei benchmark vale per tutti i test di `ctrlgit-ui` · Basso
+
+`#[global_allocator] CountingAlloc` (in `e2e_tests/mod.rs`) conta l'heap per i benchmark, ma un
+allocatore globale vale per tutto il binario di test: ogni allocazione di ogni test di
+`ctrlgit-ui` passa da due operazioni atomiche. La skill `performance` lo nota già per la
+sintassi (`bench_syntax` è un esempio a parte per questo). Non misurato, non cambiato: spostare
+i benchmark in un binario loro è un lavoro per la fase 9.
+
+### Correzioni applicate (fase 8)
+
+| Punto | Cosa è cambiato | Test |
+| :--- | :--- | :--- |
+| 8.1 | `history_view.rs`: rubber band spento sulla lista; il salto si ripete finché la riga è in vista (al massimo 8 frame). `graph/canvas.rs`, `code_editor.rs`: rubber band spento nei frame che impostano l'offset. | `the_commit_opened_from_is_brought_into_view_when_it_comes_in_a_later_batch` (fallisce 3 su 3 senza) |
+| 8.2 | `use_keychain_service_for_tests`; il test usa `CtrlGit-test-<pid>` e controlla di non lasciare niente. | eseguito su Windows, credenziali vere intatte |
+| 8.3 | `run_isolated!` con `module_path!()`; il padre controlla "running 1 test". | tutti i test e2e |
+| 8.4 | `app/e2e_tests/` con `mod.rs` e 15 file per argomento. | tutti i test e2e |
+| 8.5 | L'attesa include `local_jobs_pending == 0` e `!git_action_running()`. | il test stesso, nei giri sotto |
+| 8.6 | Le letture complete ripetute si ricordano (`full_read_rows`). | il test stesso: 177 → 131 s |
+
+**Giri completi dopo le correzioni** (nextest, Windows): prima di 8.1
+`e2e_a_commit_deep_in_the_history_is_brought_into_view` era fallito in 3 giri su 6; dopo, 3 giri
+su 3 tutti verdi (1006 superati ciascuno), più 3 giri dei soli test di `ctrlgit-ui` verdi. Una
+buona indicazione, non una prova: la causa nell'e2e è uno dei due meccanismi di egui sopra, non
+so dire quale. Clippy con `-D warnings` pulito, `cargo fmt` fatto.
+
+**Restano**:
+- **Su Linux**, prima di tutto `/verify`: il codice solo Unix e Linux spostato in
+  `e2e_tests/` (4 test e i loro helper) qui non è stato compilato.
+- 8.7 e 8.8 come sopra; i test lenti dell'elenco (letture in process contro git) restano lenti
+  su Windows.
+- La copertura: `forge.rs` resta il file del core più scoperto (620 righe), poi `app.rs` in
+  assoluto (4.073).

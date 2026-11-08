@@ -121,14 +121,14 @@ Limitata al codice cambiato dopo gli audit (`git diff cf88e2b..HEAD`).
 - Gli ultimi commit (`d02fb64`, `bbc198b`, `11e4652`) mostrano che i bug di queste piattaforme
   arrivano fino al rilascio.
 
-### 8. Test e CI
+### 8. Test
+
+La CI è passata alla fase 10, l'ultima.
 
 - Le lacune di copertura trovate nella fase 0, i test lenti o instabili.
-- Organizzazione di `app/e2e_tests.rs` (12.400 righe).
-- Aggiungere alla CI clippy, `fmt --check` e `cargo audit`.
-- Dalla verifica su Windows: clippy solo su Linux ha lasciato 8 errori sotto `cfg(windows)` (un
-  job di lint anche su Windows?); il test del portachiavi che cancella tutte le credenziali di
-  CtrlGit; la CI che non parte sul ramo della review.
+- Organizzazione di `app/e2e_tests.rs` (12.400 righe alla stesura del piano).
+- Dalla verifica su Windows: il test del portachiavi che cancella tutte le credenziali di
+  CtrlGit.
 
 ### 9. Manutenibilità
 
@@ -136,6 +136,17 @@ Limitata al codice cambiato dopo gli audit (`git diff cf88e2b..HEAD`).
   `settings.rs`).
 - Duplicazioni, codice morto, API pubblica di `ctrlgit-core`.
 - Scostamenti fra `ARCHITECTURE.md` e `DEVELOPMENT.md` e il codice reale.
+
+### 10. CI
+
+Per ultima: si prova solo sui runner di GitHub, dopo un push.
+
+- Clippy, `fmt --check` e `cargo deny` girano già (correzione 0.1); da rivedere su tre
+  piattaforme: clippy solo su Linux ha lasciato 8 errori sotto `cfg(windows)` (7.15).
+- La CI non parte sul ramo della review (solo push su `main`, pull request, *Run workflow*):
+  il codice delle fasi 0–9 è passato dalla CI di Windows e macOS solo se qualcuno la lancia.
+- Gli smoke test dei pacchetti non avviano il binario (Nota della fase 7).
+- Il job *build* con la correzione 7.14 (`cargo fetch` prima di `cargo about`).
 
 ## Cosa resta fuori
 
@@ -155,5 +166,6 @@ codice che coprono è cambiato.
 | 5. Layer UI | fatta e corretta (2026-11-07): 1 punto alto, 5 medi, 2 bassi |
 | 6. Prestazioni | fatta e corretta (2026-11-07): 3 punti medi, 3 bassi |
 | 7. Piattaforme | fatta e corretta (2026-11-07): 3 punti medi, 8 bassi; verificata su Windows (2026-11-07): 3 medi e 2 bassi in più, corretti; macOS da confermare |
-| 8. Test e CI | da fare |
+| 8. Test | fatta e corretta (2026-11-08, su Windows): 2 punti medi, 6 bassi |
 | 9. Manutenibilità | da fare |
+| 10. CI | da fare |
