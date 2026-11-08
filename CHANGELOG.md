@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-11-08
+
 ### Changed
 - The terminal drawer made shorter (a smaller window) keeps the prompt in view, as a terminal
   emulator does: the lines above it go to the scrollback. Grown again, it shows them back on
@@ -1483,7 +1485,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.12.0...v0.13.0
