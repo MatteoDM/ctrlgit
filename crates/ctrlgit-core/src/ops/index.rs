@@ -1,0 +1,378 @@
+//! The index and the working tree: stage, unstage, discard, assume-unchanged and skip-worktree,
+//! commit.
+
+use super::*;
+
+/// Characters of paths one git command line may carry. Windows cuts a command line at 32767
+/// characters, so a selection of thousands of files is split over a few commands.
+const COMMAND_LINE_BUDGET: usize = 24_000;
+
+/// `paths` in runs that each fit on one command line, next to a few other arguments.
+pub(super) fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
+    let mut batches = Vec::new();
+    let (mut start, mut length) = (0, 0);
+    for (idx, path) in paths.iter().enumerate() {
+        // Quotes, a separator and a `:(literal)` prefix.
+        let cost = path.len() + 16;
+        if idx > start && length + cost > COMMAND_LINE_BUDGET {
+            batches.push(&paths[start..idx]);
+            (start, length) = (idx, 0);
+        }
+        length += cost;
+    }
+    if start < paths.len() {
+        batches.push(&paths[start..]);
+    }
+    batches
+}
+
+/// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
+pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
+    if let Some(path) = paths
+        .iter()
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
+        .find(|path| name_not_utf8(root, path))
+    {
+        return Err(AppError::GitError(format!(
+            "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
+             Rename the file, or use Stage All."
+        )));
+    }
+    for batch in command_line_batches(paths) {
+        let mut args: Vec<&str> = command.to_vec();
+        args.push("--");
+        args.extend(batch.iter().map(String::as_str));
+        git_exec(root, &args)?;
+    }
+    Ok(())
+}
+
+/// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
+/// place of its other bytes, it names nothing on disk. (A name that really holds `�` exists.)
+fn name_not_utf8(root: &str, path: &str) -> bool {
+    path.contains('\u{FFFD}') && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
+}
+
+/// `paths` as `:(literal)` pathspecs, so `[id].tsx` or `*.rs` name one file and match nothing
+/// else.
+pub(super) fn literal_pathspecs(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| format!(":(literal){path}"))
+        .collect()
+}
+
+pub fn stage_files(root: &str, paths: &[String]) -> AppResult<()> {
+    git_exec_paths(root, &["add"], &literal_pathspecs(paths))
+}
+
+pub fn stage_all(root: &str) -> AppResult<()> {
+    git_exec(root, &["add", "-A"])?;
+    Ok(())
+}
+
+/// Takes `paths` out of the index. A staged rename is undone by passing both of its paths.
+pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
+    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries.
+    git_exec_paths(root, &["reset", "HEAD"], &literal_pathspecs(paths))
+}
+
+pub fn unstage_all(root: &str) -> AppResult<()> {
+    // Without `HEAD`: `git reset HEAD` fails before the first commit, a bare reset empties
+    // the index there.
+    git_exec(root, &["reset"])?;
+    Ok(())
+}
+
+/// Lists all files marked as `--assume-unchanged` or `--skip-worktree` in the repository index.
+pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>> {
+    if crate::git::inproc::enabled()
+        && let Ok(files) = crate::git::inproc::locally_ignored_files(root)
+    {
+        return Ok(files);
+    }
+    let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
+    let mut files = Vec::new();
+    for entry in out.split(|&b| b == 0) {
+        if entry.len() >= 3 && entry[1] == b' ' {
+            let tag = entry[0];
+            let path = String::from_utf8_lossy(&entry[2..]).into_owned();
+            match tag {
+                b'h' => files.push(LocalIgnoredFile {
+                    path,
+                    kind: LocalIgnoreKind::AssumeUnchanged,
+                }),
+                b'S' => files.push(LocalIgnoredFile {
+                    path,
+                    kind: LocalIgnoreKind::SkipWorktree,
+                }),
+                b's' => {
+                    files.push(LocalIgnoredFile {
+                        path: path.clone(),
+                        kind: LocalIgnoreKind::AssumeUnchanged,
+                    });
+                    files.push(LocalIgnoredFile {
+                        path,
+                        kind: LocalIgnoreKind::SkipWorktree,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Sets or clears `--assume-unchanged` for the given files.
+pub fn set_assume_unchanged(root: &str, paths: &[String], assume: bool) -> AppResult<()> {
+    let flag = if assume {
+        "--assume-unchanged"
+    } else {
+        "--no-assume-unchanged"
+    };
+    git_exec_paths(root, &["update-index", flag], paths)
+}
+
+/// Sets or clears `--skip-worktree` for the given files.
+pub fn set_skip_worktree(root: &str, paths: &[String], skip: bool) -> AppResult<()> {
+    let flag = if skip {
+        "--skip-worktree"
+    } else {
+        "--no-skip-worktree"
+    };
+    git_exec_paths(root, &["update-index", flag], paths)
+}
+
+/// Clears all `--assume-unchanged` flags in the repository.
+pub fn clear_all_assume_unchanged(root: &str) -> AppResult<usize> {
+    let ignored = list_locally_ignored_files(root)?;
+    let paths: Vec<String> = ignored
+        .into_iter()
+        .filter(|f| f.kind == LocalIgnoreKind::AssumeUnchanged)
+        .map(|f| f.path)
+        .collect();
+    let count = paths.len();
+    if count > 0 {
+        set_assume_unchanged(root, &paths, false)?;
+    }
+    Ok(count)
+}
+
+/// Clears all `--skip-worktree` flags in the repository.
+pub fn clear_all_skip_worktree(root: &str) -> AppResult<usize> {
+    let ignored = list_locally_ignored_files(root)?;
+    let paths: Vec<String> = ignored
+        .into_iter()
+        .filter(|f| f.kind == LocalIgnoreKind::SkipWorktree)
+        .map(|f| f.path)
+        .collect();
+    let count = paths.len();
+    if count > 0 {
+        set_skip_worktree(root, &paths, false)?;
+    }
+    Ok(count)
+}
+
+/// Throws away the changes to `paths`: tracked ones go back to `HEAD` (or out of the index
+/// before the first commit), untracked ones are deleted. A staged rename is undone by passing
+/// both of its paths. A handful of git commands for any number of paths, not two per path: on
+/// Windows each one can take a second.
+pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let has_head =
+        match crate::git::inproc::enabled().then(|| crate::git::inproc_state::head_commit(root)) {
+            Some(Ok(head)) => head.is_some(),
+            _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
+        };
+    // A path removed from the index but still in `HEAD` (the old name of a staged rename)
+    // counts as tracked: it is restored.
+    let (tracked, untracked) = split_tracked(root, paths, has_head)?;
+
+    if !tracked.is_empty() {
+        if has_head {
+            let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+            run_or_one_by_one(root, &restore, &tracked)?;
+        } else {
+            let unstage = ["rm", "--cached", "--force", "--ignore-unmatch", "-r"];
+            run_or_one_by_one(root, &unstage, &tracked)?;
+            run_or_one_by_one(root, &["clean", "-fd"], &tracked)?;
+        }
+    }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
+    }
+    Ok(())
+}
+
+/// `paths` as `:(literal)` pathspecs, split into those git tracks (a directory counts when it
+/// holds a tracked file) and the others. Tracked means in the index, or with `with_head` also in
+/// `HEAD`.
+fn split_tracked(
+    root: &str,
+    paths: &[String],
+    with_head: bool,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let literal = literal_pathspecs(paths);
+    let mut tracked_files = std::collections::BTreeSet::new();
+    for batch in command_line_batches(&literal) {
+        let mut args = vec!["ls-files", "-z"];
+        if with_head {
+            args.push("--with-tree=HEAD");
+        }
+        args.push("--");
+        args.extend(batch.iter().map(String::as_str));
+        let output = git_exec(root, &args)?;
+        tracked_files.extend(
+            output
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let is_tracked = |path: &str| {
+        let dir = if path.ends_with('/') {
+            path.to_string()
+        } else {
+            format!("{path}/")
+        };
+        tracked_files.contains(path)
+            || tracked_files
+                .range(dir.clone()..)
+                .next()
+                .is_some_and(|file| file.starts_with(&dir))
+    };
+    let (mut tracked, mut untracked) = (Vec::new(), Vec::new());
+    for (path, literal) in paths.iter().zip(literal) {
+        if is_tracked(path) {
+            tracked.push(literal);
+        } else {
+            untracked.push(literal);
+        }
+    }
+    Ok((tracked, untracked))
+}
+
+/// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
+/// tracked files go back to their staged version (`git restore --worktree`, the index is left
+/// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
+/// staged; [`discard_files`] would take that back to `HEAD` too.
+pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let (tracked, untracked) = split_tracked(root, paths, false)?;
+    if !tracked.is_empty() {
+        run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
+    }
+    if !untracked.is_empty() {
+        run_or_one_by_one(root, &["clean", "-fd"], &untracked)?;
+    }
+    Ok(())
+}
+
+/// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
+/// meanwhile, say) its paths are tried one at a time, so the others are still handled and
+/// the error is the failing path's.
+fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
+    for batch in command_line_batches(paths) {
+        if git_exec_paths(root, command, batch).is_err() {
+            for path in batch {
+                git_exec_paths(root, command, std::slice::from_ref(path))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn discard_all(root: &str) -> AppResult<()> {
+    if git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        git_exec(root, &["reset", "HEAD"])?;
+        git_exec(root, &["checkout", "--", "."])?;
+    } else {
+        git_exec(root, &["read-tree", "--empty"])?;
+    }
+    git_exec(root, &["clean", "-fd"])?;
+    Ok(())
+}
+
+/// Commits with `message` as typed, with extended options for --signoff and GPG / SSH signing.
+pub fn commit_changes_ext(
+    root: &str,
+    message: &str,
+    amend: bool,
+    signoff: bool,
+    gpg_sign: Option<bool>,
+) -> AppResult<()> {
+    let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
+    if amend {
+        args.push("--amend");
+    }
+    if signoff {
+        args.push("--signoff");
+    }
+    match gpg_sign {
+        Some(true) => args.push("-S"),
+        Some(false) => args.push("--no-gpg-sign"),
+        None => {}
+    }
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Commits with `message` as typed: lines starting with `#` are kept, whatever
+/// `commit.cleanup` says (it is meant for the editor, where such lines are git's comments).
+pub fn commit_changes(root: &str, message: &str, amend: bool) -> AppResult<()> {
+    commit_changes_ext(root, message, amend, false, None)
+}
+
+/// Whether the index differs from `HEAD`: something staged to commit.
+pub(super) fn has_staged_changes(root: &str) -> bool {
+    git_exec(root, &["diff", "--cached", "--quiet"]).is_err()
+}
+
+/// Creates a `fixup!` commit of the staged changes for `target_hash`
+/// (`git commit --fixup <target_hash>`), with the repository's hooks, as git does. Nothing
+/// staged is refused with a sentence instead of committing every tracked change behind the
+/// user's back.
+pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
+    not_an_option(target_hash, "revision")?;
+    if !has_staged_changes(root) {
+        return Err(AppError::General(
+            "Nothing is staged: stage the changes that belong in the fixup commit first."
+                .to_string(),
+        ));
+    }
+    git_exec(
+        root,
+        &["commit", "--cleanup=whitespace", "--fixup", target_hash],
+    )
+}
+
+/// Creates a `squash!` commit of the staged changes for `target_hash`
+/// (`git commit --squash <target_hash>`), its message after git's `squash! <subject>` line.
+pub fn create_squash_commit(
+    root: &str,
+    target_hash: &str,
+    custom_message: Option<&str>,
+) -> AppResult<String> {
+    not_an_option(target_hash, "revision")?;
+    if !has_staged_changes(root) {
+        return Err(AppError::General(
+            "Nothing is staged: stage the changes that belong in the squash commit first."
+                .to_string(),
+        ));
+    }
+    let mut args = vec!["commit", "--cleanup=whitespace", "--squash", target_hash];
+    if let Some(msg) = custom_message.map(str::trim).filter(|m| !m.is_empty()) {
+        args.extend(["-m", msg]);
+    }
+    git_exec(root, &args)
+}
+
+/// Whether git signs commits here by default (`commit.gpgSign`).
+pub fn is_commit_gpgsign_enabled(root: &str) -> bool {
+    config_bool(root, "commit.gpgSign").unwrap_or(false)
+}

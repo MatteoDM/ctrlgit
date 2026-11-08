@@ -1,0 +1,692 @@
+//! The operation in progress (merge, rebase, cherry-pick, revert): what it is, its steps, continue,
+//! abort, skip, and the lock files a dead git leaves.
+
+use super::*;
+
+/// The short id git gives `rev` (`core.abbrev`), or `None` when `rev` names nothing.
+fn short_hash(root: &str, rev: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::short_id(root, rev) {
+            Ok(hash) => return hash,
+            Err(e) => log::debug!("in-process rev-parse --short {rev} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["rev-parse", "--verify", "--quiet", "--short", rev])
+        .ok()
+        .map(|hash| hash.trim().to_string())
+        .filter(|hash| !hash.is_empty())
+}
+
+/// A branch pointing at `rev`, local ones first, or `None`.
+fn branch_at(root: &str, rev: &str) -> Option<String> {
+    let in_process = crate::git::inproc::enabled()
+        .then(|| crate::git::inproc::branches_at(root, rev))
+        .and_then(|names| {
+            names
+                .map_err(|e| {
+                    log::debug!("in-process for-each-ref --points-at fell back to git: {e}")
+                })
+                .ok()
+        });
+    let mut names: Vec<String> = match in_process {
+        Some(names) => names,
+        None => git_exec(
+            root,
+            &[
+                "for-each-ref",
+                "--points-at",
+                rev,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect(),
+    };
+    names.sort_by_key(|name| !name.starts_with("refs/heads/"));
+    names.into_iter().next().map(|name| {
+        name.strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/"))
+            .unwrap_or(&name)
+            .to_string()
+    })
+}
+
+/// The string that starts a comment line in a commit message: `core.commentString`, else
+/// `core.commentChar`, else `#`. `auto` (git picks a character the message does not use) is
+/// returned as is.
+fn comment_string(root: &str) -> String {
+    let get = |key: &str| {
+        if crate::git::inproc::enabled() {
+            match crate::git::inproc::config_string(root, key) {
+                Ok(value) => return value,
+                Err(e) => log::debug!("in-process config --get {key} fell back to git: {e}"),
+            }
+        }
+        git_exec(root, &["config", "--get", key]).ok()
+    };
+    ["core.commentString", "core.commentChar"]
+        .iter()
+        .find_map(|key| get(key))
+        .map(|value| value.trim_end_matches(['\r', '\n']).to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "#".to_string())
+}
+
+/// The message git prepared for a stopped merge, rebase, cherry-pick or revert without the
+/// comment block it appends at the end (`# Conflicts:` and the conflicted files). Only that
+/// block goes: lines of the message itself that start with the comment character, such as a
+/// `## Summary` heading or `#123`, stay. `comment` is [`comment_string`]; with `auto`, the
+/// character in front of `Conflicts:` is taken.
+pub fn without_conflicts_comment(text: &str, comment: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let block = (0..lines.len()).rev().find(|&index| {
+        lines[index]
+            .strip_suffix(" Conflicts:")
+            .is_some_and(|prefix| {
+                !prefix.is_empty()
+                    && (comment == "auto" || prefix == comment)
+                    && lines[index + 1..]
+                        .iter()
+                        .all(|after| after.trim().is_empty() || after.starts_with(prefix))
+            })
+    });
+    lines[..block.unwrap_or(lines.len())]
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+pub(super) fn current_branch_name(root: &str) -> Option<String> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::head_branch(root) {
+            Ok(branch) => return branch,
+            Err(e) => log::debug!("in-process symbolic-ref HEAD fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+}
+
+/// Describes the in-progress `kind` operation ("merge", "rebase", "cherry-pick", "revert").
+pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    // A rebase commits the replayed commit with `rebase-merge/message`; am uses `rebase-apply/final-commit` or `rebase-apply/msg`; the others use MERGE_MSG.
+    let message_file = if kind == "rebase" && git_dir.join("rebase-merge/message").is_file() {
+        "rebase-merge/message"
+    } else if kind == "am"
+        || git_dir.join("rebase-apply/final-commit").is_file()
+        || git_dir.join("rebase-apply/msg").is_file()
+    {
+        if git_dir.join("rebase-apply/final-commit").is_file() {
+            "rebase-apply/final-commit"
+        } else {
+            "rebase-apply/msg"
+        }
+    } else {
+        "MERGE_MSG"
+    };
+    let message = read(message_file)
+        .map(|text| without_conflicts_comment(&text, &comment_string(root)))
+        .filter(|text| !text.is_empty());
+    let current = || current_branch_name(root).unwrap_or_else(|| "HEAD".to_string());
+    let (source, target) = match kind {
+        "merge" => (
+            branch_at(root, "MERGE_HEAD")
+                .or_else(|| short_hash(root, "MERGE_HEAD"))
+                .unwrap_or_else(|| "MERGE_HEAD".to_string()),
+            current(),
+        ),
+        "rebase" => {
+            let state = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
+            let source = state
+                .map(|name| name.trim().trim_start_matches("refs/heads/").to_string())
+                .filter(|name| !name.is_empty() && name != "detached HEAD")
+                .unwrap_or_else(|| "HEAD".to_string());
+            let onto = read("rebase-merge/onto").or_else(|| read("rebase-apply/onto"));
+            let target = onto
+                .map(|hash| hash.trim().to_string())
+                .and_then(|hash| branch_at(root, &hash).or_else(|| short_hash(root, &hash)))
+                .unwrap_or_else(|| "upstream".to_string());
+            (source, target)
+        }
+        "cherry-pick" | "revert" => {
+            let head = if kind == "revert" {
+                "REVERT_HEAD"
+            } else {
+                "CHERRY_PICK_HEAD"
+            };
+            (
+                short_hash(root, head)
+                    .map(|hash| format!("commit {hash}"))
+                    .unwrap_or_else(|| "a commit".to_string()),
+                current(),
+            )
+        }
+        "am" => {
+            let msg = read("rebase-apply/final-commit")
+                .or_else(|| read("rebase-apply/msg"))
+                .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+                .unwrap_or_else(|| "patch".to_string());
+            (msg, current())
+        }
+        _ => return None,
+    };
+    let stopped_at = match kind {
+        "rebase" => "REBASE_HEAD",
+        "revert" => "REVERT_HEAD",
+        "cherry-pick" => "CHERRY_PICK_HEAD",
+        _ => "MERGE_HEAD",
+    };
+    let (current_step, total_steps) = operation_steps(root, &git_dir, kind);
+    Some(OperationDetail {
+        kind: kind.to_string(),
+        source,
+        target,
+        message,
+        commit: short_hash(root, stopped_at),
+        current_step,
+        total_steps,
+    })
+}
+
+/// Reads the current (1-based) commit step and total commit count of an in-progress operation
+/// from `.git/` state files and in-process commit walk (falling back to `git rev-list` when
+/// `ctrlgit.git.inProcessReads` is off), so it survives interrupting or closing the application.
+fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Option<usize>) {
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let is_commit_cmd = |line: &str| {
+        let cmd = line.split_whitespace().next().unwrap_or("");
+        matches!(
+            cmd,
+            "pick"
+                | "p"
+                | "reword"
+                | "r"
+                | "edit"
+                | "e"
+                | "squash"
+                | "s"
+                | "fixup"
+                | "f"
+                | "merge"
+                | "m"
+                | "revert"
+        )
+    };
+    match kind {
+        "rebase" => {
+            let done_commits = read("rebase-merge/done")
+                .map(|text| text.lines().filter(|l| is_commit_cmd(l.trim())).count())
+                .unwrap_or(0);
+            let todo_commits = read("rebase-merge/git-rebase-todo")
+                .map(|text| text.lines().filter(|l| is_commit_cmd(l.trim())).count())
+                .unwrap_or(0);
+            if done_commits + todo_commits > 0 {
+                let total = done_commits + todo_commits;
+                let current = done_commits.clamp(1, total);
+                return (Some(current), Some(total));
+            }
+            let cur = read("rebase-merge/msgnum")
+                .or_else(|| read("rebase-apply/next"))
+                .and_then(|s| s.trim().parse::<usize>().ok());
+            let tot = read("rebase-merge/end")
+                .or_else(|| read("rebase-apply/last"))
+                .and_then(|s| s.trim().parse::<usize>().ok());
+            if let (Some(c), Some(t)) = (cur, tot)
+                && t > 0
+            {
+                return (Some(c.clamp(1, t)), Some(t));
+            }
+            (None, None)
+        }
+        "cherry-pick" | "revert" => {
+            if let Some(todo) = read("sequencer/todo") {
+                let todo_commits = todo
+                    .lines()
+                    .filter(|l| {
+                        let t = l.trim();
+                        !t.is_empty() && !t.starts_with('#')
+                    })
+                    .count();
+                let seq_head = read("sequencer/head")
+                    .or_else(|| read("sequencer/abort-safety"))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                let applied = if !seq_head.is_empty() {
+                    let in_process = crate::git::inproc::enabled()
+                        .then(|| crate::git::inproc::first_parent_count_since(root, &seq_head))
+                        .and_then(|res| {
+                            res.map_err(|e| {
+                                log::debug!("in-process rev-list --count fell back to git: {e}")
+                            })
+                            .ok()
+                        });
+                    match in_process {
+                        Some(count) => count,
+                        None => git_exec(
+                            root,
+                            &[
+                                "rev-list",
+                                "--count",
+                                "--first-parent",
+                                &format!("{seq_head}..HEAD"),
+                            ],
+                        )
+                        .ok()
+                        .and_then(|out| out.trim().parse::<usize>().ok())
+                        .unwrap_or(0),
+                    }
+                } else {
+                    0
+                };
+                let total = applied + todo_commits.max(1);
+                let current = (applied + 1).min(total);
+                (Some(current), Some(total))
+            } else {
+                (Some(1), Some(1))
+            }
+        }
+        _ => (None, None),
+    }
+}
+
+/// Labels for the two sides of a conflict: "Commit <hash> on <branch>" for what is checked out
+/// (A) and for what is coming in (B), for merges, rebases, cherry-picks and reverts.
+pub fn get_merge_side_labels(root: &str) -> (String, String) {
+    crate::git::inproc::config_checked_once(|| merge_side_labels(root))
+}
+
+fn merge_side_labels(root: &str) -> (String, String) {
+    let kind = crate::git::gitdir::detect_operation(Path::new(root));
+    let detail = kind
+        .as_deref()
+        .and_then(|kind| operation_detail(root, kind));
+    let incoming_hash = [
+        "MERGE_HEAD",
+        "REBASE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ]
+    .into_iter()
+    .find_map(|rev| short_hash(root, rev));
+
+    let label = |hash: Option<String>, joiner: &str, place: Option<&str>, fallback: &str| match (
+        hash, place,
+    ) {
+        (Some(hash), Some(place)) => format!("Commit {hash} {joiner} {place}"),
+        (Some(hash), None) => format!("Commit {hash}"),
+        _ => fallback.to_string(),
+    };
+    let (current_place, incoming_place, incoming_joiner) = match &detail {
+        Some(detail) if detail.kind == "rebase" => (
+            Some(detail.target.as_str()),
+            Some(detail.source.as_str()),
+            "from",
+        ),
+        Some(detail) if detail.kind == "merge" => (
+            Some(detail.target.as_str()),
+            Some(detail.source.as_str()),
+            "on",
+        ),
+        Some(detail) => (Some(detail.target.as_str()), None, "on"),
+        None => (None, None, "on"),
+    };
+    let current_place = current_place
+        .map(str::to_string)
+        .or_else(|| current_branch_name(root));
+    let current = label(
+        short_hash(root, "HEAD"),
+        "on",
+        current_place.as_deref().filter(|place| *place != "HEAD"),
+        "Current (ours)",
+    );
+    let incoming = label(
+        incoming_hash,
+        incoming_joiner,
+        incoming_place,
+        "Incoming (theirs)",
+    );
+    (current, incoming)
+}
+
+/// Finishes the in-progress operation once its conflicts are resolved, without an editor. A
+/// merge commits with `message` (or git's prepared one). For a rebase, cherry-pick or revert,
+/// `message` replaces the message of the commit being replayed: git reads it from
+/// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
+pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
+    let actual_kind = operation_kind(root, kind);
+    continue_operation_with(root, actual_kind, message, false)
+}
+
+/// Continues a rebase, cherry-pick or revert that a repository hook stopped (`prepare-commit-msg`
+/// on a rebase's detached HEAD, `commit-msg` on another branch's issue id), this once without
+/// the hooks.
+pub fn continue_operation_without_hooks(
+    root: &str,
+    kind: &str,
+    message: Option<&str>,
+) -> AppResult<()> {
+    let actual_kind = operation_kind(root, kind);
+    if !matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
+        return Err(AppError::GitError(format!(
+            "A {actual_kind} is not continued without hooks."
+        )));
+    }
+    continue_operation_with(root, actual_kind, message, true)
+}
+
+fn continue_operation_with(
+    root: &str,
+    kind: &str,
+    message: Option<&str>,
+    skip_hooks: bool,
+) -> AppResult<()> {
+    // "Skip hooks when replaying commits" covers the commit of the stopped step too, which a
+    // continue with a typed message makes with `git commit`.
+    let skip_hooks = skip_hooks || crate::git::exec::skip_hooks_when_replaying();
+    let no_editor = [("GIT_EDITOR", "true")];
+    if kind == "rebase"
+        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+    {
+        stop_rescheduled_rebase_step(root, &dirs.git_dir.join("rebase-merge"));
+    }
+    if let (Some(message), true) = (
+        message.map(str::trim).filter(|message| !message.is_empty()),
+        matches!(kind, "rebase" | "cherry-pick" | "revert" | "am"),
+    ) {
+        let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            .ok_or_else(|| AppError::GitError("Could not find the .git directory".to_string()))?
+            .git_dir;
+        let file = if kind == "rebase" {
+            git_dir.join("rebase-merge/message")
+        } else if kind == "am" {
+            let _ = std::fs::write(
+                git_dir.join("rebase-apply/final-commit"),
+                format!("{message}\n"),
+            );
+            git_dir.join("rebase-apply/msg")
+        } else {
+            git_dir.join("MERGE_MSG")
+        };
+        if (kind != "rebase" && kind != "am") || file.is_file() {
+            std::fs::write(&file, format!("{message}\n"))?;
+        }
+    }
+    match kind {
+        "merge" => match message.map(str::trim).filter(|message| !message.is_empty()) {
+            Some(message) => {
+                // As typed in the box: its lines starting with `#` are part of it.
+                git_exec_stdin(
+                    root,
+                    &["commit", "--cleanup=whitespace", "-F", "-"],
+                    message,
+                )?;
+            }
+            None => {
+                git_exec_env(root, &["commit", "--no-edit"], &no_editor)?;
+            }
+        },
+        "am" => {
+            let hooks_path = if skip_hooks {
+                let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
+                    AppError::GitError("Could not create an empty hooks folder.".to_string())
+                })?;
+                Some(format!("core.hooksPath={}", dir.display()))
+            } else {
+                None
+            };
+            let mut args: Vec<&str> = match &hooks_path {
+                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
+                None => Vec::new(),
+            };
+            args.extend(["am", "--continue"]);
+            git_exec_env(root, &args, &no_editor)?;
+        }
+        "rebase" | "cherry-pick" | "revert" => {
+            let hooks_path = if skip_hooks {
+                let dir = crate::git::exec::no_hooks_dir().ok_or_else(|| {
+                    AppError::GitError("Could not create an empty hooks folder.".to_string())
+                })?;
+                Some(format!("core.hooksPath={}", dir.display()))
+            } else {
+                None
+            };
+            let hooks: Vec<&str> = match &hooks_path {
+                Some(hooks_path) => vec!["-c", hooks_path.as_str()],
+                None => Vec::new(),
+            };
+            // The message written above is the one typed in the box, without git's comments:
+            // its lines starting with `#` are kept. A rebase commits it through the editor, so
+            // `scissors` cuts only the template git appends below its `>8` line. A cherry-pick
+            // or revert continued by git commits with `--cleanup=strip` whatever the
+            // configuration says: the stopped commit is committed here, as git does it but with
+            // `whitespace`, and git goes on with the commits left, if any.
+            let typed = message.is_some_and(|message| !message.trim().is_empty());
+            let result = if typed && kind != "rebase" {
+                let mut commit = hooks.clone();
+                commit.extend(["commit", "--no-edit", "--cleanup=whitespace"]);
+                git_exec_env(root, &commit, &no_editor).and_then(|_| {
+                    if crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
+                        != Some(kind)
+                    {
+                        return Ok(String::new());
+                    }
+                    let mut next = hooks.clone();
+                    next.extend([kind, "--continue"]);
+                    git_exec_env(root, &next, &no_editor)
+                })
+            } else {
+                let mut args = hooks.clone();
+                if typed {
+                    args.extend(["-c", "commit.cleanup=scissors"]);
+                }
+                args.extend([kind, "--continue"]);
+                git_exec_env(root, &args, &no_editor)
+            };
+            if let Err(ref e) = result
+                && e.to_string().contains("'git am' is in progress")
+            {
+                git_exec_env(root, &["am", "--continue"], &no_editor)?;
+                return Ok(());
+            }
+            if kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            result?;
+        }
+        other => {
+            return Err(AppError::GitError(format!(
+                "No {other} in progress to continue."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Git before 2.56 reschedules a rebase step whose commit a hook refused: the step goes back to
+/// the top of the todo list with its changes still staged, but without the `message` and
+/// `stopped-sha` files of a step stopped by a conflict, and `git rebase --continue` then refuses
+/// the staged changes. Such a step becomes the stop git 2.56 makes of it, so continuing commits
+/// those changes with the replayed commit's message and goes on with the next step. A squash or
+/// fixup is left to git: its message depends on the rest of the chain.
+fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
+    if rebase_dir.join("message").exists()
+        || rebase_dir.join("stopped-sha").exists()
+        || !rebase_dir.join("author-script").is_file()
+    {
+        return;
+    }
+    let Ok(stopped) = git_exec(root, &["rev-parse", "--verify", "-q", "REBASE_HEAD"]) else {
+        return;
+    };
+    let stopped = stopped.trim();
+    let todo_path = rebase_dir.join("git-rebase-todo");
+    let Ok(todo) = std::fs::read_to_string(&todo_path) else {
+        return;
+    };
+    let Some((offset, line)) = todo
+        .split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .find(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+    else {
+        return;
+    };
+    let mut words = line.split_whitespace();
+    let is_pick = matches!(
+        words.next(),
+        Some("pick" | "p" | "reword" | "r" | "edit" | "e")
+    );
+    let is_stopped = words
+        .next()
+        .is_some_and(|hash| hash.len() >= 4 && stopped.starts_with(hash));
+    if !is_pick || !is_stopped || !has_staged_changes(root) {
+        return;
+    }
+    let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", stopped]) else {
+        return;
+    };
+    let rest = format!("{}{}", &todo[..offset], &todo[offset + line.len()..]);
+    let _ = std::fs::write(
+        rebase_dir.join("message"),
+        format!("{}\n", message.trim_end()),
+    )
+    .and_then(|_| std::fs::write(rebase_dir.join("stopped-sha"), format!("{stopped}\n")))
+    .and_then(|_| std::fs::write(&todo_path, rest));
+}
+
+/// `kind` as git sees it: a "rebase" whose `rebase-apply` folder was left by `git am` (an
+/// `applying` file, or no `rebasing` one) is an `am`, continued and aborted as such.
+fn operation_kind<'a>(root: &str, kind: &'a str) -> &'a str {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
+    let is_am = kind == "am"
+        || (kind == "rebase"
+            && git_dir.as_ref().is_some_and(|d| {
+                d.join("rebase-apply/applying").exists()
+                    || (!d.join("rebase-apply/rebasing").exists()
+                        && d.join("rebase-apply").exists())
+            }));
+    if is_am { "am" } else { kind }
+}
+
+/// Aborts the in-progress operation, restoring the state from before it started.
+pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
+    let actual_kind = operation_kind(root, kind);
+
+    match actual_kind {
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
+            let res = git_exec(root, &[actual_kind, "--abort"]);
+            if let Err(ref e) = res
+                && e.to_string().contains("'git am' is in progress")
+                && actual_kind != "am"
+            {
+                return git_exec(root, &["am", "--abort"]).map(|_| ());
+            }
+            if actual_kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            res?;
+            Ok(())
+        }
+        other => Err(AppError::GitError(format!(
+            "No {other} in progress to abort."
+        ))),
+    }
+}
+
+/// How old a lock file must be before CtrlGit offers to remove it. Age alone doesn't make a lock
+/// stale: git holds `index.lock` for the whole of a checkout, merge or `commit -a` with its hooks
+/// (an LFS download, a test suite in `pre-commit`), so the offer also waits for every git CtrlGit
+/// runs in the repository, and says that another program may still be at work.
+pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A lock file in the worktree's Git directory (`index.lock`, `HEAD.lock`) left by a Git command
+/// that was stopped midway, such as when CtrlGit was closed during a rebase: every later
+/// command that writes the index fails until it is removed. Returns its path and age, or `None`
+/// when there is none or it is recent enough to belong to a command still running.
+pub fn stale_lock_file(root: &str) -> Option<(std::path::PathBuf, std::time::Duration)> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    ["index.lock", "HEAD.lock"].into_iter().find_map(|name| {
+        let path = git_dir.join(name);
+        let age = std::fs::metadata(&path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .unwrap_or_default();
+        (age >= STALE_LOCK_AGE).then_some((path, age))
+    })
+}
+
+/// Removes the lock file [`stale_lock_file`] found, if it is still there and still stale.
+pub fn remove_stale_lock_file(root: &str) -> AppResult<String> {
+    let (path, _) = stale_lock_file(root)
+        .ok_or_else(|| AppError::General("No stale Git lock file to remove.".to_string()))?;
+    std::fs::remove_file(&path)?;
+    Ok(path.display().to_string())
+}
+
+/// Whether a git error says a lock file is in the way ("Unable to create '.../index.lock':
+/// File exists").
+pub fn is_lock_file_error(error: &str) -> bool {
+    error.contains(".lock")
+        && (error.contains("File exists") || error.contains("Another git process"))
+}
+
+/// Skips the commit a rebase, cherry-pick or revert stopped at, dropping its changes (and any
+/// resolution of them) and going on with the next one. The way past a commit that became empty
+/// once its conflicts were resolved, which a cherry-pick or revert cannot continue with.
+pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
+    let actual_kind = operation_kind(root, kind);
+
+    match actual_kind {
+        "rebase" | "cherry-pick" | "revert" | "am" => {
+            let res = git_exec_env(root, &[actual_kind, "--skip"], &[("GIT_EDITOR", "true")]);
+            if let Err(ref e) = res
+                && e.to_string().contains("'git am' is in progress")
+                && actual_kind != "am"
+            {
+                return git_exec_env(root, &["am", "--skip"], &[("GIT_EDITOR", "true")])
+                    .map(|_| ());
+            }
+            if actual_kind == "rebase" {
+                crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            res?;
+            Ok(())
+        }
+        other => Err(AppError::GitError(format!(
+            "A {other} has no commit to skip."
+        ))),
+    }
+}
+
+pub fn rebase_continue(root: &str) -> AppResult<()> {
+    continue_operation(root, "rebase", None)
+}
+
+pub fn rebase_abort(root: &str) -> AppResult<()> {
+    abort_operation(root, "rebase")
+}
+
+pub fn merge_abort(root: &str) -> AppResult<()> {
+    git_exec(root, &["merge", "--abort"])?;
+    Ok(())
+}
+
+pub fn merge_continue(root: &str) -> AppResult<()> {
+    git_exec(root, &["commit", "--no-edit"])?;
+    Ok(())
+}

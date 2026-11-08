@@ -1,0 +1,951 @@
+use super::*;
+
+/// `git log --follow --name-status`'s output for three commits, the middle one a merge.
+fn file_history_output() -> Vec<u8> {
+    let commit = |hash: &str, subject: &str| format!("\u{1e}{hash}\0p\0Ann\0a@b\x001\0{subject}\n");
+    let mut output = commit("c3", "edit é");
+    output.push_str("\nM\tnew.txt\n");
+    output.push_str(&commit("c2", "merge"));
+    output.push_str(&commit("c1", "rename"));
+    output.push_str("\nR100\told.txt\tnew.txt\n");
+    output.push_str(&commit("c0", "create"));
+    output.push_str("\nA\told.txt\n");
+    output.into_bytes()
+}
+
+#[test]
+fn the_file_history_reads_the_same_however_git_output_is_cut() {
+    let output = file_history_output();
+    let read = |cuts: &[usize]| {
+        let mut parser = FileHistoryParser::new("new.txt");
+        let (mut entries, mut from) = (Vec::new(), 0);
+        for cut in cuts.iter().copied().chain([output.len()]) {
+            entries.extend(parser.feed(&output[from..cut]));
+            from = cut;
+        }
+        entries.extend(parser.finish());
+        entries
+    };
+    let whole = read(&[]);
+    let summary: Vec<_> = whole
+        .iter()
+        .map(|e| (e.hash.as_str(), e.status.as_str(), e.path.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("c3", "M", "new.txt"),
+            ("c2", "", "new.txt"),
+            ("c1", "R", "new.txt"),
+            ("c0", "A", "old.txt")
+        ]
+    );
+    assert_eq!(whole[0].subject, "edit é");
+    for cut in 0..output.len() {
+        assert_eq!(read(&[cut]), whole, "cut at {cut}");
+    }
+    let every_byte: Vec<usize> = (1..output.len()).collect();
+    assert_eq!(read(&every_byte), whole);
+}
+
+#[test]
+fn a_commit_is_taken_as_soon_as_its_changes_are_there() {
+    // The next one can be the whole walk away.
+    let mut parser = FileHistoryParser::new("a.txt");
+    let first = "\u{1e}c1\0\0Ann\0a@b\x001\0subject\n\nM\ta.txt\n";
+    assert_eq!(parser.feed(first.as_bytes()).len(), 1);
+    assert!(parser.finish().is_empty());
+    // Without them it could still be either.
+    let mut parser = FileHistoryParser::new("a.txt");
+    assert!(
+        parser
+            .feed("\u{1e}c1\0\0Ann\0a@b\x001\0subject\n".as_bytes())
+            .is_empty()
+    );
+    assert_eq!(parser.finish().len(), 1);
+}
+use std::collections::HashSet;
+
+#[test]
+fn a_new_worktree_goes_next_to_the_repository_by_default() {
+    let main = Path::new("/src/app");
+    assert_eq!(
+        default_worktree_path(main, "${repo}.worktrees", "feature/login"),
+        PathBuf::from("/src/app.worktrees/feature-login")
+    );
+    assert_eq!(
+        default_worktree_path(main, "", "main"),
+        PathBuf::from("/src/app.worktrees/main")
+    );
+    assert_eq!(
+        default_worktree_path(main, "trees/${repo}", "x"),
+        PathBuf::from("/src/trees/app/x")
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        default_worktree_path(main, "/wt/${repo}", "refs/heads/a/b"),
+        PathBuf::from("/wt/app/a-b")
+    );
+}
+
+#[test]
+fn only_the_conflicts_block_git_appends_is_cut_from_the_message() {
+    let git_wrote = "Fix it\n\n## Summary\n#123 fixed\n\n# Conflicts:\n#\ta.txt\n#\tb.txt\n";
+    assert_eq!(
+        without_conflicts_comment(git_wrote, "#"),
+        "Fix it\n\n## Summary\n#123 fixed"
+    );
+    // core.commentChar=; and auto: the block starts with that character.
+    let semicolon = "Fix it\n#123\n\n; Conflicts:\n;\ta.txt\n";
+    assert_eq!(without_conflicts_comment(semicolon, ";"), "Fix it\n#123");
+    assert_eq!(without_conflicts_comment(semicolon, "auto"), "Fix it\n#123");
+    assert_eq!(
+        without_conflicts_comment(semicolon, "#"),
+        semicolon.trim(),
+        "another character's block is text"
+    );
+    // No block: nothing is cut, not even a last line starting with `#`.
+    assert_eq!(
+        without_conflicts_comment("Merge x\n\n#7\n", "#"),
+        "Merge x\n\n#7"
+    );
+}
+
+#[test]
+fn paths_git_would_quote_are_quoted_in_patch_headers() {
+    assert_eq!(patch_path("a/", "my file.txt"), "a/my file.txt");
+    assert_eq!(patch_path("b/", "caffè.txt"), "b/caffè.txt");
+    assert_eq!(patch_path("a/", "tab\there.txt"), r#""a/tab\there.txt""#);
+    assert_eq!(patch_path("b/", "q\"uote\\x\u{1}"), r#""b/q\"uote\\x\001""#);
+}
+
+#[test]
+fn autocrlf_is_set_and_removed_in_the_repository_config() {
+    let tmp = std::env::temp_dir().join(format!("ctrlgit_autocrlf_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let root = tmp.to_str().unwrap();
+    git_exec(root, &["init", "-q"]).expect("git init");
+
+    assert_eq!(get_autocrlf(root, false), None);
+    set_autocrlf(root, false, Some("input")).expect("set autocrlf");
+    assert_eq!(get_autocrlf(root, false).as_deref(), Some("input"));
+    set_autocrlf(root, false, None).expect("unset autocrlf");
+    assert_eq!(get_autocrlf(root, false), None);
+    set_autocrlf(root, false, None).expect("unsetting twice is fine");
+    assert!(set_autocrlf(root, false, Some("yes")).is_err());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn line_endings_follow_the_setting_or_the_existing_file() {
+    let mixed = "a\r\nb\nc\n";
+    assert_eq!(LineEnding::Lf.apply(mixed, None), "a\nb\nc\n");
+    assert_eq!(LineEnding::Crlf.apply(mixed, None), "a\r\nb\r\nc\r\n");
+    assert_eq!(
+        LineEnding::Auto.apply(mixed, Some("x\r\ny\r\n")),
+        "a\r\nb\r\nc\r\n"
+    );
+    assert_eq!(LineEnding::Auto.apply(mixed, Some("x\ny\n")), "a\nb\nc\n");
+    // A file that already mixes both, or a new one, is written as given.
+    assert_eq!(LineEnding::Auto.apply(mixed, Some("x\r\ny\n")), mixed);
+    assert_eq!(LineEnding::Auto.apply(mixed, None), mixed);
+    assert_eq!(LineEnding::from_setting("CRLF"), LineEnding::Crlf);
+    assert_eq!(LineEnding::from_setting("anything"), LineEnding::Auto);
+}
+
+#[test]
+fn a_rewritten_commit_drops_its_signature_and_keeps_merged_tags() {
+    let object = b"tree 1111111111111111111111111111111111111111\n\
+parent aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+parent bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
+author Ada <ada@example.invalid> 1000000000 +0100\n\
+committer Ada <ada@example.invalid> 1000000000 +0100\n\
+encoding ISO-8859-1\n\
+mergetag object cccccccccccccccccccccccccccccccccccccccc\n type commit\n tag v1\n\
+gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\
+\n\
+message\n";
+    let new_ids: std::collections::HashMap<String, String> =
+        [("a".repeat(40), "d".repeat(40))].into_iter().collect();
+    let kept = rewrite_commit_object(object, &new_ids, "Me <me@example.invalid> 2 +0000", None);
+    let kept = String::from_utf8(kept).unwrap();
+    assert_eq!(
+        kept,
+        format!(
+            "tree {}\nparent {}\nparent {}\nauthor Ada <ada@example.invalid> 1000000000 +0100\n\
+committer Me <me@example.invalid> 2 +0000\nencoding ISO-8859-1\n\
+mergetag object {}\n type commit\n tag v1\n\nmessage\n",
+            "1".repeat(40),
+            "d".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40)
+        )
+    );
+    // A new message is UTF-8: the old encoding header goes with the old message.
+    let reworded = rewrite_commit_object(
+        object,
+        &new_ids,
+        "Me <me@example.invalid> 2 +0000",
+        Some(b"new\n"),
+    );
+    let reworded = String::from_utf8(reworded).unwrap();
+    assert!(
+        !reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"),
+        "{reworded}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn where_links_cannot_be_made_a_link_to_a_file_is_copied_and_one_to_a_folder_is_not() {
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_copy_link_fallback_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("from/folder")).unwrap();
+    std::fs::create_dir_all(dir.join("to")).unwrap();
+    std::fs::write(dir.join("from/file.txt"), "content\n").unwrap();
+    std::os::unix::fs::symlink("file.txt", dir.join("from/alias.txt")).unwrap();
+    std::os::unix::fs::symlink("folder", dir.join("from/alias-dir")).unwrap();
+    // As on Windows without Developer Mode.
+    let refused = |_: &Path, _: &Path, _: bool| Err(std::io::Error::other("privilege not held"));
+
+    copy_link_with(
+        &dir.join("from/alias.txt"),
+        &dir.join("to/alias.txt"),
+        refused,
+    )
+    .expect("a copy of the file");
+    let copied = dir.join("to/alias.txt");
+    assert!(!copied.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "content\n");
+    copy_link_with(
+        &dir.join("from/alias-dir"),
+        &dir.join("to/alias-dir"),
+        refused,
+    )
+    .expect_err("a link to a folder is never followed");
+    assert!(dir.join("to/alias-dir").symlink_metadata().is_err());
+    // Where links can be made, a link stays a link.
+    copy_link_with(
+        &dir.join("from/alias.txt"),
+        &dir.join("to/link.txt"),
+        make_link,
+    )
+    .expect("a link");
+    assert_eq!(
+        std::fs::read_link(dir.join("to/link.txt")).unwrap(),
+        Path::new("file.txt")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn gitignore_patterns_name_one_file_literally() {
+    assert_eq!(gitignore_escape("a[1]*?.txt"), r"a\[1\]\*\?.txt");
+    assert_eq!(gitignore_escape("#x!y\\z"), r"\#x\!y\\z");
+    assert_eq!(gitignore_escape("end  "), r"end\ \ ");
+    assert_eq!(
+        gitignore_path_pattern("/src/[slug]/", true),
+        r"/src/\[slug\]/"
+    );
+    let options = GitignoreOptions::for_path("app/[id]/page.t?x");
+    assert_eq!(options.file_pattern, r"/app/\[id\]/page.t\?x");
+    assert_eq!(options.ext_pattern.as_deref(), Some(r"*.t\?x"));
+    assert_eq!(options.dir_pattern.as_deref(), Some(r"/app/\[id\]/"));
+}
+
+#[test]
+fn test_gitignore_options_for_various_paths() {
+    let opt1 = GitignoreOptions::for_path("notes.txt");
+    assert_eq!(opt1.file_pattern, "/notes.txt");
+    assert_eq!(opt1.ext_pattern.as_deref(), Some("*.txt"));
+    assert_eq!(opt1.dir_pattern, None);
+    assert_eq!(opt1.top_dir_pattern, None);
+
+    let opt2 = GitignoreOptions::for_path("target/debug/app.log");
+    assert_eq!(opt2.file_pattern, "/target/debug/app.log");
+    assert_eq!(opt2.ext_pattern.as_deref(), Some("*.log"));
+    assert_eq!(opt2.dir_pattern.as_deref(), Some("/target/debug/"));
+    assert_eq!(opt2.top_dir_pattern.as_deref(), Some("/target/"));
+
+    let opt3 = GitignoreOptions::for_path(".env");
+    assert_eq!(opt3.file_pattern, "/.env");
+    assert_eq!(opt3.ext_pattern, None);
+    assert_eq!(opt3.dir_pattern, None);
+
+    let opt4 = GitignoreOptions::for_path("a/b/c/binary");
+    assert_eq!(opt4.file_pattern, "/a/b/c/binary");
+    assert_eq!(opt4.ext_pattern, None);
+    assert_eq!(opt4.dir_pattern.as_deref(), Some("/a/b/c/"));
+    assert_eq!(opt4.top_dir_pattern.as_deref(), Some("/a/"));
+}
+
+#[test]
+fn test_add_to_gitignore_creates_and_appends() {
+    let temp = std::env::temp_dir().join(format!("ctrlgit_gitignore_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("create temp dir");
+    let root = temp.to_str().unwrap();
+
+    // 1. Creates new .gitignore
+    add_to_gitignore(root, "*.log").expect("add *.log");
+    let path = temp.join(".gitignore");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "*.log
+"
+    );
+
+    // 2. Appends another pattern
+    add_to_gitignore(root, "/target/").expect("add /target/");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "*.log
+/target/
+"
+    );
+
+    // 3. Idempotent: adding existing does not duplicate
+    add_to_gitignore(root, "*.log").expect("duplicate add");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "*.log
+/target/
+"
+    );
+
+    // 4. Multiple patterns
+    add_patterns_to_gitignore(root, &["/secret.env".into(), "*.tmp".into()]).expect("add multiple");
+    let content = std::fs::read_to_string(&path).unwrap();
+    assert!(content.contains(
+        "/secret.env
+"
+    ));
+    assert!(content.contains(
+        "*.tmp
+"
+    ));
+}
+
+#[test]
+fn test_build_hunk_patch_stage_and_unstage() {
+    let diff = r#"diff --git a/multi.txt b/multi.txt
+index 84275f9..1913d68 100644
+--- a/multi.txt
++++ b/multi.txt
+@@ -1,4 +1,4 @@
+ line1
+-line2
++line2_mod
+ line3
+ line4
+@@ -10,4 +10,4 @@
+ line10
+-line11
++line11_mod
+ line12
+ line13
+"#;
+
+    // Stage Hunk 0 only
+    let patch0 = build_hunk_patch(diff, "multi.txt", 0, SelectedPatchMode::Stage)
+        .expect("hunk 0 patch should be generated");
+    assert!(patch0.contains("+line2_mod"));
+    assert!(!patch0.contains("+line11_mod"));
+
+    // Stage Hunk 1 only
+    let patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Stage)
+        .expect("hunk 1 patch should be generated");
+    assert!(!patch1.contains("+line2_mod"));
+    assert!(patch1.contains("+line11_mod"));
+
+    // Unstage Hunk 1
+    let unstage_patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Unstage)
+        .expect("unstage hunk 1 patch");
+    assert!(unstage_patch1.contains("+line11_mod"));
+}
+
+#[test]
+fn test_build_selected_patch_stage_partial() {
+    let diff = r#"diff --git a/foo.txt b/foo.txt
+index 84275f9..1913d68 100644
+--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,5 @@
+ line1
+-line2
+-line3
++line2_mod
++line3_mod
+ line4
++line5_add
+"#;
+
+    let mut sel = HashSet::new();
+    // Hunk 0:
+    // line 0: line1
+    // line 1: -line2 (select)
+    // line 2: -line3
+    // line 3: +line2_mod (select)
+    // line 4: +line3_mod
+    // line 5: line4
+    // line 6: +line5_add
+    sel.insert((0, 1));
+    sel.insert((0, 3));
+
+    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+        .expect("patch should be generated");
+
+    assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n"));
+    // The row -line2 | +line2_mod is staged where it is, before line3 which stays.
+    assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3\n line4\n"));
+    assert!(!patch.contains("+line3_mod"));
+    assert!(!patch.contains("+line5_add"));
+}
+
+#[test]
+fn test_build_selected_patch_crlf_preserves_line_endings() {
+    // git ends the header with `\n` and the lines of a CRLF file with `\r\n`.
+    let diff = "diff --git a/foo.txt b/foo.txt\n\
+index 84275f9..1913d68 100644\n\
+--- a/foo.txt\n\
++++ b/foo.txt\n\
+@@ -1,4 +1,5 @@\n\
+ line1\r\n\
+-line2\r\n\
+-line3\r\n\
++line2_mod\r\n\
++line3_mod\r\n\
+ line4\r\n\
++line5_add\r\n";
+
+    let mut sel = HashSet::new();
+    sel.insert((0, 1));
+    sel.insert((0, 3));
+
+    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+        .expect("patch should be generated");
+
+    assert_eq!(
+        patch,
+        "--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n line1\r\n-line2\r\n+line2_mod\r\n line3\r\n line4\r\n"
+    );
+}
+
+#[test]
+fn test_build_selected_patch_discard_partial() {
+    let diff = r#"--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,5 @@
+ line1
+-line2
+-line3
++line2_mod
++line3_mod
+ line4
++line5_add
+"#;
+
+    let mut sel = HashSet::new();
+    // Discarding only line2 changes: -line2 and +line2_mod
+    sel.insert((0, 1));
+    sel.insert((0, 3));
+
+    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Discard)
+        .expect("patch should be generated");
+
+    assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,5 +1,5 @@\n"));
+    assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3_mod\n line4\n"));
+    assert!(!patch.contains("-line3"));
+}
+
+#[test]
+fn test_build_selected_patch_empty_or_context_only() {
+    let diff = r#"--- a/foo.txt
++++ b/foo.txt
+@@ -1,4 +1,4 @@
+ line1
+-line2
++line2_mod
+ line3
+"#;
+
+    let sel_empty = HashSet::new();
+    assert!(build_selected_patch(diff, "foo.txt", &sel_empty, SelectedPatchMode::Stage).is_none());
+
+    let mut sel_context_only = HashSet::new();
+    sel_context_only.insert((0, 0)); // line1 is context
+    sel_context_only.insert((0, 3)); // line3 is context
+    assert!(
+        build_selected_patch(diff, "foo.txt", &sel_context_only, SelectedPatchMode::Stage)
+            .is_none()
+    );
+}
+
+#[test]
+fn test_build_selected_patch_new_file() {
+    let diff = r#"--- /dev/null
++++ b/new_file.txt
+@@ -0,0 +1,3 @@
++first
++second
++third
+"#;
+
+    let mut sel = HashSet::new();
+    sel.insert((0, 0)); // +first
+    sel.insert((0, 2)); // +third
+
+    let patch = build_selected_patch(diff, "new_file.txt", &sel, SelectedPatchMode::Stage)
+        .expect("patch should be generated");
+
+    assert!(patch.starts_with("--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1,2 @@\n"));
+    assert!(patch.contains("+first\n+third\n"));
+    assert!(!patch.contains("+second"));
+}
+
+#[test]
+fn test_live_selected_patch_operations() {
+    let tmp = std::env::temp_dir().join(format!(
+        "ctrlgit_selected_patch_test_{}",
+        std::process::id()
+    ));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let root = tmp.to_str().unwrap();
+
+    git_exec(root, &["init"]).expect("git init");
+    git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+    git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+    let file_path = tmp.join("foo.txt");
+    std::fs::write(&file_path, "line1\nline2\nline3\nline4\n").expect("write file");
+    git_exec(root, &["add", "foo.txt"]).expect("git add");
+    git_exec(root, &["commit", "-m", "init"]).expect("git commit");
+
+    std::fs::write(
+        &file_path,
+        "line1\nline2_mod\nline3_mod\nline4\nline5_add\n",
+    )
+    .expect("write file");
+
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "foo.txt", "M").expect("get diff");
+    let mut sel = HashSet::new();
+    // Select only line2 changes: -line2 (idx 1), +line2_mod (idx 3)
+    sel.insert((0, 1));
+    sel.insert((0, 3));
+
+    let stage_patch = build_selected_patch(&diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+        .expect("build stage patch");
+    stage_selected_patch(root, &stage_patch).expect("stage patch");
+
+    let staged_diff =
+        get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").expect("staged diff");
+    assert!(staged_diff.contains("+line2_mod"));
+    assert!(!staged_diff.contains("+line3_mod"));
+    assert!(!staged_diff.contains("+line5_add"));
+
+    // The modified line is staged in its place, line3 after it.
+    let index = git_exec(root, &["show", ":foo.txt"]).expect("index content");
+    assert_eq!(
+        index.as_bytes(),
+        "line1\nline2_mod\nline3\nline4\n".as_bytes()
+    );
+
+    // Now unstage line2_mod
+    // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
+    let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
+    let unstage_patch =
+        build_selected_patch(&staged_diff, "foo.txt", &sel, SelectedPatchMode::Unstage)
+            .expect("build unstage patch");
+    unstage_selected_patch(root, &unstage_patch).expect("unstage patch");
+
+    let staged_diff_after =
+        get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").unwrap_or_default();
+    assert!(!staged_diff_after.contains("+line2_mod"));
+
+    // Now discard line5_add
+    let unstaged_diff =
+        get_file_diff(root, &DiffSource::Unstaged, "foo.txt", "M").expect("unstaged diff");
+    let mut sel_discard = HashSet::new();
+    sel_discard.insert((0, 6)); // +line5_add
+    let discard_patch = build_selected_patch(
+        &unstaged_diff,
+        "foo.txt",
+        &sel_discard,
+        SelectedPatchMode::Discard,
+    )
+    .expect("build discard patch");
+    discard_selected_patch(root, &discard_patch).expect("discard patch");
+
+    let content_after = std::fs::read_to_string(&file_path).expect("read content");
+    assert!(!content_after.contains("line5_add"));
+    assert!(content_after.contains("line2_mod"));
+    assert!(content_after.contains("line3_mod"));
+}
+
+#[test]
+fn test_live_selected_patch_operations_crlf() {
+    let tmp = std::env::temp_dir().join(format!(
+        "ctrlgit_selected_patch_crlf_test_{}",
+        std::process::id()
+    ));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let root = tmp.to_str().unwrap();
+
+    git_exec(root, &["init"]).expect("git init");
+    git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+    git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+    git_exec(root, &["config", "core.autocrlf", "false"]).expect("git config autocrlf false");
+
+    let file_path = tmp.join("crlf_file.txt");
+    std::fs::write(&file_path, b"line1\r\nline2\r\nline3\r\nline4\r\n").expect("write file");
+    git_exec(root, &["add", "crlf_file.txt"]).expect("git add");
+    git_exec(root, &["commit", "-m", "init"]).expect("git commit");
+
+    std::fs::write(
+        &file_path,
+        b"line1\r\nline2_mod\r\nline3_mod\r\nline4\r\nline5_add\r\n",
+    )
+    .expect("write modified crlf file");
+
+    let diff = get_file_diff(root, &DiffSource::Unstaged, "crlf_file.txt", "M").expect("get diff");
+    assert!(
+        diff.contains("\r\n"),
+        "diff must preserve CRLF line endings from repository file"
+    );
+
+    let mut sel = HashSet::new();
+    // Select line2 modification: -line2 (idx 1), +line2_mod (idx 3)
+    sel.insert((0, 1));
+    sel.insert((0, 3));
+
+    let stage_patch = build_selected_patch(&diff, "crlf_file.txt", &sel, SelectedPatchMode::Stage)
+        .expect("build stage patch");
+    assert!(stage_patch.contains("\r\n"), "patch must preserve CRLF");
+    stage_selected_patch(root, &stage_patch).expect("stage patch on CRLF file must succeed");
+
+    let staged_diff =
+        get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").expect("staged diff");
+    assert!(staged_diff.contains("+line2_mod"));
+    assert!(!staged_diff.contains("+line3_mod"));
+
+    // The modified line is staged in its place, line3 after it.
+    let index = git_exec(root, &["show", ":crlf_file.txt"]).expect("index content");
+    assert_eq!(
+        index.as_bytes(),
+        b"line1\r\nline2_mod\r\nline3\r\nline4\r\n"
+    );
+
+    // Unstage line2_mod
+    // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
+    let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
+    let unstage_patch = build_selected_patch(
+        &staged_diff,
+        "crlf_file.txt",
+        &sel,
+        SelectedPatchMode::Unstage,
+    )
+    .expect("build unstage patch");
+    unstage_selected_patch(root, &unstage_patch).expect("unstage patch on CRLF file must succeed");
+
+    let staged_diff_after =
+        get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").unwrap_or_default();
+    assert!(!staged_diff_after.contains("+line2_mod"));
+
+    // Discard line5_add
+    let unstaged_diff =
+        get_file_diff(root, &DiffSource::Unstaged, "crlf_file.txt", "M").expect("unstaged diff");
+    let mut sel_discard = HashSet::new();
+    sel_discard.insert((0, 6)); // +line5_add
+    let discard_patch = build_selected_patch(
+        &unstaged_diff,
+        "crlf_file.txt",
+        &sel_discard,
+        SelectedPatchMode::Discard,
+    )
+    .expect("build discard patch");
+    discard_selected_patch(root, &discard_patch).expect("discard patch on CRLF file must succeed");
+
+    let content_after = std::fs::read(&file_path).expect("read content");
+    let content_str = String::from_utf8_lossy(&content_after);
+    assert!(!content_str.contains("line5_add"));
+    assert!(content_str.contains("line2_mod"));
+    assert!(content_str.contains("line3_mod"));
+}
+
+#[test]
+fn test_live_checkout_and_fast_forward() {
+    let tmp = std::env::temp_dir().join(format!("ctrlgit_ff_test_{}", std::process::id()));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let root = tmp.to_str().unwrap();
+
+    git_exec(root, &["init"]).expect("git init");
+    git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+    git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+    std::fs::write(tmp.join("file.txt"), "v1\n").expect("write file");
+    git_exec(root, &["add", "file.txt"]).expect("git add");
+    git_exec(root, &["commit", "-m", "commit 1"]).expect("git commit");
+
+    // Create a simulated remote ref `refs/remotes/origin/feat`
+    std::fs::write(tmp.join("file.txt"), "v2\n").expect("write file");
+    git_exec(root, &["commit", "-am", "commit 2"]).expect("git commit");
+    let commit2 = git_exec(root, &["rev-parse", "HEAD"])
+        .expect("rev-parse")
+        .trim()
+        .to_string();
+
+    git_exec(root, &["update-ref", "refs/remotes/origin/feat", &commit2]).expect("update-ref");
+
+    // Reset local branch to commit 1
+    git_exec(root, &["reset", "--hard", "HEAD~1"]).expect("reset");
+    let commit1 = git_exec(root, &["rev-parse", "HEAD"])
+        .expect("rev-parse")
+        .trim()
+        .to_string();
+    assert_ne!(commit1, commit2);
+
+    // 1. Checkout origin/feat when local 'feat' does not exist -> creates tracking branch
+    checkout(root, "origin/feat").expect("checkout origin/feat");
+    let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("rev-parse");
+    assert_eq!(current_branch.trim(), "feat");
+    let current_hash = git_exec(root, &["rev-parse", "HEAD"])
+        .expect("rev-parse")
+        .trim()
+        .to_string();
+    assert_eq!(current_hash, commit2);
+
+    // Switch back to master/main
+    let default_branch = if git_exec(root, &["rev-parse", "--verify", "refs/heads/main"]).is_ok() {
+        "main"
+    } else {
+        "master"
+    };
+    checkout(root, default_branch).expect("checkout default");
+
+    // 2. Test fast_forward function: fast-forward default branch to commit 2
+    fast_forward(root, &commit2).expect("fast_forward");
+    let head_after_ff = git_exec(root, &["rev-parse", "HEAD"])
+        .expect("rev-parse")
+        .trim()
+        .to_string();
+    assert_eq!(head_after_ff, commit2);
+}
+
+#[test]
+fn test_live_stash_operations() {
+    let tmp = std::env::temp_dir().join(format!("ctrlgit_stash_test_{}", std::process::id()));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let root = tmp.to_str().unwrap();
+
+    git_exec(root, &["init"]).expect("git init");
+    git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+    git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+
+    std::fs::write(tmp.join("base.txt"), "hello base\n").expect("write file");
+    git_exec(root, &["add", "base.txt"]).expect("git add");
+    git_exec(root, &["commit", "-m", "initial"]).expect("git commit");
+
+    // Create dirty working tree change
+    std::fs::write(tmp.join("work.txt"), "stashed work\n").expect("write work file");
+    assert!(tmp.join("work.txt").exists());
+
+    // 1. Stash push
+    stash_push(root, None, false, Some("test stash 1")).expect("stash push");
+    assert!(
+        !tmp.join("work.txt").exists(),
+        "untracked work.txt should be stashed"
+    );
+
+    let stash_list = git_exec(root, &["stash", "list"]).expect("stash list");
+    assert!(stash_list.contains("test stash 1"));
+
+    // 2. Stash apply
+    stash_apply(root, "stash@{0}").expect("stash apply");
+    assert!(
+        tmp.join("work.txt").exists(),
+        "work.txt should be restored after apply"
+    );
+
+    // Discard applied changes so stash_branch can restore cleanly
+    std::fs::remove_file(tmp.join("work.txt")).expect("remove file");
+
+    // 3. Stash branch
+    stash_branch(root, "stash-test-branch", "stash@{0}").expect("stash branch");
+    let current_branch = git_exec(root, &["rev-parse", "--abbrev-ref", "HEAD"]).expect("rev-parse");
+    assert_eq!(current_branch.trim(), "stash-test-branch");
+    assert!(
+        tmp.join("work.txt").exists(),
+        "work.txt should exist on new branch"
+    );
+
+    // Create another stash and clear
+    std::fs::write(tmp.join("temp.txt"), "temp\n").expect("write temp");
+    stash_push(root, None, false, Some("temp stash")).expect("stash push");
+    stash_clear(root).expect("stash clear");
+    let list_after_clear = git_exec(root, &["stash", "list"]).expect("stash list");
+    assert!(
+        list_after_clear.trim().is_empty(),
+        "stash list should be empty after clear"
+    );
+}
+
+#[test]
+fn test_stash_push_options_include_untracked_flag() {
+    let tmp = std::env::temp_dir().join(format!("ctrlgit_stash_options_{}", std::process::id()));
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    std::fs::create_dir_all(&tmp).expect("create repo");
+    let root = tmp.to_str().unwrap();
+
+    git_exec(root, &["init"]).expect("git init");
+    git_exec(root, &["config", "user.name", "test"]).expect("git config name");
+    git_exec(root, &["config", "user.email", "test@test.com"]).expect("git config email");
+    // Keep LF checkouts so content assertions also hold on Windows runners.
+    git_exec(root, &["config", "core.autocrlf", "false"]).expect("git config autocrlf");
+    std::fs::write(tmp.join("tracked.txt"), "base\n").expect("write tracked file");
+    git_exec(root, &["add", "tracked.txt"]).expect("git add");
+    git_exec(root, &["commit", "-m", "initial"]).expect("git commit");
+
+    std::fs::write(tmp.join("tracked.txt"), "changed\n").expect("modify tracked file");
+    std::fs::write(tmp.join("untracked.txt"), "new\n").expect("write untracked file");
+    stash_push_with_options(root, None, false, false, Some("tracked only"))
+        .expect("stash tracked only");
+    assert!(
+        tmp.join("untracked.txt").exists(),
+        "untracked file should remain when disabled"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+
+    stash_apply(root, "stash@{0}").expect("apply tracked stash");
+    std::fs::remove_file(tmp.join("untracked.txt")).expect("remove untracked file");
+    stash_push_with_options(root, None, false, true, Some("including untracked"))
+        .expect("stash with untracked");
+    assert!(
+        !tmp.join("untracked.txt").exists(),
+        "untracked file should be stashed when enabled"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_editor_detection_and_open_in_editor() {
+    // Non-existent command should return false / None
+    assert!(!is_editor_available("non_existent_binary_foo_bar_xyz"));
+    assert_eq!(
+        get_editor_detected_path("non_existent_binary_foo_bar_xyz"),
+        None
+    );
+
+    // Path that does not exist should return error on open_in_editor
+    let err = open_in_editor("/path/that/does/not/exist/99999", "code");
+    assert!(err.is_err());
+
+    // Test with a known system binary like 'sh' or 'ls'
+    assert!(is_editor_available("sh"));
+    let sh_path = get_editor_detected_path("sh");
+    assert!(sh_path.is_some());
+
+    // Test build_editor_args automatically adds -n for VS Code family
+    let args = build_editor_args("code", vec![]);
+    assert_eq!(args, vec!["-n"]);
+
+    let args_cursor = build_editor_args("cursor", vec![]);
+    assert_eq!(args_cursor, vec!["-n"]);
+
+    // Windows launchers
+    for bin in ["code.cmd", "code.exe", "cursor.cmd", "codium.bat"] {
+        assert_eq!(build_editor_args(bin, vec![]), vec!["-n"], "{bin}");
+    }
+
+    // Does not duplicate -n or override -r
+    let args_existing_n = build_editor_args("code", vec!["-n".to_string()]);
+    assert_eq!(args_existing_n, vec!["-n"]);
+
+    let args_reuse = build_editor_args("code", vec!["-r".to_string()]);
+    assert_eq!(args_reuse, vec!["-r"]);
+
+    // Other editors are untouched
+    let args_zed = build_editor_args("zed", vec![]);
+    assert!(args_zed.is_empty());
+}
+
+#[test]
+fn test_clone_repository_and_name_extraction() {
+    assert_eq!(
+        extract_repo_name_from_url("https://github.com/rust-lang/rust.git"),
+        "rust"
+    );
+    assert_eq!(
+        extract_repo_name_from_url("https://github.com/rust-lang/rust"),
+        "rust"
+    );
+    assert_eq!(
+        extract_repo_name_from_url("https://github.com/rust-lang/rust/"),
+        "rust"
+    );
+    assert_eq!(
+        extract_repo_name_from_url("git@github.com:torvalds/linux.git"),
+        "linux"
+    );
+    assert_eq!(
+        extract_repo_name_from_url("ssh://git@gitlab.com/group/subgroup/project.git"),
+        "project"
+    );
+    assert_eq!(extract_repo_name_from_url(""), "");
+
+    // Empty URL or target directory should return error
+    assert!(clone_repository("", "/tmp/some_dir", false).is_err());
+    assert!(clone_repository("https://example.com/repo.git", "", false).is_err());
+}
+
+#[test]
+fn test_tag_lifecycle() {
+    let tmp = std::env::temp_dir().join(format!(
+        "ctrlgit_tag_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp_str = tmp.to_string_lossy().to_string();
+
+    let _ = git_exec(&tmp_str, &["init"]);
+    let _ = git_exec(&tmp_str, &["config", "user.name", "Tester"]);
+    let _ = git_exec(&tmp_str, &["config", "user.email", "test@example.com"]);
+    let test_file = tmp.join("file.txt");
+    std::fs::write(&test_file, "hello").unwrap();
+    let _ = git_exec(&tmp_str, &["add", "file.txt"]);
+    let _ = git_exec(&tmp_str, &["commit", "-m", "initial"]);
+
+    // Create tag
+    assert!(create_tag(&tmp_str, "v1.0.0", "HEAD", Some("Release 1.0.0"), false).is_ok());
+    let tags_out = git_exec(&tmp_str, &["tag"]).unwrap();
+    assert!(tags_out.contains("v1.0.0"));
+
+    // Delete tag
+    assert!(delete_tag(&tmp_str, "v1.0.0").is_ok());
+    let tags_out2 = git_exec(&tmp_str, &["tag"]).unwrap();
+    assert!(!tags_out2.contains("v1.0.0"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

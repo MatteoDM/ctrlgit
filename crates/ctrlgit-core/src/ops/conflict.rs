@@ -1,0 +1,729 @@
+//! Conflicts: their versions, resolving them, the markers left, line endings, and rerere.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictVersions {
+    pub base: Option<String>,
+    pub current: Option<String>,
+    pub incoming: Option<String>,
+    pub working: Option<String>,
+    pub working_error: Option<String>,
+    /// The conflicts of `working` with each side whole (see `conflict_text`), when they could
+    /// be worked out.
+    pub whole_conflicts: Option<Vec<crate::conflict_text::ConflictPiece>>,
+}
+
+pub fn get_unresolved_conflict_paths(root: &str) -> AppResult<Vec<String>> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_paths(root) {
+            Ok(paths) => return Ok(paths),
+            Err(e) => log::debug!("in-process ls-files --unmerged fell back to git: {e}"),
+        }
+    }
+    let output = git_exec(root, &["ls-files", "--unmerged", "-z"])?;
+    let mut paths = std::collections::BTreeSet::new();
+    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+        if let Some((_, path)) = entry.split_once('\t') {
+            paths.insert(path.to_string());
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+/// Parses `git ls-files` stage records (`<mode> <hash> <stage>\t<path>\0`) into a map by path.
+fn parse_stage_records(
+    output: &str,
+) -> std::collections::BTreeMap<String, Vec<(String, String, u8)>> {
+    let mut by_path: std::collections::BTreeMap<String, Vec<(String, String, u8)>> =
+        std::collections::BTreeMap::new();
+    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut parts = meta.split_whitespace();
+        let (Some(mode), Some(hash), Some(stage_str)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(stage) = stage_str.parse::<u8>() else {
+            continue;
+        };
+        by_path.entry(path.to_string()).or_default().push((
+            mode.to_string(),
+            hash.to_string(),
+            stage,
+        ));
+    }
+    by_path
+}
+
+/// Restores conflicted files of the current commit/operation back to their initial unmerged state
+/// (including files already staged/marked resolved, via Git's `REUC` resolve-undo index records).
+/// When `paths` is `None`, resets every conflict of the current commit; otherwise resets only the
+/// requested `paths`. Returns how many files were reset.
+pub fn restart_conflict_resolution(root: &str, paths: Option<&[String]>) -> AppResult<usize> {
+    let unmerged = if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_stage_records(root) {
+            Ok(records) => records,
+            Err(e) => {
+                log::debug!("in-process ls-files --unmerged fell back to git: {e}");
+                let out = git_exec(root, &["ls-files", "--unmerged", "-z"]).unwrap_or_default();
+                parse_stage_records(&out)
+            }
+        }
+    } else {
+        let out = git_exec(root, &["ls-files", "--unmerged", "-z"]).unwrap_or_default();
+        parse_stage_records(&out)
+    };
+    let need_resolve_undo = match paths {
+        None => true,
+        Some(filter) => filter.iter().any(|p| !unmerged.contains_key(p)),
+    };
+    let resolve_undo = if need_resolve_undo {
+        let resolve_undo_out =
+            git_exec(root, &["ls-files", "--resolve-undo", "-z"]).unwrap_or_default();
+        parse_stage_records(&resolve_undo_out)
+    } else {
+        std::collections::BTreeMap::new()
+    };
+
+    let mut targets: std::collections::BTreeSet<String> = resolve_undo
+        .keys()
+        .chain(unmerged.keys())
+        .cloned()
+        .collect();
+    if let Some(filter) = paths {
+        let wanted: std::collections::HashSet<&str> = filter.iter().map(String::as_str).collect();
+        targets.retain(|p| wanted.contains(p.as_str()));
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+
+    let target_list: Vec<String> = targets.iter().cloned().collect();
+    for batch in command_line_batches(&target_list) {
+        let batch_paths: Vec<String> = batch.iter().map(|p| format!(":(literal){p}")).collect();
+        if git_exec_paths(root, &["checkout", "--conflict=merge"], &batch_paths).is_ok() {
+            continue;
+        }
+        for (path, literal_path) in batch.iter().zip(&batch_paths) {
+            if git_exec_paths(
+                root,
+                &["checkout", "--conflict=merge"],
+                std::slice::from_ref(literal_path),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            // Modify/delete or add/add conflict where a stage is missing: restore stages from
+            // resolve-undo if the file was already staged/removed, then restore the working file.
+            if let Some(entries) = resolve_undo.get(path) {
+                let mut info = format!("0 0000000000000000000000000000000000000000\t{path}\n");
+                for (mode, hash, stage) in entries {
+                    info.push_str(&format!("{mode} {hash} {stage}\t{path}\n"));
+                }
+                git_exec_stdin(root, &["update-index", "--index-info"], &info)?;
+            }
+            let stages = resolve_undo.get(path).or_else(|| unmerged.get(path));
+            if let Some(entries) = stages {
+                let has_stage = |s: u8| entries.iter().any(|(_, _, stage)| *stage == s);
+                if has_stage(2) {
+                    let _ = git_exec_paths(
+                        root,
+                        &["checkout", "--stage=2"],
+                        std::slice::from_ref(literal_path),
+                    );
+                } else if has_stage(3) {
+                    let _ = git_exec_paths(
+                        root,
+                        &["checkout", "--stage=3"],
+                        std::slice::from_ref(literal_path),
+                    );
+                }
+            }
+        }
+    }
+    Ok(targets.len())
+}
+
+pub fn get_conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
+    crate::git::inproc::config_checked_once(|| conflict_versions(root, path))
+}
+
+fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
+    let stage_entries = conflict_stage_entries(root, path)?;
+    let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
+    // The three versions in one in-process read; git shows each one otherwise.
+    let blobs: Vec<(u8, &str)> = (1..=3)
+        .filter_map(|stage| match stage_entries.get(&stage) {
+            Some((mode, object_id)) if mode != "160000" => Some((stage, object_id.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut texts: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
+    if crate::git::inproc::enabled() && !blobs.is_empty() {
+        let ids: Vec<&str> = blobs.iter().map(|(_, id)| *id).collect();
+        match crate::git::inproc::blob_texts(root, &ids) {
+            Ok(found) => texts = blobs.iter().map(|(stage, _)| *stage).zip(found).collect(),
+            Err(e) => log::debug!("in-process conflict versions fell back to git: {e}"),
+        }
+    }
+    let stage_content = |stage: u8| -> AppResult<Option<String>> {
+        if let Some((mode, object_id)) = stage_entries.get(&stage) {
+            if mode == "160000" {
+                return Ok(Some(object_id.clone()));
+            }
+            if let Some(text) = texts.get(&stage) {
+                return Ok(Some(text.clone()));
+            }
+            git_exec(root, &["show", &format!(":{stage}:{path}")]).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+
+    let relative_path = std::path::Path::new(path);
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(AppError::General(
+            "Conflict path must be relative to the repository".to_string(),
+        ));
+    }
+    let canonical_root = std::path::Path::new(root).canonicalize()?;
+    let full_path = canonical_root.join(relative_path);
+    let parent_missing = match full_path
+        .parent()
+        .ok_or_else(|| AppError::General("Conflict path has no parent directory".to_string()))?
+        .canonicalize()
+    {
+        Ok(parent) if parent.starts_with(&canonical_root) => false,
+        Ok(_) => {
+            return Err(AppError::General(
+                "Conflict path resolves outside the repository".to_string(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(AppError::IoError(error)),
+    };
+    if parent_missing {
+        return Ok(ConflictVersions {
+            base: stage_content(1)?,
+            current: stage_content(2)?,
+            incoming: stage_content(3)?,
+            working: None,
+            working_error: is_gitlink.then(|| {
+                "The working-tree entry is a submodule; choose one of its commits.".into()
+            }),
+            whole_conflicts: None,
+        });
+    }
+    let working_result = if is_gitlink {
+        (
+            None,
+            Some("The working-tree entry is a submodule; choose one of its commits.".into()),
+        )
+    } else {
+        match std::fs::symlink_metadata(&full_path) {
+            Ok(metadata) if metadata.is_dir() => (
+                None,
+                Some("The working-tree entry is not a regular file.".into()),
+            ),
+            Ok(metadata) if metadata.file_type().is_symlink() => (
+                None,
+                Some("The working-tree entry is a symbolic link; text preview is disabled.".into()),
+            ),
+            Ok(metadata) if !metadata.is_file() => (
+                None,
+                Some("The working-tree entry is not a regular file.".into()),
+            ),
+            Ok(_) => match std::fs::read_to_string(full_path) {
+                Ok(content) if content.contains('\0') => (
+                    None,
+                    Some(
+                        "The working file is binary or not UTF-8; use a side or external editor."
+                            .into(),
+                    ),
+                ),
+                Ok(content) => (Some(content), None),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => (
+                    None,
+                    Some(
+                        "The working file is binary or not UTF-8; use a side or external editor."
+                            .into(),
+                    ),
+                ),
+                Err(error) => return Err(AppError::IoError(error)),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(error) => return Err(AppError::IoError(error)),
+        }
+    };
+
+    let (base, current, incoming) = (stage_content(1)?, stage_content(2)?, stage_content(3)?);
+    // Both sides must exist; a file both added has no base.
+    let whole_conflicts = match (
+        working_result.0.as_deref(),
+        current.as_deref(),
+        incoming.as_deref(),
+    ) {
+        (Some(working), Some(current), Some(incoming)) if working.contains("<<<<<<<") => {
+            crate::conflict_text::widen_conflicts(
+                working,
+                base.as_deref().unwrap_or_default(),
+                current,
+                incoming,
+            )
+        }
+        _ => None,
+    };
+    Ok(ConflictVersions {
+        base,
+        current,
+        incoming,
+        working: working_result.0,
+        working_error: working_result.1,
+        whole_conflicts,
+    })
+}
+
+pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> AppResult<()> {
+    let stage_entries = conflict_stage_entries(root, path)?;
+    let stage = if use_current { 2 } else { 3 };
+    let literal_path = format!(":(literal){path}");
+    if let Some((mode, object_id)) = stage_entries.get(&stage) {
+        if mode == "160000" {
+            git_exec(
+                root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000",
+                    object_id,
+                    path,
+                ],
+            )?;
+            git_exec(root, &["submodule", "update", "--", &literal_path])?;
+            return Ok(());
+        }
+        let side = if use_current { "--ours" } else { "--theirs" };
+        git_exec(root, &["checkout", side, "--", &literal_path])?;
+        git_exec(root, &["add", "--", &literal_path])?;
+    } else {
+        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+    }
+    Ok(())
+}
+
+/// Keeps the common ancestor of a conflict, as a checkout would write it: `git checkout-index`
+/// applies the filters and the mode that writing out the blob would miss.
+pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
+    let stage_entries = conflict_stage_entries(root, path)?;
+    let Some((mode, object_id)) = stage_entries.get(&1) else {
+        return Err(AppError::General(format!(
+            "'{path}' has no base version to keep."
+        )));
+    };
+    let literal_path = format!(":(literal){path}");
+    if mode == "160000" {
+        git_exec(
+            root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "160000",
+                object_id,
+                path,
+            ],
+        )?;
+        git_exec(root, &["submodule", "update", "--", &literal_path])?;
+        return Ok(());
+    }
+    git_exec(
+        root,
+        &["checkout-index", "--stage=1", "--force", "--", path],
+    )?;
+    git_exec(root, &["add", "--", &literal_path])?;
+    Ok(())
+}
+
+pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
+    let literal_path = format!(":(literal){path}");
+    let marker_size = conflict_marker_sizes_to_check(root, &[path])
+        .get(path)
+        .copied()
+        .unwrap_or(7);
+    if resolved_file_exists(root, path, Some(marker_size))? {
+        git_exec(root, &["add", "--", &literal_path])?;
+    } else {
+        git_exec(root, &["rm", "-f", "--", &literal_path])?;
+    }
+    Ok(())
+}
+
+/// The error of a file marked resolved with conflict markers still in it; see
+/// [`is_conflict_markers_error`].
+const CONFLICT_MARKERS_REMAIN: &str =
+    "Conflict markers remain in the working file; resolve them before staging.";
+
+/// Whether `error` is the refusal to mark a file resolved because it still has conflict
+/// markers, which [`mark_conflicts_resolved_with_markers`] can override.
+pub fn is_conflict_markers_error(error: &AppError) -> bool {
+    matches!(error, AppError::General(message) if message == CONFLICT_MARKERS_REMAIN)
+}
+
+/// Checks that `path` is a conflict that can be staged as it is on disk: whether it still
+/// exists (staged with `git add`) or was deleted (`git rm`). Conflict markers of `marker_size`
+/// left in it are an error; with `None` they are allowed.
+fn resolved_file_exists(root: &str, path: &str, marker_size: Option<usize>) -> AppResult<bool> {
+    conflict_stage_numbers(root, path)?;
+    let file_path = std::path::Path::new(root).join(path);
+    match std::fs::read_to_string(file_path) {
+        Ok(content) => {
+            if marker_size
+                .is_some_and(|size| crate::mergetool::has_conflict_markers_of_size(&content, size))
+            {
+                return Err(AppError::General(CONFLICT_MARKERS_REMAIN.to_string()));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(true),
+        Err(error) => Err(AppError::IoError(error)),
+    }
+}
+
+/// [`mark_conflict_resolved`] on every one of `paths`, with one `git add` (and one `git rm` for
+/// deleted files) per command line's worth of paths instead of one per file. A batch git
+/// refuses is retried file by file, so the others are still staged. Returns the files that
+/// could not be marked, with why.
+pub fn mark_conflicts_resolved(root: &str, paths: &[String]) -> Vec<(String, AppError)> {
+    mark_conflicts_resolved_checked(root, paths, false)
+}
+
+/// [`mark_conflicts_resolved`] even when conflict markers remain in them, as `git add` does:
+/// for a file whose content really has marker-like lines, after the user confirmed.
+pub fn mark_conflicts_resolved_with_markers(
+    root: &str,
+    paths: &[String],
+) -> Vec<(String, AppError)> {
+    mark_conflicts_resolved_checked(root, paths, true)
+}
+
+/// The marker size of those of `paths` that have a line that could be a conflict marker, read
+/// with one `git check-attr` and only when there is such a file; the others use the default.
+fn conflict_marker_sizes_to_check(
+    root: &str,
+    paths: &[&str],
+) -> std::collections::HashMap<String, usize> {
+    let suspects: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| {
+            std::fs::read_to_string(Path::new(root).join(path))
+                .is_ok_and(|text| crate::mergetool::may_have_conflict_markers(&text))
+        })
+        .collect();
+    crate::mergetool::conflict_marker_sizes(root, &suspects)
+}
+
+fn mark_conflicts_resolved_checked(
+    root: &str,
+    paths: &[String],
+    allow_markers: bool,
+) -> Vec<(String, AppError)> {
+    let mut failures = Vec::new();
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    let sizes = if allow_markers {
+        Default::default()
+    } else {
+        conflict_marker_sizes_to_check(root, &paths.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    for path in paths {
+        let marker_size = (!allow_markers).then(|| sizes.get(path).copied().unwrap_or(7));
+        match resolved_file_exists(root, path, marker_size) {
+            Ok(true) => add.push(path.clone()),
+            Ok(false) => remove.push(path.clone()),
+            Err(error) => failures.push((path.clone(), error)),
+        }
+    }
+    for (command, paths) in [(&["add"][..], add), (&["rm", "-f"][..], remove)] {
+        for batch in command_line_batches(&paths) {
+            let literal = |path: &String| format!(":(literal){path}");
+            let batch_paths: Vec<String> = batch.iter().map(literal).collect();
+            if git_exec_paths(root, command, &batch_paths).is_ok() {
+                continue;
+            }
+            for (path, literal_path) in batch.iter().zip(&batch_paths) {
+                if let Err(error) =
+                    git_exec_paths(root, command, std::slice::from_ref(literal_path))
+                {
+                    failures.push((path.clone(), error));
+                }
+            }
+        }
+    }
+    failures
+}
+
+/// `core.autocrlf` as set in this repository's config (`global` false) or the user's global
+/// config: `true`, `input`, `false`, or `None` when unset there.
+pub fn get_autocrlf(root: &str, global: bool) -> Option<String> {
+    let mut args = vec!["config"];
+    if global {
+        args.push("--global");
+    } else {
+        args.push("--local");
+    }
+    args.extend(["--get", "core.autocrlf"]);
+    let dir = if root.is_empty() { "." } else { root };
+    git_exec(dir, &args)
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+/// Sets `core.autocrlf` in this repository's config or the global one; `None` removes it, so
+/// the other level (or git's default, `false`) applies.
+pub fn set_autocrlf(root: &str, global: bool, value: Option<&str>) -> AppResult<()> {
+    if let Some(value) = value
+        && !matches!(value, "true" | "input" | "false")
+    {
+        return Err(AppError::General(format!(
+            "Invalid core.autocrlf value: {value}"
+        )));
+    }
+    let scope = if global { "--global" } else { "--local" };
+    let dir = if root.is_empty() { "." } else { root };
+    match value {
+        Some(value) => git_exec(dir, &["config", scope, "core.autocrlf", value]).map(|_| ()),
+        None => {
+            if get_autocrlf(root, global).is_some() {
+                git_exec(dir, &["config", scope, "--unset", "core.autocrlf"])?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Line endings of a file CtrlGit writes (the `ctrlgit.editor.lineEnding` setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    /// Keep the file's own: all LF or all CRLF, as the file on disk has them; a file that mixes
+    /// both is written as given.
+    Auto,
+    Lf,
+    Crlf,
+}
+
+impl LineEnding {
+    pub fn from_setting(value: &str) -> Self {
+        match value.to_ascii_lowercase().as_str() {
+            "lf" => LineEnding::Lf,
+            "crlf" => LineEnding::Crlf,
+            _ => LineEnding::Auto,
+        }
+    }
+
+    /// `content` with every line ending made `self`; `existing` is the file being replaced.
+    pub fn apply(self, content: &str, existing: Option<&str>) -> String {
+        let target = match self {
+            LineEnding::Lf => LineEnding::Lf,
+            LineEnding::Crlf => LineEnding::Crlf,
+            LineEnding::Auto => {
+                let Some(existing) = existing else {
+                    return content.to_string();
+                };
+                let crlf = existing.matches("\r\n").count();
+                let lf = existing.matches('\n').count() - crlf;
+                match (crlf, lf) {
+                    (0, _) => LineEnding::Lf,
+                    (_, 0) => LineEnding::Crlf,
+                    _ => return content.to_string(),
+                }
+            }
+        };
+        let lf_only = content.replace("\r\n", "\n");
+        match target {
+            LineEnding::Crlf => lf_only.replace('\n', "\r\n"),
+            _ => lf_only,
+        }
+    }
+}
+
+pub fn save_conflict_resolution(root: &str, path: &str, content: &str) -> AppResult<()> {
+    save_conflict_resolution_with(root, path, content, LineEnding::Auto)
+}
+
+/// Writes the resolved `content` of a conflicted file with the given line endings and stages it.
+pub fn save_conflict_resolution_with(
+    root: &str,
+    path: &str,
+    content: &str,
+    line_ending: LineEnding,
+) -> AppResult<()> {
+    conflict_stage_numbers(root, path)?;
+    let relative_path = std::path::Path::new(path);
+    if relative_path
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(AppError::General(
+            "Conflict path must be relative to the repository".to_string(),
+        ));
+    }
+
+    let canonical_root = std::path::Path::new(root).canonicalize()?;
+    let full_path = canonical_root.join(relative_path);
+    let parent = full_path
+        .parent()
+        .ok_or_else(|| AppError::General("Conflict path has no parent directory".to_string()))?
+        .canonicalize()?;
+    if !parent.starts_with(&canonical_root) {
+        return Err(AppError::General(
+            "Conflict path resolves outside the repository".to_string(),
+        ));
+    }
+    if let Ok(metadata) = std::fs::symlink_metadata(&full_path)
+        && (metadata.file_type().is_symlink() || !metadata.is_file())
+    {
+        return Err(AppError::General(
+            "The built-in conflict editor only supports regular text files".to_string(),
+        ));
+    }
+    let existing = std::fs::read(&full_path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    std::fs::write(&full_path, line_ending.apply(content, existing.as_deref()))?;
+    mark_conflict_resolved(root, path)
+}
+
+pub(crate) fn conflict_stage_entries(
+    root: &str,
+    path: &str,
+) -> AppResult<std::collections::HashMap<u8, (String, String)>> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::unmerged_entries(root, path) {
+            Ok(entries) => {
+                return Ok(entries
+                    .into_iter()
+                    .map(|(stage, mode, object_id)| (stage, (mode, object_id)))
+                    .collect());
+            }
+            Err(e) => log::debug!("in-process ls-files --unmerged {path} fell back to git: {e}"),
+        }
+    }
+    let literal_path = format!(":(literal){path}");
+    let output = git_exec(root, &["ls-files", "--unmerged", "-z", "--", &literal_path])?;
+    let stages: std::collections::HashMap<u8, (String, String)> = output
+        .split('\0')
+        .filter_map(|entry| {
+            entry.split_once('\t').and_then(|(metadata, _)| {
+                let mut fields = metadata.split_whitespace();
+                let mode = fields.next()?.to_string();
+                let object_id = fields.next()?.to_string();
+                let stage = fields.next()?.parse().ok()?;
+                Some((stage, (mode, object_id)))
+            })
+        })
+        .collect();
+    if stages.is_empty() {
+        return Err(AppError::GitError(format!(
+            "'{}' is not an unresolved conflict",
+            path
+        )));
+    }
+    Ok(stages)
+}
+
+fn conflict_stage_numbers(root: &str, path: &str) -> AppResult<std::collections::HashSet<u8>> {
+    Ok(conflict_stage_entries(root, path)?.into_keys().collect())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
+pub struct RerereInfo {
+    pub enabled: bool,
+    pub cache_count: usize,
+    pub active_files: Vec<String>,
+}
+
+pub fn get_rerere_info(root: &str) -> RerereInfo {
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root));
+    let git_dir = dirs
+        .as_ref()
+        .map(|d| d.git_dir.clone())
+        .unwrap_or_else(|| Path::new(root).join(".git"));
+    let common_dir = dirs
+        .as_ref()
+        .map(|d| d.common_dir.clone())
+        .unwrap_or_else(|| git_dir.clone());
+
+    let rr_cache = if common_dir.join("rr-cache").is_dir() {
+        common_dir.join("rr-cache")
+    } else {
+        git_dir.join("rr-cache")
+    };
+    let cache_count = if rr_cache.is_dir() {
+        std::fs::read_dir(&rr_cache)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().is_dir())
+                    .count()
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let mut active_files = Vec::new();
+    for merge_rr in [git_dir.join("MERGE_RR"), rr_cache.join("MERGE_RR")] {
+        if let Ok(bytes) = std::fs::read(&merge_rr) {
+            let content = String::from_utf8_lossy(&bytes);
+            for record in content.split('\0') {
+                for line in record.lines() {
+                    if let Some((_, path)) = line.split_once('\t') {
+                        let clean = path.trim().to_string();
+                        if !clean.is_empty() && !active_files.contains(&clean) {
+                            active_files.push(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // As git: `rerere.enabled`, or, when it is unset, whether `rr-cache` exists.
+    let enabled = config_bool(root, "rerere.enabled").unwrap_or_else(|| rr_cache.is_dir());
+
+    RerereInfo {
+        enabled,
+        cache_count,
+        active_files,
+    }
+}
+
+pub fn rerere_set_enabled(root: &str, enabled: bool) -> AppResult<()> {
+    git_exec(
+        root,
+        &[
+            "config",
+            "rerere.enabled",
+            if enabled { "true" } else { "false" },
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn rerere_run(root: &str) -> AppResult<String> {
+    git_exec(root, &["rerere"])
+}
+
+pub fn rerere_forget(root: &str, path: &str) -> AppResult<String> {
+    git_exec(root, &["rerere", "forget", path])
+}

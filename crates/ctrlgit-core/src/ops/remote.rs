@@ -1,0 +1,612 @@
+//! Remotes: fetch, pull, push (with its lease) and the remotes themselves.
+
+use super::*;
+
+/// `git fetch --all`; with `prune` (the Auto-Prune setting) `--prune` too, removing the
+/// remote-tracking branches whose branch is gone from the remote. Without it git's own
+/// `fetch.prune` / `remote.<name>.prune` decide.
+pub fn fetch(root: &str, prune: bool) -> AppResult<()> {
+    let mut args = vec!["fetch", "--all"];
+    if prune {
+        args.push("--prune");
+    }
+    git_exec(root, &args)?;
+    // Tags removed locally are not fetched again; list what the remotes still have.
+    let _ = crate::remote_tags::refresh_remote_tags(root);
+    Ok(())
+}
+
+/// Fetches every remote without user interaction, for the periodic background fetch.
+///
+/// Nothing may ask the user — not CtrlGit's dialog, not ssh, not a credential manager: a remote
+/// that needs an answer fails instead, and the user's next fetch or pull asks. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
+/// repository untouched and does not trigger a refresh.
+/// `prune` as for [`fetch`].
+pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
+    let mut args = vec!["fetch", "--all", "--no-write-fetch-head", "--quiet"];
+    if prune {
+        args.push("--prune");
+    }
+    crate::git::exec::git_exec_without_prompts(root, &args)?;
+    crate::remote_tags::refresh_remote_tags(root)
+}
+
+/// How a pull integrates the remote's commits, from the `ctrlgit.pull.mode` setting or a
+/// toolbar choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullMode {
+    /// What git would do: `pull.rebase`, `pull.ff` and `branch.<name>.rebase` decide. With none
+    /// of them set, a merge (git's own default), passed explicitly so git ≥ 2.33 does not stop
+    /// with "Need to specify how to reconcile divergent branches".
+    GitConfig,
+    Merge,
+    /// `--rebase`, or `--rebase=merges` when git is configured to keep merges.
+    Rebase,
+    FastForwardOnly,
+}
+
+impl PullMode {
+    /// Reads a setting or action value: `gitConfig`, `merge`, `rebase`, `ffOnly`, or the older
+    /// action names (`pull`, `pullRebase`, `pullFfOnly`, ...), with or without `Autostash`.
+    pub fn from_setting(value: &str) -> Self {
+        let value = value.strip_suffix("Autostash").unwrap_or(value);
+        match value {
+            "merge" | "pullMerge" => PullMode::Merge,
+            "rebase" | "pullRebase" => PullMode::Rebase,
+            "ffOnly" | "pullFfOnly" => PullMode::FastForwardOnly,
+            _ => PullMode::GitConfig,
+        }
+    }
+
+    /// The menu label, saying what the pull does.
+    pub fn label(self) -> &'static str {
+        match self {
+            PullMode::GitConfig => "Pull",
+            PullMode::Merge => "Pull (merge)",
+            PullMode::Rebase => "Pull (rebase)",
+            PullMode::FastForwardOnly => "Pull (fast-forward only)",
+        }
+    }
+}
+
+/// What every pull takes from the settings besides its mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PullOptions {
+    /// `--autostash`: uncommitted changes are stashed before and applied again after.
+    pub autostash: bool,
+    /// `--prune` (the Auto-Prune setting): the fetch removes the remote-tracking branches
+    /// whose branch is gone from the remote.
+    pub prune: bool,
+}
+
+/// The `git pull` arguments for `mode`, reading the user's git configuration (one
+/// `git config --list`) where the mode depends on it.
+pub fn pull_args(root: &str, mode: PullMode, options: PullOptions) -> Vec<String> {
+    // (the rebase setting that applies, whether pull.ff is set). Later entries win, as in git,
+    // and the branch's own branch.<name>.rebase beats pull.rebase.
+    let config = || {
+        let branch = git_exec(root, &["branch", "--show-current"]).unwrap_or_default();
+        let branch_rebase = format!("branch.{}.rebase", branch.trim());
+        let (mut pull_rebase, mut branch_value, mut ff) = (None, None, false);
+        for line in git_exec(root, &["config", "--list"])
+            .unwrap_or_default()
+            .lines()
+        {
+            match line.split_once('=') {
+                Some(("pull.rebase", value)) => pull_rebase = Some(value.to_string()),
+                Some((key, value)) if key == branch_rebase => {
+                    branch_value = Some(value.to_string())
+                }
+                Some(("pull.ff", _)) => ff = true,
+                _ => {}
+            }
+        }
+        (branch_value.or(pull_rebase), ff)
+    };
+    let mut args = vec!["pull".to_string()];
+    match mode {
+        PullMode::GitConfig => {
+            let (rebase, ff) = config();
+            if rebase.is_none() && !ff {
+                args.push("--no-rebase".into());
+            }
+        }
+        PullMode::Merge => args.push("--no-rebase".into()),
+        PullMode::Rebase => {
+            let keep_merges = config()
+                .0
+                .is_some_and(|value| value == "merges" || value == "m");
+            args.push(
+                if keep_merges {
+                    "--rebase=merges"
+                } else {
+                    "--rebase"
+                }
+                .into(),
+            );
+        }
+        PullMode::FastForwardOnly => args.push("--ff-only".into()),
+    }
+    if options.autostash {
+        args.push("--autostash".into());
+    }
+    if options.prune {
+        args.push("--prune".into());
+    }
+    args
+}
+
+pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
+    let args = pull_args(root, mode, options);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// `git pull <remote> <branch>`: what `mode` says, with `remote`'s `branch` instead of the
+/// upstream. The upstream is left as it is.
+pub fn pull_from(
+    root: &str,
+    mode: PullMode,
+    options: PullOptions,
+    remote: &str,
+    branch: &str,
+) -> AppResult<()> {
+    let (remote, branch) = (remote.trim(), branch.trim());
+    if remote.is_empty() || branch.is_empty() {
+        return Err(AppError::General(
+            "Choose a remote and a branch to pull from.".to_string(),
+        ));
+    }
+    if remote.starts_with('-') || branch.starts_with('-') {
+        return Err(AppError::General(format!(
+            "'{remote} {branch}' is not a remote branch."
+        )));
+    }
+    let mut args = pull_args(root, mode, options);
+    args.push(remote.to_string());
+    args.push(branch.to_string());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Whether a failed `git push` is git refusing to guess where to push: with `push.default`
+/// `simple` (git's default) the upstream's name must be the branch's, and here it isn't.
+/// Messages are in English (`git::exec::english_messages`).
+pub fn is_upstream_name_mismatch(error: &str) -> bool {
+    error.contains("upstream branch of your current branch does not match")
+}
+
+/// `git push [--set-upstream] <remote> refs/heads/<branch>:refs/heads/<remote_branch>`: the
+/// current branch sent to a branch the user named, which may have another name, as
+/// `git push origin HEAD:main` does. With `set_upstream` it becomes the branch's upstream.
+pub fn push_to(root: &str, remote: &str, remote_branch: &str, set_upstream: bool) -> AppResult<()> {
+    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| {
+            AppError::GitError(
+                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+            )
+        })?
+        .trim()
+        .to_string();
+    let (remote, remote_branch) = (remote.trim(), remote_branch.trim());
+    let remote_branch = remote_branch
+        .strip_prefix("refs/heads/")
+        .unwrap_or(remote_branch);
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(AppError::General("Choose a remote to push to.".to_string()));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", remote_branch]).is_err()
+        || remote_branch.starts_with('-')
+    {
+        return Err(AppError::General(format!(
+            "'{remote_branch}' is not a valid branch name."
+        )));
+    }
+    let refspec = format!("refs/heads/{branch}:refs/heads/{remote_branch}");
+    let mut args = vec!["push"];
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    args.extend([remote, refspec.as_str()]);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// Pushes any local branch (even if not checked out) to a specific remote and remote branch.
+/// Optional force mode ("force", "forceWithLease").
+pub fn push_branch_to(
+    root: &str,
+    local_branch: &str,
+    remote: &str,
+    remote_branch: &str,
+    set_upstream: bool,
+    force: Option<&str>,
+) -> AppResult<String> {
+    let local_branch = local_branch.trim();
+    let remote = remote.trim();
+    let remote_branch = remote_branch
+        .trim()
+        .strip_prefix("refs/heads/")
+        .unwrap_or(remote_branch);
+    if remote.is_empty() || remote.starts_with('-') {
+        return Err(AppError::General("Choose a remote to push to.".to_string()));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", local_branch]).is_err()
+        || local_branch.starts_with('-')
+    {
+        return Err(AppError::General(format!(
+            "'{local_branch}' is not a valid local branch name."
+        )));
+    }
+    if git_exec(root, &["check-ref-format", "--branch", remote_branch]).is_err()
+        || remote_branch.starts_with('-')
+    {
+        return Err(AppError::General(format!(
+            "'{remote_branch}' is not a valid remote branch name."
+        )));
+    }
+    let refspec = format!("refs/heads/{local_branch}:refs/heads/{remote_branch}");
+    let mut args = vec!["push"];
+    if set_upstream {
+        args.push("--set-upstream");
+    }
+    // Never a bare `--force-with-lease`: the background fetch moves the remote-tracking branch,
+    // which would make it always pass (see `lease_on_integrated_tip`).
+    let lease;
+    match force {
+        Some("force") | Some("--force") => args.push("--force"),
+        Some("forceWithLease") | Some("--force-with-lease") => {
+            let tracking = format!("refs/remotes/{remote}/{remote_branch}");
+            let remote_ref = format!("refs/heads/{remote_branch}");
+            lease = lease_on_integrated_tip(root, local_branch, &tracking, Some(&remote_ref))?;
+            args.push(lease.as_str());
+        }
+        _ => {}
+    }
+    args.extend([remote, refspec.as_str()]);
+    let output = git_exec(root, &args)?;
+    let msg = if output.trim().is_empty() {
+        format!("Pushed '{local_branch}' to '{remote}/{remote_branch}'")
+    } else {
+        format!(
+            "Pushed '{local_branch}' to '{remote}/{remote_branch}': {}",
+            output.trim()
+        )
+    };
+    Ok(msg)
+}
+
+pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
+    let with_lease = matches!(force, Some("forceWithLease") | Some("--force-with-lease"));
+    let mut force_args: Vec<String> = Vec::new();
+    match force {
+        Some("force") | Some("--force") => force_args.push("--force".into()),
+        _ if with_lease => force_args.push("--force-with-lease".into()),
+        _ => {}
+    }
+
+    let branch = git_exec(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| {
+            AppError::GitError(
+                "Cannot push from detached HEAD; check out a local branch first.".to_string(),
+            )
+        })?
+        .trim()
+        .to_string();
+
+    let upstream_ref = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            &format!("refs/heads/{}", branch),
+        ],
+    )?;
+    let upstream_ref = upstream_ref.trim();
+    if !upstream_ref.is_empty() {
+        if with_lease {
+            force_args = vec![lease_on_integrated_tip(root, &branch, upstream_ref, None)?];
+        }
+        let mut args = vec!["push"];
+        args.extend(force_args.iter().map(String::as_str));
+        git_exec(root, &args)?;
+        return Ok(());
+    }
+
+    let remote = push_remote(root, Some(&branch)).map_err(|_| {
+        let message = if git_exec(root, &["remote"]).is_ok_and(|remotes| remotes.trim().is_empty()) {
+            "No remote is configured; add a remote before pushing."
+        } else {
+            "This branch has no upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault."
+        };
+        AppError::GitError(message.to_string())
+    })?;
+
+    // No upstream yet, but the remote may have a branch of that name already, which a fetch
+    // brought as `<remote>/<branch>`: the lease is on that, never a bare one.
+    if with_lease {
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let remote_ref = format!("refs/heads/{branch}");
+        force_args = vec![lease_on_integrated_tip(
+            root,
+            &branch,
+            &tracking,
+            Some(&remote_ref),
+        )?];
+    }
+    let mut args = vec!["push"];
+    args.extend(force_args.iter().map(String::as_str));
+    args.extend(["--set-upstream", remote.as_str(), branch.as_str()]);
+    git_exec(root, &args)?;
+    Ok(())
+}
+
+/// The remote `git push` sends `branch` to: `branch.<name>.pushRemote`, `remote.pushDefault`,
+/// `branch.<name>.remote`, then `origin`, as git chooses, or the only remote when there is no
+/// `origin`. Without a branch (detached HEAD) only `remote.pushDefault` applies. An error when
+/// none of those gives one: no remote, or several and none chosen.
+pub fn push_remote(root: &str, branch: Option<&str>) -> AppResult<String> {
+    if let Some(value) = branch {
+        not_an_option(value, "branch")?;
+    }
+    let mut keys = vec!["remote.pushDefault".to_string()];
+    if let Some(branch) = branch {
+        keys.insert(0, format!("branch.{branch}.pushRemote"));
+        keys.push(format!("branch.{branch}.remote"));
+    }
+    let configured = keys
+        .iter()
+        .find_map(|key| git_exec(root, &["config", "--get", key]).ok())
+        .map(|remote| remote.trim().to_string())
+        .filter(|remote| !remote.is_empty() && remote != ".");
+    if let Some(remote) = configured {
+        return Ok(remote);
+    }
+    let remotes = git_exec(root, &["remote"])?;
+    let names: Vec<&str> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    match names[..] {
+        [] => Err(AppError::GitError(
+            "No remote is configured; add a remote first.".to_string(),
+        )),
+        [only] => Ok(only.to_string()),
+        _ if names.contains(&"origin") => Ok("origin".to_string()),
+        _ => Err(AppError::GitError(format!(
+            "There are several remotes ({}) and none is set for this branch: set remote.pushDefault.",
+            names.join(", ")
+        ))),
+    }
+}
+
+/// The remote tags are pushed to and deleted from: the one `git push` uses for the current
+/// branch ([`push_remote`]), so a fork whose branch pushes to `upstream`, or a repository with no
+/// `origin`, gets its tags in the same place.
+pub fn tag_remote(root: &str) -> AppResult<String> {
+    push_remote(root, current_branch_name(root).as_deref())
+}
+
+/// The `--force-with-lease=<remote ref>:<sha>` of a safe force push of `branch`, after checking
+/// that the remote branch's last known tip (`upstream_ref`, e.g. `refs/remotes/origin/main`) is
+/// part of what `branch` has been: its tip now or any commit its reflog went through.
+///
+/// A bare `--force-with-lease` only compares the remote with `origin/main`, which every fetch
+/// moves — the background fetch included — so it would overwrite commits the user never saw.
+/// This is what git's `--force-if-includes` checks, done here so it works with any git version.
+///
+/// `remote_ref` is the branch on the remote the lease is on; `None` is the branch's upstream
+/// (`branch.<name>.merge`).
+fn lease_on_integrated_tip(
+    root: &str,
+    branch: &str,
+    upstream_ref: &str,
+    remote_ref: Option<&str>,
+) -> AppResult<String> {
+    let local = format!("refs/heads/{branch}");
+    let remote_ref = match remote_ref {
+        Some(remote_ref) => remote_ref.to_string(),
+        None => git_exec(
+            root,
+            &["config", "--get", &format!("branch.{branch}.merge")],
+        )
+        .map(|merge| merge.trim().to_string())
+        .unwrap_or_else(|_| local.clone()),
+    };
+    let Ok(tip) = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{upstream_ref}^{{commit}}"),
+        ],
+    ) else {
+        // No remote-tracking branch: nothing of the remote's is known here, so the push goes
+        // only where the remote has no such branch (an empty expected value). Never a bare
+        // lease, which would take whatever a fetch brings meanwhile.
+        return Ok(format!("--force-with-lease={remote_ref}:"));
+    };
+    let tip = tip.trim().to_string();
+    let mut history: Vec<String> = git_exec(root, &["log", "-g", "--format=%H", &local])
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    history.push(local.clone());
+    history.sort();
+    history.dedup();
+    // `<tip> --not <history>`: prints the tip when no state of the branch contained it.
+    let mut input = format!("{tip}\n--not\n");
+    for rev in &history {
+        input.push_str(rev);
+        input.push('\n');
+    }
+    let missing = git_exec_stdin(root, &["rev-list", "-n", "1", "--stdin"], &input)?;
+    if !missing.trim().is_empty() {
+        let remote_branch = upstream_ref
+            .strip_prefix("refs/remotes/")
+            .unwrap_or(upstream_ref);
+        let unseen = git_exec(root, &["rev-list", "--count", &tip, "--not", &local])
+            .map(|count| count.trim().to_string())
+            .unwrap_or_else(|_| "some".to_string());
+        return Err(AppError::GitError(format!(
+            "'{remote_branch}' has {unseen} commit(s) that '{branch}' never contained, probably \
+             pushed by someone else: a force push would delete them. Pull them first, or use \
+             Force (--force) if they must go."
+        )));
+    }
+    Ok(format!("--force-with-lease={remote_ref}:{tip}"))
+}
+
+/// Adds a new git remote: `git remote add <name> <url>`.
+pub fn add_remote(root: &str, name: &str, url: &str) -> AppResult<()> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if name.starts_with("-")
+        || name.contains(" ")
+        || name.contains("	")
+        || name.contains(
+            "
+",
+        )
+    {
+        return Err(AppError::General(format!(
+            "Invalid remote name: \x27{name}\x27"
+        )));
+    }
+    if url.is_empty() {
+        return Err(AppError::General("Remote URL cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "add", name, url])?;
+    Ok(())
+}
+
+/// Renames an existing git remote: `git remote rename <old_name> <new_name>`.
+pub fn rename_remote(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
+    let old_name = old_name.trim();
+    let new_name = new_name.trim();
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if new_name.starts_with("-")
+        || new_name.contains(" ")
+        || new_name.contains("	")
+        || new_name.contains(
+            "
+",
+        )
+    {
+        return Err(AppError::General(format!(
+            "Invalid remote name: \x27{new_name}\x27"
+        )));
+    }
+    git_exec(root, &["remote", "rename", old_name, new_name])?;
+    Ok(())
+}
+
+/// Changes the fetch and optional push URL for a remote:
+/// `git remote set-url <name> <new_url>` and optionally `--push`.
+pub fn set_remote_url(
+    root: &str,
+    name: &str,
+    new_url: &str,
+    push_url: Option<&str>,
+) -> AppResult<()> {
+    let name = name.trim();
+    let new_url = new_url.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    if new_url.is_empty() {
+        return Err(AppError::General("Remote URL cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "set-url", name, new_url])?;
+    if let Some(push) = push_url
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != new_url)
+    {
+        git_exec(root, &["remote", "set-url", "--push", name, push])?;
+    }
+    Ok(())
+}
+
+/// Removes a git remote: `git remote remove <name>`.
+pub fn remove_remote(root: &str, name: &str) -> AppResult<()> {
+    not_an_option(name, "remote")?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "remove", name])?;
+    Ok(())
+}
+
+/// Prunes stale remote-tracking branches: `git remote prune <name>`.
+pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
+    not_an_option(name, "remote")?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    git_exec(root, &["remote", "prune", name])
+}
+
+/// Fetches a specific remote, optionally pruning stale branches:
+/// `git fetch [--prune] <name>`.
+pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<String> {
+    not_an_option(name, "remote")?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::General("Remote name cannot be empty".to_string()));
+    }
+    let mut args = vec!["fetch"];
+    if prune {
+        args.push("--prune");
+    }
+    args.push(name);
+    git_exec(root, &args)
+}
+
+/// Prunes stale branches for all configured remotes: one `git remote prune <remotes>...`.
+pub fn prune_all_remotes(root: &str) -> AppResult<String> {
+    let remotes_out = git_exec(root, &["remote"])?;
+    let remotes: Vec<&str> = remotes_out
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if remotes.is_empty() {
+        return Ok("No remote is configured".to_string());
+    }
+    let mut args = vec!["remote", "prune"];
+    args.extend(remotes);
+    let out = git_exec(root, &args)?;
+    let pruned: Vec<&str> = out.lines().filter(|l| l.contains("[pruned]")).collect();
+    Ok(if pruned.is_empty() {
+        "No stale remote branches to prune".to_string()
+    } else {
+        format!("Pruned {} stale remote branch(es)", pruned.len())
+    })
+}
+
+/// `origin/feature/x` as (`origin`, `feature/x`), taking the longest remote name that matches,
+/// since both remote and branch names may hold slashes.
+pub fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
+    remotes
+        .iter()
+        .filter(|remote| {
+            name.len() > remote.len() + 1
+                && name.starts_with(remote.as_str())
+                && name.as_bytes()[remote.len()] == b'/'
+        })
+        .max_by_key(|remote| remote.len())
+        .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
+}

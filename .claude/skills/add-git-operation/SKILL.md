@@ -15,7 +15,12 @@ Before choosing the command, check what git and the other GUIs do for the same a
 edge states (operation in progress, staged + unstaged file, already pushed, merges in the range):
 the `git-semantics` skill lists the rules and their regression tests.
 
-## 1. Core function (`crates/ctrlgit-core/src/ops.rs`)
+## 1. Core function (`crates/ctrlgit-core/src/ops/`)
+
+`ops/` has one module per subject (`remote.rs`, `branch.rs`, `stash.rs`, `conflict.rs`,
+`patch.rs`, `worktree.rs`, `lfs.rs`, ...), each re-exported by `ops/mod.rs`, so callers write
+`ops::stash_drop` whatever the file. Put a new operation in the module of its subject; a helper
+another module needs is `pub(super)`.
 
 Match the existing style exactly:
 
@@ -69,7 +74,7 @@ interchangeable, with no difference the user could see.
   and reproducing it is a cost (code, time, extra fallbacks to `git`) with no benefit. Say which
   part and where it is dropped. For a diff: the lines before the first hunk (`diff --git`,
   modes, `index`, `---`/`+++` paths), skipped by `parse_diff` in `inspector/diff_view.rs` and by
-  `build_selected_patch` in `ops.rs`, which only reads `--- /dev/null` / `+++ /dev/null` there;
+  `build_selected_patch` in `ops/patch.rs`, which only reads `--- /dev/null` / `+++ /dev/null` there;
   everything from the first `@@` on, and that marker, must be git's. Inside a hunk `--- x` is
   the removed line `-- x`, not a header: a parser of diffs treats header lines as such only
   before a file's first `@@` (a `diff ` line starts the next file). If a new use starts reading a dropped part, it
@@ -78,7 +83,7 @@ interchangeable, with no difference the user could see.
   nothing gix produced reaches the user. The caller checks `inproc::enabled()` first; every gix
   read starts with `open(root)?`, or `require_enabled()?` when it opens no repository, so a
   forgotten check still declines; a cached result is filed under `inproc_cache::read_mode()`.
-- The caller, like the existing ones in `ops.rs` / `repo.rs` (or `read_or_git` in `repo.rs`):
+- The caller, like the existing ones in `ops/` / `repo.rs` (or `read_or_git` in `repo.rs`):
 
 ```rust
 if crate::git::inproc::enabled() {
@@ -117,7 +122,7 @@ Every operation gets an integration test against a real throwaway repository —
 `write-tests` skill for the fixture pattern. Put it in the file that owns the topic
 (`test_stash_ops.rs`, `test_push_ops.rs`, `test_conflict_ops.rs`, `ops_workflows_e2e.rs` for
 multi-step workflows). Assert on the real repository afterwards (`git status`, `git rev-parse`,
-file contents), not only on `Ok(())`. Add a pure unit test in `ops.rs`'s `mod tests` only for
+file contents), not only on `Ok(())`. Add a pure unit test in `ops/tests.rs` only for
 pure string logic such as `build_selected_patch`.
 
 ## 3. UI wiring (`crates/ctrlgit-ui/src/app.rs` and panels)

@@ -40,7 +40,7 @@ ctrlgit-app/
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # High-performance zero-copy parsers
     │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
-    │   │   ├── ops.rs            # Atomic Git operations & partial patch generator
+    │   │   ├── ops/              # Git operations, one module per subject; partial patch generator in patch.rs
     │   │   ├── conflict_text.rs  # Conflict markers, and conflicts with each side whole (in process)
     │   │   ├── repo.rs           # State assembler & commit graph builder
     │   │   ├── types.rs          # Domain data models
@@ -171,7 +171,7 @@ CtrlGit uses custom parsing pipelines designed for minimal allocation:
 - **`parse_stashes`**: Extracts stash reference (`stash@{N}`), commit hash, parent hash, subject message, and timestamp.
 - **`parse_worktrees`**: Parses `git worktree list --porcelain` into `Worktree` records with branch, path, and lock indicators.
 
-### 3.4 Partial Diff Patch Generation (`ops.rs`)
+### 3.4 Partial Diff Patch Generation (`ops/patch.rs`)
 When a user selects specific lines in the diff viewer to stage or discard:
 1. `build_selected_patch` receives:
    - The original file diff

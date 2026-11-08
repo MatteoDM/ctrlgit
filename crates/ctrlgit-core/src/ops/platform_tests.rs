@@ -1,0 +1,222 @@
+//! What depends on Windows or macOS, checked on every platform (docs/CODE_REVIEW_2026-11.md,
+//! phase 7).
+use super::*;
+
+fn scratch(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit-platform-{name}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    dir
+}
+
+/// Git for Windows keeps `git-lfs.exe` in `mingw64\bin` (`ucrt64\bin` from 2.56, where it
+/// moved its programs), off `PATH`; `PATH` alone took Git LFS for missing (7.1).
+#[test]
+fn git_lfs_is_found_where_git_for_windows_keeps_it() {
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    for tools in ["mingw64", "ucrt64"] {
+        let installation = scratch(&format!("lfs-{tools}"));
+        let tools_bin = format!("{tools}/bin");
+        let git_dirs = ["cmd", "bin", tools_bin.as_str()];
+        for dir in git_dirs {
+            std::fs::create_dir_all(installation.join(dir)).expect("folder");
+            std::fs::write(installation.join(dir).join(exe("git")), "").expect("git");
+        }
+        assert_eq!(
+            lfs_next_to_git(&installation.join("cmd").join(exe("git"))),
+            None
+        );
+
+        let lfs = installation.join(&tools_bin).join(exe("git-lfs"));
+        std::fs::write(&lfs, "").expect("git-lfs");
+        for git in git_dirs {
+            assert_eq!(
+                lfs_next_to_git(&installation.join(git).join(exe("git"))),
+                Some(lfs.clone()),
+                "git in {git}"
+            );
+        }
+        std::fs::remove_dir_all(&installation).expect("remove scratch folder");
+    }
+
+    // Elsewhere, next to git.
+    let dir = scratch("lfs-next");
+    std::fs::write(dir.join(exe("git-lfs")), "").expect("git-lfs");
+    assert_eq!(
+        lfs_next_to_git(&dir.join(exe("git"))),
+        Some(dir.join(exe("git-lfs")))
+    );
+    std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+}
+
+/// An editor command was split at every space: a path with spaces and an argument, the
+/// common case on Windows (`Program Files`) and macOS (`… .app/…`), did not start (7.3).
+#[test]
+fn an_editor_command_is_split_as_a_shell_would() {
+    let split = |command: &str| editor_program_and_args(command);
+    let words = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    assert_eq!(split(""), ("code".to_string(), words(&[])));
+    assert_eq!(
+        split("code --wait"),
+        ("code".to_string(), words(&["--wait"]))
+    );
+    assert_eq!(
+        split(r#""C:\Program Files\Sublime Text\subl.exe" -n"#),
+        (
+            r"C:\Program Files\Sublime Text\subl.exe".to_string(),
+            words(&["-n"])
+        )
+    );
+    assert_eq!(
+        split("'/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code' --wait"),
+        (
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code".to_string(),
+            words(&["--wait"])
+        )
+    );
+    assert_eq!(
+        split(r"C:\tools\edit.exe -n"),
+        (r"C:\tools\edit.exe".to_string(), words(&["-n"])),
+        "a Windows path keeps its backslashes"
+    );
+
+    // A path with spaces and no quotes, that is a file: the whole text.
+    let dir = scratch("editor");
+    std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
+    let program = dir.join("My Editor").join("edit");
+    std::fs::write(&program, "").expect("program");
+    let whole = program.to_string_lossy().to_string();
+    assert_eq!(split(&whole), (whole.clone(), words(&[])));
+    let quoted = format!("\"{whole}\" -n");
+    assert_eq!(split(&quoted), (whole.clone(), words(&["-n"])));
+    assert_eq!(editor_display_name(&quoted), "edit");
+    assert_eq!(get_editor_detected_path(&quoted), Some(whole));
+    std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+}
+
+/// The editor with spaces in its path and an argument starts, and gets the argument.
+#[cfg(unix)]
+#[test]
+fn an_editor_with_spaces_in_its_path_and_arguments_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("editor-run");
+    std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
+    let program = dir.join("My Editor").join("edit");
+    let marker = dir.join("ran");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", marker.display()),
+    )
+    .expect("program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    let command = format!("'{}' --flag", program.display());
+    open_in_editor(dir.to_str().expect("UTF-8"), &command).expect("the editor starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !marker.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let given = std::fs::read_to_string(&marker).expect("the editor ran");
+    assert!(given.starts_with("--flag "), "{given}");
+    std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+}
+
+/// A repository written as Windows writes it has no `/`: the folder was named after what
+/// follows the drive's `:`, or the whole path (7.7).
+#[test]
+fn a_clone_from_a_windows_path_is_named_after_its_last_folder() {
+    for (url, name) in [
+        (r"C:\work\proj.git", "proj"),
+        (r"C:\work\proj\", "proj"),
+        (r"\\server\share\repo.git", "repo"),
+        ("C:/work/proj", "proj"),
+        ("file:///C:/work/proj.git", "proj"),
+        ("git@host:group/example.git", "example"),
+        ("git@host:example.git", "example"),
+    ] {
+        assert_eq!(extract_repo_name_from_url(url), name, "{url}");
+    }
+}
+
+/// git takes `nul`, `aux.txt` or `fix|bug` as branch names; Windows cannot make those
+/// folders (7.8).
+#[test]
+fn a_worktree_folder_has_a_name_windows_can_make() {
+    for (branch, folder) in [
+        ("feature/login", "feature-login"),
+        ("fix|bug", "fix-bug"),
+        ("a<b>", "a-b-"),
+        ("q\"x", "q-x"),
+        ("nul", "nul-"),
+        ("aux.txt", "aux-.txt"),
+        ("COM1", "COM1-"),
+        ("lpt9.old", "lpt9-.old"),
+        ("com0", "com0"),
+        ("console", "console"),
+        ("nullable", "nullable"),
+        ("refs/heads/release/1.0", "release-1.0"),
+    ] {
+        assert_eq!(worktree_folder_name(branch), folder, "{branch}");
+    }
+    assert_eq!(
+        default_worktree_path(Path::new("/w/app"), "", "nul"),
+        Path::new("/w/app.worktrees").join("nul-")
+    );
+}
+
+/// *Stash staged* passes `--staged`, which git knows from 2.35: an older git's refusal says
+/// which version is needed (7.10).
+#[test]
+fn an_option_an_old_git_does_not_know_says_the_version_needed() {
+    let refusal = AppError::GitError(
+        "error: unknown option `staged'\nusage: git stash [push] [-p | --patch]".to_string(),
+    );
+    let here = std::env::temp_dir();
+    let here = here.to_str().expect("UTF-8");
+    let said = needs_newer_git(
+        here,
+        refusal,
+        "staged",
+        "2.35",
+        "Stashing only the staged changes",
+    )
+    .to_string();
+    assert!(
+        said.contains("Stashing only the staged changes needs Git 2.35 or newer"),
+        "{said}"
+    );
+    assert!(!said.contains("usage:"), "{said}");
+    assert!(
+        said.contains("this is git version"),
+        "the git in use is named: {said}"
+    );
+
+    let other = AppError::GitError("error: unknown option `keep'".to_string());
+    assert_eq!(
+        needs_newer_git(here, other, "staged", "2.35", "x").to_string(),
+        "Git error: error: unknown option `keep'",
+        "any other error stays as git said it"
+    );
+}
+
+/// `code.cmd` runs through `cmd.exe`, whose console is hidden for the editor and, now, the
+/// merge tool too (7.4).
+#[test]
+fn shims_that_run_through_cmd_are_told_apart() {
+    use crate::git::exec::runs_through_cmd;
+    for program in [
+        r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd",
+        "code.CMD",
+        "tool.bat",
+    ] {
+        assert!(runs_through_cmd(Path::new(program)), "{program}");
+    }
+    for program in ["code", "Code.exe", "/usr/bin/meld", "cmd"] {
+        assert!(!runs_through_cmd(Path::new(program)), "{program}");
+    }
+}

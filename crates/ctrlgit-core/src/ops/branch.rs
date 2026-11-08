@@ -1,0 +1,266 @@
+//! Branches: checkout (with autostash), fast-forward, create, rename and delete.
+
+use super::*;
+
+/// Whether the reference `name` exists, read in process when possible:
+/// `git show-ref --verify <name>`.
+fn reference_exists(root: &str, name: &str) -> bool {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::reference_exists(root, name) {
+            Ok(exists) => return exists,
+            Err(e) => log::debug!("in-process show-ref of {name} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["show-ref", "--verify", name]).is_ok()
+}
+
+/// Checks out `ref_name` and returns the status line to show.
+///
+/// A remote-tracking branch (`origin/feat`) is checked out as its local branch, as git's
+/// `checkout feat` does: created tracking it when missing. An existing local branch is
+/// fast-forwarded only when it tracks that remote branch and has no commits of its own; when it
+/// has diverged, or tracks another remote, it is left where it is and the line says so.
+pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
+    not_an_option(ref_name, "reference")?;
+    let is_remote_ref = !reference_exists(root, &format!("refs/heads/{ref_name}"))
+        && reference_exists(root, &format!("refs/remotes/{ref_name}"));
+    if !is_remote_ref {
+        git_exec(root, &["checkout", ref_name])?;
+        return Ok(format!("Checked out '{ref_name}'"));
+    }
+
+    let branch_name = ref_name
+        .split_once('/')
+        .map_or(ref_name, |(_, branch)| branch);
+    if !reference_exists(root, &format!("refs/heads/{branch_name}")) {
+        if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_ok() {
+            return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'"));
+        }
+        // A remote-tracking ref whose remote is not configured cannot be tracked.
+        git_exec(root, &["checkout", "-b", branch_name, ref_name])?;
+        return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
+    }
+
+    git_exec(root, &["checkout", branch_name])?;
+    let counts = git_exec(
+        root,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{branch_name}...{ref_name}"),
+        ],
+    )?;
+    let mut counts = counts
+        .split_whitespace()
+        .map(|n| n.parse::<usize>().unwrap_or(0));
+    let (ahead, behind) = (counts.next().unwrap_or(0), counts.next().unwrap_or(0));
+    if behind == 0 {
+        return Ok(format!("Checked out '{branch_name}'"));
+    }
+    let upstream = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--symbolic-full-name",
+            &format!("{branch_name}@{{upstream}}"),
+        ],
+    )
+    .map(|name| name.trim().to_string())
+    .unwrap_or_default();
+    if upstream != format!("refs/remotes/{ref_name}") {
+        let tracks = match upstream.strip_prefix("refs/remotes/") {
+            Some(other) => format!("it tracks '{other}'"),
+            None => "it tracks no remote branch".to_string(),
+        };
+        return Ok(format!(
+            "Checked out '{branch_name}', {behind} commit(s) behind '{ref_name}': {tracks}, so it was not moved"
+        ));
+    }
+    if ahead > 0 {
+        return Ok(format!(
+            "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate"
+        ));
+    }
+    match git_exec(root, &["merge", "--ff-only", ref_name]) {
+        Ok(_) => Ok(format!(
+            "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
+        )),
+        Err(e) => Ok(format!(
+            "Checked out '{branch_name}', but could not fast-forward it to '{ref_name}': {e}"
+        )),
+    }
+}
+
+pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
+    not_an_option(target, "reference")?;
+    git_exec(root, &["merge", "--ff-only", target])?;
+    Ok(())
+}
+
+/// Fast-forwards local `branch` to `to` (a branch, remote branch or commit) without checking it
+/// out. The checked-out branch goes through `merge --ff-only`; any other branch is moved with a
+/// fetch from the repository itself, which refuses non-fast-forward updates and branches checked
+/// out in another worktree.
+pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> {
+    not_an_option(branch, "branch")?;
+    not_an_option(to, "reference")?;
+    let current = git_exec(root, &["branch", "--show-current"])?;
+    if current.trim() == branch {
+        return fast_forward(root, to);
+    }
+    let target = git_exec(
+        root,
+        &["rev-parse", "--verify", &format!("{to}^{{commit}}")],
+    )?;
+    let target = target.trim();
+    let old = git_exec(
+        root,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )?;
+    if git_exec(root, &["merge-base", "--is-ancestor", old.trim(), target]).is_err() {
+        return Err(AppError::GitError(format!(
+            "Cannot fast-forward '{branch}' to '{to}': '{branch}' has commits that '{to}' does not contain."
+        )));
+    }
+    git_exec(
+        root,
+        &[
+            "fetch",
+            "--no-write-fetch-head",
+            ".",
+            &format!("{target}:refs/heads/{branch}"),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
+    not_an_option(name, "branch name")?;
+    not_an_option(at, "revision")?;
+    if checkout_after {
+        git_exec(root, &["checkout", "-b", name, at])?;
+    } else {
+        git_exec(root, &["branch", name, at])?;
+    }
+    Ok(())
+}
+
+/// Whether git refused to switch branches because uncommitted changes, or untracked files,
+/// would be overwritten. Messages are in English (`git::exec::english_messages`).
+pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
+    error.contains("would be overwritten by checkout")
+}
+
+/// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
+/// changes would be overwritten does what GitKraken does: stashes them (untracked files too),
+/// runs the step again and applies them back on the branch it switched to, the staged ones
+/// staged. A step that still fails gets the changes back where they were.
+///
+/// Returns the step's result and, when the changes went through a stash, what happened to
+/// them for the status line: applying them can conflict with the new branch, and then they are
+/// left with conflict markers and kept in the stash too, as `git stash pop` leaves them.
+pub fn checkout_with_autostash<T>(
+    root: &str,
+    target: &str,
+    checkout: impl Fn() -> AppResult<T>,
+) -> AppResult<(T, Option<String>)> {
+    not_an_option(target, "reference")?;
+    let refused = match checkout() {
+        Ok(done) => return Ok((done, None)),
+        Err(error) if is_checkout_blocked_by_changes(&error.to_string()) => error,
+        Err(error) => return Err(error),
+    };
+    // `for-each-ref`, not `rev-parse --verify`: no stash yet is an empty answer, not a failed
+    // command in the Git Console.
+    let stash_tip = || {
+        git_exec(
+            root,
+            &["for-each-ref", "--format=%(objectname)", "refs/stash"],
+        )
+        .ok()
+    };
+    let before = stash_tip();
+    let message = format!("CtrlGit autostash before checking out '{target}'");
+    git_exec(
+        root,
+        &["stash", "push", "--include-untracked", "-m", &message],
+    )
+    .map_err(|e| AppError::General(format!("{refused}\nStashing the changes failed: {e}")))?;
+    if stash_tip() == before {
+        // Nothing was stashed: popping now would apply a stash of the user's.
+        return Err(refused);
+    }
+    match checkout() {
+        Ok(done) => {
+            let note = match pop_autostash(root) {
+                Ok(()) => "your uncommitted changes were stashed and applied again".to_string(),
+                Err(_)
+                    if git_exec(root, &["ls-files", "--unmerged"])
+                        .is_ok_and(|out| !out.trim().is_empty()) =>
+                {
+                    format!(
+                        "your uncommitted changes conflict with it: resolve the conflicts (they are also kept in the stash '{message}')"
+                    )
+                }
+                Err(e) => format!(
+                    "your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
+                ),
+            };
+            Ok((done, Some(note)))
+        }
+        Err(error) => Err(match pop_autostash(root) {
+            Ok(()) => error,
+            Err(e) => AppError::General(format!(
+                "{error}\nYour uncommitted changes are kept in the stash '{message}': {e}"
+            )),
+        }),
+    }
+}
+
+/// `git stash pop --index`, or without `--index` when the staged changes cannot be staged again
+/// (git then applies nothing and says so).
+fn pop_autostash(root: &str) -> Result<(), String> {
+    match git_exec(root, &["stash", "pop", "--index"]) {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("Try without --index") => {
+            git_exec(root, &["stash", "pop"])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {
+    not_an_option(name, "branch name")?;
+    let flag = if force { "-D" } else { "-d" };
+    git_exec(root, &["branch", flag, name])?;
+    Ok(())
+}
+
+pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
+    not_an_option(old_name, "branch name")?;
+    not_an_option(new_name, "branch name")?;
+    git_exec(root, &["branch", "-m", old_name, new_name])?;
+    Ok(())
+}
+
+pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
+    not_an_option(remote_branch, "remote branch")?;
+    let clean = remote_branch
+        .strip_prefix("refs/remotes/")
+        .or_else(|| remote_branch.strip_prefix("remotes/"))
+        .unwrap_or(remote_branch)
+        .trim();
+    let parts: Vec<&str> = clean.splitn(2, '/').collect();
+    let (remote, branch) = if parts.len() == 2 {
+        (parts[0].to_string(), parts[1])
+    } else {
+        (push_remote(root, Some(clean))?, clean)
+    };
+    if !branch.is_empty() {
+        git_exec(root, &["push", &remote, "--delete", branch])?;
+    }
+    Ok(())
+}

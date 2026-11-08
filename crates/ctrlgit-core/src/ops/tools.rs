@@ -1,0 +1,418 @@
+//! External tools: the terminal and the editor.
+
+pub fn open_terminal(path: &str) -> Result<(), String> {
+    let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
+        "."
+    } else {
+        path
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        if std::process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(clean_path)
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Hidden: `start` gives the new `cmd.exe` a console of its own, and this one would first
+        // flash a window of its own (tried on Windows 11: one window less, the real one opens).
+        let mut start = std::process::Command::new("cmd.exe");
+        crate::git::exec::hide_console_window(&mut start);
+        start
+            .args(["/c", "start", "cmd.exe"])
+            .current_dir(clean_path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", "Terminal", clean_path])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        let spawn_detached = |mut cmd: std::process::Command| -> bool {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(unix)]
+            cmd.process_group(0);
+            cmd.spawn().is_ok()
+        };
+
+        if let Ok(term) = std::env::var("TERMINAL")
+            && !term.trim().is_empty()
+        {
+            let mut cmd = std::process::Command::new(&term);
+            cmd.current_dir(clean_path);
+            if spawn_detached(cmd) {
+                return Ok(());
+            }
+        }
+
+        if which::which("xdg-terminal-exec").is_ok() {
+            let mut cmd = std::process::Command::new("xdg-terminal-exec");
+            cmd.current_dir(clean_path);
+            cmd.arg(format!("--dir={}", clean_path));
+            if spawn_detached(cmd) {
+                return Ok(());
+            }
+        }
+
+        let candidates = [
+            "foot",
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "ptyxis",
+            "alacritty",
+            "kitty",
+            "konsole",
+            "wezterm",
+            "xfce4-terminal",
+            "xterm",
+        ];
+
+        for &cand in &candidates {
+            if which::which(cand).is_ok() {
+                let mut cmd = std::process::Command::new(cand);
+                cmd.current_dir(clean_path);
+                match cand {
+                    "foot" => {
+                        cmd.arg(format!("--working-directory={}", clean_path));
+                    }
+                    "gnome-terminal" | "xfce4-terminal" | "ptyxis" => {
+                        cmd.arg(format!("--working-directory={}", clean_path));
+                    }
+                    "alacritty" => {
+                        cmd.arg("--working-directory").arg(clean_path);
+                    }
+                    "kitty" => {
+                        cmd.arg("--directory").arg(clean_path);
+                    }
+                    "konsole" => {
+                        cmd.arg("--workdir").arg(clean_path);
+                    }
+                    _ => {}
+                }
+                if spawn_detached(cmd) {
+                    return Ok(());
+                }
+            }
+        }
+
+        if open::that(clean_path).is_ok() {
+            return Ok(());
+        }
+
+        Err("No terminal emulator found. Set $TERMINAL or install foot/xterm.".to_string())
+    }
+}
+
+/// How old a cached answer of [`is_editor_available`] may get before it is checked again.
+const EDITOR_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the editor command resolves to a program. The toolbar and the status bar ask on every
+/// frame, and the PATH lookup behind the answer probes every PATH directory: tens of
+/// milliseconds on Windows, where an antivirus inspects each probe. So the first ask for a
+/// command looks it up, and later ones get the remembered answer; once it is older than
+/// [`EDITOR_RECHECK`] it is looked up again on a background thread (an editor installed or
+/// removed meanwhile shows up a moment later).
+pub fn is_editor_available(command: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Instant;
+
+    struct Known {
+        available: bool,
+        checked: Instant,
+        rechecking: bool,
+    }
+    static KNOWN: OnceLock<Arc<Mutex<HashMap<String, Known>>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+
+    // Never the PATH lookup on each frame: a poisoned map is still a map.
+    let mut map = known
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match map.get_mut(command) {
+        Some(entry) => {
+            if !entry.rechecking && entry.checked.elapsed() >= EDITOR_RECHECK {
+                entry.rechecking = true;
+                let (known, command) = (Arc::clone(known), command.to_string());
+                let spawned = std::thread::Builder::new()
+                    .name("ctrlgit-editor-lookup".into())
+                    .spawn(move || {
+                        let available = get_editor_detected_path(&command).is_some();
+                        known
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(
+                                command,
+                                Known {
+                                    available,
+                                    checked: Instant::now(),
+                                    rechecking: false,
+                                },
+                            );
+                    });
+                if spawned.is_err() {
+                    entry.rechecking = false;
+                    entry.checked = Instant::now();
+                }
+            }
+            entry.available
+        }
+        None => {
+            drop(map);
+            let available = get_editor_detected_path(command).is_some();
+            known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    command.to_string(),
+                    Known {
+                        available,
+                        checked: Instant::now(),
+                        rechecking: false,
+                    },
+                );
+            available
+        }
+    }
+}
+
+/// The program and the arguments of an editor command (*Settings → Editor*): the whole text when
+/// it is a file (a path with spaces), else its words split as a shell would, quotes included
+/// (`"C:\Program Files\Sublime Text\subl.exe" -n`), a `\` staying as written since it is
+/// Windows' separator. "code" when empty, as [`open_in_editor`] runs.
+pub fn editor_program_and_args(command: &str) -> (String, Vec<String>) {
+    let command = command.trim();
+    if command.is_empty() {
+        return ("code".to_string(), Vec::new());
+    }
+    if std::path::Path::new(command).is_file() {
+        return (command.to_string(), Vec::new());
+    }
+    let mut words = crate::mergetool::split_command(command).into_iter();
+    match words.next() {
+        Some(program) => (program, words.collect()),
+        None => ("code".to_string(), Vec::new()),
+    }
+}
+
+pub fn get_editor_detected_path(command: &str) -> Option<String> {
+    let (program, _) = editor_program_and_args(command);
+    let p = std::path::Path::new(&program);
+    if p.is_file() {
+        return Some(p.to_string_lossy().to_string());
+    }
+
+    let bin = program.as_str();
+
+    if let Ok(p) = which::which(bin) {
+        return Some(p.to_string_lossy().to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if bin == "code" {
+            for cand in &[
+                "/Applications/Visual Studio Code.app",
+                "/usr/local/bin/code",
+                "/opt/homebrew/bin/code",
+            ] {
+                if std::path::Path::new(cand).exists() {
+                    return Some(cand.to_string());
+                }
+            }
+        } else if bin == "cursor" {
+            if std::path::Path::new("/Applications/Cursor.app").exists() {
+                return Some("/Applications/Cursor.app".to_string());
+            }
+        } else if bin == "subl" {
+            if std::path::Path::new("/Applications/Sublime Text.app").exists() {
+                return Some("/Applications/Sublime Text.app".to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(p) = which::which(format!("{}.cmd", bin)) {
+            return Some(p.to_string_lossy().to_string());
+        }
+        if let Ok(p) = which::which(format!("{}.exe", bin)) {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+
+    None
+}
+
+pub fn build_editor_args(bin_name: &str, mut args: Vec<String>) -> Vec<String> {
+    // Windows installs these as `code.cmd`, `cursor.cmd`, ... next to `.exe` variants.
+    let stem = [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| bin_name.strip_suffix(ext))
+        .unwrap_or(bin_name);
+    let is_vscode_family = matches!(
+        stem,
+        "code" | "code-insiders" | "cursor" | "vscodium" | "codium"
+    );
+
+    let has_window_flag = args
+        .iter()
+        .any(|arg| arg == "-n" || arg == "--new-window" || arg == "-r" || arg == "--reuse-window");
+
+    // When launching VS Code / Cursor on a submodule or repository, passing -n forces VS Code
+    // to open a dedicated workspace window with the submodule root, rather than ignoring it and focusing
+    // an already-opened parent workspace.
+    if is_vscode_family && !has_window_flag {
+        args.push("-n".to_string());
+    }
+
+    args
+}
+
+/// The editor as menus and messages name it: its program, without folders or arguments
+/// (`/usr/local/bin/subl -n` is "subl"); "code" when none is set, as [`open_in_editor`] runs.
+///
+/// The toolbar and the status bar ask every frame, and telling a path with spaces from a
+/// command with arguments looks at the disk: the names of the last few commands are kept.
+pub fn editor_display_name(command: &str) -> String {
+    static KNOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let mut known = KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, name)) = known.iter().find(|(asked, _)| asked == command) {
+        return name.clone();
+    }
+    let name = editor_name_of(command);
+    if known.len() >= 8 {
+        known.remove(0);
+    }
+    known.push((command.to_string(), name.clone()));
+    name
+}
+
+fn editor_name_of(command: &str) -> String {
+    let (program, _) = editor_program_and_args(command);
+    std::path::Path::new(&program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&program)
+        .to_string()
+}
+
+pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
+    let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
+        return Err("Repository path does not exist".to_string());
+    } else {
+        path
+    };
+
+    let (bin, mut args) = editor_program_and_args(command);
+
+    let resolved_bin = which::which(&bin)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| bin.clone());
+
+    let bin_name = std::path::Path::new(&resolved_bin)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&bin)
+        .to_lowercase();
+
+    args = build_editor_args(&bin_name, args);
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new(&resolved_bin);
+        // Editors installed as `.cmd`/`.bat` shims (e.g. `code.cmd`) run through cmd.exe;
+        // hide that console. Console editors shipped as `.exe` keep their window.
+        if crate::git::exec::runs_through_cmd(std::path::Path::new(&resolved_bin)) {
+            crate::git::exec::hide_console_window(&mut cmd);
+        }
+        cmd.current_dir(clean_path);
+        for a in &args {
+            cmd.arg(a);
+        }
+        cmd.arg(clean_path);
+        let mut attempts = 0;
+        loop {
+            match cmd.spawn() {
+                Ok(_) => break Ok(()),
+                Err(e) if e.raw_os_error() == Some(26) && attempts < 10 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => break Err(format!("Failed to launch '{}': {}", resolved_bin, e)),
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if which::which(&bin).is_ok() || std::path::Path::new(&resolved_bin).is_file() {
+            let mut cmd = std::process::Command::new(&resolved_bin);
+            cmd.current_dir(clean_path);
+            for a in &args {
+                cmd.arg(a);
+            }
+            cmd.arg(clean_path);
+            cmd.spawn()
+                .map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
+            return Ok(());
+        }
+        let app_name = match bin.as_str() {
+            "code" => "Visual Studio Code",
+            "cursor" => "Cursor",
+            "subl" => "Sublime Text",
+            "zed" => "Zed",
+            "idea" => "IntelliJ IDEA",
+            "charm" => "PyCharm",
+            other => other,
+        };
+        std::process::Command::new("open")
+            .args(["-a", app_name, clean_path])
+            .spawn()
+            .map_err(|e| format!("Failed to launch app '{}': {}", app_name, e))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        let mut cmd = std::process::Command::new(&resolved_bin);
+        cmd.current_dir(clean_path);
+        for a in &args {
+            cmd.arg(a);
+        }
+        cmd.arg(clean_path);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch '{}': {}", resolved_bin, e))?;
+        Ok(())
+    }
+}

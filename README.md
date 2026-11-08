@@ -133,7 +133,7 @@ ctrlgit-app/
 │   │   │   │   ├── exec.rs       # Command runner with safe UTF-8 boundaries & logging
 │   │   │   │   └── parse.rs      # Streaming parsers for log, diffs, refs, status, worktrees
 │   │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
-│   │   │   ├── ops.rs            # Staging, partial diff patches, branch, stash, worktree, conflict ops
+│   │   │   ├── ops/              # Git operations, one module per subject (remote, branch, stash, conflict, patch, ...)
 │   │   │   ├── repo.rs           # Repository state assembler & commit detail builder
 │   │   │   ├── types.rs          # Data transfer objects (Row, Branch, Stash, Diff, FileChange)
 │   │   │   └── watcher.rs        # Multi-threaded filesystem watcher (crossbeam + notify)
@@ -408,7 +408,7 @@ The repository ships project skills in [`.claude/skills/`](.claude/skills/) that
 
 | Skill | Use it to |
 | :--- | :--- |
-| [`add-git-operation`](.claude/skills/add-git-operation/SKILL.md) | Add or change a Git operation end to end (core `ops.rs`, parsers, UI wiring, confirmations, tests) |
+| [`add-git-operation`](.claude/skills/add-git-operation/SKILL.md) | Add or change a Git operation end to end (core `ops/`, parsers, UI wiring, confirmations, tests) |
 | [`add-setting`](.claude/skills/add-setting/SKILL.md) | Add a persistent preference without breaking existing `config.json` files |
 | [`write-tests`](.claude/skills/write-tests/SKILL.md) | Write core integration tests and headless egui end-to-end tests on throwaway repositories |
 | [`run-app`](.claude/skills/run-app/SKILL.md) | Launch and debug the desktop app safely on a scratch repository |

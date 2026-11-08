@@ -1,0 +1,116 @@
+//! Every Git operation CtrlGit runs, one module per subject. Each module is re-exported here,
+//! so `ops::push` (and `ctrlgit_core::push`) name what they always named.
+
+use crate::error::{AppError, AppResult};
+use crate::git::exec::{
+    git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw, git_exec_stream,
+};
+use crate::git::parse::*;
+use crate::types::*;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod branch;
+mod clone;
+mod conflict;
+mod diff;
+mod gitignore;
+mod history;
+mod index;
+mod lfs;
+mod operation;
+mod patch;
+mod remote;
+mod replay;
+mod reword;
+mod stash;
+mod submodule;
+mod tag;
+mod tools;
+mod undo;
+mod worktree;
+
+pub use branch::*;
+pub use clone::*;
+pub use conflict::*;
+pub use diff::*;
+pub use gitignore::*;
+pub use history::*;
+pub use index::*;
+pub use lfs::*;
+pub use operation::*;
+pub use patch::*;
+pub use remote::*;
+pub use replay::*;
+pub use reword::*;
+pub use stash::*;
+pub use submodule::*;
+pub use tag::*;
+pub use tools::*;
+pub use undo::*;
+pub use worktree::*;
+
+#[cfg(test)]
+mod editor_name_tests;
+#[cfg(test)]
+mod platform_tests;
+#[cfg(test)]
+mod rerere_and_lfs_tests;
+#[cfg(test)]
+mod tests;
+
+/// Refuses a revision, reference or remote name that git would read as an option. git accepts
+/// reference names that start with `-` (`refs/tags/--output=<file>`), and a remote hands them out
+/// with any fetch; passed on a command line, `--output=<file>` makes `git diff` or `git log`
+/// write over that file, and a branch named `-f` makes `git checkout` throw changes away.
+pub(crate) fn not_an_option<'a>(value: &'a str, what: &str) -> AppResult<&'a str> {
+    if value.starts_with('-') {
+        return Err(AppError::General(format!(
+            "'{value}' is not a valid {what}: git would read it as an option."
+        )));
+    }
+    Ok(value)
+}
+
+/// `error`, when it is git refusing the option `--<option>` it doesn't know yet, said with the
+/// version `what` needs and the one in use (`git --version` in `root`): the README asks for a recent enough git, but nothing checks it, and
+/// LTS distributions ship older ones (Ubuntu 22.04 has 2.34).
+fn needs_newer_git(
+    root: &str,
+    error: AppError,
+    option: &str,
+    version: &str,
+    what: &str,
+) -> AppError {
+    let text = error.to_string();
+    let refused = [
+        format!("unknown option `{option}'"),
+        format!("unknown option '{option}'"),
+    ]
+    .iter()
+    .any(|refusal| text.contains(refusal.as_str()));
+    if !refused {
+        return error;
+    }
+    let installed = git_exec(root, &["--version"]).unwrap_or_default();
+    let installed = installed.trim();
+    AppError::GitError(if installed.is_empty() {
+        format!("{what} needs Git {version} or newer.")
+    } else {
+        format!("{what} needs Git {version} or newer; this is {installed}.")
+    })
+}
+
+/// A boolean of the configuration git reads for `root` (every file, includes):
+/// `git config --type=bool --get <key>`, read in process when possible. `None` when unset.
+pub fn config_bool(root: &str, key: &str) -> Option<bool> {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc_state::config_bool(root, key) {
+            Ok(value) => return value,
+            Err(e) => log::debug!("in-process config {key} fell back to git: {e}"),
+        }
+    }
+    git_exec(root, &["config", "--type=bool", "--get", key])
+        .ok()
+        .map(|value| value.trim() == "true")
+}
