@@ -3283,8 +3283,11 @@ binari (su Linux 1041: la differenza sono i test solo `cfg(unix)`). Fra questi
 
 - **CLI di Claude**: `where.exe claude` non la trova; sulla macchina c'è solo Claude Desktop, che ne
   tiene una copia sua in `%LOCALAPPDATA%\Claude-Data\<pacchetto>\claude-code\<versione>\<hash>\claude.exe`.
-  Il percorso cambia a ogni aggiornamento e CtrlGit giustamente non lo cerca; *AI Generate* con
-  Claude non è stato provato.
+  Il percorso cambia a ogni aggiornamento e CtrlGit giustamente non lo cerca. Poi installata la CLI
+  (installer nativo, 2.1.319) in `%USERPROFILE%\.local\bin`, **fuori dal PATH**: `where.exe` non la
+  trova, CtrlGit 0.15.0 (installer della release) sì; *AI Generate* su un repository di prova ha
+  scritto con Claude il messaggio della modifica in stage. Su Windows la cartella della
+  configurazione non segue la variabile `APPDATA`: per una prova isolata non basta cambiarla.
 - **7.5**: confermato fuori dall'app (riga sopra). Le 9 aperture passano tutte da
   `external::open`; non restano chiamate a PowerShell né `explorer /select,`.
 - **Non provato nella finestra** (la sessione non poteva comandare il desktop): i clic su *Folder*,
