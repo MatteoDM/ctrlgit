@@ -48,7 +48,7 @@ open = { version = "5", features = ["shellexecute-on-windows"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 directories = "6"
-which = "7"
+which = "8"
 tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
 # The credentials git used, saved in the system's keychain (Secret Service, Keychain, Credential
