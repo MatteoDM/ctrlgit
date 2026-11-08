@@ -739,7 +739,6 @@ fn extract_number(text: &str, keyword: &str) -> i32 {
     }
 }
 
-/// Arguments of the `git status` call that feeds the working-tree view.
 /// Whether a `status.showUntrackedFiles` value hides the untracked files: `no`, or a false
 /// boolean (git 2.46 takes booleans there). `normal` and `all` list them; CtrlGit always lists
 /// them file by file.
@@ -761,6 +760,7 @@ pub const STATUS_ARGS_NO_UNTRACKED: &[&str] = &[
     "--ignore-submodules=dirty",
 ];
 
+/// Arguments of the `git status` call that feeds the working-tree view.
 pub const STATUS_ARGS: &[&str] = &[
     "status",
     "--porcelain=v1",

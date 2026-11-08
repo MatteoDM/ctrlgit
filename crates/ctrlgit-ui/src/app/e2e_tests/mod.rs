@@ -88,22 +88,6 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// What `git args` prints in `dir`.
-fn git_output(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
 /// Two commits (`a.txt` modified and `dir/c.txt` added in the second) plus an unstaged edit,
 /// so the Compare tab has changed files and the Changes tab has a working-tree entry.
 fn fixture_repo(area: &Path) -> PathBuf {
@@ -279,7 +263,6 @@ impl Driver {
         Self::open_with(repo, |_| {})
     }
 
-    /// Opens the repository with `config`, as the app does at startup with the saved one.
     /// Opens a repository whose own hooks or settings run commands, trusted beforehand
     /// (`trust.rs`): otherwise it would wait for the user to trust it.
     fn open_trusted(repo: &Path) -> Self {
@@ -292,6 +275,7 @@ impl Driver {
         Self::open_with_config(repo, config)
     }
 
+    /// Opens the repository with `config`, as the app does at startup with the saved one.
     fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
         Self::open_with(repo, |app| {
             *app = CtrlGitApp::from_context(&app.repaint, Some(repo.to_path_buf()), config);
@@ -710,6 +694,7 @@ fn git_output_ok(dir: &Path, args: &[&str]) -> bool {
         .success()
 }
 
+/// What `git args` prints in `dir`.
 fn git_stdout(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")

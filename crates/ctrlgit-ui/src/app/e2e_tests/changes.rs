@@ -796,7 +796,7 @@ fn e2e_thousands_of_changed_files_draw_only_the_rows_in_view() {
             for i in 0..3_000 {
                 fs::write(repo.join(path(i)), "y\n").expect("edit file");
             }
-            let head = git_output(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
             let mut d = Driver::open(&repo);
             d.run_until("the changes", |app| {
                 app.repo_state

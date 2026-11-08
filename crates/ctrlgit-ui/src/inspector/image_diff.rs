@@ -7,6 +7,7 @@ use crate::theme::{
     accent, bg_secondary, danger, font_code, font_heading, font_small, success, text_dim,
     text_primary, text_secondary, warning,
 };
+use ctrlgit_core::hex_diff::format_byte_size;
 use egui::{
     Align2, Color32, ColorImage, CornerRadius, Rect, Sense, Stroke, TextureHandle, TextureOptions,
     Ui, pos2, vec2,
@@ -227,7 +228,7 @@ impl ImagePreview {
                 "{}×{} px · {}",
                 image.width,
                 image.height,
-                format_bytes(image.byte_size)
+                format_byte_size(image.byte_size)
             );
             let at = pos2(x, bottom);
             let galley = painter.layout_no_wrap(details, font_small(), Color32::WHITE);
@@ -239,17 +240,6 @@ impl ImagePreview {
             );
             painter.galley(text.min, galley, Color32::WHITE);
         }
-    }
-}
-
-/// Formats a byte size into readable KB or MB.
-pub fn format_bytes(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -630,13 +620,13 @@ impl ImageDiffState {
                 let delta = new.byte_size as i64 - old.byte_size as i64;
                 let (delta_text, delta_color) = match delta {
                     0 => ("0 B".to_string(), text_dim()),
-                    1.. => (format!("+{}", format_bytes(delta as usize)), warning()),
-                    _ => (format!("-{}", format_bytes(-delta as usize)), success()),
+                    1.. => (format!("+{}", format_byte_size(delta as usize)), warning()),
+                    _ => (format!("-{}", format_byte_size(-delta as usize)), success()),
                 };
                 let bytes = format!(
                     "{} → {} ({delta_text})",
-                    format_bytes(old.byte_size),
-                    format_bytes(new.byte_size)
+                    format_byte_size(old.byte_size),
+                    format_byte_size(new.byte_size)
                 );
                 vec![
                     (size.clone(), size, size_color),
@@ -646,7 +636,7 @@ impl ImageDiffState {
             (None, Some(new)) => {
                 let size = format!("{}×{} px", new.width, new.height);
                 vec![(
-                    format!("Added: {size} · {}", format_bytes(new.byte_size)),
+                    format!("Added: {size} · {}", format_byte_size(new.byte_size)),
                     size,
                     success(),
                 )]
@@ -654,7 +644,7 @@ impl ImageDiffState {
             (Some(old), None) => {
                 let size = format!("{}×{} px", old.width, old.height);
                 vec![(
-                    format!("Deleted: {size} · {}", format_bytes(old.byte_size)),
+                    format!("Deleted: {size} · {}", format_byte_size(old.byte_size)),
                     size,
                     danger(),
                 )]
@@ -693,7 +683,7 @@ impl ImageDiffState {
                     "{}×{} px · {}",
                     image.width,
                     image.height,
-                    format_bytes(image.byte_size)
+                    format_byte_size(image.byte_size)
                 )
             });
         ui.horizontal(|ui| {
@@ -1051,10 +1041,10 @@ mod tests {
     }
 
     #[test]
-    fn test_format_bytes() {
-        assert_eq!(format_bytes(500), "500 B");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(1024 * 1024 * 3), "3.00 MB");
+    fn test_format_byte_size() {
+        assert_eq!(format_byte_size(500), "500 B");
+        assert_eq!(format_byte_size(2048), "2.0 KB");
+        assert_eq!(format_byte_size(1024 * 1024 * 3), "3.00 MB");
     }
 
     #[test]

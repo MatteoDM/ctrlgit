@@ -604,7 +604,6 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
     })
 }
 
-/// (repository root, job result, follow-up) from the local Git worker.
 /// What rewording a commit involves, as the reword dialog shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RewordScope {
@@ -625,12 +624,12 @@ type TagDetailAnswer = (
     String,
     Result<ctrlgit_core::types::TagDetail, String>,
 );
+/// (repository root, job result, follow-up) from the local Git worker.
 type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
 
 /// (request id, repository root, commit hash, detail or error) from a background load.
 type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, String>);
 
-/// (request id, repository root, file path, diff or error) from a background diff load.
 /// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
 /// was read in when the user picked one (`None`: as git prints it, UTF-8).
 type DiffMessage = (
@@ -932,12 +931,12 @@ pub struct CtrlGitApp {
     pub diff_too_large: Option<(String, u64)>,
     /// The files (repository, path) whose large diff the user asked to see anyway.
     large_diffs_shown: HashSet<(String, String)>,
-    /// When the open diff is shown without its whitespace-only changes: the diff shown, the
-    /// diff as git gave it and where each shown line is in it, so selected lines are staged,
-    /// unstaged or discarded from the real diff.
     /// Whether the diff view and the file view were open last frame: when one closes, it
     /// frees its layouts.
     views_open: (bool, bool),
+    /// When the open diff is shown without its whitespace-only changes: the diff shown, the
+    /// diff as git gave it and where each shown line is in it, so selected lines are staged,
+    /// unstaged or discarded from the real diff.
     pub diff_whitespace_hidden: Option<(
         std::sync::Arc<str>,
         std::sync::Arc<str>,
@@ -4409,8 +4408,6 @@ impl CtrlGitApp {
         });
     }
 
-    /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
-    /// them right away when cherry-picks are not to be confirmed.
     /// Asks to delete `tag` from the remote tags go to ([`tag_remote`]), or says why there is
     /// none.
     fn confirm_delete_remote_tag(&mut self, tag: String) {
@@ -4474,6 +4471,8 @@ impl CtrlGitApp {
         true
     }
 
+    /// Opens the interactive cherry-pick editor for `hashes`, applied on top of HEAD, or applies
+    /// them right away when cherry-picks are not to be confirmed.
     fn open_cherry_pick_editor(&mut self, hashes: &[String]) {
         let commits = match cherry_pick_plan(&self.repo_root, hashes) {
             Ok(commits) if !commits.is_empty() => commits,
@@ -4561,7 +4560,6 @@ impl CtrlGitApp {
         self.open_branch_rebase_editor_ext(hashes, reword, false);
     }
 
-    /// Runs the plan of the open rebase editor in the background and closes the editor.
     /// Where an interactive cherry-pick goes: the branch checked out, or HEAD's short id.
     fn cherry_pick_onto(&self) -> String {
         let repo = self.repo_state.as_ref();
@@ -4573,6 +4571,7 @@ impl CtrlGitApp {
             .unwrap_or_else(|| "HEAD".to_string())
     }
 
+    /// Runs the plan of the open rebase editor in the background and closes the editor.
     fn start_rebase_editor(&mut self) {
         // The editor names where the commits go; after a checkout they would go elsewhere.
         if let Some(RebaseEditorKind::CherryPick { onto }) =
@@ -15432,26 +15431,6 @@ Commits on your local branches will not be affected."
     status_update
 }
 
-/// Whether a push failed because the remote branch has commits the local one doesn't (git's
-/// `! [rejected] ... (fetch first)` / `(non-fast-forward)`), which a pull resolves. A
-/// `[remote rejected]` (a server hook, a protected branch) is not: no pull or force fixes it.
-/// Push runs with `LC_ALL=C`, so these are git's English messages.
-/// `origin/feature/x` as (`origin`, `feature/x`), taking the longest remote name that matches,
-/// since both remote and branch names may hold slashes.
-fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
-    remotes
-        .iter()
-        .filter(|remote| {
-            name.len() > remote.len() + 1
-                && name.starts_with(remote.as_str())
-                && name.as_bytes()[remote.len()] == b'/'
-        })
-        .max_by_key(|remote| remote.len())
-        .map(|remote| (remote.clone(), name[remote.len() + 1..].to_string()))
-}
-
-/// Whether a status-bar message says that something failed: shown in red, longer, and a click
-/// on it opens the Git Console with the command's whole output.
 /// The diff panel's place for a diff too large to read unasked (`size` bytes); `true` when the
 /// user asks to see it anyway.
 fn render_too_large_diff(ui: &mut egui::Ui, size: u64) -> bool {
@@ -15500,6 +15479,8 @@ fn config_problem_message(problem: &ConfigProblem) -> String {
     }
 }
 
+/// Whether a status-bar message says that something failed: shown in red, longer, and a click
+/// on it opens the Git Console with the command's whole output.
 fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
     [
@@ -15548,6 +15529,10 @@ fn lfs_locked_push_message(error: &str) -> Option<String> {
     ))
 }
 
+/// Whether a push failed because the remote branch has commits the local one doesn't (git's
+/// `! [rejected] ... (fetch first)` / `(non-fast-forward)`), which a pull resolves. A
+/// `[remote rejected]` (a server hook, a protected branch) is not: no pull or force fixes it.
+/// Push runs with `LC_ALL=C`, so these are git's English messages.
 fn is_push_rejection(error: &str) -> bool {
     [
         "[rejected]",

@@ -964,7 +964,7 @@ fn e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines() {
                     .as_ref()
                     .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "notes.txt"))
             });
-            let staged = git_output(&repo, &["diff", "--cached", "--", "notes.txt"]);
+            let staged = git_stdout(&repo, &["diff", "--cached", "--", "notes.txt"]);
             assert!(
                 staged.contains("+beta 2") && !staged.contains("+alpha five"),
                 "{staged}"
@@ -1024,7 +1024,7 @@ fn e2e_whitespace_toggle_hides_changes_at_line_ends() {
                 .as_ref()
                 .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "ws.txt"))
         });
-        let staged = git_output(&repo, &["diff", "--cached", "--", "ws.txt"]);
+        let staged = git_stdout(&repo, &["diff", "--cached", "--", "ws.txt"]);
         assert!(
             staged.contains("+three changed")
                 && !staged.contains("-  two")
@@ -1313,7 +1313,7 @@ fn e2e_diff_banner_stage_and_unstage_hunk_buttons() {
                 .is_some_and(|repo| repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
         });
 
-        let staged = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        let staged = git_stdout(&repo, &["diff", "--cached", "--", "hunk.txt"]);
         assert!(
             staged.contains("+BLOCK1_A") && !staged.contains("+BLOCK2_A"),
             "{staged}"
@@ -1343,7 +1343,7 @@ fn e2e_diff_banner_stage_and_unstage_hunk_buttons() {
                 .is_some_and(|repo| !repo.working.staged.iter().any(|f| f.path == "hunk.txt"))
         });
 
-        let staged_after = git_output(&repo, &["diff", "--cached", "--", "hunk.txt"]);
+        let staged_after = git_stdout(&repo, &["diff", "--cached", "--", "hunk.txt"]);
         assert!(!staged_after.contains("+BLOCK1_A"), "{staged_after}");
 
         // Now reopen the unstaged diff to test Discard Hunk

@@ -1307,8 +1307,7 @@ pub struct ConflictVersions {
     pub whole_conflicts: Option<Vec<crate::conflict_text::ConflictPiece>>,
 }
 
-/// Labels for the two merge sides, e.g. `Commit 9b67bc on dev`.
-/// Falls back to the generic names when the repository has no merge state.
+/// The short id git gives `rev` (`core.abbrev`), or `None` when `rev` names nothing.
 fn short_hash(root: &str, rev: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::short_id(root, rev) {
@@ -4122,8 +4121,6 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
     Ok(output)
 }
 
-/// The files changed between `base` and `target`, with renames as `git diff` detects them;
-/// remembered when both are full commit ids.
 /// The full id of the commit `rev` names. A comparison resolves its two sides once, so the
 /// diff of each file neither looks them up again nor shows a branch that moved meanwhile, and
 /// its results are cached by commit (see `inproc_cache`).
@@ -4158,6 +4155,8 @@ fn working_tree_side<'a>(base: &'a str, target: &'a str) -> Option<(&'a str, boo
     }
 }
 
+/// The files changed between `base` and `target`, with renames as `git diff` detects them;
+/// remembered when both are full commit ids.
 pub fn get_compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChange>> {
     not_an_option(base, "revision")?;
     not_an_option(target, "revision")?;
@@ -7593,7 +7592,8 @@ pub fn prune_all_remotes(root: &str) -> AppResult<String> {
     })
 }
 
-/// Splits a remote branch reference name (e.g. `origin/feature/x`) into (`origin`, `feature/x`).
+/// `origin/feature/x` as (`origin`, `feature/x`), taking the longest remote name that matches,
+/// since both remote and branch names may hold slashes.
 pub fn split_remote_branch(remotes: &[String], name: &str) -> Option<(String, String)> {
     remotes
         .iter()

@@ -411,7 +411,7 @@ fn e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it() {
         "e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it",
         |area| {
             let repo = long_history_repo(area);
-            let fork = git_output(&repo, &["rev-parse", "main~701"])
+            let fork = git_stdout(&repo, &["rev-parse", "main~701"])
                 .trim()
                 .to_string();
             let config = CtrlGitConfig {

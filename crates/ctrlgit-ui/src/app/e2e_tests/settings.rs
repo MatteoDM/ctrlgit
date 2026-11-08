@@ -812,7 +812,7 @@ fn e2e_the_identity_applied_from_settings_says_when_git_refuses_it() {
                 "{message}"
             );
             assert_eq!(
-                git_output(&repo, &["config", "user.name"]).trim(),
+                git_stdout(&repo, &["config", "user.name"]).trim(),
                 "CtrlGit UI E2E"
             );
 
@@ -820,7 +820,7 @@ fn e2e_the_identity_applied_from_settings_says_when_git_refuses_it() {
             let message = applied(&mut d);
             assert_eq!(message, "Updated the repository's git identity");
             assert_eq!(
-                git_output(&repo, &["config", "user.name"]).trim(),
+                git_stdout(&repo, &["config", "user.name"]).trim(),
                 "Someone Else"
             );
         },
