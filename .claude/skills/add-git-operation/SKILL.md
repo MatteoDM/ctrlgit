@@ -134,7 +134,7 @@ Pick the entry point that matches the existing ones:
 | Network or slow (fetch/pull/push/clone/stash/merge) | `self.run_git_action_async("Label", move \|root\| op(&root, ...).map_err(\|e\| e.to_string()))` — runs on a `ctrlgit-git-action` thread; the result arrives via `git_action_rx` in `logic()`, which sets the status and refreshes. Only one runs at a time. |
 | Fast local op from a click | call the op directly, `self.set_status(...)` with success/error text, then `self.refresh_after_git_action()` |
 | Needs user input (name, message, path) | add a variant to `PromptModal`, a title arm in `render_prompt_modal`, and a body arm that runs the op on Enter / the primary button and returns a status string |
-| Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question`, execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
+| Loses uncommitted work or history | add a `DestructiveAction` variant, map it in `request_destructive` to a `confirm_*` config flag, describe it in `destructive_question`, execute it in `run_destructive`, and add the toggle to `render_confirmations_section` in `settings/general.rs` (see the `add-setting` skill). Call `self.request_destructive(...)`, never the op directly. |
 
 Other conventions:
 - Never force a push automatically. A rejected push (`is_push_rejection`) opens
@@ -150,7 +150,7 @@ Other conventions:
   the buttons from `buttons.rs` (`solid_button`, `tinted_button`) and icons from `icons.rs`
   (`Codicon`, `paint_codicon`, `paint_file_status`) — no ad-hoc RGB values.
 - If the action gets a keyboard shortcut, add it to the shortcut handling at the top of
-  `CtrlGitApp::ui` and to `SHORTCUTS` in `settings.rs` (the in-app cheat sheet), then update the
+  `CtrlGitApp::ui` and to `SHORTCUTS` in `settings/shortcuts.rs` (the in-app cheat sheet), then update the
   shortcut table in `README.md`.
 
 ## 4. UI test

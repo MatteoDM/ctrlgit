@@ -1,0 +1,490 @@
+//! *Git & Identity*, *Editor & Line Endings* and *Submodules & Worktrees*.
+
+use super::*;
+
+pub(super) fn render_git_identity_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &[
+            "identity",
+            "user.name",
+            "user.email",
+            "author",
+            "signature",
+            "git config",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Repository Git Author Identity",
+            "Configure the author name and email attached to your commits",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Author Name:")
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.git_name_input).desired_width(260.0),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Author Email:")
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.git_email_input).desired_width(260.0),
+                    );
+                });
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    if !repo_root.is_empty()
+                        && ui
+                            .button("Apply to Current Repository")
+                            .on_hover_text(
+                                "Execute git config user.name and user.email for this repository",
+                            )
+                            .clicked()
+                    {
+                        state.request_identity_apply = Some(IdentityScope::Repository);
+                    }
+                    if ui
+                        .button("Apply Globally (--global)")
+                        .on_hover_text("Execute git config --global user.name and user.email")
+                        .clicked()
+                    {
+                        state.request_identity_apply = Some(IdentityScope::Global);
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "credentials",
+            "credential",
+            "password",
+            "token",
+            "keychain",
+            "keyring",
+            "https",
+            "login",
+            "azure",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Credentials",
+            "User names and passwords (or tokens) of HTTPS remotes, asked in a dialog when no credential helper of yours answers",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Save credentials in the system keychain",
+                    "What a remote accepted is saved in the Secret Service, Keychain or Credential Manager and not asked again, until the remote refuses it. Off: remembered while CtrlGit is open",
+                    &mut config.git_save_credentials,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Forget Saved Credentials")
+                        .on_hover_text("Forget the credentials CtrlGit saved in the keychain and those of this session: the next command asks again")
+                        .clicked()
+                    {
+                        state.request_forget_credentials = true;
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "hooks",
+            "hook",
+            "no-verify",
+            "rebase",
+            "cherry-pick",
+            "revert",
+            "jira",
+            "commit-msg",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Git Hooks",
+            "The repository's hooks run as they do with git",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Skip hooks when replaying commits",
+                    "Run rebase, cherry-pick and revert without the repository's hooks, for hooks that fail on a detached HEAD or on another branch's issue id. A replay a hook stopped can also go on once with Continue without hooks",
+                    &mut config.git_skip_hooks_when_replaying,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "trust",
+            "trusted",
+            "security",
+            "hooks",
+            "hook",
+            "filter",
+            "fsmonitor",
+            "untrusted",
+            "repositories",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Trusted Repositories",
+            "A repository whose own settings or hooks run commands (a filter, core.fsmonitor, a hook) opens only once you trust it: Git would run them as soon as CtrlGit reads it",
+            |ui| {
+                if config.trusted_repositories.is_empty() {
+                    setting_status(
+                        ui,
+                        true,
+                        "None yet. Repositories without such commands open directly and are not listed.",
+                    );
+                }
+                let mut forget = None;
+                for (index, key) in config.trusted_repositories.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("Forget")
+                            .on_hover_text("Ask again before opening this repository")
+                            .clicked()
+                        {
+                            forget = Some(index);
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(key.as_str())
+                                    .font(font_small())
+                                    .color(text_primary()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+                if let Some(index) = forget {
+                    config.trusted_repositories.remove(index);
+                    changed = true;
+                }
+            },
+        );
+    }
+
+    changed
+}
+
+pub(super) fn render_editor_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &[
+            "editor",
+            "font",
+            "size",
+            "tab",
+            "indent",
+            "code",
+            "monospace",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Code Display",
+            "Text of the diff viewer, blame view and conflict editor",
+            |ui| {
+                changed |= setting_slider_row(
+                    ui,
+                    "Font size",
+                    "Size of code text; rows grow with larger sizes (the interface's is under Appearance)",
+                    &mut config.editor_font_size,
+                    ctrlgit_core::config::EDITOR_FONT_SIZE_RANGE,
+                    " px",
+                );
+                changed |= setting_u32_slider_row(
+                    ui,
+                    "Tab size",
+                    "Columns a tab character advances to",
+                    &mut config.editor_tab_size,
+                    1..=8,
+                    "",
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "line ending",
+            "eol",
+            "crlf",
+            "lf",
+            "newline",
+            "conflict",
+            "save",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Line Endings of Saved Files",
+            "Applied when CtrlGit writes a file, such as a resolved conflict",
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (value, label, hover) in [
+                        (
+                            "auto",
+                            "Keep the file's",
+                            "Use the line endings the file already has",
+                        ),
+                        ("lf", "LF", "Unix, macOS and most repositories"),
+                        ("crlf", "CRLF", "Windows"),
+                    ] {
+                        if ui
+                            .radio_value(&mut config.editor_line_ending, value.to_string(), label)
+                            .on_hover_text(hover)
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "autocrlf",
+            "core.autocrlf",
+            "crlf",
+            "line ending",
+            "eol",
+            "git config",
+            "windows",
+        ],
+    ) {
+        if state
+            .autocrlf
+            .as_ref()
+            .is_none_or(|(root, ..)| root != repo_root)
+        {
+            let local = (!repo_root.is_empty())
+                .then(|| ctrlgit_core::ops::get_autocrlf(repo_root, false))
+                .flatten();
+            let global = ctrlgit_core::ops::get_autocrlf(repo_root, true);
+            state.autocrlf = Some((repo_root.to_string(), local, global));
+        }
+        let (_, local, global) = state.autocrlf.clone().unwrap_or_default();
+        card_frame(
+            ui,
+            "Git Line Ending Conversion (core.autocrlf)",
+            "How Git converts line endings between the repository and your files",
+            |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "true: CRLF in your files, LF in the repository (usual on Windows).  \
+                         input: LF in the repository, files left as they are (usual on macOS and Linux).  \
+                         false: no conversion.",
+                    )
+                    .font(font_small())
+                    .color(text_muted()),
+                );
+                ui.add_space(6.0);
+                let mut apply = |ui: &mut Ui, global_scope: bool, current: &Option<String>| {
+                    let mut selected = current.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(if global_scope {
+                                "All repositories (--global):"
+                            } else {
+                                "This repository:"
+                            })
+                            .strong()
+                            .color(text_primary()),
+                        );
+                        for (value, label) in [
+                            (None, "Not set"),
+                            (Some("true"), "true"),
+                            (Some("input"), "input"),
+                            (Some("false"), "false"),
+                        ] {
+                            ui.radio_value(&mut selected, value.map(str::to_string), label);
+                        }
+                    });
+                    if selected != *current {
+                        let root = if repo_root.is_empty() { "." } else { repo_root };
+                        let message = match ctrlgit_core::ops::set_autocrlf(
+                            root,
+                            global_scope,
+                            selected.as_deref(),
+                        ) {
+                            Ok(()) => format!(
+                                "core.autocrlf {} {}",
+                                if global_scope {
+                                    "globally"
+                                } else {
+                                    "in this repository"
+                                },
+                                selected
+                                    .as_deref()
+                                    .map_or("removed".to_string(), |v| format!("set to {v}"))
+                            ),
+                            Err(e) => format!("Could not change core.autocrlf: {e}"),
+                        };
+                        state.feedback_message = Some((message, Instant::now()));
+                        state.autocrlf = None;
+                    }
+                };
+                if !repo_root.is_empty() {
+                    apply(ui, false, &local);
+                }
+                apply(ui, true, &global);
+                ui.label(
+                    egui::RichText::new(
+                        "The repository setting wins over the global one. It changes how files are checked out \
+                         and committed from now on; files already in your folder are not rewritten.",
+                    )
+                    .font(font_small())
+                    .color(text_muted()),
+                );
+            },
+        );
+    }
+
+    changed
+}
+
+pub(super) fn render_submodules_worktrees_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &[
+            "submodule",
+            "submodules",
+            "recurse",
+            "checkout",
+            "background",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Git Submodules Automation",
+            "Behavior when switching branches and working with nested repositories",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Update submodules after checkout",
+                    "Run git submodule update on the initialised submodules after a checkout. Off, git does it itself when submodule.recurse is set",
+                    &mut config.submodules_update_after_checkout,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Recursive submodule updates (--recursive)",
+                    "Update nested submodules recursively across all tree levels",
+                    &mut config.submodules_recurse,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show submodule status badges",
+                    "Display dirty / modified status badges next to submodules in the sidebar",
+                    &mut config.submodules_show_status_badges,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["worktree", "worktrees", "linked", "folder", "pattern"],
+    ) {
+        card_frame(
+            ui,
+            "Git Worktrees Storage",
+            "Templates and defaults for managing linked worktrees",
+            |ui| {
+                changed |= setting_text_row(
+                    ui,
+                    "Worktree folder pattern template",
+                    "Destination directory template when creating new linked worktrees",
+                    &mut config.worktrees_folder,
+                    "${repo}.worktrees",
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "worktree",
+            "worktrees",
+            "copy",
+            "link",
+            "env",
+            "node_modules",
+            "files",
+            "folders",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Files for New Worktrees",
+            "Untracked files git leaves out of a new worktree, brought from the main one when it is created",
+            |ui| {
+                changed |= setting_list_row(
+                    ui,
+                    "Copy files and folders",
+                    "One path per line, relative to the main worktree (e.g. .env, config/local.json): copied into each new worktree",
+                    &mut config.worktrees_copy_files,
+                    ".env",
+                );
+                changed |= setting_list_row(
+                    ui,
+                    "Link folders",
+                    "One folder per line (e.g. node_modules): linked, not copied, so every worktree shares it. On Windows this needs Developer Mode",
+                    &mut config.worktrees_link_folders,
+                    "node_modules",
+                );
+            },
+        );
+    }
+
+    changed
+}

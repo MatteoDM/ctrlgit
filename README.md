@@ -158,7 +158,7 @@ ctrlgit-app/
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
 │           ├── modals/           # Clone, open-repository and preferences modals
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
-│           ├── settings.rs       # Settings content, categories, shortcuts, and filter search
+│           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
 │           └── theme.rs          # VS Code Dark+ color palette & typography
 └── docs/                         # Detailed architectural & user guides

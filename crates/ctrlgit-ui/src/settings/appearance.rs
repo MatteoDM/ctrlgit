@@ -1,0 +1,576 @@
+//! *Appearance*, *Graph View* and *Diff & Blame*.
+
+use super::*;
+
+/// The day order and the clock of the graph's Date column, with how a commit made now looks.
+fn render_date_format_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    setting_label(
+        ui,
+        "Date format",
+        "How the Date column writes a commit's day",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            ("yyyy-mm-dd", "yyyy-mm-dd"),
+            ("dd/mm/yyyy", "dd/mm/yyyy"),
+            ("mm/dd/yyyy", "mm/dd/yyyy"),
+        ] {
+            changed |= ui
+                .radio_value(&mut config.graph_date_format, value.to_string(), label)
+                .changed();
+        }
+    });
+    ui.add_space(4.0);
+    setting_label(
+        ui,
+        "Time",
+        "The time after the day, in this computer's time zone",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            ("none", "No time"),
+            ("24h", "24-hour (HH:mm)"),
+            ("12h", "12-hour (hh:mm AM/PM)"),
+        ] {
+            changed |= ui
+                .radio_value(&mut config.graph_time_format, value.to_string(), label)
+                .changed();
+        }
+    });
+    let pattern = crate::graph::canvas::commit_date_pattern(
+        &config.graph_date_format,
+        &config.graph_time_format,
+    );
+    ui.label(
+        egui::RichText::new(format!(
+            "Example: {}",
+            chrono::Local::now().format(&pattern)
+        ))
+        .font(font_small())
+        .color(text_muted()),
+    );
+    changed
+}
+
+pub(super) fn render_appearance_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &[
+            "theme", "dark", "light", "palette", "colors", "custom", "preset", "lane",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Theme",
+            "Pick a color theme, or make your own: CtrlGit keeps it whatever the system's light or dark mode",
+            |ui| {
+                changed |= crate::theme_picker::render_theme_picker(ui, config);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Graph lanes")
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
+                    for i in 0..16 {
+                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(3), lane_color(i));
+                    }
+                });
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "sidebar",
+            "inspector",
+            "width",
+            "layout",
+            "panel",
+            "size",
+            "zoom",
+            "scale",
+            "font",
+            "text",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Panel Sizing & Dimensions",
+            "Adjust default workbench layout widths, visibility, splitter positions, and UI scale",
+            |ui| {
+                let zoom_range =
+                    ctrlgit_core::config::UI_ZOOM_MIN..=ctrlgit_core::config::UI_ZOOM_MAX;
+                let mut zoom_percent = (config
+                    .ui_zoom_factor
+                    .clamp(*zoom_range.start(), *zoom_range.end())
+                    * 100.0)
+                    .round();
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2((ui.available_width() - 220.0).max(120.0), 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Interface Zoom")
+                                        .font(font_body())
+                                        .strong()
+                                        .color(text_primary()),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Scale of the whole window at startup; each Ctrl+ / Ctrl- step is 10%",
+                                    )
+                                    .font(font_small())
+                                    .color(text_muted()),
+                                );
+                            });
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let response = ui.add(
+                            egui::Slider::new(
+                                &mut zoom_percent,
+                                *zoom_range.start() * 100.0..=*zoom_range.end() * 100.0,
+                            )
+                            .step_by(10.0)
+                            .suffix("%"),
+                        );
+                        if response.changed() {
+                            let rounded = (zoom_percent / 10.0).round() / 10.0;
+                            config.ui_zoom_factor = rounded;
+                            crate::theme::apply_zoom(ui.ctx(), rounded);
+                            changed = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                // The zoom scales everything; this balances the interface's text against the
+                // code's (Editor → Font size).
+                if setting_slider_row(
+                    ui,
+                    "Interface Font Size",
+                    "Text of toolbars, lists, panels and menus, apart from the code (Editor → Font size)",
+                    &mut config.ui_font_size,
+                    ctrlgit_core::config::UI_FONT_SIZE_RANGE,
+                    " px",
+                ) {
+                    config.ui_font_size = (config.ui_font_size * 2.0).round() / 2.0;
+                    crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
+                    changed = true;
+                }
+                ui.add_space(6.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Left Sidebar",
+                    "Display the left sidebar for branches, remotes, tags, and stashes (Ctrl+Shift+B)",
+                    &mut config.show_sidebar,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide Left Sidebar in Conflict View",
+                    "Automatically hide the left sidebar while resolving conflicts in the merge editor to maximize horizontal space",
+                    &mut config.conflicts_hide_sidebar,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide Left Sidebar in File Views",
+                    "Hide the left sidebar while a diff, a file, its history or a comparison fills the centre; it comes back with the graph (Esc)",
+                    &mut config.diff_hide_sidebar,
+                );
+                changed |= setting_slider_row(
+                    ui,
+                    "Left Sidebar Default Width",
+                    "Initial width of the left navigation sidebar (branches, worktrees, remotes)",
+                    &mut config.sidebar_width,
+                    140.0..=600.0,
+                    " px",
+                );
+                ui.add_space(6.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Right Inspector",
+                    "Display the right inspector panel for commit details and file diffs (Ctrl+B)",
+                    &mut config.show_inspector,
+                );
+                changed |= setting_slider_row(
+                    ui,
+                    "Right Inspector Default Width",
+                    "Initial width of the right inspector panel (commit details, working changes)",
+                    &mut config.inspector_width,
+                    200.0..=750.0,
+                    " px",
+                );
+            },
+        );
+    }
+
+    if matches_filter(filter, &["stash", "toolbar", "scm", "quick actions"]) {
+        card_frame(
+            ui,
+            "Git Action Bar",
+            "Control presence of the one-click stash action below the main toolbar",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Stash quick button in toolbar",
+                    "Display the one-click quick stash button in the Git action bar",
+                    &mut config.scm_stash_buttons,
+                );
+            },
+        );
+    }
+
+    changed
+}
+
+pub(super) fn render_graph_view_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &["graph", "commits", "history", "load", "limit", "pagination"],
+    ) {
+        card_frame(
+            ui,
+            "Commit History Loading",
+            "Control number of commits fetched and drawn in the graph canvas",
+            |ui| {
+                changed |= setting_u32_slider_row_scaled(
+                    ui,
+                    "Initial Commits to Load",
+                    "Maximum number of commits parsed and rendered on repository open",
+                    &mut config.initial_load_commits,
+                    50..=50_000,
+                    " commits",
+                    true,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "column",
+            "author",
+            "date",
+            "time",
+            "format",
+            "clock",
+            "12h",
+            "24h",
+            "am/pm",
+            "sha",
+            "hash",
+            "visibility",
+            "width",
+            "branch",
+            "tag",
+            "label",
+            "ref",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Graph Table Columns",
+            "Toggle and resize individual table columns in the graph view",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Branch / Tag Column",
+                    "Each commit's branches and tags in a column left of the graph; off, they come before the commit message",
+                    &mut config.show_refs,
+                );
+                if config.show_refs {
+                    changed |= setting_slider_row(
+                        ui,
+                        "Branch / Tag Column Width",
+                        "Narrower, a commit's first label is shortened, then shown as its icon; hover it for all of them",
+                        &mut config.refs_width,
+                        30.0..=600.0,
+                        " px",
+                    );
+                }
+
+                ui.add_space(4.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Author Column",
+                    "Display the commit author name column next to the commit message",
+                    &mut config.show_author,
+                );
+                if config.show_author {
+                    changed |= setting_slider_row(
+                        ui,
+                        "Author Column Width",
+                        "Width allocated for the commit author text",
+                        &mut config.author_width,
+                        80.0..=300.0,
+                        " px",
+                    );
+                }
+
+                ui.add_space(4.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Date Column",
+                    "Display the relative or formatted commit date column",
+                    &mut config.show_date,
+                );
+                if config.show_date {
+                    changed |= setting_slider_row(
+                        ui,
+                        "Date Column Width",
+                        "Width allocated for the commit date text",
+                        &mut config.date_width,
+                        60.0..=220.0,
+                        " px",
+                    );
+                    changed |= render_date_format_rows(ui, config);
+                }
+
+                ui.add_space(4.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show Commit SHA Column",
+                    "Display the abbreviated 7-character commit hash column",
+                    &mut config.show_sha,
+                );
+                if config.show_sha {
+                    changed |= setting_slider_row(
+                        ui,
+                        "SHA Column Width",
+                        "Width allocated for the commit hash badge",
+                        &mut config.sha_width,
+                        50.0..=160.0,
+                        " px",
+                    );
+                }
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "avatar",
+            "avatars",
+            "picture",
+            "photo",
+            "profile",
+            "gravatar",
+            "gitkraken",
+            "author",
+            "initials",
+            "privacy",
+            "offline",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Author Avatars",
+            "Who wrote each commit at a glance, as in GitKraken",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Avatars in the graph",
+                    "Draw each commit as its author's round avatar in a ring of the lane's colour; merge commits stay small dots",
+                    &mut config.graph_avatars,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Download profile pictures",
+                    "Show the picture the author set on Gravatar (or their GitHub account for GitHub's private addresses). Off, avatars show initials and no email address leaves this computer",
+                    &mut config.avatars_download,
+                );
+            },
+        );
+    }
+
+    if matches_filter(filter, &["branch", "color", "label", "lane"]) {
+        card_frame(
+            ui,
+            "Branch & Lane Styling",
+            "Visual decoration for branch heads and graph lines",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Dynamic Branch Label Colors",
+                    "Match the background of branch tags to the color of their respective graph lane",
+                    &mut config.graph_branch_label_colors,
+                );
+            },
+        );
+    }
+
+    changed
+}
+
+pub(super) fn render_diff_blame_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    filter: Option<&str>,
+) -> bool {
+    let mut changed = false;
+
+    if matches_filter(
+        filter,
+        &[
+            "diff",
+            "unified",
+            "side-by-side",
+            "compare",
+            "context",
+            "wrap",
+            "word wrap",
+            "lines",
+            "whitespace",
+            "trim",
+            "tree",
+            "path",
+            "flat",
+            "file list",
+            "changed files",
+        ],
+    ) {
+        let mut show_trim_whitespace = !config.diff_ignore_trim_whitespace;
+        card_frame(
+            ui,
+            "Diff Viewer Defaults",
+            "Presentation style for file changes and commit comparisons",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Default Diff Presentation:")
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    if ui
+                        .radio_value(&mut config.diff_style, "unified".to_string(), "Unified")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .radio_value(
+                            &mut config.diff_style,
+                            "side-by-side".to_string(),
+                            "Side-by-Side (Split)",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Default File List:")
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    changed |= ui
+                        .radio_value(&mut config.files_tree_view, true, "Tree")
+                        .changed();
+                    changed |= ui
+                        .radio_value(&mut config.files_tree_view, false, "Path")
+                        .changed();
+                });
+                ui.add_space(6.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Word wrap",
+                    "Wrap long lines in the diff and file views and in Compare instead of scrolling sideways (Alt+Z)",
+                    &mut config.diff_word_wrap,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Show leading/trailing whitespace differences",
+                    "Off hides changes that are only whitespace at the start or end of lines, as VS Code does (staging single lines then needs it on)",
+                    &mut show_trim_whitespace,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Collapse unchanged regions",
+                    "Show 5 lines around each change; off shows the whole file with its changes",
+                    &mut config.flow_diff_collapse_unchanged,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Auto-resolve trivial conflicts",
+                    "Pre-select a side in the conflict editor when both sides agree or only one side changed (saved only when you save)",
+                    &mut config.conflicts_auto_resolve,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide left sidebar during conflict resolution",
+                    "Automatically collapse the left navigation sidebar while the conflict merge editor is open",
+                    &mut config.conflicts_hide_sidebar,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Hide left sidebar in file views",
+                    "Collapse the left navigation sidebar while a diff, a file, its history or a comparison fills the centre",
+                    &mut config.diff_hide_sidebar,
+                );
+            },
+        );
+        config.diff_ignore_trim_whitespace = !show_trim_whitespace;
+    }
+
+    if matches_filter(filter, &["blame", "author", "age", "heatmap", "whitespace"]) {
+        card_frame(
+            ui,
+            "Git Blame Annotations",
+            "Settings for inline line blame and author attribution",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Enable inline file blame",
+                    "Show the blame toggle in the diff and file views",
+                    &mut config.blame_enabled,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Ignore whitespace and moves in blame (-w -M)",
+                    "Ignore trivial whitespace changes and moved lines when tracing commit origin",
+                    &mut config.blame_ignore_whitespace_and_moves,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Blame age heat-map color scale",
+                    "Color-code commit lines according to recency (recent commits red/amber, older blue)",
+                    &mut config.file_blame_age_enabled,
+                );
+                if config.file_blame_age_enabled {
+                    changed |= setting_u32_slider_row(
+                        ui,
+                        "Blame old age threshold",
+                        "Days after which a commit line is considered old in the heat-map",
+                        &mut config.file_blame_age_old_after_days,
+                        30..=3650,
+                        " days",
+                    );
+                }
+            },
+        );
+    }
+
+    changed
+}

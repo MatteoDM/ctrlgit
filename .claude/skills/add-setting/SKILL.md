@@ -1,6 +1,6 @@
 ---
 name: add-setting
-description: Add, rename or remove a persistent CtrlGit preference — the AppConfig field in ctrlgit-core/src/config.rs, its serde key and default, the Settings page row in ctrlgit-ui/src/settings.rs, the code that reads it, and the tests and docs. Use when asked for a new option, toggle, preference, confirmation switch, default value, or when changing config.json.
+description: Add, rename or remove a persistent CtrlGit preference — the AppConfig field in ctrlgit-core/src/config.rs, its serde key and default, the Settings page row in ctrlgit-ui/src/settings/, the code that reads it, and the tests and docs. Use when asked for a new option, toggle, preference, confirmation switch, default value, or when changing config.json.
 ---
 
 # Add a setting
@@ -29,7 +29,13 @@ pub confirm_hard_reset: bool,
   `repository_refresh_interval_seconds.clamp(1, 60)`, `ui_zoom_factor.clamp(0.8, 2.0)`), because
   users can edit the JSON by hand.
 
-## 2. Settings page (`crates/ctrlgit-ui/src/settings.rs`)
+## 2. Settings page (`crates/ctrlgit-ui/src/settings/`)
+
+`settings/mod.rs` holds the categories, `SettingsState`, the sidebar and the content; the
+sections are grouped in `general.rs` (General, Confirmations), `appearance.rs` (Appearance, Graph
+View, Diff & Blame), `git.rs` (Git & Identity, Editor, Submodules & Worktrees), `lfs.rs`,
+`shortcuts.rs`, `ai.rs` and `integrations.rs`; the rows they are made of (`setting_toggle_row`,
+`card_frame`, `matches_filter`, ...) are in `widgets.rs`.
 
 Categories are `SettingsCategory` (General, Appearance, Git & Identity, Graph View,
 Submodules & Worktrees, Diff & Blame, Editor, Confirmations, Shortcuts). Each has a

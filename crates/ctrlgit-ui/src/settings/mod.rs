@@ -1,0 +1,895 @@
+//! The Settings page: its categories, its state, the sidebar and the content, one module per
+//! group of sections.
+
+use crate::buttons::*;
+use crate::icons::*;
+use crate::theme::*;
+use ctrlgit_core::config::{
+    APP_VERSION, CONFIG_SCHEMA_VERSION, CtrlGitConfig, export_config_to_path, get_config_path,
+    import_config_from_path, save_config,
+};
+use ctrlgit_core::mergetool::{
+    MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
+};
+use ctrlgit_core::types::RepoState;
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::time::Instant;
+
+mod ai;
+mod appearance;
+mod general;
+mod git;
+mod integrations;
+mod lfs;
+mod shortcuts;
+#[cfg(test)]
+mod tests;
+mod widgets;
+
+use ai::*;
+use appearance::*;
+use general::*;
+use git::*;
+use integrations::*;
+pub(crate) use lfs::*;
+use shortcuts::*;
+use widgets::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    General,
+    Appearance,
+    GitIdentity,
+    Integrations,
+    GraphView,
+    SubmodulesWorktrees,
+    GitLfs,
+    DiffBlame,
+    Editor,
+    Confirmations,
+    AiAssistant,
+    Shortcuts,
+}
+
+impl SettingsCategory {
+    pub fn all() -> &'static [SettingsCategory] {
+        &[
+            SettingsCategory::General,
+            SettingsCategory::Appearance,
+            SettingsCategory::GitIdentity,
+            SettingsCategory::Integrations,
+            SettingsCategory::GraphView,
+            SettingsCategory::SubmodulesWorktrees,
+            SettingsCategory::GitLfs,
+            SettingsCategory::DiffBlame,
+            SettingsCategory::Editor,
+            SettingsCategory::Confirmations,
+            SettingsCategory::AiAssistant,
+            SettingsCategory::Shortcuts,
+        ]
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            SettingsCategory::General => "General",
+            SettingsCategory::Appearance => "Appearance",
+            SettingsCategory::GitIdentity => "Git & Identity",
+            SettingsCategory::Integrations => "Cloud & Forge Integrations",
+            SettingsCategory::GraphView => "Graph View",
+            SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
+            SettingsCategory::GitLfs => "Git LFS",
+            SettingsCategory::DiffBlame => "Diff & Blame",
+            SettingsCategory::Editor => "Editor & Line Endings",
+            SettingsCategory::Confirmations => "Confirmations",
+            SettingsCategory::AiAssistant => "AI Assistant",
+            SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
+        }
+    }
+
+    pub fn description(&self) -> &'static str {
+        match self {
+            SettingsCategory::General => {
+                "Core repository workflows, default actions, and workspace preferences"
+            }
+            SettingsCategory::Appearance => {
+                "Visual theme, panel dimensions, and layout configurations"
+            }
+            SettingsCategory::GitIdentity => {
+                "Git author signatures, email identity, and branch naming conventions"
+            }
+            SettingsCategory::Integrations => {
+                "Connect GitHub, GitLab, and Azure DevOps accounts, manage Personal Access Tokens (PAT), and test connections"
+            }
+            SettingsCategory::GraphView => {
+                "Commit graph pagination, column visibility, and lane color palette"
+            }
+            SettingsCategory::SubmodulesWorktrees => {
+                "Submodule update automation and worktree storage templates"
+            }
+            SettingsCategory::GitLfs => {
+                "Large File Storage (LFS) tracking, auto-prune, and file locks"
+            }
+            SettingsCategory::DiffBlame => {
+                "Comparison diff presentation style and inline git blame behavior"
+            }
+            SettingsCategory::Editor => {
+                "Code font size, tab width, line endings and Git's CRLF conversion"
+            }
+            SettingsCategory::Confirmations => {
+                "Ask before discarding changes, resetting, or deleting stashes"
+            }
+            SettingsCategory::AiAssistant => {
+                "The provider, models and limits of AI commit messages and of Auto-resolve with AI"
+            }
+            SettingsCategory::Shortcuts => {
+                "Comprehensive cheatsheet of keyboard shortcuts and navigation gestures"
+            }
+        }
+    }
+
+    pub fn icon(&self) -> Codicon {
+        match self {
+            SettingsCategory::General => Codicon::Settings,
+            SettingsCategory::Appearance => Codicon::Eye,
+            SettingsCategory::GitIdentity => Codicon::Account,
+            SettingsCategory::Integrations => Codicon::GitFork,
+            SettingsCategory::GraphView => Codicon::GitCommit,
+            SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
+            SettingsCategory::GitLfs => Codicon::Cloud,
+            SettingsCategory::DiffBlame => Codicon::DiffUnified,
+            SettingsCategory::Editor => Codicon::Code,
+            SettingsCategory::Confirmations => Codicon::Warning,
+            SettingsCategory::AiAssistant => Codicon::Edit,
+            SettingsCategory::Shortcuts => Codicon::Keyboard,
+        }
+    }
+}
+
+/// A Git LFS command the Settings page asks for. The app runs it on its job queue, like the
+/// same commands from the palette: each one starts `git lfs`, and most of them go to the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LfsAction {
+    Install,
+    /// Prune, keeping the objects of the commits of the last so many days.
+    Prune(u32),
+    Pull,
+    FetchAll,
+    Track(String),
+    Untrack(String),
+    /// Unlock a file; `force` takes away someone else's lock.
+    Unlock {
+        path: String,
+        force: bool,
+    },
+}
+
+impl LfsAction {
+    /// What the status bar says while it runs.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Install => "Initializing Git LFS in repository".to_string(),
+            Self::Prune(_) => "Pruning local Git LFS objects".to_string(),
+            Self::Pull => "Pulling Git LFS files".to_string(),
+            Self::FetchAll => "Fetching all Git LFS objects".to_string(),
+            Self::Track(pattern) => format!("Tracking '{pattern}' with Git LFS"),
+            Self::Untrack(pattern) => format!("Untracking '{pattern}' from Git LFS"),
+            Self::Unlock { path, force: false } => format!("Unlocking LFS file '{path}'"),
+            Self::Unlock { path, force: true } => format!("Force-unlocking LFS file '{path}'"),
+        }
+    }
+
+    /// Runs the command in `root` (on a worker thread) and says how it went.
+    pub fn run(&self, root: &str) -> Result<String, String> {
+        use ctrlgit_core::ops;
+        let said = |out: String, empty: &str, prefix: &str| {
+            if out.trim().is_empty() {
+                empty.to_string()
+            } else {
+                format!("{prefix}: {}", out.trim())
+            }
+        };
+        match self {
+            Self::Install => ops::lfs_install(root)
+                .map(|_| "Initialized Git LFS in repository".to_string())
+                .map_err(|e| format!("LFS init failed: {e}")),
+            Self::Prune(days) => ops::lfs_prune(root, *days)
+                .map(|out| {
+                    said(
+                        out,
+                        "LFS cache pruned (no unreferenced objects)",
+                        "LFS prune complete",
+                    )
+                })
+                .map_err(|e| format!("LFS prune failed: {e}")),
+            Self::Pull => ops::lfs_pull(root)
+                .map(|out| said(out, "LFS pull completed", "LFS pull"))
+                .map_err(|e| format!("LFS pull failed: {e}")),
+            Self::FetchAll => ops::lfs_fetch_all(root)
+                .map(|out| said(out, "LFS fetch all completed", "LFS fetch"))
+                .map_err(|e| format!("LFS fetch failed: {e}")),
+            Self::Track(pattern) => ops::lfs_track(root, pattern)
+                .map(|_| format!("Tracking '{pattern}' in Git LFS (.gitattributes)"))
+                .map_err(|e| format!("Failed to track '{pattern}': {e}")),
+            Self::Untrack(pattern) => ops::lfs_untrack(root, pattern)
+                .map(|_| format!("Untracked '{pattern}' from Git LFS"))
+                .map_err(|e| format!("Untrack failed: {e}")),
+            Self::Unlock { path, force } => ops::lfs_unlock(root, path, *force)
+                .map(|_| {
+                    if *force {
+                        format!("Unlocked '{path}' (forced)")
+                    } else {
+                        format!("Unlocked '{path}'")
+                    }
+                })
+                .map_err(|e| format!("Unlock failed: {e}")),
+        }
+    }
+}
+
+/// Where the identity typed on the page is written: the repository open, or every repository
+/// of the user (`--global`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityScope {
+    Repository,
+    Global,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForgeTab {
+    #[default]
+    GitHub,
+    GitLab,
+    AzureDevOps,
+    Custom,
+}
+
+pub struct SettingsState {
+    pub active_category: SettingsCategory,
+    pub forge_active_tab: ForgeTab,
+    pub forge_test_status: Option<Result<String, String>>,
+    pub forge_test_loading: bool,
+    pub forge_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    pub forge_show_token: bool,
+    pub custom_host_input: String,
+    pub custom_token_input: String,
+    pub search_query: String,
+    pub last_saved_time: Option<Instant>,
+    pub feedback_message: Option<(String, Instant)>,
+    /// *Reset Defaults* was pressed and waits for its confirmation.
+    pub confirm_reset: bool,
+    /// *Clear All Recent Repositories* was pressed and waits for its confirmation.
+    pub confirm_clear_repositories: bool,
+    pub git_name_input: String,
+    pub git_email_input: String,
+    pub clone_folder_input: String,
+    pub editor_command_input: String,
+    pub merge_tool_input: String,
+    /// Which merge tool presets are installed, checked once when Settings opens (it scans PATH).
+    pub merge_tools_installed: Vec<bool>,
+    /// The configured merge tool's resolved program, for the command being edited.
+    pub merge_tool_detected: Option<(String, Option<String>)>,
+    /// `core.autocrlf` of the repository and the global config, read once per repository (git
+    /// runs a process per read) as `(repo_root, local, global)`.
+    pub autocrlf: Option<(String, Option<String>, Option<String>)>,
+    pub request_clone_folder_picker: bool,
+    pub request_export_settings_picker: bool,
+    pub request_import_settings_picker: bool,
+    pub git_executable_input: String,
+    pub request_git_executable_picker: bool,
+    /// **Forget Saved Credentials** was clicked: the app forgets them (`askpass::AskpassServer`).
+    pub request_forget_credentials: bool,
+    /// Whether the custom git path names a file, checked when the path changes rather than
+    /// every frame: `(path, is_file)`.
+    pub git_executable_check: Option<(String, bool)>,
+    /// The git on PATH, looked up the first time the page shows it rather than every frame
+    /// (a PATH search; core keeps only a found one).
+    pub system_git: Option<Option<std::path::PathBuf>>,
+    pub ai_test_status: Option<Result<String, String>>,
+    pub ai_test_loading: bool,
+    pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    pub lfs_pattern_input: String,
+    pub cached_lfs_state: Option<(String, ctrlgit_core::ops::LfsState)>,
+    /// The full LFS state with the server's locks (`git lfs locks` asks the server), read on a
+    /// thread: the page shows the local state until it arrives.
+    pub lfs_state_rx: Option<crossbeam_channel::Receiver<(String, ctrlgit_core::ops::LfsState)>>,
+    /// An LFS command clicked on the page, for the app to queue ([`LfsAction`]).
+    pub request_lfs_action: Option<LfsAction>,
+    /// *Apply* of the identity clicked, for the app to queue: `git config` writes, so it runs
+    /// in the repository's queue, never on the UI thread.
+    pub request_identity_apply: Option<IdentityScope>,
+    /// LFS commands queued from the page and not answered yet: their buttons wait meanwhile.
+    pub lfs_actions_pending: usize,
+    /// The lock whose Force Unlock was clicked, waiting for the page's confirmation.
+    pub lfs_force_unlock_confirm: Option<String>,
+    /// The frame the Git LFS page last showed in: coming back to it reads the state again.
+    pub lfs_page_seen_pass: u64,
+    pub initialized: bool,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            active_category: SettingsCategory::General,
+            forge_active_tab: ForgeTab::GitHub,
+            forge_test_status: None,
+            forge_test_loading: false,
+            forge_test_rx: None,
+            forge_show_token: false,
+            custom_host_input: String::new(),
+            custom_token_input: String::new(),
+            search_query: String::new(),
+            last_saved_time: None,
+            feedback_message: None,
+            confirm_reset: false,
+            confirm_clear_repositories: false,
+            git_name_input: String::new(),
+            git_email_input: String::new(),
+            clone_folder_input: String::new(),
+            editor_command_input: String::new(),
+            merge_tool_input: String::new(),
+            merge_tools_installed: Vec::new(),
+            merge_tool_detected: None,
+            autocrlf: None,
+            request_clone_folder_picker: false,
+            request_export_settings_picker: false,
+            request_import_settings_picker: false,
+            git_executable_input: String::new(),
+            request_forget_credentials: false,
+            request_git_executable_picker: false,
+            git_executable_check: None,
+            system_git: None,
+            ai_test_status: None,
+            ai_test_loading: false,
+            ai_test_rx: None,
+            lfs_pattern_input: String::new(),
+            cached_lfs_state: None,
+            lfs_state_rx: None,
+            request_lfs_action: None,
+            request_identity_apply: None,
+            lfs_actions_pending: 0,
+            lfs_force_unlock_confirm: None,
+            lfs_page_seen_pass: 0,
+            initialized: false,
+        }
+    }
+}
+
+impl SettingsState {
+    /// Asks the app to run an LFS command; the page waits for [`Self::lfs_action_done`].
+    fn queue_lfs_action(&mut self, action: LfsAction) {
+        self.request_lfs_action = Some(action);
+        self.lfs_actions_pending += 1;
+    }
+
+    /// The identity queued from the page was written, or git said why not.
+    pub fn identity_applied(&mut self, result: &Result<String, String>) {
+        let message = match result {
+            Ok(message) | Err(message) => message.clone(),
+        };
+        self.feedback_message = Some((message, Instant::now()));
+    }
+
+    /// An LFS command queued from the page has finished: says how, and reads the repository's
+    /// LFS state again the next time the page shows it.
+    pub fn lfs_action_done(&mut self, action: &LfsAction, result: &Result<String, String>) {
+        self.lfs_actions_pending = self.lfs_actions_pending.saturating_sub(1);
+        let message = match result {
+            Ok(message) | Err(message) => message.clone(),
+        };
+        self.feedback_message = Some((message, Instant::now()));
+        if let (Ok(_), LfsAction::Track(pattern)) = (result, action)
+            && self.lfs_pattern_input.trim() == pattern
+        {
+            self.lfs_pattern_input.clear();
+        }
+        // Every command can change what the page shows: patterns, locks, files downloaded.
+        self.cached_lfs_state = None;
+    }
+
+    pub fn sync_inputs_from_config(&mut self, config: &CtrlGitConfig) {
+        self.clone_folder_input = config.clone_default_folder.clone();
+        self.editor_command_input = config.editor_command.clone();
+        self.merge_tool_input = config.merge_tool_command.clone();
+        self.merge_tool_detected = None;
+        self.git_executable_input = config.git_executable_path.clone();
+    }
+
+    pub fn export_settings_to_path(
+        &mut self,
+        config: &CtrlGitConfig,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        match export_config_to_path(config, path) {
+            Ok(()) => {
+                let msg = format!("Exported settings to {}", path.display());
+                self.feedback_message = Some((msg, Instant::now()));
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("Failed to export settings: {err}");
+                self.feedback_message = Some((msg.clone(), Instant::now()));
+                Err(msg)
+            }
+        }
+    }
+
+    pub fn import_settings_from_path(
+        &mut self,
+        ctx: &egui::Context,
+        config: &mut CtrlGitConfig,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        match import_config_from_path(path, Some(config)) {
+            Ok(report) => {
+                *config = report.config;
+                self.sync_inputs_from_config(config);
+                crate::theme::apply_zoom(ctx, config.ui_zoom_factor);
+                apply_theme(ctx, &resolve_config_theme(config));
+                set_editor_settings(config.editor_font_size, config.editor_tab_size);
+                crate::theme::set_ui_font_size(ctx, config.ui_font_size);
+                let _ = save_config(config);
+                self.last_saved_time = Some(Instant::now());
+                let msg = if report.had_warnings {
+                    format!(
+                        "Imported settings (schema v{}, invalid values repaired)",
+                        report.source_schema_version
+                    )
+                } else {
+                    format!(
+                        "Imported settings from {} (schema v{})",
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+                        report.source_schema_version
+                    )
+                };
+                self.feedback_message = Some((msg, Instant::now()));
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("Failed to import settings: {err}");
+                self.feedback_message = Some((msg.clone(), Instant::now()));
+                Err(msg)
+            }
+        }
+    }
+}
+
+/// Renders the left sidebar navigation for the Settings workbench
+pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &mut CtrlGitConfig) {
+    ui.vertical(|ui| {
+        // Sidebar Header
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            paint_codicon(ui.painter(), icon_rect, Codicon::Settings, accent());
+            ui.label(
+                egui::RichText::new("Settings")
+                    .font(font_heading())
+                    .strong()
+                    .color(text_bright()),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Preferences & Options")
+                    .font(font_small())
+                    .color(text_muted()),
+            );
+        });
+        ui.add_space(8.0);
+        ui.separator();
+
+        // Search Settings Input
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let width = ui.available_width() - 6.0;
+            crate::toolbar::filter_field(
+                ui,
+                &mut state.search_query,
+                "🔍 Filter settings...",
+                width,
+            );
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // Categories List
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for cat in SettingsCategory::all() {
+                    let is_selected = state.active_category == *cat;
+                    let full_w = ui.available_width() - 8.0;
+                    let item_h = 32.0;
+
+                    let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
+                    let hovered = resp.hovered();
+
+                    if ui.is_rect_visible(rect) {
+                        let bg = if is_selected {
+                            bg_selected()
+                        } else if hovered {
+                            bg_hover()
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+
+                        if bg != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+                        }
+
+                        if is_selected {
+                            // Left accent bar
+                            let bar_rect = Rect::from_min_max(
+                                pos2(rect.left(), rect.top() + 4.0),
+                                pos2(rect.left() + 3.0, rect.bottom() - 4.0),
+                            );
+                            ui.painter()
+                                .rect_filled(bar_rect, CornerRadius::same(1), accent());
+                        }
+
+                        // Icon
+                        let icon_color = if is_selected {
+                            info()
+                        } else if hovered {
+                            text_bright()
+                        } else {
+                            text_primary()
+                        };
+                        let icon_rect = Rect::from_min_size(
+                            pos2(rect.left() + 10.0, rect.center().y - 7.0),
+                            vec2(14.0, 14.0),
+                        );
+                        paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
+
+                        // Title
+                        let text_color = if is_selected || hovered {
+                            text_bright()
+                        } else {
+                            text_primary()
+                        };
+                        let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
+                        ui.painter().text(
+                            text_pos,
+                            Align2::LEFT_CENTER,
+                            cat.title(),
+                            font_body(),
+                            text_color,
+                        );
+                    }
+
+                    if resp.clicked() {
+                        state.active_category = *cat;
+                    }
+                }
+
+                ui.add_space(20.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Bottom utilities
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "CtrlGit v{} · Schema v{}",
+                            APP_VERSION, CONFIG_SCHEMA_VERSION
+                        ))
+                        .font(font_small())
+                        .color(text_muted()),
+                    );
+                });
+                ui.add_space(4.0);
+
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
+                        .button("📁 Config Folder")
+                        .on_hover_text("Open configuration directory in OS file manager")
+                        .clicked()
+                    {
+                        let config_file = get_config_path();
+                        if let Some(parent) = config_file.parent() {
+                            let _ = open::that_detached(parent);
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
+                        .button("📤 Export Settings…")
+                        .on_hover_text(
+                            "Export all settings and custom themes to a versioned JSON file",
+                        )
+                        .clicked()
+                    {
+                        state.request_export_settings_picker = true;
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
+                        .button("📥 Import Settings…")
+                        .on_hover_text("Import settings and custom themes from a JSON file")
+                        .clicked()
+                    {
+                        state.request_import_settings_picker = true;
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if !state.confirm_reset
+                        && ui
+                            .button("↺ Reset Defaults")
+                            .on_hover_text("Reset all application settings to factory defaults")
+                            .clicked()
+                    {
+                        state.confirm_reset = true;
+                    }
+                });
+                // Asked in place: the preferences cannot be brought back.
+                let mut reset_now = false;
+                if state.confirm_reset {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Reset every preference to its default? Repositories, categories, trusted repositories and forge accounts are kept.",
+                            )
+                            .color(warning()),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        if ui.button("Cancel").clicked() {
+                            state.confirm_reset = false;
+                        }
+                        if ui.button("Reset preferences").clicked() {
+                            state.confirm_reset = false;
+                            reset_now = true;
+                        }
+                    });
+                }
+                if reset_now {
+                    *config = ctrlgit_core::config::preferences_reset(config);
+                    // The default AI provider's key, if one is saved, as at startup.
+                    ctrlgit_core::secrets::fill(config);
+                    state.sync_inputs_from_config(config);
+                    crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
+                    apply_theme(ui.ctx(), &resolve_config_theme(config));
+                    crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
+                    let _ = save_config(config);
+                    state.last_saved_time = Some(Instant::now());
+                    state.feedback_message =
+                        Some(("Reset the preferences to their defaults".to_string(), Instant::now()));
+                }
+            });
+    });
+}
+
+/// Renders the central settings content area. Returns true if exit was requested.
+pub fn render_settings_content(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_state: Option<&RepoState>,
+    repo_root: &str,
+) -> bool {
+    let mut exit_clicked = false;
+    let mut changed = false;
+
+    // Initialize local input buffers once
+    if !state.initialized {
+        if let Some(state_repo) = repo_state {
+            state.git_name_input = state_repo.identity.name.clone();
+            state.git_email_input = state_repo.identity.email.clone();
+        }
+        state.clone_folder_input = config.clone_default_folder.clone();
+        state.editor_command_input = config.editor_command.clone();
+        state.merge_tool_input = config.merge_tool_command.clone();
+        state.git_executable_input = config.git_executable_path.clone();
+        state.merge_tools_installed = MERGE_TOOL_PRESETS
+            .iter()
+            .map(|preset| merge_tool_program(preset.command).is_some())
+            .collect();
+        state.initialized = true;
+    }
+
+    ui.vertical(|ui| {
+        // Content Top Bar
+        ui.add_space(4.0);
+        // The buttons first: the title and description shorten in the width they leave.
+        crate::fit::row_with_trailing(
+            ui,
+            "settings_header",
+            ui_px(220.0),
+            |ui| {
+                ui.add_space(12.0);
+
+                // Prominent Exit Settings button in English
+                let exit_btn = solid_button("✕ Exit Settings (Esc)", Tone::Accent);
+
+                if ui
+                    .add(exit_btn)
+                    .on_hover_text("Exit settings and return to repository graph (Esc)")
+                    .clicked()
+                {
+                    exit_clicked = true;
+                }
+
+                // Saved status indicator
+                if let Some(time) = state.last_saved_time
+                    && time.elapsed() < std::time::Duration::from_secs(3)
+                {
+                    ui.label(
+                        egui::RichText::new("✓ Saved")
+                            .font(font_small())
+                            .color(success())
+                            .strong(),
+                    );
+                }
+
+                // Feedback message toast
+                if let Some((ref msg, time)) = state.feedback_message
+                    && time.elapsed() < std::time::Duration::from_secs(4)
+                {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(msg).font(font_small()).color(info()))
+                            .truncate(),
+                    );
+                }
+            },
+            |ui| {
+                ui.add_space(8.0);
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                paint_codicon(
+                    ui.painter(),
+                    icon_rect,
+                    state.active_category.icon(),
+                    accent(),
+                );
+
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Settings › ")
+                                .font(font_body())
+                                .color(text_muted()),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(state.active_category.title())
+                                    .font(font_heading())
+                                    .strong()
+                                    .color(text_bright()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(state.active_category.description())
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .truncate(),
+                    );
+                });
+            },
+        );
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        // Content Body inside vertical scroll area
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+
+                let is_filtering = !state.search_query.trim().is_empty();
+                let filter_str = state.search_query.trim().to_lowercase();
+
+                if is_filtering {
+                    // Global filtered view across all settings
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Showing search results for '{}'",
+                            state.search_query
+                        ))
+                        .font(font_body())
+                        .color(info()),
+                    );
+                    ui.add_space(6.0);
+
+                    changed |= render_general_section(ui, config, state, Some(&filter_str));
+                    changed |= render_appearance_section(ui, config, Some(&filter_str));
+                    changed |= render_git_identity_section(
+                        ui,
+                        config,
+                        state,
+                        repo_root,
+                        Some(&filter_str),
+                    );
+                    changed |= render_integrations_section(ui, config, state, Some(&filter_str));
+                    changed |= render_graph_view_section(ui, config, Some(&filter_str));
+                    changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
+                    changed |=
+                        render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |= render_diff_blame_section(ui, config, Some(&filter_str));
+                    changed |=
+                        render_editor_section(ui, config, state, repo_root, Some(&filter_str));
+                    changed |= render_confirmations_section(ui, config, Some(&filter_str));
+                    changed |= render_ai_assistant_section(
+                        ui,
+                        config,
+                        state,
+                        repo_root,
+                        Some(&filter_str),
+                    );
+                    render_shortcuts_section(ui, Some(&filter_str));
+                } else {
+                    // Category-specific view
+                    match state.active_category {
+                        SettingsCategory::General => {
+                            changed |= render_general_section(ui, config, state, None);
+                        }
+                        SettingsCategory::Appearance => {
+                            changed |= render_appearance_section(ui, config, None);
+                        }
+                        SettingsCategory::GitIdentity => {
+                            changed |=
+                                render_git_identity_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::Integrations => {
+                            changed |= render_integrations_section(ui, config, state, None);
+                        }
+                        SettingsCategory::GraphView => {
+                            changed |= render_graph_view_section(ui, config, None);
+                        }
+                        SettingsCategory::SubmodulesWorktrees => {
+                            changed |= render_submodules_worktrees_section(ui, config, None);
+                        }
+                        SettingsCategory::GitLfs => {
+                            changed |= render_git_lfs_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::DiffBlame => {
+                            changed |= render_diff_blame_section(ui, config, None);
+                        }
+                        SettingsCategory::Editor => {
+                            changed |= render_editor_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::Confirmations => {
+                            changed |= render_confirmations_section(ui, config, None);
+                        }
+                        SettingsCategory::AiAssistant => {
+                            changed |=
+                                render_ai_assistant_section(ui, config, state, repo_root, None);
+                        }
+                        SettingsCategory::Shortcuts => {
+                            render_shortcuts_section(ui, None);
+                        }
+                    }
+                }
+
+                ui.add_space(30.0);
+            });
+    });
+
+    if changed {
+        let _ = save_config(config);
+        state.last_saved_time = Some(Instant::now());
+    }
+
+    exit_clicked
+}

@@ -72,7 +72,7 @@ ctrlgit-app/
             ├── modals/           # Add Worktree, clone, open-repository and preferences modals
             │                     # (prompt/confirmation modals live in app.rs)
             ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
-            ├── settings.rs       # Settings content, category navigation, search filter
+            ├── settings/         # Settings content, category navigation, search filter; a module per group of sections
             ├── sidebar/          # Dual-tab sidebar (Git Refs & File Explorer)
             ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
             ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts
