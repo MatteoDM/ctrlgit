@@ -167,5 +167,5 @@ codice che coprono è cambiato.
 | 6. Prestazioni | fatta e corretta (2026-11-07): 3 punti medi, 3 bassi |
 | 7. Piattaforme | fatta e corretta (2026-11-07): 3 punti medi, 8 bassi; verificata su Windows (2026-11-07): 3 medi e 2 bassi in più, corretti; macOS da confermare |
 | 8. Test | fatta e corretta (2026-11-08, su Windows; verificata su Linux): 2 punti medi, 10 bassi |
-| 9. Manutenibilità | fatta e corretta in parte (2026-11-08): 1 punto medio, 11 bassi; restano i passi 2–7 della divisione di `app.rs` e `ARCHITECTURE.md` (9.10) |
+| 9. Manutenibilità | fatta e corretta in parte (2026-11-08): 1 punto medio, 11 bassi; restano i passi 3–7 della divisione di `app.rs` e `ARCHITECTURE.md` (9.10) |
 | 10. CI | da fare |
