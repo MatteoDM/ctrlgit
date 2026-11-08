@@ -30,6 +30,33 @@ fn grid_size(cells: u16) -> std::num::NonZeroU16 {
     std::num::NonZeroU16::new(cells).unwrap_or(std::num::NonZeroU16::MIN)
 }
 
+/// Whether the pseudo console redraws the whole screen from its own buffer after a resize. The
+/// Windows ConPTY does: grown, it keeps its lines at the top and adds blank ones below. A Unix pty
+/// only tells the program, which redraws at most its own prompt.
+const PTY_REDRAWS_ON_RESIZE: bool = cfg!(windows);
+
+/// Gives the screen its new size. Grown, vt100 pulls the last lines of the scrollback back on
+/// screen, as xterm does. Where the pseudo console redraws the screen (`redrawn`), its redraw
+/// would cover them, and they would be gone from both: they scroll back into the scrollback, and
+/// the screen keeps its lines at the top with blank ones below, as the console's does.
+fn resize_screen(parser: &mut vt100::Parser<Replies>, rows: u16, cols: u16, redrawn: bool) {
+    let (old_row, _) = parser.screen().cursor_position();
+    let old_rows = parser.screen().size().0.get();
+    parser.set_size(grid_size(rows), grid_size(cols));
+    let (row, col) = parser.screen().cursor_position();
+    // vt100 moves the cursor down by the lines it pulled back (none on the alternate screen,
+    // which has no scrollback).
+    let pulled = row.saturating_sub(old_row);
+    if !redrawn || rows <= old_rows || pulled == 0 {
+        return;
+    }
+    let rows = parser.screen().size().0.get();
+    let mut scroll = format!("\x1b[{rows};1H").into_bytes();
+    scroll.extend(std::iter::repeat_n(b'\n', usize::from(pulled)));
+    scroll.extend(format!("\x1b[{};{}H", old_row + 1, col + 1).into_bytes());
+    parser.process(&scroll);
+}
+
 /// The text the terminal draws with: the editor's monospace font, at its size.
 fn terminal_font() -> FontId {
     font_editor()
@@ -333,13 +360,16 @@ impl TerminalSession {
             return;
         }
         self.size = (rows, cols);
+        // The screen first, and held until the pty has its size too: the reader thread then
+        // draws what the pty sends for the new size (on Windows a full redraw) on the new screen.
+        let mut parser = lock(&self.parser);
+        resize_screen(&mut parser, rows, cols, PTY_REDRAWS_ON_RESIZE);
         let _ = self.master.resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
         });
-        lock(&self.parser).set_size(grid_size(rows), grid_size(cols));
     }
 
     fn has_exited(&mut self) -> bool {
@@ -1057,10 +1087,7 @@ mod tests {
         assert_eq!(parser.callbacks().out, b"\x1b[1;3R\x1b[?62;22c");
     }
 
-    /// A shorter drawer keeps the prompt in view, as a terminal emulator does: the lines above
-    /// it go to the scrollback, and come back when the drawer grows again.
-    #[test]
-    fn a_shorter_terminal_keeps_the_prompt_and_scrolls_back_the_lines_above() {
+    fn five_lines_with_a_prompt() -> vt100::Parser<Replies> {
         let mut parser = vt100::Parser::new_with_callbacks(
             grid_size(5),
             grid_size(20),
@@ -1068,23 +1095,84 @@ mod tests {
             Replies::default(),
         );
         parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\n$ ");
-        let rows = |parser: &vt100::Parser<Replies>| {
-            parser
-                .screen()
-                .rows(0, 20)
-                .map(|row| row.trim_end().to_string())
-                .collect::<Vec<_>>()
-        };
-        parser.set_size(grid_size(3), grid_size(20));
-        assert_eq!(rows(&parser), ["three", "four", "$"]);
+        parser
+    }
+
+    fn screen_rows(parser: &vt100::Parser<Replies>) -> Vec<String> {
+        parser
+            .screen()
+            .rows(0, 20)
+            .map(|row| row.trim_end().to_string())
+            .collect()
+    }
+
+    /// Every line, from the oldest in the scrollback to the last on screen.
+    fn all_lines(parser: &mut vt100::Parser<Replies>) -> Vec<String> {
+        parser.screen_mut().set_scrollback(SCROLLBACK);
+        let back = parser.screen().scrollback();
+        let mut lines = Vec::new();
+        for offset in (1..=back).rev() {
+            parser.screen_mut().set_scrollback(offset);
+            lines.push(screen_rows(parser)[0].clone());
+        }
+        parser.screen_mut().set_scrollback(0);
+        lines.extend(screen_rows(parser));
+        lines
+    }
+
+    /// A shorter drawer keeps the prompt in view, as a terminal emulator does: the lines above
+    /// it go to the scrollback. With a Unix pty they come back when the drawer grows again.
+    #[test]
+    fn a_shorter_terminal_keeps_the_prompt_and_scrolls_back_the_lines_above() {
+        let mut parser = five_lines_with_a_prompt();
+        resize_screen(&mut parser, 3, 20, false);
+        assert_eq!(screen_rows(&parser), ["three", "four", "$"]);
         assert_eq!(parser.screen().cursor_position(), (2, 2));
         parser.screen_mut().set_scrollback(SCROLLBACK);
         assert_eq!(parser.screen().scrollback(), 2, "one and two");
         parser.screen_mut().set_scrollback(0);
 
-        parser.set_size(grid_size(5), grid_size(20));
-        assert_eq!(rows(&parser), ["one", "two", "three", "four", "$"]);
+        resize_screen(&mut parser, 5, 20, false);
+        assert_eq!(screen_rows(&parser), ["one", "two", "three", "four", "$"]);
         assert_eq!(parser.screen().cursor_position(), (4, 2));
         assert_eq!(grid_size(0).get(), 1, "never zero");
+    }
+
+    /// The Windows ConPTY redraws the whole screen after a resize, its lines at the top. Grown
+    /// back, the drawer leaves the lines in the scrollback, so the redraw covers none of them.
+    #[test]
+    fn a_terminal_grown_back_under_a_redrawing_console_loses_no_line() {
+        let mut parser = five_lines_with_a_prompt();
+        resize_screen(&mut parser, 3, 20, true);
+        assert_eq!(screen_rows(&parser), ["three", "four", "$"]);
+
+        resize_screen(&mut parser, 5, 20, true);
+        assert_eq!(screen_rows(&parser), ["three", "four", "$", "", ""]);
+        assert_eq!(parser.screen().cursor_position(), (2, 2), "on the prompt");
+        // The console's redraw: home, clear, its three lines.
+        parser.process(b"\x1b[H\x1b[2Jthree\r\nfour\r\n$ ");
+        assert_eq!(
+            all_lines(&mut parser),
+            ["one", "two", "three", "four", "$", "", ""]
+        );
+
+        // Without it, the redraw covers the lines pulled back: they are lost.
+        let mut pulled = five_lines_with_a_prompt();
+        resize_screen(&mut pulled, 3, 20, false);
+        resize_screen(&mut pulled, 5, 20, false);
+        pulled.process(b"\x1b[H\x1b[2Jthree\r\nfour\r\n$ ");
+        assert_eq!(all_lines(&mut pulled), ["three", "four", "$", "", ""]);
+    }
+
+    /// Full-screen programs draw on the alternate screen, which has no scrollback: nothing is
+    /// pulled back, and the screen just grows below.
+    #[test]
+    fn the_alternate_screen_grows_below() {
+        let mut parser = five_lines_with_a_prompt();
+        parser.process(b"\x1b[?1049h\x1b[Hx");
+        resize_screen(&mut parser, 3, 20, true);
+        resize_screen(&mut parser, 5, 20, true);
+        assert_eq!(screen_rows(&parser), ["x", "", "", "", ""]);
+        assert_eq!(parser.screen().cursor_position(), (0, 1));
     }
 }

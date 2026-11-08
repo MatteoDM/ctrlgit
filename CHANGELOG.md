@@ -14,8 +14,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ### Changed
 - The terminal drawer made shorter (a smaller window) keeps the prompt in view, as a terminal
-  emulator does: the lines above it go to the scrollback and come back when it grows again.
-  Before, the bottom lines were cut off (vt100 0.18).
+  emulator does: the lines above it go to the scrollback. Grown again, it shows them back on
+  Linux and macOS; on Windows, whose console redraws the screen itself, they stay in the
+  scrollback, so none is lost. Before, the bottom lines were cut off (vt100 0.18).
 
 ### Fixed
 - On Windows, **Cancel** in the Git action bar no longer stops what Git leaves running on purpose
