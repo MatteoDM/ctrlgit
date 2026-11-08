@@ -74,6 +74,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the dialog or list comes when it is in.
 - Searching files in the command palette (Ctrl+P) keeps up with typing in a large repository:
   each letter searches only the files the previous letters matched.
+- Windows: the AI features and the GitHub, GitLab and Azure CLIs are found where their installers
+  put them even when CtrlGit's PATH lacks the folder — Claude Code's `%USERPROFILE%\.local\bin`,
+  npm's `%APPDATA%\npm`, Cargo, Scoop and WinGet — instead of being reported as not installed.
 - Windows: *Open Folder*, *Reveal in File Manager* and the links to pull requests and tokens
   open about a second sooner, without starting PowerShell, and a folder or page that cannot be
   opened says so in the status bar.

@@ -89,30 +89,72 @@ pub struct ForgeRemoteInfo {
     pub remote_name: String,
 }
 
-/// Resolves a CLI binary across PATH and common user installation directories
-/// (such as `~/.local/bin` and `~/.local/share/mise/shims`, which may be absent from GUI AppImage PATH).
+/// Resolves a CLI binary across PATH and common user installation directories, which a program
+/// started from the desktop may not have in its PATH: `~/.local/bin` and mise's shims (also
+/// missing from an AppImage's PATH), and on Windows the folders of Claude Code's and Antigravity's
+/// installers, npm, Cargo, Scoop and WinGet.
 pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
     if let Ok(p) = which::which(name) {
         return Some(p);
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let home_path = Path::new(&home);
-        let candidates = [
-            home_path.join(".local/bin").join(name),
-            home_path.join(".local/share/mise/shims").join(name),
-            home_path.join(".gemini/antigravity/bin").join(name),
-            home_path.join(".cargo/bin").join(name),
-            PathBuf::from("/usr/local/bin").join(name),
-            PathBuf::from("/opt/homebrew/bin").join(name),
-            PathBuf::from("/usr/bin").join(name),
-        ];
-        for c in candidates {
-            if c.is_file() {
-                return Some(c);
-            }
+    let var = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    // Windows has no HOME, unless a Unix-like shell set it: the home is USERPROFILE there.
+    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    cli_candidates(
+        name,
+        cfg!(windows),
+        home.as_deref(),
+        var("APPDATA").as_deref(),
+        var("LOCALAPPDATA").as_deref(),
+    )
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
+/// Where [`find_cli_binary`] looks after PATH, in order.
+fn cli_candidates(
+    name: &str,
+    windows: bool,
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+    local_appdata: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local").join("bin"));
+        if !windows {
+            dirs.push(home.join(".local/share/mise/shims"));
+        }
+        dirs.push(home.join(".gemini").join("antigravity").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        if windows {
+            dirs.push(home.join("scoop").join("shims"));
         }
     }
-    None
+    if windows {
+        if let Some(appdata) = appdata {
+            dirs.push(appdata.join("npm"));
+        }
+        if let Some(local) = local_appdata {
+            dirs.push(local.join("mise").join("shims"));
+            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+        }
+    } else {
+        dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
+    }
+    // A program on Windows has an extension; npm installs a `.cmd` next to a shell script
+    // without one, which Windows cannot start.
+    let names: Vec<String> = if windows {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|ext| format!("{name}.{ext}"))
+            .collect()
+    } else {
+        vec![name.to_string()]
+    };
+    dirs.iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .collect()
 }
 
 pub fn parse_azure_devops_coords(project_path: &str) -> Option<(String, String, String)> {
@@ -1707,6 +1749,44 @@ pub fn parse_azure_devops_pr_list(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn on_windows_clis_are_looked_for_under_userprofile_with_their_extension() {
+        let home = Path::new(r"C:\Users\me");
+        let found = cli_candidates(
+            "claude",
+            true,
+            Some(home),
+            Some(Path::new(r"C:\Users\me\AppData\Roaming")),
+            Some(Path::new(r"C:\Users\me\AppData\Local")),
+        );
+        let local_bin = home.join(".local").join("bin");
+        assert_eq!(
+            found[0],
+            local_bin.join("claude.exe"),
+            "Claude Code's installer"
+        );
+        assert!(
+            found.contains(
+                &Path::new(r"C:\Users\me\AppData\Roaming")
+                    .join("npm")
+                    .join("claude.cmd")
+            )
+        );
+        assert!(
+            found.iter().all(|path| path.extension().is_some()),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|path| path.starts_with("/usr")),
+            "{found:?}"
+        );
+
+        let unix = cli_candidates("claude", false, Some(Path::new("/home/me")), None, None);
+        assert_eq!(unix[0], Path::new("/home/me/.local/bin/claude"));
+        assert!(unix.contains(&PathBuf::from("/usr/local/bin/claude")));
+    }
+
     use super::*;
 
     #[test]
