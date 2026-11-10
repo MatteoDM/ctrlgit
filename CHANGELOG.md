@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-11
+
 ### Added
 - The **Repository Management** window (`Ctrl+Shift+O`) replaces the Clone dialog, as in
   GitKraken: *Open* (browse for a repository, or one of the recent ones), *Clone* and *Init*
@@ -47,8 +49,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   cloud services.
 
 ### Fixed
-- The token row of *Settings → Cloud & Forge Integrations* no longer draws Bitbucket's long list
-  of scopes under the token field in a narrow window: it wraps beside it.
 - Pull requests of Azure DevOps read with a Microsoft Entra token (`eyJ…`, what Git Credential
   Manager gives) send it as Bearer instead of as a Personal Access Token.
 - On macOS, the **Browse...** save dialog of *Export as Patch* and *Export as Archive*, and
@@ -1528,7 +1528,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.13.0...v0.14.0
