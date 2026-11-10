@@ -631,3 +631,153 @@ pub fn test_account(
     }
     Ok((sentence, version))
 }
+
+/// How many pages of 100 a listing reads at most: 5 000 organizations, groups or repositories.
+/// A listing longer than that is cut, and says so ([`Listing::truncated`]).
+pub const MAX_PAGES: usize = 50;
+
+/// What kind of place a [`Namespace`] is, as its service calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NamespaceKind {
+    /// Every repository the account can reach, wherever it is (GitHub's and GitLab's "yours").
+    Mine,
+    /// A GitHub organization.
+    Organization,
+    /// A GitLab group or subgroup.
+    Group,
+    /// A Bitbucket Cloud workspace.
+    Workspace,
+    /// A Bitbucket Data Center project, or a user's personal repositories there.
+    Project,
+    /// An Azure DevOps organization.
+    AzureOrganization,
+    /// An Azure DevOps Server project collection.
+    Collection,
+}
+
+/// A place repositories are listed from: the first column of the Clone window.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Namespace {
+    pub kind: NamespaceKind,
+    /// What the next request names it by: an organization's login, a group's numeric id, a
+    /// workspace's slug, a project's key, an Azure organization or collection.
+    pub id: String,
+    /// What the user sees: `acme`, `acme / platform / tools`, `Platform (PLAT)`.
+    pub name: String,
+    /// GitLab: how deep the group is (0 for a top-level group), to indent subgroups.
+    pub depth: usize,
+}
+
+/// A repository on a service, ready to clone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteRepository {
+    pub name: String,
+    /// The path that names it on its service: `acme/app`, `group/sub/app`, `PROJ/app`,
+    /// `org/project/app`.
+    pub full_name: String,
+    /// What the list groups it under: the owner, the group, the project.
+    pub group: String,
+    pub description: String,
+    pub https_url: String,
+    /// Empty when the server has no SSH (an Azure DevOps Server without it turned on).
+    pub ssh_url: String,
+    pub web_url: String,
+    pub private: bool,
+    pub default_branch: String,
+    /// When it last changed, as the service writes it (ISO 8601).
+    pub updated_at: String,
+    /// Archived (GitHub, GitLab) or disabled (Azure): cloned, it can't be pushed to.
+    pub archived: bool,
+}
+
+/// A listing, and whether it stopped at [`MAX_PAGES`] before its end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub truncated: bool,
+}
+
+/// Reads the pages of a listing: `fetch(page)` gets page `page` (from 0) and says whether
+/// another follows. Stops at [`MAX_PAGES`].
+pub(crate) fn read_pages<T>(
+    mut fetch: impl FnMut(usize) -> Result<(Vec<T>, bool), HostingError>,
+) -> Result<Listing<T>, HostingError> {
+    let mut items = Vec::new();
+    for page in 0..MAX_PAGES {
+        let (mut found, more) = fetch(page)?;
+        items.append(&mut found);
+        if !more {
+            return Ok(Listing {
+                items,
+                truncated: false,
+            });
+        }
+    }
+    Ok(Listing {
+        items,
+        truncated: true,
+    })
+}
+
+/// The array a listing's answer holds: the answer itself (GitHub, GitLab) or its `values`
+/// (Bitbucket) or `value` (Azure).
+pub(crate) fn listed(answer: &serde_json::Value) -> Vec<serde_json::Value> {
+    match answer {
+        serde_json::Value::Array(items) => items.clone(),
+        _ => answer
+            .get("values")
+            .or_else(|| answer.get("value"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
+/// The text at `path` (`["owner", "login"]`) in `value`, or "".
+pub(crate) fn text_at(value: &serde_json::Value, path: &[&str]) -> String {
+    let mut at = value;
+    for key in path {
+        match at.get(key) {
+            Some(next) => at = next,
+            None => return String::new(),
+        }
+    }
+    at.as_str().unwrap_or_default().to_string()
+}
+
+/// The places the account's repositories are in: on GitHub its own and each organization, on
+/// GitLab its own and each group it is a member of (subgroups after their parent), on
+/// Bitbucket its workspaces, on Bitbucket Data Center its projects and personal repositories,
+/// on Azure DevOps its organizations (or the one it was set up with), on Azure DevOps Server
+/// its collections.
+pub fn list_namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingError> {
+    if !api.is_signed_in() {
+        return Err(HostingError::new(format!(
+            "{}: sign in or paste a token to list your repositories",
+            api.kind.label()
+        )));
+    }
+    match api.kind.family() {
+        HostingKind::GitHub => github::namespaces(api),
+        HostingKind::GitLab => gitlab::namespaces(api),
+        HostingKind::Bitbucket => bitbucket::namespaces(api),
+        _ => azure::namespaces(api),
+    }
+}
+
+/// The repositories of `namespace`, sorted by group then name, ignoring case.
+pub fn list_repositories(
+    api: &HostingApi,
+    namespace: &Namespace,
+) -> Result<Listing<RemoteRepository>, HostingError> {
+    let mut listing = match api.kind.family() {
+        HostingKind::GitHub => github::repositories(api, namespace),
+        HostingKind::GitLab => gitlab::repositories(api, namespace),
+        HostingKind::Bitbucket => bitbucket::repositories(api, namespace),
+        _ => azure::repositories(api, namespace),
+    }?;
+    listing
+        .items
+        .sort_by_cached_key(|r| (r.group.to_lowercase(), r.name.to_lowercase()));
+    Ok(listing)
+}

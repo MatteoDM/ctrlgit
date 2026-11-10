@@ -15,8 +15,15 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) fn answering(answers: Vec<String>) -> Self {
+        Self::answering_with(|_| answers)
+    }
+
+    /// [`Self::answering`], with answers that name the server's own address (`base`, such as
+    /// `http://127.0.0.1:50123`): the link to a next page.
+    pub(crate) fn answering_with(make: impl FnOnce(&str) -> Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let answers = make(&base);
         let (tx, asked) = mpsc::channel();
         std::thread::spawn(move || {
             for answer in answers {

@@ -5,7 +5,8 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | Fase | Stato |
 |------|-------|
 | 1 | fatta: account degli 8 provider, Settings → Integrations |
-| 2–8 | da fare |
+| 2 | fatta: namespace e repository degli 8 provider (core) |
+| 3–8 | da fare |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 
@@ -106,7 +107,7 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | # | Fase | Contenuto | Test |
 |---|------|-----------|------|
 | 1 | **Account dei provider (core)** | `hosting/` con gli 8 tipi, modello account, migrazione da `integrations`, segreti nel keychain, `HostingApi` su curl, verifica PAT per tutti gli 8 (`whoami`), Azure Server: collection + rilevamento versione API | server HTTP finto, migrazione config, nessun segreto in `config.json` |
-| 2 | **Navigazione e lista repository (core)** | namespace e repository per ogni provider con paginazione, URL HTTPS/SSH, cache con limite | risposte JSON finte per ogni provider, paginazione, errori 401/403/404/HTML |
+| 2 | **Navigazione e lista repository (core)** | namespace e repository per ogni provider con paginazione, URL HTTPS/SSH (la cache con limite va con la finestra, fase 4: è lei che la libera alla chiusura) | risposte JSON finte per ogni provider, paginazione, errori 401/403/404/HTML |
 | 3 | **Accesso dal browser (core)** | secondo la decisione A/B/C sotto | token finti, `git credential` finto |
 | 4 | **Finestra Repository Management: Clone (UI)** | schede, lista provider a sinistra, connessione (OAuth/PAT + URL server), albero namespace, lista con ricerca, HTTPS/SSH, Browse, opzioni attuali (submodule, progresso, annulla); Settings → Integrations riusa gli stessi form | e2e headless: navigazione, ricerca, avvio clone su repository locale "remoto" |
 | 5 | **SSH (core)** | modalità SSH e `GIT_SSH_COMMAND`, generazione ed25519 con passphrase, validazione coppia e impronta, `known_hosts` (lista, rimozione, strict checking), opzione *Git Credential Manager*, caricamento chiave via API (GitHub/GHE, GitLab, Bitbucket, Bitbucket DC; Azure: copia + apre `/_usersSettings/keys`) | chiave generata letta da `ssh-keygen -y`, env dei git avviati, server finto per l'upload |

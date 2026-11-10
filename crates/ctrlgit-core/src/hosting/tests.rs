@@ -506,3 +506,489 @@ fn a_server_is_guessed_from_its_host_name() {
         assert_eq!(kind.family().family(), kind.family());
     }
 }
+
+/// `count` JSON objects made by `make(i)`, as a JSON array.
+fn array(count: usize, make: impl Fn(usize) -> String) -> String {
+    format!("[{}]", (0..count).map(make).collect::<Vec<_>>().join(","))
+}
+
+fn names(listing: &Listing<Namespace>) -> Vec<(NamespaceKind, String, String, usize)> {
+    listing
+        .items
+        .iter()
+        .map(|ns| (ns.kind, ns.id.clone(), ns.name.clone(), ns.depth))
+        .collect()
+}
+
+#[test]
+fn a_listing_stops_after_its_last_page_or_at_the_page_limit() {
+    let mut asked = 0;
+    let listing = read_pages(|page| {
+        asked += 1;
+        Ok((vec![page], page < 2))
+    })
+    .unwrap();
+    assert_eq!(
+        (listing.items, listing.truncated, asked),
+        (vec![0, 1, 2], false, 3)
+    );
+
+    let endless = read_pages(|page| Ok((vec![page], true))).unwrap();
+    assert_eq!(endless.items.len(), MAX_PAGES);
+    assert!(endless.truncated);
+
+    // Without a token nothing is asked.
+    let api = HostingApi::new(HostingKind::GitHub, "", Credential::Anonymous);
+    assert!(
+        list_namespaces(&api)
+            .unwrap_err()
+            .message
+            .contains("sign in or paste a token")
+    );
+}
+
+#[test]
+fn github_lists_the_account_and_every_organization_page_by_page() {
+    let server = Server::answering(vec![
+        answer(200, &array(100, |i| format!(r#"{{"login":"org-{i:03}"}}"#))),
+        answer(200, r#"[{"login":"Acme"}]"#),
+    ]);
+    let api = cloud(HostingKind::GitHub, &server, bearer("t"));
+    let listing = list_namespaces(&api).unwrap();
+    assert!(!listing.truncated);
+    assert_eq!(listing.items.len(), 102);
+    assert_eq!(
+        names(&listing)[..3],
+        [
+            (
+                NamespaceKind::Mine,
+                String::new(),
+                "Your repositories".into(),
+                0
+            ),
+            (NamespaceKind::Organization, "Acme".into(), "Acme".into(), 0),
+            (
+                NamespaceKind::Organization,
+                "org-000".into(),
+                "org-000".into(),
+                0
+            ),
+        ]
+    );
+    assert_eq!(
+        server.paths(),
+        [
+            "/user/orgs?per_page=100&page=1",
+            "/user/orgs?per_page=100&page=2"
+        ]
+    );
+}
+
+#[test]
+fn github_repositories_carry_both_urls_and_are_grouped_by_owner() {
+    let repo = |owner: &str, name: &str, private: bool, archived: bool| {
+        format!(
+            r#"{{"name":"{name}","full_name":"{owner}/{name}","owner":{{"login":"{owner}"}},"description":null,
+            "clone_url":"https://github.com/{owner}/{name}.git","ssh_url":"git@github.com:{owner}/{name}.git",
+            "html_url":"https://github.com/{owner}/{name}","private":{private},"archived":{archived},
+            "default_branch":"main","pushed_at":"2026-11-01T10:00:00Z"}}"#
+        )
+    };
+    let server = Server::answering(vec![
+        answer(
+            200,
+            &format!(
+                "[{},{},{}]",
+                repo("zed", "b", false, false),
+                repo("Acme", "zeta", true, false),
+                repo("acme", "Alpha", false, true)
+            ),
+        ),
+        answer(200, &format!("[{}]", repo("my org", "x", true, false))),
+    ]);
+    let api = cloud(HostingKind::GitHub, &server, bearer("t"));
+    let mine = Namespace {
+        kind: NamespaceKind::Mine,
+        id: String::new(),
+        name: "Your repositories".into(),
+        depth: 0,
+    };
+    let listing = list_repositories(&api, &mine).unwrap();
+    let order: Vec<_> = listing.items.iter().map(|r| r.full_name.as_str()).collect();
+    assert_eq!(order, ["acme/Alpha", "Acme/zeta", "zed/b"]);
+    let alpha = &listing.items[0];
+    assert_eq!(alpha.https_url, "https://github.com/acme/Alpha.git");
+    assert_eq!(alpha.ssh_url, "git@github.com:acme/Alpha.git");
+    assert_eq!(alpha.description, "");
+    assert!(alpha.archived && !alpha.private);
+    assert_eq!(alpha.updated_at, "2026-11-01T10:00:00Z");
+    assert!(listing.items[1].private);
+
+    let org = Namespace {
+        kind: NamespaceKind::Organization,
+        id: "my org".into(),
+        name: "my org".into(),
+        depth: 0,
+    };
+    assert_eq!(list_repositories(&api, &org).unwrap().items[0].name, "x");
+    assert_eq!(
+        server.paths(),
+        [
+            "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100&page=1",
+            "/orgs/my%20org/repos?type=all&per_page=100&page=1",
+        ]
+    );
+}
+
+#[test]
+fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent() {
+    let server = Server::answering(vec![
+        answer(
+            200,
+            r#"[{"id":12,"full_path":"acme/platform","full_name":"Acme / Platform"},
+                {"id":3,"full_path":"zeta","full_name":"Zeta"},
+                {"id":7,"full_path":"acme","full_name":"Acme"},
+                {"id":13,"full_path":"acme/platform/tools","full_name":"Acme / Platform / Tools"}]"#,
+        ),
+        answer(
+            200,
+            r#"[{"name":"api","path_with_namespace":"acme/platform/api","namespace":{"full_path":"acme/platform"},
+                "http_url_to_repo":"https://gitlab.com/acme/platform/api.git","ssh_url_to_repo":"git@gitlab.com:acme/platform/api.git",
+                "web_url":"https://gitlab.com/acme/platform/api","visibility":"public","default_branch":"main",
+                "last_activity_at":"2026-11-02T08:00:00Z","archived":false,"description":"The API"},
+               {"name":"old","path_with_namespace":"acme/platform/old","archived":true}]"#,
+        ),
+    ]);
+    let api = HostingApi::new(HostingKind::GitLabSelfManaged, &server.base, bearer("t"));
+    let listing = list_namespaces(&api).unwrap();
+    assert_eq!(
+        names(&listing),
+        [
+            (
+                NamespaceKind::Mine,
+                String::new(),
+                "Your projects".into(),
+                0
+            ),
+            (NamespaceKind::Group, "7".into(), "Acme".into(), 0),
+            (
+                NamespaceKind::Group,
+                "12".into(),
+                "Acme / Platform".into(),
+                1
+            ),
+            (
+                NamespaceKind::Group,
+                "13".into(),
+                "Acme / Platform / Tools".into(),
+                2
+            ),
+            (NamespaceKind::Group, "3".into(), "Zeta".into(), 0),
+        ]
+    );
+    let platform = listing.items[2].clone();
+    let repos = list_repositories(&api, &platform).unwrap().items;
+    assert_eq!(repos[0].group, "acme/platform");
+    assert_eq!(repos[0].ssh_url, "git@gitlab.com:acme/platform/api.git");
+    assert!(!repos[0].private);
+    // An answer without the visibility (an older server) is taken for private.
+    assert_eq!(repos[1].group, "acme/platform");
+    assert!(repos[1].private && repos[1].archived);
+    assert_eq!(
+        server.paths(),
+        [
+            "/api/v4/groups?min_access_level=10&all_available=false&per_page=100&page=1",
+            "/api/v4/groups/12/projects?include_subgroups=false&order_by=path&sort=asc&per_page=100&page=1",
+        ]
+    );
+}
+
+#[test]
+fn bitbucket_cloud_follows_next_pages_only_on_its_own_api() {
+    let server = Server::answering_with(|base| {
+        vec![
+            answer(
+                200,
+                &format!(
+                    r#"{{"values":[{{"workspace":{{"slug":"zeta","name":"Zeta"}}}}],"next":"{base}/user/workspaces?pagelen=100&page=2"}}"#
+                ),
+            ),
+            answer(
+                200,
+                r#"{"values":[{"workspace":{"slug":"acme","name":"Acme Corp"}}],"next":"https://evil.example/steal?page=3"}"#,
+            ),
+            answer(
+                200,
+                r#"{"values":[{"name":"App","full_name":"acme/app","is_private":true,
+                    "project":{"key":"PLAT","name":"Platform"},"mainbranch":{"name":"main"},"updated_on":"2026-10-01",
+                    "links":{"html":{"href":"https://bitbucket.org/acme/app"},
+                             "clone":[{"name":"https","href":"https://ada@bitbucket.org/acme/app.git"},
+                                      {"name":"ssh","href":"git@bitbucket.org:acme/app.git"}]}}]}"#,
+            ),
+        ]
+    });
+    let api = cloud(HostingKind::Bitbucket, &server, bearer("t"));
+    let listing = list_namespaces(&api).unwrap();
+    assert_eq!(
+        names(&listing),
+        [
+            (
+                NamespaceKind::Workspace,
+                "acme".into(),
+                "Acme Corp".into(),
+                0
+            ),
+            (NamespaceKind::Workspace, "zeta".into(), "Zeta".into(), 0),
+        ]
+    );
+    let repos = list_repositories(&api, &listing.items[0]).unwrap().items;
+    assert_eq!(
+        repos[0],
+        RemoteRepository {
+            name: "App".into(),
+            full_name: "acme/app".into(),
+            group: "Platform".into(),
+            description: String::new(),
+            https_url: "https://ada@bitbucket.org/acme/app.git".into(),
+            ssh_url: "git@bitbucket.org:acme/app.git".into(),
+            web_url: "https://bitbucket.org/acme/app".into(),
+            private: true,
+            default_branch: "main".into(),
+            updated_at: "2026-10-01".into(),
+            archived: false,
+        }
+    );
+    // The link to another host was not followed: the token stays with Bitbucket.
+    assert_eq!(
+        server.paths(),
+        [
+            "/user/workspaces?pagelen=100",
+            "/user/workspaces?pagelen=100&page=2",
+            "/repositories/acme?pagelen=100&sort=slug",
+        ]
+    );
+}
+
+#[test]
+fn bitbucket_cloud_falls_back_to_the_older_workspace_listing() {
+    let server = Server::answering(vec![
+        answer(404, r#"{"error":{"message":"Resource not found"}}"#),
+        answer(200, r#"{"values":[{"slug":"acme","name":"Acme"}]}"#),
+    ]);
+    let api = cloud(HostingKind::Bitbucket, &server, bearer("t"));
+    assert_eq!(list_namespaces(&api).unwrap().items[0].id, "acme");
+    assert_eq!(
+        server.paths(),
+        [
+            "/user/workspaces?pagelen=100",
+            "/workspaces?role=member&pagelen=100"
+        ]
+    );
+}
+
+#[test]
+fn bitbucket_data_center_lists_personal_repositories_and_projects_page_by_page() {
+    let server = Server::answering(vec![
+        answer(
+            200,
+            r#"{"values":[{"key":"PLAT","name":"Platform"}],"isLastPage":false,"nextPageStart":100}"#,
+        ),
+        answer(
+            200,
+            r#"{"values":[{"key":"API","name":"Api"}],"isLastPage":true}"#,
+        ),
+        answer(200, "ada.l"),
+        answer(
+            200,
+            r#"{"values":[{"slug":"svc","name":"Service","project":{"key":"PLAT","name":"Platform"},"public":false,
+                "links":{"clone":[{"name":"http","href":"https://git.corp/scm/plat/svc.git"},
+                                  {"name":"ssh","href":"ssh://git@git.corp:7999/plat/svc.git"}],
+                         "self":[{"href":"https://git.corp/projects/PLAT/repos/svc/browse"}]}}],"isLastPage":true}"#,
+        ),
+    ]);
+    let api = HostingApi::new(HostingKind::BitbucketDataCenter, &server.base, bearer("t"));
+    let listing = list_namespaces(&api).unwrap();
+    assert_eq!(
+        names(&listing),
+        [
+            (
+                NamespaceKind::Project,
+                "~ada.l".into(),
+                "Personal (ada.l)".into(),
+                0
+            ),
+            (NamespaceKind::Project, "API".into(), "Api (API)".into(), 0),
+            (
+                NamespaceKind::Project,
+                "PLAT".into(),
+                "Platform (PLAT)".into(),
+                0
+            ),
+        ]
+    );
+    let repo = &list_repositories(&api, &listing.items[2]).unwrap().items[0];
+    assert_eq!(repo.full_name, "PLAT/svc");
+    assert_eq!(repo.https_url, "https://git.corp/scm/plat/svc.git");
+    assert_eq!(repo.ssh_url, "ssh://git@git.corp:7999/plat/svc.git");
+    assert_eq!(
+        repo.web_url,
+        "https://git.corp/projects/PLAT/repos/svc/browse"
+    );
+    assert!(repo.private);
+    assert_eq!(
+        server.paths(),
+        [
+            "/rest/api/1.0/projects?limit=100&start=0",
+            "/rest/api/1.0/projects?limit=100&start=100",
+            "/plugins/servlet/applinks/whoami",
+            "/rest/api/1.0/projects/PLAT/repos?limit=100&start=0",
+        ]
+    );
+}
+
+#[test]
+fn azure_lists_the_organizations_of_the_profile_and_their_repositories_by_project() {
+    let server = Server::answering(vec![
+        answer(200, r#"{"id":"member-1","displayName":"Ada"}"#),
+        answer(
+            200,
+            r#"{"count":2,"value":[{"accountName":"zeta"},{"accountName":"Contoso"}]}"#,
+        ),
+        answer(
+            200,
+            r#"{"count":2,"value":[
+                {"name":"Web","project":{"name":"Shop","visibility":"public"},"defaultBranch":"refs/heads/develop",
+                 "remoteUrl":"https://Contoso@dev.azure.com/Contoso/Shop/_git/Web","sshUrl":"git@ssh.dev.azure.com:v3/Contoso/Shop/Web",
+                 "webUrl":"https://dev.azure.com/Contoso/Shop/_git/Web","isDisabled":false},
+                {"name":"Legacy","project":{"name":"Archive"},"isDisabled":true,"remoteUrl":"https://dev.azure.com/Contoso/Archive/_git/Legacy"}]}"#,
+        ),
+    ]);
+    let api = cloud(HostingKind::AzureDevOps, &server, bearer("eyJ.x"));
+    let listing = list_namespaces(&api).unwrap();
+    assert_eq!(
+        names(&listing),
+        [
+            (
+                NamespaceKind::AzureOrganization,
+                "Contoso".into(),
+                "Contoso".into(),
+                0
+            ),
+            (
+                NamespaceKind::AzureOrganization,
+                "zeta".into(),
+                "zeta".into(),
+                0
+            ),
+        ]
+    );
+    let repos = list_repositories(&api, &listing.items[0]).unwrap().items;
+    let summary: Vec<_> = repos
+        .iter()
+        .map(|r| {
+            (
+                r.group.as_str(),
+                r.full_name.as_str(),
+                r.default_branch.as_str(),
+                r.private,
+                r.archived,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Archive", "Contoso/Archive/Legacy", "", true, true),
+            ("Shop", "Contoso/Shop/Web", "develop", false, false),
+        ]
+    );
+    assert_eq!(
+        repos[1].ssh_url,
+        "git@ssh.dev.azure.com:v3/Contoso/Shop/Web"
+    );
+    assert_eq!(
+        server.paths(),
+        [
+            "/_apis/profile/profiles/me?api-version=7.1",
+            "/_apis/accounts?memberId=member-1&api-version=7.1",
+            "/Contoso/_apis/git/repositories?api-version=7.1",
+        ]
+    );
+
+    // An account set up with its organization asks nothing to list it.
+    let mut named = cloud(HostingKind::AzureDevOps, &server, bearer("pat"));
+    named.collection = "Contoso".into();
+    assert_eq!(list_namespaces(&named).unwrap().items[0].id, "Contoso");
+    assert!(server.paths().is_empty());
+
+    // A token for one organization cannot list them, and says what to do.
+    let server = Server::answering(vec![answer(401, "")]);
+    let error =
+        list_namespaces(&cloud(HostingKind::AzureDevOps, &server, bearer("pat"))).unwrap_err();
+    assert!(
+        error.message.contains("All accessible organizations"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_azure_server_lists_its_collections_and_finds_the_version_its_repositories_need() {
+    let server = Server::answering(vec![
+        answer(
+            200,
+            r#"{"value":[{"name":"Archive"},{"name":"defaultcollection"}]}"#,
+        ),
+        // The account has no version yet: 7.1 is too new for this server...
+        answer(
+            400,
+            r#"{"message":"The requested REST API version of 7.1 is out of range for this server. The latest REST API version this server supports is 5.0."}"#,
+        ),
+        answer(
+            400,
+            r#"{"message":"The latest REST API version this server supports is 5.0."}"#,
+        ),
+        answer(200, r#"{"value":[]}"#),
+        answer(
+            200,
+            r#"{"value":[{"name":"Tools","project":{"name":"Infra"},"remoteUrl":"http://tfs.corp:8080/tfs/DefaultCollection/Infra/_git/Tools"}]}"#,
+        ),
+    ]);
+    let mut api = HostingApi::new(
+        HostingKind::AzureDevOpsServer,
+        &format!("{}/tfs", server.base),
+        bearer("t"),
+    );
+    api.collection = "DefaultCollection".into();
+    let listing = list_namespaces(&api).unwrap();
+    assert_eq!(
+        names(&listing),
+        [
+            (
+                NamespaceKind::Collection,
+                "DefaultCollection".into(),
+                "DefaultCollection".into(),
+                0
+            ),
+            (
+                NamespaceKind::Collection,
+                "Archive".into(),
+                "Archive".into(),
+                0
+            ),
+        ]
+    );
+    let repos = list_repositories(&api, &listing.items[0]).unwrap().items;
+    assert_eq!(repos[0].full_name, "DefaultCollection/Infra/Tools");
+    // No SSH on this server: the repository is cloned over HTTPS only.
+    assert_eq!(repos[0].ssh_url, "");
+    assert_eq!(
+        server.paths(),
+        [
+            "/tfs/_apis/projectCollections?api-version=1.0",
+            "/tfs/DefaultCollection/_apis/git/repositories?api-version=7.1",
+            "/tfs/DefaultCollection/_apis/projects?api-version=7.1&$top=1",
+            "/tfs/DefaultCollection/_apis/projects?api-version=5.0&$top=1",
+            "/tfs/DefaultCollection/_apis/git/repositories?api-version=5.0",
+        ]
+    );
+}

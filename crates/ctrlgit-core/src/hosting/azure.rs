@@ -4,8 +4,16 @@
 //! The cloud reads the user's profile and organizations at `app.vssps.visualstudio.com`. A
 //! server answers the API versions of its release (TFS 2015 2.0, TFS 2017 3.0, TFS 2018 4.x,
 //! 2019 5.0, 2020 6.0, 2022 7.x): [`detect_api_version`] finds the newest one it takes.
+//!
+//! The namespaces are the cloud's organizations (the one the account names, or all of them from
+//! the user's profile) and a server's collections; the repositories of one are read in a
+//! single request for all its projects (`_apis/git/repositories`), grouped by project, as
+//! GitKraken lists them.
 
-use super::{HostingApi, HostingError, HostingKind, HostingUser};
+use super::{
+    HostingApi, HostingError, HostingKind, HostingUser, Listing, Namespace, NamespaceKind,
+    RemoteRepository, listed, text_at,
+};
 
 /// The versions tried, newest first, when a server refuses one without naming its own.
 const SERVER_API_VERSIONS: [&str; 8] = ["7.1", "7.0", "6.0", "5.1", "5.0", "4.1", "3.0", "2.0"];
@@ -157,4 +165,128 @@ pub fn list_collections(api: &HostingApi) -> Result<Vec<String>, HostingError> {
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
     Ok(names)
+}
+
+pub(super) fn namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingError> {
+    let (kind, mut names) = if api.kind == HostingKind::AzureDevOps {
+        let names = if api.collection.is_empty() {
+            organizations(api)?
+        } else {
+            vec![api.collection.clone()]
+        };
+        (NamespaceKind::AzureOrganization, names)
+    } else {
+        // The collection of the account first; the others when the user may list them.
+        let mut names: Vec<String> = Some(api.collection.clone())
+            .filter(|c| !c.is_empty())
+            .into_iter()
+            .collect();
+        if let Ok(all) = list_collections(api) {
+            for name in all {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+        (NamespaceKind::Collection, names)
+    };
+    if kind == NamespaceKind::AzureOrganization {
+        names.sort_by_key(|n| n.to_lowercase());
+    }
+    Ok(Listing {
+        items: names
+            .into_iter()
+            .map(|name| Namespace {
+                kind,
+                id: name.clone(),
+                name,
+                depth: 0,
+            })
+            .collect(),
+        truncated: false,
+    })
+}
+
+/// The organizations of the signed-in user, from its profile: a token made for one
+/// organization cannot read them, and the user is told to name it.
+fn organizations(api: &HostingApi) -> Result<Vec<String>, HostingError> {
+    let profile = api
+        .get_json(&format!(
+            "{}/_apis/profile/profiles/me?api-version={}",
+            api.profile_base, api.api_version
+        ))
+        .map_err(|error| HostingError {
+            message: format!(
+                "{} To list your organizations the token needs 'All accessible organizations'; or enter your organization in Settings.",
+                error.message
+            ),
+            ..error
+        })?;
+    let member = text_at(&profile, &["id"]);
+    let accounts = api.get_json(&format!(
+        "{}/_apis/accounts?memberId={}&api-version={}",
+        api.profile_base,
+        crate::forge::url_encode_component(&member),
+        api.api_version
+    ))?;
+    Ok(listed(&accounts)
+        .iter()
+        .map(|account| text_at(account, &["accountName"]))
+        .filter(|name| !name.is_empty())
+        .collect())
+}
+
+pub(super) fn repositories(
+    api: &HostingApi,
+    namespace: &Namespace,
+) -> Result<Listing<RemoteRepository>, HostingError> {
+    let mut api = api.clone();
+    api.collection = namespace.id.clone();
+    let url = |api: &HostingApi| {
+        format!(
+            "{}/_apis/git/repositories?api-version={}",
+            collection_base(api),
+            api.api_version
+        )
+    };
+    let answer = match api.get_json(&url(&api)) {
+        // A server older than the version the account knows (none yet, or another collection's
+        // server): asked again in the version it takes.
+        Err(error) if api.kind == HostingKind::AzureDevOpsServer && error.status == Some(400) => {
+            api.api_version = detect_api_version(&api)?;
+            api.get_json(&url(&api))?
+        }
+        other => other?,
+    };
+    Ok(Listing {
+        items: listed(&answer)
+            .iter()
+            .map(|repo| repository(repo, &namespace.id))
+            .collect(),
+        truncated: false,
+    })
+}
+
+fn repository(repo: &serde_json::Value, organization: &str) -> RemoteRepository {
+    let name = text_at(repo, &["name"]);
+    let project = text_at(repo, &["project", "name"]);
+    RemoteRepository {
+        full_name: format!("{organization}/{project}/{name}"),
+        group: project,
+        description: String::new(),
+        https_url: text_at(repo, &["remoteUrl"]),
+        ssh_url: text_at(repo, &["sshUrl"]),
+        web_url: text_at(repo, &["webUrl"]),
+        // A server's projects say nothing: private, the safer reading.
+        private: text_at(repo, &["project", "visibility"]) != "public",
+        default_branch: text_at(repo, &["defaultBranch"])
+            .trim_start_matches("refs/heads/")
+            .to_string(),
+        updated_at: text_at(repo, &["project", "lastUpdateTime"]),
+        archived: repo
+            .get("isDisabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        name,
+    }
 }
