@@ -74,6 +74,58 @@ pub struct ForgeAccountConfig {
     pub username: String,
     #[serde(default = "default_forge_protocol")]
     pub preferred_protocol: String,
+    /// Which service this account is on. The four built-in accounts are the cloud services
+    /// (`None` there); a self-hosted server says it here, or is guessed from its host name for
+    /// files of older versions ([`IntegrationsConfig::sanitize`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_hosting_kind"
+    )]
+    pub kind: Option<crate::hosting::HostingKind>,
+    /// Azure DevOps Server: the project collection (`DefaultCollection`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub collection: String,
+    /// Azure DevOps Server: the REST API version the server answers (`6.0`); found when the
+    /// connection is tested, empty until then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_version: String,
+    /// How CtrlGit gets this account's token: the one typed in Settings (kept in the keychain)
+    /// or the one Git Credential Manager gives after a sign-in in the browser.
+    #[serde(default, skip_serializing_if = "AccountAuth::is_default")]
+    pub auth: AccountAuth,
+}
+
+/// A server's service, or `None` for a value this version doesn't know (written by a newer
+/// one, or by hand): the server is then guessed from its host name, instead of the whole
+/// integrations block — every account and token — being dropped as unreadable.
+fn lenient_hosting_kind<'de, D>(
+    deserializer: D,
+) -> Result<Option<crate::hosting::HostingKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// Where the token of a forge account comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountAuth {
+    /// A Personal Access Token (an API token on Bitbucket) typed in Settings.
+    #[default]
+    #[serde(rename = "accessToken")]
+    Token,
+    /// Asked to Git Credential Manager (`git credential fill`), which signs in with OAuth in the
+    /// browser and keeps the token itself.
+    CredentialManager,
+}
+
+impl AccountAuth {
+    fn is_default(&self) -> bool {
+        *self == AccountAuth::default()
+    }
 }
 
 pub fn default_forge_protocol() -> String {
@@ -88,37 +140,39 @@ impl Default for ForgeAccountConfig {
             token: String::new(),
             username: String::new(),
             preferred_protocol: default_forge_protocol(),
+            kind: None,
+            collection: String::new(),
+            api_version: String::new(),
+            auth: AccountAuth::default(),
         }
     }
 }
 
 pub fn default_github_account() -> ForgeAccountConfig {
     ForgeAccountConfig {
-        enabled: true,
         host: "github.com".to_string(),
-        token: String::new(),
-        username: String::new(),
-        preferred_protocol: "https".to_string(),
+        ..ForgeAccountConfig::default()
     }
 }
 
 pub fn default_gitlab_account() -> ForgeAccountConfig {
     ForgeAccountConfig {
-        enabled: true,
         host: "gitlab.com".to_string(),
-        token: String::new(),
-        username: String::new(),
-        preferred_protocol: "https".to_string(),
+        ..ForgeAccountConfig::default()
     }
 }
 
 pub fn default_azure_devops_account() -> ForgeAccountConfig {
     ForgeAccountConfig {
-        enabled: true,
         host: "dev.azure.com".to_string(),
-        token: String::new(),
-        username: String::new(),
-        preferred_protocol: "https".to_string(),
+        ..ForgeAccountConfig::default()
+    }
+}
+
+pub fn default_bitbucket_account() -> ForgeAccountConfig {
+    ForgeAccountConfig {
+        host: "bitbucket.org".to_string(),
+        ..ForgeAccountConfig::default()
     }
 }
 
@@ -138,6 +192,10 @@ pub struct IntegrationsConfig {
     pub gitlab: ForgeAccountConfig,
     #[serde(default = "default_azure_devops_account")]
     pub azure_devops: ForgeAccountConfig,
+    /// Bitbucket Cloud (bitbucket.org): `username` is the Atlassian account's email, which the
+    /// REST API takes with an API token.
+    #[serde(default = "default_bitbucket_account")]
+    pub bitbucket: ForgeAccountConfig,
     #[serde(default)]
     pub custom_hosts: Vec<ForgeAccountConfig>,
     #[serde(default = "default_pr_state_filter")]
@@ -154,6 +212,7 @@ impl Default for IntegrationsConfig {
             github: default_github_account(),
             gitlab: default_gitlab_account(),
             azure_devops: default_azure_devops_account(),
+            bitbucket: default_bitbucket_account(),
             custom_hosts: Vec::new(),
             pr_state_filter: default_pr_state_filter(),
             pr_sidebar_limit: default_pr_sidebar_limit(),
@@ -183,7 +242,125 @@ pub fn forge_host_name(raw: &str) -> String {
     host.trim_end_matches('.').to_string()
 }
 
+/// An Azure DevOps Server URL without a collection setting, split as older versions read it:
+/// a URL that ends in the collection (`https://tfs.corp/tfs/Projects`, `https://ado.corp/Projects`)
+/// gives it, and one that ends at the server (`https://tfs.corp`, `https://tfs.corp/tfs`) is in
+/// `DefaultCollection`, the collection every server is installed with.
+fn split_azure_collection(host: &str) -> (String, String) {
+    let trimmed = host.trim().trim_end_matches('/');
+    let after_scheme = trimmed.find("://").map_or(0, |i| i + 3);
+    let path_start = trimmed[after_scheme..].find('/').map(|i| after_scheme + i);
+    if let Some(start) = path_start {
+        let path = &trimmed[start + 1..];
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let ends_in_collection = match segments.as_slice() {
+            [] => false,
+            [only] => !only.eq_ignore_ascii_case("tfs"),
+            _ => true,
+        };
+        if ends_in_collection && let Some(last) = trimmed.rfind('/') {
+            return (trimmed[..last].to_string(), trimmed[last + 1..].to_string());
+        }
+    }
+    (trimmed.to_string(), "DefaultCollection".to_string())
+}
+
 impl IntegrationsConfig {
+    /// The built-in account of a cloud service.
+    pub fn cloud_account(&self, kind: crate::hosting::HostingKind) -> Option<&ForgeAccountConfig> {
+        use crate::hosting::HostingKind as K;
+        match kind {
+            K::GitHub => Some(&self.github),
+            K::GitLab => Some(&self.gitlab),
+            K::Bitbucket => Some(&self.bitbucket),
+            K::AzureDevOps => Some(&self.azure_devops),
+            _ => None,
+        }
+    }
+
+    /// [`Self::cloud_account`], to change it.
+    pub fn cloud_account_mut(
+        &mut self,
+        kind: crate::hosting::HostingKind,
+    ) -> Option<&mut ForgeAccountConfig> {
+        use crate::hosting::HostingKind as K;
+        match kind {
+            K::GitHub => Some(&mut self.github),
+            K::GitLab => Some(&mut self.gitlab),
+            K::Bitbucket => Some(&mut self.bitbucket),
+            K::AzureDevOps => Some(&mut self.azure_devops),
+            _ => None,
+        }
+    }
+
+    /// The servers of the self-hosted service `kind`, with their index in `custom_hosts`.
+    pub fn servers_of(
+        &self,
+        kind: crate::hosting::HostingKind,
+    ) -> impl Iterator<Item = (usize, &ForgeAccountConfig)> {
+        self.custom_hosts
+            .iter()
+            .enumerate()
+            .filter(move |(_, server)| server.kind == Some(kind))
+    }
+
+    /// Puts each account where the services expect it, for files of older versions: a built-in
+    /// account that was pointed at a server of its own (GitHub Enterprise in the GitHub account)
+    /// becomes a self-hosted server, and the built-in one is the cloud service again; a
+    /// self-hosted server without a service gets the one its host name suggests. The tokens
+    /// follow, being saved by host. Returns whether anything moved.
+    pub fn sanitize(&mut self) -> bool {
+        use crate::hosting::HostingKind as K;
+        let mut moved = false;
+        for (kind, server_kind) in [
+            (K::GitHub, K::GitHubEnterprise),
+            (K::GitLab, K::GitLabSelfManaged),
+            (K::Bitbucket, K::BitbucketDataCenter),
+            (K::AzureDevOps, K::AzureDevOpsServer),
+        ] {
+            let Some(account) = self.cloud_account_mut(kind) else {
+                continue;
+            };
+            if account.host.trim().is_empty() || kind.is_cloud_host(&account.host) {
+                continue;
+            }
+            let mut server = std::mem::replace(
+                account,
+                ForgeAccountConfig {
+                    host: kind.default_host().to_string(),
+                    ..ForgeAccountConfig::default()
+                },
+            );
+            server.kind = Some(server_kind);
+            if server_kind == K::AzureDevOpsServer && server.collection.is_empty() {
+                // The settings of older versions named the collection where the cloud's
+                // organization goes.
+                server.collection = std::mem::take(&mut server.username);
+            }
+            if !self
+                .custom_hosts
+                .iter()
+                .any(|custom| forge_host_name(&custom.host) == forge_host_name(&server.host))
+            {
+                self.custom_hosts.push(server);
+            }
+            moved = true;
+        }
+        for custom in &mut self.custom_hosts {
+            if custom.kind.is_none() {
+                custom.kind = Some(crate::hosting::HostingKind::guess_server(&custom.host));
+                moved = true;
+            }
+            if custom.kind == Some(K::AzureDevOpsServer) && custom.collection.trim().is_empty() {
+                let (server, collection) = split_azure_collection(&custom.host);
+                custom.host = server;
+                custom.collection = collection;
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// The token saved for the server `host` (a remote's host, with or without a scheme or a
     /// port): the account whose configured host is that server, or `None`. Azure DevOps cloud
     /// also answers for its other names (`ssh.dev.azure.com`, `<org>.visualstudio.com`).
@@ -221,6 +398,12 @@ impl IntegrationsConfig {
                 || name.ends_with(".visualstudio.com"));
         if (name == azure || azure_cloud)
             && let Some(t) = token(&self.azure_devops)
+        {
+            return Some(t);
+        }
+        let bitbucket = configured(&self.bitbucket, "bitbucket.org");
+        if (name == bitbucket || (bitbucket == "bitbucket.org" && name == "api.bitbucket.org"))
+            && let Some(t) = token(&self.bitbucket)
         {
             return Some(t);
         }
@@ -724,6 +907,8 @@ impl AppConfig {
         if self.ai.sanitize() {
             repaired = true;
         }
+        // Not a repair: older files are read this way, and the user is told nothing.
+        self.integrations.sanitize();
 
         if self.lfs_prune_older_than_days == 0 || self.lfs_prune_older_than_days > 3650 {
             self.lfs_prune_older_than_days = self.lfs_prune_older_than_days.clamp(1, 3650);
@@ -1374,7 +1559,7 @@ fn strip_secrets(file: &mut serde_json::Map<String, serde_json::Value>) -> bool 
         }
     };
     if let Some(Value::Object(integrations)) = file.get_mut("ctrlgit.integrations") {
-        for account in ["github", "gitlab", "azure_devops"] {
+        for account in ["github", "gitlab", "azure_devops", "bitbucket"] {
             take(integrations.get_mut(account), "token");
         }
         if let Some(Value::Array(custom_hosts)) = integrations.get_mut("custom_hosts") {
@@ -1731,6 +1916,195 @@ mod tests {
             Some("gh-secret")
         );
         assert_eq!(cfg.token_for_host("github.com"), None);
+    }
+
+    #[test]
+    fn older_accounts_on_a_server_of_their_own_become_self_hosted_servers() {
+        use crate::hosting::HostingKind as K;
+        // What older versions wrote: GitHub Enterprise in the GitHub account, a TFS in the
+        // Azure one with its collection as the user name, a custom host with no service.
+        let (mut config, _) = parse_config(
+            r#"{"ctrlgit.integrations": {
+                "github": {"host": "https://github.corp.com", "username": "ada"},
+                "gitlab": {"host": "gitlab.com"},
+                "azure_devops": {"host": "http://tfs.corp:8080/tfs", "username": "DefaultCollection"},
+                "custom_hosts": [{"host": "gitlab.internal"}]
+            }}"#,
+        );
+        let integrations = &mut config.integrations;
+        assert_eq!(integrations.github.host, "github.com");
+        assert_eq!(integrations.azure_devops.host, "dev.azure.com");
+        assert_eq!(integrations.gitlab.host, "gitlab.com");
+        assert_eq!(integrations.bitbucket.host, "bitbucket.org");
+
+        let servers: Vec<_> = integrations
+            .custom_hosts
+            .iter()
+            .map(|s| {
+                (
+                    s.host.as_str(),
+                    s.kind,
+                    s.username.as_str(),
+                    s.collection.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            servers,
+            [
+                ("gitlab.internal", Some(K::GitLabSelfManaged), "", ""),
+                (
+                    "https://github.corp.com",
+                    Some(K::GitHubEnterprise),
+                    "ada",
+                    ""
+                ),
+                (
+                    "http://tfs.corp:8080/tfs",
+                    Some(K::AzureDevOpsServer),
+                    "",
+                    "DefaultCollection"
+                ),
+            ]
+        );
+        assert_eq!(
+            integrations
+                .servers_of(K::AzureDevOpsServer)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+
+        // Done once: reading the file it is saved to moves nothing.
+        assert!(!integrations.sanitize());
+        let saved = serde_json::to_string(&config).unwrap();
+        let (again, _) = parse_config(&saved);
+        assert_eq!(again.integrations, config.integrations);
+        assert!(saved.contains(r#""kind":"azureDevOpsServer""#), "{saved}");
+    }
+
+    #[test]
+    fn every_service_is_written_with_its_documented_name_and_an_unknown_one_is_guessed() {
+        use crate::hosting::HostingKind as K;
+        let names: Vec<String> = K::ALL
+            .iter()
+            .map(|kind| serde_json::to_string(kind).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "\"github\"",
+                "\"githubEnterprise\"",
+                "\"gitlab\"",
+                "\"gitlabSelfManaged\"",
+                "\"bitbucket\"",
+                "\"bitbucketDataCenter\"",
+                "\"azureDevOps\"",
+                "\"azureDevOpsServer\"",
+            ]
+        );
+        // A service of a newer version (or a typo) loses neither the server nor the others.
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.integrations": {"custom_hosts": [
+                {"host": "gitlab.corp", "kind": "giteaServer"},
+                {"host": "ghe.corp", "kind": "githubEnterprise"}
+            ]}}"#,
+        );
+        let kinds: Vec<_> = config
+            .integrations
+            .custom_hosts
+            .iter()
+            .map(|s| (s.host.as_str(), s.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("gitlab.corp", Some(K::GitLabSelfManaged)),
+                ("ghe.corp", Some(K::GitHubEnterprise))
+            ]
+        );
+    }
+
+    #[test]
+    fn an_azure_server_of_an_older_version_gets_the_collection_it_was_read_in() {
+        for (host, server, collection) in [
+            ("https://tfs.corp", "https://tfs.corp", "DefaultCollection"),
+            (
+                "http://tfs.corp:8080/tfs/",
+                "http://tfs.corp:8080/tfs",
+                "DefaultCollection",
+            ),
+            (
+                "https://tfs.corp/tfs/Projects",
+                "https://tfs.corp/tfs",
+                "Projects",
+            ),
+            ("https://ado.corp/Projects", "https://ado.corp", "Projects"),
+            ("tfs.corp", "tfs.corp", "DefaultCollection"),
+        ] {
+            let mut cfg = IntegrationsConfig::default();
+            cfg.custom_hosts.push(ForgeAccountConfig {
+                host: host.into(),
+                ..ForgeAccountConfig::default()
+            });
+            cfg.sanitize();
+            let fixed = &cfg.custom_hosts[0];
+            assert_eq!(
+                (fixed.host.as_str(), fixed.collection.as_str()),
+                (server, collection),
+                "{host}"
+            );
+            // Its token stays: it is saved by the server's name, which did not change.
+            assert_eq!(forge_host_name(&fixed.host), forge_host_name(host));
+        }
+        // A collection already set is left alone, and so are the other services.
+        let mut cfg = IntegrationsConfig::default();
+        cfg.custom_hosts.push(ForgeAccountConfig {
+            host: "https://tfs.corp/tfs/Projects".into(),
+            collection: "Other".into(),
+            kind: Some(crate::hosting::HostingKind::AzureDevOpsServer),
+            ..ForgeAccountConfig::default()
+        });
+        cfg.custom_hosts.push(ForgeAccountConfig {
+            host: "https://gitlab.corp/group".into(),
+            ..ForgeAccountConfig::default()
+        });
+        assert!(cfg.sanitize());
+        assert_eq!(cfg.custom_hosts[0].host, "https://tfs.corp/tfs/Projects");
+        assert_eq!(cfg.custom_hosts[1].host, "https://gitlab.corp/group");
+        assert_eq!(cfg.custom_hosts[1].collection, "");
+        assert!(!cfg.sanitize());
+    }
+
+    #[test]
+    fn a_server_already_listed_is_not_listed_twice() {
+        let mut cfg = IntegrationsConfig::default();
+        cfg.github.host = "github.corp.com".into();
+        cfg.custom_hosts.push(ForgeAccountConfig {
+            host: "https://GitHub.Corp.com".into(),
+            kind: Some(crate::hosting::HostingKind::GitHubEnterprise),
+            ..ForgeAccountConfig::default()
+        });
+        assert!(cfg.sanitize());
+        assert_eq!(cfg.custom_hosts.len(), 1);
+        assert_eq!(cfg.github.host, "github.com");
+    }
+
+    #[test]
+    fn a_bitbucket_token_goes_to_bitbucket_and_its_api_only() {
+        let mut cfg = IntegrationsConfig::default();
+        cfg.bitbucket.token = "bb-secret".into();
+        assert_eq!(
+            cfg.token_for_host("bitbucket.org").as_deref(),
+            Some("bb-secret")
+        );
+        assert_eq!(
+            cfg.token_for_host("https://api.bitbucket.org/2.0")
+                .as_deref(),
+            Some("bb-secret")
+        );
+        assert_eq!(cfg.token_for_host("bitbucket.org.attacker.net"), None);
+        assert_eq!(cfg.token_for_host("stash.corp"), None);
     }
 
     #[test]

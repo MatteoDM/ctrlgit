@@ -650,6 +650,26 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                         ));
                     }
                 }
+                // A self-hosted server with a very long URL, and the sentence of a failed test.
+                d.app.config.integrations.custom_hosts = vec![ctrlgit_core::config::ForgeAccountConfig {
+                    host: "https://azure-devops-server-of-the-customer-escalation.corp.example.internal:8443/tfs".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::AzureDevOpsServer),
+                    collection: "DefaultCollection".to_string(),
+                    token: "pat".to_string(),
+                    ..ctrlgit_core::config::ForgeAccountConfig::default()
+                }];
+                d.app.settings_state.forge_active_tab = crate::settings::ForgeTab::Custom;
+                d.app.settings_state.forge_test_target =
+                    Some(crate::settings::ForgeTestTarget::Server(0));
+                d.app.settings_state.forge_test_status = Some(Err(
+                    "Azure DevOps Server: not found (HTTP 404) at https://azure-devops-server-of-the-customer-escalation.corp.example.internal:8443/tfs/DefaultCollection/_apis/connectionData. Check the server URL, the organization or collection.".to_string(),
+                ));
+                d.click_label("Cloud & Forge Integrations");
+                d.settle();
+                assert!(d.has("Self-hosted Servers"), "{:?}", d.visible_labels());
+                for problem in d.layout_problems() {
+                    problems.push(format!("{} {problem}", tag("settings self-hosted servers")));
+                }
             }
             problems.dedup();
             assert!(

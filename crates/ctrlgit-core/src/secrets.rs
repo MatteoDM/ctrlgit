@@ -325,6 +325,7 @@ fn accounts(
         (&integrations.github, "github.com"),
         (&integrations.gitlab, "gitlab.com"),
         (&integrations.azure_devops, "dev.azure.com"),
+        (&integrations.bitbucket, "bitbucket.org"),
     ]
     .into_iter()
     .chain(integrations.custom_hosts.iter().map(|custom| (custom, "")))
@@ -337,6 +338,7 @@ fn accounts_mut(
         (&mut integrations.github, "github.com"),
         (&mut integrations.gitlab, "gitlab.com"),
         (&mut integrations.azure_devops, "dev.azure.com"),
+        (&mut integrations.bitbucket, "bitbucket.org"),
     ]
     .into_iter()
     .chain(

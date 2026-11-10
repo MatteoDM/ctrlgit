@@ -1,6 +1,18 @@
-//! *Cloud & Forge Integrations*: forge accounts and custom hosts.
+//! *Cloud & Forge Integrations*: the account of each cloud service (GitHub, GitLab, Bitbucket,
+//! Azure DevOps), the self-hosted servers (GitHub Enterprise, GitLab Self-Managed, Bitbucket
+//! Data Center, Azure DevOps Server) and how pull requests are listed.
 
 use super::*;
+use ctrlgit_core::config::ForgeAccountConfig;
+use ctrlgit_core::hosting::HostingKind;
+
+/// The services a self-hosted server can run, in the order they are offered.
+const SERVER_KINDS: [HostingKind; 4] = [
+    HostingKind::GitHubEnterprise,
+    HostingKind::GitLabSelfManaged,
+    HostingKind::BitbucketDataCenter,
+    HostingKind::AzureDevOpsServer,
+];
 
 pub(super) fn render_integrations_section(
     ui: &mut Ui,
@@ -17,8 +29,13 @@ pub(super) fn render_integrations_section(
             "forge",
             "github",
             "gitlab",
+            "bitbucket",
             "azure",
             "devops",
+            "tfs",
+            "server",
+            "self-hosted",
+            "collection",
             "cloud",
             "token",
             "pat",
@@ -35,11 +52,19 @@ pub(super) fn render_integrations_section(
         return false;
     }
 
-    // Check for asynchronous test connection response
-    if let Some(ref rx) = state.forge_test_rx
-        && let Ok(res) = rx.try_recv()
+    // The answer of a Test Connection; an Azure DevOps Server's API version is kept.
+    if let Some(rx) = &state.forge_test_rx
+        && let Ok((target, answer)) = rx.try_recv()
     {
-        state.forge_test_status = Some(res);
+        if let (ForgeTestTarget::Server(index), Ok((_, Some(version)))) = (target, &answer)
+            && let Some(server) = config.integrations.custom_hosts.get_mut(index)
+            && server.api_version != *version
+        {
+            server.api_version = version.clone();
+            changed = true;
+        }
+        state.forge_test_status = Some(answer.map(|(sentence, _)| sentence));
+        state.forge_test_target = Some(target);
         state.forge_test_loading = false;
         state.forge_test_rx = None;
     }
@@ -47,21 +72,22 @@ pub(super) fn render_integrations_section(
     card_frame(
         ui,
         "Cloud & Forge Accounts",
-        "Manage credentials, Personal Access Tokens (PAT), and connection endpoints for GitHub, GitLab, and Azure DevOps",
+        "Tokens and servers for GitHub, GitLab, Bitbucket and Azure DevOps: pull requests, the repositories to clone, and HTTPS remotes",
         |ui| {
-            // Horizontal Tab Selector
             ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
                     (ForgeTab::GitHub, "GitHub"),
                     (ForgeTab::GitLab, "GitLab"),
+                    (ForgeTab::Bitbucket, "Bitbucket"),
                     (ForgeTab::AzureDevOps, "Azure DevOps"),
-                    (ForgeTab::Custom, "Custom / Enterprise"),
+                    (ForgeTab::Custom, "Self-hosted servers"),
                 ] {
                     let is_active = state.forge_active_tab == tab;
                     let resp = ui.selectable_label(is_active, egui::RichText::new(label).strong());
                     if resp.clicked() && !is_active {
                         state.forge_active_tab = tab;
                         state.forge_test_status = None;
+                        state.forge_test_target = None;
                     }
                 }
             });
@@ -69,178 +95,136 @@ pub(super) fn render_integrations_section(
             ui.separator();
             ui.add_space(8.0);
 
-            match state.forge_active_tab {
-                ForgeTab::GitHub => {
-                    let (cfg, test_prov, token_url, scope_info) = (
-                        &mut config.integrations.github,
-                        ctrlgit_core::ForgeProvider::GitHub,
-                        "https://github.com/settings/tokens/new?scopes=repo,read:org,workflow&description=CtrlGit",
-                        "Requires 'repo' (Full control of private repositories) and 'read:org' scopes.",
-                    );
-                    changed |= render_forge_account_form(
-                        ui,
-                        state,
-                        cfg,
-                        test_prov,
-                        "GitHub Account & Token",
-                        "github.com",
-                        token_url,
-                        scope_info,
-                    );
-                }
-                ForgeTab::GitLab => {
-                    let host = if config.integrations.gitlab.host.trim().is_empty() {
-                        "gitlab.com"
-                    } else {
-                        config.integrations.gitlab.host.trim()
-                    };
-                    let token_url =
-                        format!("https://{host}/-/user_settings/personal_access_tokens");
-                    let (cfg, test_prov, scope_info) = (
-                        &mut config.integrations.gitlab,
-                        ctrlgit_core::ForgeProvider::GitLab,
-                        "Requires 'api' and 'read_repository' scopes.",
-                    );
-                    changed |= render_forge_account_form(
-                        ui,
-                        state,
-                        cfg,
-                        test_prov,
-                        "GitLab Account & Token",
-                        "gitlab.com",
-                        &token_url,
-                        scope_info,
-                    );
-                }
-                ForgeTab::AzureDevOps => {
-                    let (cfg, test_prov, token_url, scope_info) = (
-                        &mut config.integrations.azure_devops,
-                        ctrlgit_core::ForgeProvider::AzureDevOps,
-                        "https://dev.azure.com",
-                        "Requires 'Code (Read & write)' or Full Access personal access token.",
-                    );
-                    changed |= render_forge_account_form(
-                        ui,
-                        state,
-                        cfg,
-                        test_prov,
-                        "Azure DevOps Account & Token",
-                        "dev.azure.com",
-                        token_url,
-                        scope_info,
-                    );
-                }
+            let kind = match state.forge_active_tab {
+                ForgeTab::GitHub => HostingKind::GitHub,
+                ForgeTab::GitLab => HostingKind::GitLab,
+                ForgeTab::Bitbucket => HostingKind::Bitbucket,
+                ForgeTab::AzureDevOps => HostingKind::AzureDevOps,
                 ForgeTab::Custom => {
-                    changed |= render_custom_hosts_form(ui, config, state);
+                    changed |= render_servers(ui, config, state);
+                    return;
                 }
+            };
+            if let Some(account) = config.integrations.cloud_account_mut(kind) {
+                changed |= render_cloud_account(ui, state, account, kind);
             }
         },
     );
 
+    changed |= render_pull_request_display(ui, config);
     changed
 }
 
-fn render_forge_account_form(
+/// The product's name without "cloud" or "server": "GitHub", "Azure DevOps".
+fn service_name(kind: HostingKind) -> &'static str {
+    match kind.family() {
+        HostingKind::GitHub => "GitHub",
+        HostingKind::GitLab => "GitLab",
+        HostingKind::Bitbucket => "Bitbucket",
+        _ => "Azure DevOps",
+    }
+}
+
+fn render_cloud_account(
     ui: &mut Ui,
     state: &mut SettingsState,
-    account: &mut ctrlgit_core::config::ForgeAccountConfig,
-    provider: ctrlgit_core::ForgeProvider,
-    section_title: &str,
-    default_host: &str,
-    token_url: &str,
-    scope_info: &str,
+    account: &mut ForgeAccountConfig,
+    kind: HostingKind,
 ) -> bool {
     let mut changed = false;
-
-    // Header info & status badge
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(section_title)
+            egui::RichText::new(format!("{} Account & Token", service_name(kind)))
                 .font(font_heading())
                 .color(text_primary()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if account.enabled && !account.token.trim().is_empty() {
-                ui.label(
-                    egui::RichText::new("✓ Configured")
-                        .font(font_small())
-                        .color(success())
-                        .strong(),
-                );
-            } else if !account.enabled {
-                ui.label(
-                    egui::RichText::new("Disabled")
-                        .font(font_small())
-                        .color(text_dim()),
-                );
-            } else {
-                ui.label(
-                    egui::RichText::new("No token set")
-                        .font(font_small())
-                        .color(text_dim()),
-                );
-            }
+            account_badge(ui, account);
         });
     });
     ui.add_space(4.0);
 
-    // Toggle enabled
     changed |= setting_toggle_row(
         ui,
         "Enable Integration",
-        "Enable Pull Requests, remote repository exploration, and automatic authentication for this provider",
+        "Pull requests, the repositories to clone and the token for HTTPS remotes of this service",
         &mut account.enabled,
     );
     ui.add_space(4.0);
 
-    let (host_desc, user_desc, user_placeholder) = match provider {
-        ctrlgit_core::ForgeProvider::AzureDevOps => (
-            "Cloud domain with org (dev.azure.com/my-org) or Azure DevOps Server / TFS URL (http://server:8080/tfs)",
-            "Organization name (cloud) or Collection name (e.g. DefaultCollection)",
-            "organization or collection",
-        ),
-        ctrlgit_core::ForgeProvider::GitLab => (
-            "Domain of the GitLab server (gitlab.com or custom on-premises instance)",
-            "Your GitLab username or group (optional)",
-            "username",
-        ),
-        _ => (
-            "Domain of the forge server (default cloud domain or custom on-premises instance)",
-            "Your account username or organization on this service (optional)",
-            "username",
-        ),
+    match kind {
+        HostingKind::Bitbucket => {
+            changed |= setting_text_row(
+                ui,
+                "Atlassian Account Email",
+                "Bitbucket's REST API takes an API token with the email of its account",
+                &mut account.username,
+                "you@example.com",
+            );
+        }
+        HostingKind::AzureDevOps => {
+            changed |= setting_text_row(
+                ui,
+                "Organization",
+                "The organization of dev.azure.com/<organization>; with a token for all your organizations it can stay empty",
+                &mut account.username,
+                "my-organization",
+            );
+        }
+        _ => {}
+    }
+
+    let token_before = account.token.clone();
+    changed |= token_row(ui, state, account, kind, true);
+    changed |= protocol_row(ui, account);
+    ui.separator();
+    ui.add_space(8.0);
+    test_row(ui, state, ForgeTestTarget::Cloud(kind), kind, account);
+    changed |= account.token != token_before;
+    changed
+}
+
+fn account_badge(ui: &mut Ui, account: &ForgeAccountConfig) {
+    let (text, color) = if !account.enabled {
+        ("Disabled", text_dim())
+    } else if account.token.trim().is_empty() {
+        ("No token set", text_dim())
+    } else {
+        ("✓ Configured", success())
     };
-
-    // Host
-    changed |= setting_text_row(
-        ui,
-        "Host / Server Domain",
-        host_desc,
-        &mut account.host,
-        default_host,
+    ui.label(
+        egui::RichText::new(text)
+            .font(font_small())
+            .color(color)
+            .strong(),
     );
-    ui.add_space(4.0);
+}
 
-    // Username
-    changed |= setting_text_row(
-        ui,
-        "Account Username / Organization",
-        user_desc,
-        &mut account.username,
-        user_placeholder,
-    );
-    ui.add_space(4.0);
-
-    // Personal Access Token
+/// The token field, where to create one, and (`show_storage`) where it is kept: said once at
+/// the top of a list of servers, not under each.
+fn token_row(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    account: &mut ForgeAccountConfig,
+    kind: HostingKind,
+    show_storage: bool,
+) -> bool {
+    let mut changed = false;
+    let (token_url, scopes) = kind.token_help(&account.host);
+    let title = match kind {
+        HostingKind::Bitbucket => "API Token",
+        HostingKind::BitbucketDataCenter => "HTTP Access Token",
+        _ => "Personal Access Token (PAT)",
+    };
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                egui::RichText::new("Personal Access Token (PAT)")
+                egui::RichText::new(title)
                     .font(font_body())
                     .color(text_primary()),
             );
             ui.label(
-                egui::RichText::new(scope_info)
+                egui::RichText::new(scopes)
                     .font(font_small())
                     .color(text_dim()),
             );
@@ -261,7 +245,7 @@ fn render_forge_account_form(
             let response = ui.add(
                 egui::TextEdit::singleline(&mut account.token)
                     .password(!state.forge_show_token)
-                    .hint_text("Paste Personal Access Token...")
+                    .hint_text("Paste the token...")
                     .desired_width(280.0),
             );
             if response.changed() {
@@ -270,10 +254,10 @@ fn render_forge_account_form(
             }
         });
     });
-    secrets_storage_status(ui);
+    if show_storage {
+        secrets_storage_status(ui);
+    }
     ui.add_space(4.0);
-
-    // Link to generate token
     ui.horizontal(|ui| {
         ui.add_space(4.0);
         if ui
@@ -281,14 +265,17 @@ fn render_forge_account_form(
             .on_hover_text(format!("Open {token_url}"))
             .clicked()
         {
-            crate::external::open(ui.ctx(), token_url, |error| {
+            crate::external::open(ui.ctx(), &token_url, |error| {
                 format!("Could not open the browser: {error}")
             });
         }
     });
     ui.add_space(8.0);
+    changed
+}
 
-    // Preferred protocol
+fn protocol_row(ui: &mut Ui, account: &mut ForgeAccountConfig) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
@@ -304,12 +291,7 @@ fn render_forge_account_form(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let is_ssh = account.preferred_protocol == "ssh";
-            let is_https = !is_ssh;
-            if ui
-                .selectable_label(is_https, "HTTPS (with token)")
-                .clicked()
-                && !is_https
-            {
+            if ui.selectable_label(!is_ssh, "HTTPS (with token)").clicked() && is_ssh {
                 account.preferred_protocol = "https".to_string();
                 changed = true;
             }
@@ -320,152 +302,192 @@ fn render_forge_account_form(
         });
     });
     ui.add_space(10.0);
-    ui.separator();
-    ui.add_space(8.0);
+    changed
+}
 
-    // Test Connection Button & Status Feedback
+/// *Test Connection* and *Clear Token* for one account, and the answer of its last test.
+fn test_row(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    target: ForgeTestTarget,
+    kind: HostingKind,
+    account: &mut ForgeAccountConfig,
+) {
+    let mine = state.forge_test_target == Some(target);
     ui.horizontal(|ui| {
-        if state.forge_test_loading {
+        if state.forge_test_loading && mine {
             ui.add_enabled(false, egui::Button::new("Testing Connection..."));
             ui.spinner();
             ui.label(
-                egui::RichText::new("Connecting to forge API...")
+                egui::RichText::new(format!("Connecting to {}...", kind.label()))
                     .font(font_small())
                     .color(text_dim()),
             );
         } else {
             let has_token = !account.token.trim().is_empty();
             let test_btn = ui
-                .add_enabled(has_token, egui::Button::new("⚡ Test Connection"))
-                .on_hover_text(
-                    "Send an authenticated ping request to verify token and permissions",
-                );
-
+                .add_enabled(
+                    has_token && !state.forge_test_loading,
+                    egui::Button::new("⚡ Test Connection"),
+                )
+                .on_hover_text("Ask the service who the token belongs to");
             if test_btn.clicked() {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 state.forge_test_loading = true;
                 state.forge_test_status = None;
+                state.forge_test_target = Some(target);
                 state.forge_test_rx = Some(rx);
-                let host = if account.host.trim().is_empty() {
-                    default_host.to_string()
-                } else {
-                    account.host.clone()
-                };
-                let username = account.username.clone();
-                let token = account.token.clone();
+                let account = account.clone();
                 let ctx = ui.ctx().clone();
                 std::thread::Builder::new()
                     .name("ctrlgit-forge-test".into())
                     .spawn(move || {
-                        let res = ctrlgit_core::forge::test_forge_connection(
-                            provider,
-                            &host,
-                            Some(&username),
-                            &token,
-                        );
-                        let _ = tx.send(res);
+                        let answer =
+                            ctrlgit_core::hosting::test_account(kind, &account, &account.token);
+                        let _ = tx.send((target, answer));
                         ctx.request_repaint();
                     })
                     .ok();
             }
-
             if has_token
                 && ui
                     .button("🗑 Clear Token")
-                    .on_hover_text("Remove saved token")
+                    .on_hover_text("Remove the saved token")
                     .clicked()
             {
                 account.token.clear();
-                state.forge_test_status = None;
-                changed = true;
+                if mine {
+                    state.forge_test_status = None;
+                }
             }
         }
-
-        if let Some(res) = &state.forge_test_status {
-            match res {
-                Ok(msg) => {
-                    setting_status(ui, true, msg);
-                }
-                Err(err) => {
-                    setting_status(ui, false, err);
-                }
+        if mine && let Some(answer) = &state.forge_test_status {
+            match answer {
+                Ok(msg) => setting_status(ui, true, msg),
+                Err(err) => setting_status(ui, false, err),
             }
         }
     });
-
-    changed
 }
 
-fn render_custom_hosts_form(
-    ui: &mut Ui,
-    config: &mut CtrlGitConfig,
-    state: &mut SettingsState,
-) -> bool {
+/// The self-hosted servers, each with its service, URL and token, and the form that adds one.
+fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     let mut changed = false;
-
     ui.label(
-        egui::RichText::new("Custom / On-Premises Git Hosts")
+        egui::RichText::new("Self-hosted Servers")
             .font(font_heading())
             .color(text_primary()),
     );
-    ui.label(egui::RichText::new("Add custom self-hosted Git enterprise domains (e.g. git.company.com, tfs.internal.corp)").font(font_small()).color(text_dim()));
+    ui.label(
+        egui::RichText::new(
+            "GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center and Azure DevOps Server (TFS) of your company",
+        )
+        .font(font_small())
+        .color(text_dim()),
+    );
     secrets_storage_status(ui);
     ui.add_space(8.0);
 
-    // List existing custom hosts
-    let mut remove_idx = None;
-    for (idx, host_cfg) in config.integrations.custom_hosts.iter_mut().enumerate() {
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&host_cfg.host).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕ Remove").clicked() {
-                        remove_idx = Some(idx);
-                    }
-                    let enabled_lbl = if host_cfg.enabled {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    };
-                    if ui.selectable_label(host_cfg.enabled, enabled_lbl).clicked() {
-                        host_cfg.enabled = !host_cfg.enabled;
-                        changed = true;
+    let mut remove = None;
+    for (index, server) in config.integrations.custom_hosts.iter_mut().enumerate() {
+        let token_before = server.token.clone();
+        ui.push_id(("forge-server", index), |ui| {
+            ui.group(|ui| {
+                let kind = server.kind.unwrap_or(HostingKind::AzureDevOpsServer);
+                // The service, then the URL shortened with "…" to the room the buttons leave.
+                let title = format!("{}  ·  {}", kind.label(), server.host);
+                let enabled = &mut server.enabled;
+                crate::fit::row_with_trailing(
+                    ui,
+                    ("forge-server-head", index),
+                    160.0,
+                    |ui| {
+                        if ui.small_button("✕ Remove").clicked() {
+                            remove = Some(index);
+                        }
+                        let label = if *enabled { "Enabled" } else { "Disabled" };
+                        if ui.selectable_label(*enabled, label).clicked() {
+                            *enabled = !*enabled;
+                            changed = true;
+                        }
+                    },
+                    |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&title).strong()).truncate())
+                            .on_hover_text(&title);
+                    },
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for choice in SERVER_KINDS {
+                        if ui.selectable_label(kind == choice, choice.label()).clicked()
+                            && kind != choice
+                        {
+                            server.kind = Some(choice);
+                            changed = true;
+                        }
                     }
                 });
-            });
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("PAT:")
-                        .font(font_small())
-                        .color(text_dim()),
+                ui.add_space(4.0);
+                changed |= setting_text_row(
+                    ui,
+                    "Server URL",
+                    "With the path it is served under, if any (https://tfs.corp/tfs)",
+                    &mut server.host,
+                    "https://git.company.com",
                 );
-                let mut tok = host_cfg.token.clone();
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut tok)
-                            .password(true)
-                            .desired_width(240.0),
-                    )
-                    .changed()
-                {
-                    host_cfg.token = tok;
-                    changed = true;
+                if kind == HostingKind::AzureDevOpsServer {
+                    changed |= setting_text_row(
+                        ui,
+                        "Project Collection",
+                        "The collection the projects are in",
+                        &mut server.collection,
+                        "DefaultCollection",
+                    );
+                    changed |= setting_text_row(
+                        ui,
+                        "REST API Version",
+                        "Found by Test Connection (2.0 for TFS 2015 … 7.1 for Azure DevOps Server 2022); change it only if the server needs an older one",
+                        &mut server.api_version,
+                        "found when tested",
+                    );
                 }
+                changed |= token_row(ui, state, server, kind, false);
+                changed |= protocol_row(ui, server);
+                test_row(ui, state, ForgeTestTarget::Server(index), kind, server);
             });
         });
+        changed |= server.token != token_before;
         ui.add_space(4.0);
     }
-    if let Some(idx) = remove_idx {
-        config.integrations.custom_hosts.remove(idx);
+    if let Some(index) = remove {
+        config.integrations.custom_hosts.remove(index);
+        // The indices after it moved: an answer still to come would land on another server.
+        state.forge_test_target = None;
+        state.forge_test_status = None;
         changed = true;
     }
 
     ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new("Add a server")
+            .font(font_body())
+            .strong()
+            .color(text_primary()),
+    );
+    ui.horizontal_wrapped(|ui| {
+        for choice in SERVER_KINDS {
+            if ui
+                .selectable_label(state.custom_kind_input == choice, choice.label())
+                .clicked()
+            {
+                state.custom_kind_input = choice;
+            }
+        }
+    });
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut state.custom_host_input)
-                .hint_text("git.company.com")
-                .desired_width(180.0),
+                .hint_text("https://git.company.com")
+                .desired_width(220.0),
         );
         ui.add(
             egui::TextEdit::singleline(&mut state.custom_token_input)
@@ -473,23 +495,29 @@ fn render_custom_hosts_form(
                 .hint_text("Personal Access Token")
                 .desired_width(200.0),
         );
-        if ui.button("+ Add Host").clicked() && !state.custom_host_input.trim().is_empty() {
-            config
-                .integrations
-                .custom_hosts
-                .push(ctrlgit_core::config::ForgeAccountConfig {
-                    enabled: true,
-                    host: state.custom_host_input.trim().to_string(),
-                    token: state.custom_token_input.trim().to_string(),
-                    username: String::new(),
-                    preferred_protocol: "https".to_string(),
-                });
+        if ui.button("+ Add Server").clicked() && !state.custom_host_input.trim().is_empty() {
+            let kind = state.custom_kind_input;
+            config.integrations.custom_hosts.push(ForgeAccountConfig {
+                host: state.custom_host_input.trim().to_string(),
+                token: state.custom_token_input.trim().to_string(),
+                kind: Some(kind),
+                collection: if kind == HostingKind::AzureDevOpsServer {
+                    "DefaultCollection".to_string()
+                } else {
+                    String::new()
+                },
+                ..ForgeAccountConfig::default()
+            });
             state.custom_host_input.clear();
             state.custom_token_input.clear();
             changed = true;
         }
     });
+    changed
+}
 
+fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
     ui.add_space(16.0);
     card_frame(
         ui,

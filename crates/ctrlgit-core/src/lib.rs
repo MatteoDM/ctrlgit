@@ -13,6 +13,7 @@ pub use forge::*;
 pub mod fuzzy;
 pub mod git;
 pub mod hex_diff;
+pub mod hosting;
 pub mod inline_diff;
 pub mod interactive_rebase;
 pub mod launch_env;
@@ -22,6 +23,8 @@ pub mod prefetch;
 pub mod remote_tags;
 pub mod repo;
 pub mod secrets;
+#[cfg(test)]
+mod test_http;
 pub mod text_diff;
 pub mod trust;
 pub mod types;

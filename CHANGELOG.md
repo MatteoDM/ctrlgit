@@ -12,6 +12,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- *Settings → Cloud & Forge Integrations* has a **Bitbucket** account (an API token with your
+  Atlassian account's email) and a **Self-hosted servers** tab where each server says its
+  service: GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or Azure DevOps Server.
+  An Azure DevOps Server has its project collection, and **Test Connection** finds the REST API
+  version it answers (TFS 2015 to Azure DevOps Server 2022) and keeps it.
+
+### Changed
+- **Test Connection** asks each service who the token belongs to and shows the answer next to
+  that account only, saying what to check (token, scopes, URL, organization or collection).
+- A GitHub account that pointed at a GitHub Enterprise server, or an Azure DevOps account that
+  pointed at a TFS, moves to *Self-hosted servers* with its token: the built-in accounts are the
+  cloud services.
+
 ### Fixed
 - On macOS, the **Browse...** save dialog of *Export as Patch* and *Export as Archive*, and
   **Export…** in the Settings, open in the folder they propose instead of the last one macOS

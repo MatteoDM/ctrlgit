@@ -926,7 +926,7 @@ fn e2e_settings_cloud_and_forge_integrations() {
         assert!(d.has("GitHub"), "{:?}", d.visible_labels());
         assert!(d.has("GitLab"), "{:?}", d.visible_labels());
         assert!(d.has("Azure DevOps"), "{:?}", d.visible_labels());
-        assert!(d.has("Custom / Enterprise"), "{:?}", d.visible_labels());
+        assert!(d.has("Self-hosted servers"), "{:?}", d.visible_labels());
 
         // Default tab is GitHub, with the token read back from the keychain.
         assert_eq!(
@@ -982,30 +982,42 @@ fn e2e_settings_cloud_and_forge_integrations() {
         );
         assert!(d.has("GitLab Account & Token"), "{:?}", d.visible_labels());
 
-        // Switch to Custom / Enterprise tab
-        d.click_label("Custom / Enterprise");
+        // Bitbucket Cloud has an account of its own, with the email its API tokens go with.
+        d.click_label("Bitbucket");
+        d.settle();
+        assert!(
+            d.has("Bitbucket Account & Token"),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(d.has("Atlassian Account Email"), "{:?}", d.visible_labels());
+
+        // Switch to the self-hosted servers
+        d.click_label("Self-hosted servers");
         d.settle();
         assert_eq!(
             d.app.settings_state.forge_active_tab,
             crate::settings::ForgeTab::Custom
         );
-        assert!(
-            d.has("Custom / On-Premises Git Hosts"),
-            "{:?}",
-            d.visible_labels()
-        );
+        assert!(d.has("Self-hosted Servers"), "{:?}", d.visible_labels());
 
-        // Add a custom host
+        // Add an Azure DevOps Server: it starts in the usual collection.
+        d.click_label("Azure DevOps Server");
         d.app.settings_state.custom_host_input = "git.mycompany.internal".to_string();
         d.app.settings_state.custom_token_input = "custom-company-pat".to_string();
-        d.click_label("+ Add Host");
+        d.click_label("+ Add Server");
         d.settle();
 
         assert_eq!(d.app.config.integrations.custom_hosts.len(), 1);
+        let server = &d.app.config.integrations.custom_hosts[0];
+        assert_eq!(server.host, "git.mycompany.internal");
         assert_eq!(
-            d.app.config.integrations.custom_hosts[0].host,
-            "git.mycompany.internal"
+            server.kind,
+            Some(ctrlgit_core::hosting::HostingKind::AzureDevOpsServer)
         );
+        assert_eq!(server.collection, "DefaultCollection");
+        assert!(d.has("Project Collection"), "{:?}", d.visible_labels());
+        assert!(d.has("REST API Version"), "{:?}", d.visible_labels());
         assert_eq!(
             d.app
                 .config

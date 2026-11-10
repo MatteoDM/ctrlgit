@@ -394,8 +394,8 @@ fn env_token(names: &[&str]) -> Option<String> {
 /// provider's own CLI reads for that server, then the password CtrlGit saved for it in the
 /// system keychain. A token meant for one server is never sent to another: the environment's
 /// `GITHUB_TOKEN` goes to github.com only, `GH_ENTERPRISE_TOKEN` to the GitHub server named by
-/// `GH_HOST` or Settings, `GITLAB_TOKEN` to gitlab.com or the server named by `GITLAB_HOST` or
-/// Settings.
+/// `GH_HOST` or listed as GitHub Enterprise in Settings, `GITLAB_TOKEN` to gitlab.com or the
+/// server named by `GITLAB_HOST` or listed as GitLab Self-Managed in Settings.
 pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<String> {
     let name = crate::config::forge_host_name(host);
     if name.is_empty() {
@@ -410,6 +410,13 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         let configured = crate::config::forge_host_name(account_host);
         !configured.is_empty() && configured == name
     };
+    // A server of `kind` in Settings: since the self-hosted servers have their own list, the
+    // built-in accounts are the cloud services (older files named a server there).
+    let configured_server = |kind: crate::hosting::HostingKind| {
+        cfg.integrations
+            .servers_of(kind)
+            .any(|(_, server)| configured(&server.host))
+    };
     let from_env = match provider {
         ForgeProvider::GitHub if name == "github.com" => env_token(&["GH_TOKEN", "GITHUB_TOKEN"]),
         // Only to the enterprise server named in Settings or `GH_HOST`: any remote whose host
@@ -417,6 +424,7 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         // repository opens, so a downloaded repository could otherwise collect the token.
         ForgeProvider::GitHub
             if configured(&cfg.integrations.github.host)
+                || configured_server(crate::hosting::HostingKind::GitHubEnterprise)
                 || std::env::var("GH_HOST").is_ok_and(|h| configured(&h)) =>
         {
             env_token(&["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"])
@@ -424,6 +432,7 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         ForgeProvider::GitLab
             if name == "gitlab.com"
                 || configured(&cfg.integrations.gitlab.host)
+                || configured_server(crate::hosting::HostingKind::GitLabSelfManaged)
                 || std::env::var("GITLAB_HOST").is_ok_and(|h| configured(&h)) =>
         {
             env_token(&["GITLAB_TOKEN", "GLAB_TOKEN"])
@@ -431,7 +440,8 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         ForgeProvider::AzureDevOps
             if name == "dev.azure.com"
                 || name.ends_with(".visualstudio.com")
-                || configured(&cfg.integrations.azure_devops.host) =>
+                || configured(&cfg.integrations.azure_devops.host)
+                || configured_server(crate::hosting::HostingKind::AzureDevOpsServer) =>
         {
             env_token(&["AZURE_DEVOPS_EXT_PAT", "AZURE_DEVOPS_TOKEN"])
         }
@@ -2801,85 +2811,7 @@ mod pure_tests {
 #[cfg(test)]
 mod rest_tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpListener;
-    use std::sync::mpsc;
-
-    /// A server on 127.0.0.1 that answers its requests, one per connection, with `answers` in
-    /// order, then stops.
-    struct Server {
-        base: String,
-        asked: mpsc::Receiver<Vec<String>>,
-    }
-
-    impl Server {
-        fn answering(answers: Vec<String>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let (tx, asked) = mpsc::channel();
-            std::thread::spawn(move || {
-                for answer in answers {
-                    let Ok((mut stream, _)) = listener.accept() else {
-                        return;
-                    };
-                    let mut reader = BufReader::new(stream.try_clone().expect("stream"));
-                    let mut lines = Vec::new();
-                    let mut length = 0usize;
-                    loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-                            break;
-                        }
-                        let line = line.trim().to_string();
-                        if let Some(value) =
-                            line.to_ascii_lowercase().strip_prefix("content-length:")
-                        {
-                            length = value.trim().parse().unwrap_or(0);
-                        }
-                        lines.push(line);
-                    }
-                    let mut body = vec![0; length];
-                    let _ = reader.read_exact(&mut body);
-                    let _ = stream.write_all(answer.as_bytes());
-                    let _ = tx.send(lines);
-                }
-            });
-            Self { base, asked }
-        }
-
-        /// The request line and headers of each request answered since the last call.
-        fn requests(&self) -> Vec<Vec<String>> {
-            self.asked.try_iter().collect()
-        }
-
-        /// The path of each request answered since the last call.
-        fn paths(&self) -> Vec<String> {
-            self.requests()
-                .iter()
-                .map(|lines| {
-                    lines[0]
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or_default()
-                        .to_string()
-                })
-                .collect()
-        }
-    }
-
-    fn answer(status: u16, body: &str) -> String {
-        format!(
-            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-    }
-
-    fn header<'a>(request: &'a [String], name: &str) -> Option<&'a str> {
-        request.iter().skip(1).find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    }
+    use crate::test_http::{Server, answer, header};
 
     #[test]
     fn a_github_connection_names_the_user_or_says_why_not() {

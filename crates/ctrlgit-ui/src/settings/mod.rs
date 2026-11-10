@@ -98,7 +98,7 @@ impl SettingsCategory {
                 "Git author signatures, email identity, and branch naming conventions"
             }
             SettingsCategory::Integrations => {
-                "Connect GitHub, GitLab, and Azure DevOps accounts, manage Personal Access Tokens (PAT), and test connections"
+                "Connect GitHub, GitLab, Bitbucket and Azure DevOps accounts and self-hosted servers, manage their tokens, and test connections"
             }
             SettingsCategory::GraphView => {
                 "Commit graph pagination, column visibility, and lane color palette"
@@ -239,19 +239,37 @@ pub enum ForgeTab {
     #[default]
     GitHub,
     GitLab,
+    Bitbucket,
     AzureDevOps,
+    /// The self-hosted servers: GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center,
+    /// Azure DevOps Server.
     Custom,
 }
+
+/// The account a *Test Connection* was started for: its answer is shown there only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgeTestTarget {
+    Cloud(ctrlgit_core::hosting::HostingKind),
+    /// A self-hosted server, by its index in `custom_hosts`.
+    Server(usize),
+}
+
+/// What a *Test Connection* answered: the sentence, and an Azure DevOps Server's API version.
+pub type ForgeTestAnswer = (ForgeTestTarget, Result<(String, Option<String>), String>);
 
 pub struct SettingsState {
     pub active_category: SettingsCategory,
     pub forge_active_tab: ForgeTab,
     pub forge_test_status: Option<Result<String, String>>,
+    /// Which account `forge_test_status` and `forge_test_loading` are about.
+    pub forge_test_target: Option<ForgeTestTarget>,
     pub forge_test_loading: bool,
-    pub forge_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    pub forge_test_rx: Option<crossbeam_channel::Receiver<ForgeTestAnswer>>,
     pub forge_show_token: bool,
     pub custom_host_input: String,
     pub custom_token_input: String,
+    /// The service of the self-hosted server about to be added.
+    pub custom_kind_input: ctrlgit_core::hosting::HostingKind,
     pub search_query: String,
     pub last_saved_time: Option<Instant>,
     pub feedback_message: Option<(String, Instant)>,
@@ -315,11 +333,13 @@ impl Default for SettingsState {
             active_category: SettingsCategory::General,
             forge_active_tab: ForgeTab::GitHub,
             forge_test_status: None,
+            forge_test_target: None,
             forge_test_loading: false,
             forge_test_rx: None,
             forge_show_token: false,
             custom_host_input: String::new(),
             custom_token_input: String::new(),
+            custom_kind_input: ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
             search_query: String::new(),
             last_saved_time: None,
             feedback_message: None,

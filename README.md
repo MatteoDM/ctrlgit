@@ -384,13 +384,18 @@ The file is written by the Settings view (and saved again on exit); every key is
     "github": { "enabled": true, "host": "github.com", "username": "", "preferred_protocol": "https" },
     "gitlab": { "enabled": true, "host": "gitlab.com", "username": "", "preferred_protocol": "https" },
     "azure_devops": { "enabled": true, "host": "dev.azure.com", "username": "", "preferred_protocol": "https" },
-    "custom_hosts": [],
+    "bitbucket": { "enabled": true, "host": "bitbucket.org", "username": "", "preferred_protocol": "https" },
+    "custom_hosts": [
+      { "enabled": true, "host": "https://tfs.corp/tfs", "kind": "azureDevOpsServer",
+        "collection": "DefaultCollection", "api_version": "6.0", "preferred_protocol": "https" }
+    ],
     "pr_state_filter": "open",
     "pr_sidebar_limit": 25,
     "pr_include_drafts": true
   }
 }
 ```
+The four built-in accounts are the cloud services (`github`, `gitlab`, `bitbucket`, `azure_devops`; Azure DevOps takes the organization as `username`, Bitbucket the Atlassian account's email). Each self-hosted server is an entry of `custom_hosts` with its `kind` (`githubEnterprise`, `gitlabSelfManaged`, `bitbucketDataCenter` or `azureDevOpsServer`) and, for Azure DevOps Server, its `collection` and the REST `api_version` *Test Connection* found. A built-in account that an older version pointed at a server of its own (GitHub Enterprise as the GitHub host, a TFS as the Azure DevOps host) becomes such an entry when the file is read.
 No secret is written to `config.json` (nor to its backups or to exported settings): the forge Personal Access Tokens and the AI assistant's API key typed in Settings are saved in the system's keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) under the service *CtrlGit*, as `forge:<host>` (the exact server name) and `ai:<provider>`. A `token` or `api_key` left in a `config.json` of an older version is moved there at startup and removed from the file and its backups. When the keychain can't be reached, they are kept in memory for the session only, and Settings says so.
 `ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `matrix`, `minghie`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background` (the graph and other content), `chrome` (the side panels and the toolbar around it; without it, a step off `background`), `panel` (the title bar, status bar and inputs), `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`, and `lanes`: `classic`, `rainbow` or `green` for the graph's lane colors; a missing key keeps the Dark+ value). The theme does not follow the operating system's light or dark mode.
 

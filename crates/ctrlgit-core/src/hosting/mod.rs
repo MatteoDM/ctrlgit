@@ -1,0 +1,633 @@
+//! The services that host git repositories — GitHub, GitLab, Bitbucket and Azure DevOps, in the
+//! cloud and on a company's own server — through their REST APIs: who an account is, its
+//! organizations, groups, workspaces, collections and projects, and the repositories to clone.
+//!
+//! Every request goes through [`crate::forge::curl_request_stoppable`]: the URL, the token and
+//! the body reach curl on its standard input, never on its command line, and the server's
+//! certificate is always checked. Nothing here runs on the UI thread.
+//!
+//! The pull requests of an open repository stay in [`crate::forge`]; this module serves the
+//! windows that work before a repository exists (Clone, Init) and the accounts of Settings.
+
+mod azure;
+mod bitbucket;
+mod github;
+mod gitlab;
+#[cfg(test)]
+mod tests;
+
+use crate::config::{AccountAuth, ForgeAccountConfig, forge_host_name};
+use crate::forge::{
+    curl_request_stoppable, extract_html_title, is_html_response, normalize_forge_endpoint,
+    to_base64,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+pub use azure::{detect_api_version, list_collections};
+
+/// A service that hosts git repositories, as the Clone window lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostingKind {
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "githubEnterprise")]
+    GitHubEnterprise,
+    #[serde(rename = "gitlab")]
+    GitLab,
+    #[serde(rename = "gitlabSelfManaged")]
+    GitLabSelfManaged,
+    #[serde(rename = "bitbucket")]
+    Bitbucket,
+    #[serde(rename = "bitbucketDataCenter")]
+    BitbucketDataCenter,
+    #[serde(rename = "azureDevOps")]
+    AzureDevOps,
+    #[serde(rename = "azureDevOpsServer")]
+    AzureDevOpsServer,
+}
+
+impl HostingKind {
+    /// In the order the Clone window lists them.
+    pub const ALL: [HostingKind; 8] = [
+        HostingKind::GitHub,
+        HostingKind::GitHubEnterprise,
+        HostingKind::GitLab,
+        HostingKind::GitLabSelfManaged,
+        HostingKind::Bitbucket,
+        HostingKind::BitbucketDataCenter,
+        HostingKind::AzureDevOps,
+        HostingKind::AzureDevOpsServer,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HostingKind::GitHub => "GitHub.com",
+            HostingKind::GitHubEnterprise => "GitHub Enterprise",
+            HostingKind::GitLab => "GitLab.com",
+            HostingKind::GitLabSelfManaged => "GitLab Self-Managed",
+            HostingKind::Bitbucket => "Bitbucket.org",
+            HostingKind::BitbucketDataCenter => "Bitbucket Data Center",
+            HostingKind::AzureDevOps => "Azure DevOps",
+            HostingKind::AzureDevOpsServer => "Azure DevOps Server",
+        }
+    }
+
+    /// A service in the cloud, with one built-in account; the others are servers of their own,
+    /// with a URL.
+    pub fn is_cloud(self) -> bool {
+        matches!(
+            self,
+            HostingKind::GitHub
+                | HostingKind::GitLab
+                | HostingKind::Bitbucket
+                | HostingKind::AzureDevOps
+        )
+    }
+
+    /// The same product in the cloud and on a server of its own.
+    pub fn family(self) -> HostingKind {
+        match self {
+            HostingKind::GitHub | HostingKind::GitHubEnterprise => HostingKind::GitHub,
+            HostingKind::GitLab | HostingKind::GitLabSelfManaged => HostingKind::GitLab,
+            HostingKind::Bitbucket | HostingKind::BitbucketDataCenter => HostingKind::Bitbucket,
+            HostingKind::AzureDevOps | HostingKind::AzureDevOpsServer => HostingKind::AzureDevOps,
+        }
+    }
+
+    /// The host of the cloud service; empty for a server of its own.
+    pub fn default_host(self) -> &'static str {
+        match self {
+            HostingKind::GitHub => "github.com",
+            HostingKind::GitLab => "gitlab.com",
+            HostingKind::Bitbucket => "bitbucket.org",
+            HostingKind::AzureDevOps => "dev.azure.com",
+            _ => "",
+        }
+    }
+
+    /// Whether `host` (a setting, with or without a scheme or path) is this cloud service.
+    pub fn is_cloud_host(self, host: &str) -> bool {
+        let name = forge_host_name(host);
+        match self {
+            HostingKind::GitHub => name == "github.com",
+            HostingKind::GitLab => name == "gitlab.com",
+            HostingKind::Bitbucket => name == "bitbucket.org",
+            HostingKind::AzureDevOps => {
+                name == "dev.azure.com" || name.ends_with(".visualstudio.com")
+            }
+            _ => false,
+        }
+    }
+
+    /// The service a self-hosted server most likely runs, from its host name; Azure DevOps
+    /// Server when nothing says (`tfs.corp`, the usual case of the settings of older versions).
+    pub fn guess_server(host: &str) -> HostingKind {
+        let name = forge_host_name(host);
+        if name.contains("gitlab") {
+            HostingKind::GitLabSelfManaged
+        } else if name.contains("github") {
+            HostingKind::GitHubEnterprise
+        } else if name.contains("bitbucket") || name.contains("stash") {
+            HostingKind::BitbucketDataCenter
+        } else {
+            HostingKind::AzureDevOpsServer
+        }
+    }
+
+    /// The page where the user creates the token this service needs, and what to tick there.
+    pub fn token_help(self, server: &str) -> (String, &'static str) {
+        let base = normalize_forge_endpoint(server, self.default_host()).3;
+        match self {
+            HostingKind::GitHub | HostingKind::GitHubEnterprise => (
+                format!(
+                    "{base}/settings/tokens/new?scopes=repo,read:org,admin:public_key&description=CtrlGit"
+                ),
+                "Scopes: repo, read:org, admin:public_key (to add SSH keys).",
+            ),
+            HostingKind::GitLab | HostingKind::GitLabSelfManaged => (
+                format!(
+                    "{base}/-/user_settings/personal_access_tokens?name=CtrlGit&scopes=api,read_repository,write_repository"
+                ),
+                "Scopes: api (or read_api to only browse and clone), read_repository, write_repository.",
+            ),
+            HostingKind::Bitbucket => (
+                "https://id.atlassian.com/manage-profile/security/api-tokens".to_string(),
+                "An API token with scopes: read:user, read:workspace, read:repository, write:repository, read:project, write:ssh-key. The user name is your Atlassian account's email.",
+            ),
+            HostingKind::BitbucketDataCenter => (
+                format!("{base}/plugins/servlet/access-tokens/users/add"),
+                "An HTTP access token with Project read and Repository write permissions.",
+            ),
+            HostingKind::AzureDevOps => (
+                "https://dev.azure.com/_usersSettings/tokens".to_string(),
+                "Scopes: Code (Read & write); 'All accessible organizations' to list them all.",
+            ),
+            HostingKind::AzureDevOpsServer => (
+                format!("{base}/_usersSettings/tokens"),
+                "Scopes: Code (Read & write).",
+            ),
+        }
+    }
+}
+
+/// What a request to a service failed with: a sentence to show, and the HTTP status when the
+/// server answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostingError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl HostingError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            message: message.into(),
+        }
+    }
+
+    /// The server refused the token (or answered as to someone not signed in).
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self.status, Some(401 | 203))
+    }
+}
+
+impl std::fmt::Display for HostingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<HostingError> for String {
+    fn from(error: HostingError) -> Self {
+        error.message
+    }
+}
+
+/// How requests prove who they are.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// `Authorization: Bearer <token>`: personal and OAuth tokens on GitHub, GitLab and
+    /// Bitbucket Data Center, OAuth tokens on Bitbucket and Microsoft Entra tokens on Azure.
+    Bearer(String),
+    /// `Authorization: Basic`: an API token with the account's email on Bitbucket, a Personal
+    /// Access Token with an empty user on Azure DevOps.
+    Basic { user: String, password: String },
+    /// Nothing: public repositories only.
+    Anonymous,
+}
+
+impl std::fmt::Debug for Credential {
+    // Never the token: errors and logs may print a credential.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Credential::Bearer(_) => f.write_str("Bearer(…)"),
+            Credential::Basic { user, .. } => write!(f, "Basic({user}, …)"),
+            Credential::Anonymous => f.write_str("Anonymous"),
+        }
+    }
+}
+
+impl Credential {
+    /// The credential of `token` on the service `kind`, for the account's `user` (Bitbucket's
+    /// email). An Azure token that is a JSON Web Token (`eyJ…`, what Git Credential Manager
+    /// gives) is a Microsoft Entra token, sent as Bearer; any other is a Personal Access Token.
+    pub fn for_token(kind: HostingKind, user: &str, token: &str) -> Self {
+        let token = token.trim();
+        if token.is_empty() {
+            return Credential::Anonymous;
+        }
+        match kind.family() {
+            HostingKind::AzureDevOps if !token.starts_with("eyJ") => Credential::Basic {
+                user: String::new(),
+                password: token.to_string(),
+            },
+            HostingKind::Bitbucket if kind == HostingKind::Bitbucket && user.contains('@') => {
+                Credential::Basic {
+                    user: user.trim().to_string(),
+                    password: token.to_string(),
+                }
+            }
+            _ => Credential::Bearer(token.to_string()),
+        }
+    }
+
+    fn header(&self) -> Option<String> {
+        match self {
+            Credential::Bearer(token) => Some(format!("Bearer {token}")),
+            Credential::Basic { user, password } => Some(format!(
+                "Basic {}",
+                to_base64(format!("{user}:{password}").as_bytes())
+            )),
+            Credential::Anonymous => None,
+        }
+    }
+}
+
+/// One account on one service, ready to send requests: where its API is and how to sign them.
+#[derive(Debug, Clone)]
+pub struct HostingApi {
+    pub kind: HostingKind,
+    /// Where the web pages and git's HTTPS URLs start: `https://github.com`,
+    /// `https://git.corp/gitlab`, `https://tfs.corp/tfs`.
+    pub web_base: String,
+    /// Where the REST API starts: `https://api.github.com`, `https://git.corp/api/v3`,
+    /// `https://git.corp/gitlab/api/v4`, `https://api.bitbucket.org/2.0`,
+    /// `https://git.corp/rest/api/1.0`, `https://dev.azure.com`, `https://tfs.corp/tfs`.
+    pub api_base: String,
+    /// Azure DevOps: where the user's profile and organizations are read
+    /// (`https://app.vssps.visualstudio.com`).
+    pub profile_base: String,
+    /// Azure DevOps Server: the project collection; Azure DevOps: the organization the account
+    /// was set up with, if any.
+    pub collection: String,
+    /// Azure DevOps (Server): the `api-version` of each request.
+    pub api_version: String,
+    credential: Credential,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The REST API version Azure DevOps (cloud) answers.
+pub const AZURE_CLOUD_API_VERSION: &str = "7.1";
+
+impl HostingApi {
+    /// The API of the service `kind` at `server` (ignored for a cloud service, but for Azure
+    /// DevOps' organization in its path: `dev.azure.com/my-org`).
+    pub fn new(kind: HostingKind, server: &str, credential: Credential) -> Self {
+        let (_, host_port, path, base) = normalize_forge_endpoint(server, kind.default_host());
+        let (web_base, api_base) = match kind {
+            HostingKind::GitHub => (
+                "https://github.com".to_string(),
+                "https://api.github.com".to_string(),
+            ),
+            HostingKind::GitHubEnterprise => (base.clone(), format!("{base}/api/v3")),
+            HostingKind::GitLab => (
+                "https://gitlab.com".to_string(),
+                "https://gitlab.com/api/v4".to_string(),
+            ),
+            HostingKind::GitLabSelfManaged => (base.clone(), format!("{base}/api/v4")),
+            HostingKind::Bitbucket => (
+                "https://bitbucket.org".to_string(),
+                "https://api.bitbucket.org/2.0".to_string(),
+            ),
+            HostingKind::BitbucketDataCenter => (base.clone(), format!("{base}/rest/api/1.0")),
+            HostingKind::AzureDevOps => (
+                "https://dev.azure.com".to_string(),
+                "https://dev.azure.com".to_string(),
+            ),
+            HostingKind::AzureDevOpsServer => (base.clone(), base.clone()),
+        };
+        // `dev.azure.com/my-org` and `my-org.visualstudio.com` name the organization.
+        let collection = match kind {
+            HostingKind::AzureDevOps if host_port.eq_ignore_ascii_case("dev.azure.com") => {
+                path.split('/').next().unwrap_or_default().to_string()
+            }
+            HostingKind::AzureDevOps => host_port
+                .to_lowercase()
+                .strip_suffix(".visualstudio.com")
+                .unwrap_or_default()
+                .to_string(),
+            _ => String::new(),
+        };
+        let api_version = match kind.family() {
+            HostingKind::AzureDevOps => AZURE_CLOUD_API_VERSION.to_string(),
+            _ => String::new(),
+        };
+        Self {
+            kind,
+            web_base,
+            api_base,
+            profile_base: "https://app.vssps.visualstudio.com".to_string(),
+            collection,
+            api_version,
+            credential,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The API of a configured account, with `token` (from the keychain or Git Credential
+    /// Manager). The built-in accounts are the cloud services; a self-hosted server says its
+    /// service in `account.kind`.
+    pub fn for_account(kind: HostingKind, account: &ForgeAccountConfig, token: &str) -> Self {
+        let server = if account.host.trim().is_empty() {
+            kind.default_host()
+        } else {
+            account.host.trim()
+        };
+        let mut api = Self::new(
+            kind,
+            server,
+            Credential::for_token(kind, &account.username, token),
+        );
+        match kind {
+            HostingKind::AzureDevOps if api.collection.is_empty() => {
+                // Older settings named the organization in the user name.
+                api.collection = account.username.trim().to_string();
+            }
+            HostingKind::AzureDevOpsServer => {
+                api.collection = account.collection.trim().trim_matches('/').to_string();
+                if !account.api_version.trim().is_empty() {
+                    api.api_version = account.api_version.trim().to_string();
+                }
+            }
+            _ => {}
+        }
+        api
+    }
+
+    /// The same API at other addresses: a test's server on 127.0.0.1.
+    pub fn at(mut self, web_base: &str, api_base: &str) -> Self {
+        self.web_base = web_base.trim_end_matches('/').to_string();
+        self.api_base = api_base.trim_end_matches('/').to_string();
+        self.profile_base = self.api_base.clone();
+        self
+    }
+
+    /// Requests started after `cancel` is set stop at once, and the one running ends.
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Whether the account has a token: without one only public repositories are seen.
+    pub fn is_signed_in(&self) -> bool {
+        self.credential != Credential::Anonymous
+    }
+
+    /// A `GET` of `url` (absolute, or a path after [`Self::api_base`]), read as JSON.
+    pub(crate) fn get_json(&self, url: &str) -> Result<serde_json::Value, HostingError> {
+        let body = self.request(url, None)?;
+        serde_json::from_slice(&body).map_err(|e| {
+            HostingError::new(format!(
+                "{}: the answer could not be read ({e})",
+                self.kind.label()
+            ))
+        })
+    }
+
+    /// A `GET` of `url`, its body as text.
+    pub(crate) fn get_text(&self, url: &str) -> Result<String, HostingError> {
+        Ok(String::from_utf8_lossy(&self.request(url, None)?).into_owned())
+    }
+
+    fn url(&self, url: &str) -> String {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_string()
+        } else {
+            format!("{}/{}", self.api_base, url.trim_start_matches('/'))
+        }
+    }
+
+    /// One request, signed; a refused or failed answer is an error saying what to check.
+    fn request(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, HostingError> {
+        let url = self.url(url);
+        let mut headers: Vec<(&str, String)> = vec![("User-Agent", "CtrlGit".to_string())];
+        headers.push((
+            "Accept",
+            match self.kind.family() {
+                HostingKind::GitHub => "application/vnd.github+json",
+                _ => "application/json",
+            }
+            .to_string(),
+        ));
+        if self.kind.family() == HostingKind::GitHub {
+            headers.push(("X-GitHub-Api-Version", "2022-11-28".to_string()));
+        }
+        if body.is_some() {
+            headers.push(("Content-Type", "application/json".to_string()));
+        }
+        if let Some(auth) = self.credential.header() {
+            headers.push(("Authorization", auth));
+        }
+        let mut answer = self.send(&url, &headers, body, true)?;
+        // Older GitLab servers take a personal token only as `PRIVATE-TOKEN`, a header curl
+        // would carry to another host on a redirect: that second try follows none.
+        if answer.1 == 401
+            && self.kind.family() == HostingKind::GitLab
+            && let Credential::Bearer(token) = &self.credential
+        {
+            headers.retain(|(name, _)| *name != "Authorization");
+            headers.push(("PRIVATE-TOKEN", token.clone()));
+            if let Ok(retry) = self.send(&url, &headers, body, false)
+                && retry.1 < 400
+            {
+                answer = retry;
+            }
+        }
+        let (bytes, status, effective) = answer;
+        if status >= 400 || status == 203 || is_html_response(&bytes) {
+            return Err(self.http_error(status, &effective, &bytes));
+        }
+        Ok(bytes)
+    }
+
+    fn send(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Option<&str>,
+        follow_redirects: bool,
+    ) -> Result<(Vec<u8>, u16, String), HostingError> {
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        curl_request_stoppable(url, &headers, body, follow_redirects, 20, &self.cancel)
+            .map_err(|e| HostingError::new(format!("{}: {e}", self.kind.label())))
+    }
+
+    /// What to tell the user about an answer that is not the data asked for.
+    fn http_error(&self, status: u16, effective_url: &str, body: &[u8]) -> HostingError {
+        let service = self.kind.label();
+        let detail = server_message(body);
+        let message = if status == 401 || status == 203 || effective_url.contains("_signin") {
+            format!(
+                "{service}: the server did not accept the token (HTTP {status}). Check that it is valid, not expired and has the scopes it needs.{}",
+                detail
+                    .map(|d| format!(" The server said: {d}"))
+                    .unwrap_or_default()
+            )
+        } else if status == 403 {
+            format!(
+                "{service}: access denied (HTTP 403). The token lacks a scope or a permission this needs.{}",
+                detail
+                    .map(|d| format!(" The server said: {d}"))
+                    .unwrap_or_default()
+            )
+        } else if status == 404 {
+            format!(
+                "{service}: not found (HTTP 404) at {effective_url}. Check the server URL{}.",
+                if self.kind.family() == HostingKind::AzureDevOps {
+                    ", the organization or collection"
+                } else {
+                    ""
+                }
+            )
+        } else if is_html_response(body) {
+            let title = extract_html_title(body)
+                .map(|t| format!(" ('{t}')"))
+                .unwrap_or_default();
+            format!(
+                "{service}: the server answered with a web page{title} (HTTP {status}) instead of data. Check the server URL."
+            )
+        } else if let Some(detail) = detail {
+            format!("{service}: {detail} (HTTP {status})")
+        } else {
+            format!("{service}: the request failed (HTTP {status})")
+        };
+        HostingError {
+            status: Some(status),
+            message,
+        }
+    }
+}
+
+/// The message a service's JSON error carries: GitHub's and Azure's `message`, GitLab's
+/// `message` or `error`, Bitbucket's `error.message`, Bitbucket Data Center's
+/// `errors[0].message`.
+fn server_message(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let text = |v: &serde_json::Value| -> Option<String> {
+        match v {
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            serde_json::Value::Object(o) => o
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(|m| m.trim().to_string()),
+            serde_json::Value::Array(a) => a
+                .first()
+                .and_then(|e| e.get("message").or(Some(e)))
+                .and_then(|m| m.as_str())
+                .map(|m| m.trim().to_string()),
+            _ => None,
+        }
+    };
+    ["message", "error", "errors", "error_description"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(text))
+}
+
+/// Who an account is, as its service says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostingUser {
+    /// The name the service knows the account by (`octocat`, an email on Azure).
+    pub login: String,
+    /// The name it shows, when there is one.
+    pub display_name: String,
+    /// The account's id where a later request needs it (Azure's profile id, Bitbucket's UUID).
+    pub id: String,
+}
+
+impl HostingUser {
+    /// "Connected as @octocat (The Octocat)".
+    pub fn connected_sentence(&self, kind: HostingKind) -> String {
+        let at = if matches!(kind.family(), HostingKind::GitHub | HostingKind::GitLab) {
+            "@"
+        } else {
+            ""
+        };
+        match (self.login.is_empty(), self.display_name.is_empty()) {
+            (false, false) if self.display_name != self.login => format!(
+                "Connected to {} as {at}{} ({})",
+                kind.label(),
+                self.login,
+                self.display_name
+            ),
+            (false, _) => format!("Connected to {} as {at}{}", kind.label(), self.login),
+            (true, false) => format!("Connected to {} as {}", kind.label(), self.display_name),
+            (true, true) => format!("Connected to {}", kind.label()),
+        }
+    }
+}
+
+/// Who the token of `api` belongs to: the check behind *Test Connection*.
+pub fn whoami(api: &HostingApi) -> Result<HostingUser, HostingError> {
+    if !api.is_signed_in() {
+        return Err(HostingError::new(format!(
+            "{}: no token. Sign in or paste a token first.",
+            api.kind.label()
+        )));
+    }
+    match api.kind.family() {
+        HostingKind::GitHub => github::whoami(api),
+        HostingKind::GitLab => gitlab::whoami(api),
+        HostingKind::Bitbucket => bitbucket::whoami(api),
+        _ => azure::whoami(api),
+    }
+}
+
+/// The sentence *Test Connection* shows for `account` on `kind` with `token`; for Azure DevOps
+/// Server also the API version the server answers, to keep in the account.
+pub fn test_account(
+    kind: HostingKind,
+    account: &ForgeAccountConfig,
+    token: &str,
+) -> Result<(String, Option<String>), String> {
+    if account.auth == AccountAuth::Token && token.trim().is_empty() {
+        return Err("Paste a token first".to_string());
+    }
+    if !kind.is_cloud() && account.host.trim().is_empty() {
+        return Err(format!("{}: enter the server's URL first", kind.label()));
+    }
+    let mut api = HostingApi::for_account(kind, account, token);
+    if kind == HostingKind::AzureDevOpsServer && api.collection.is_empty() {
+        return Err(
+            "Azure DevOps Server: enter the project collection (usually DefaultCollection)"
+                .to_string(),
+        );
+    }
+    let user = whoami(&api)?;
+    let mut version = None;
+    if kind == HostingKind::AzureDevOpsServer {
+        let found = detect_api_version(&api)?;
+        api.api_version = found.clone();
+        version = Some(found);
+    }
+    let mut sentence = user.connected_sentence(kind);
+    if let Some(version) = &version {
+        sentence.push_str(&format!(" (REST API {version})"));
+    }
+    Ok((sentence, version))
+}
