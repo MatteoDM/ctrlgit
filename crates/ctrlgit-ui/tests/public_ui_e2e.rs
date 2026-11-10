@@ -428,7 +428,11 @@ fn app_panels_settings_and_modals_render_headlessly() {
             let _ =
                 render_settings_content(ui, &mut config, &mut settings, Some(&repo), &repo.root);
         }
-        assert!(clone_repo.render(&ctx).is_none());
+        assert!(
+            clone_repo
+                .render(&ctx, &mut config, &mut settings)
+                .is_none()
+        );
         assert!(!render_preferences_modal(
             &ctx,
             &mut preferences,
@@ -438,7 +442,11 @@ fn app_panels_settings_and_modals_render_headlessly() {
     });
 
     clone_repo.close();
-    assert!(clone_repo.render(&ctx).is_none());
+    assert!(
+        clone_repo
+            .render(&ctx, &mut config, &mut settings)
+            .is_none()
+    );
     fs::remove_dir_all(area).expect("remove UI test directory");
 }
 

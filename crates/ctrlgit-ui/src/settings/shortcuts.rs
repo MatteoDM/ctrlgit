@@ -26,7 +26,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: "Ctrl + Shift + O",
         action: "Clone Repository",
         context: "Global",
-        description: "Clone a remote repository from its URL, with progress and cancel",
+        description: "Repository Management on its Clone tab: from a URL or from a hosting account, with progress and cancel",
     },
     ShortcutDef {
         keys: "Ctrl + P",

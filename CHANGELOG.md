@@ -13,6 +13,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- The **Repository Management** window (`Ctrl+Shift+O`) replaces the Clone dialog, as in
+  GitKraken: *Open* (browse for a repository, or one of the recent ones), *Clone* and *Init*
+  (coming in a later version). *Clone* lists *Clone with URL* and every hosting service — GitHub,
+  GitHub Enterprise, GitLab, GitLab Self-Managed, Bitbucket, Bitbucket Data Center, Azure DevOps,
+  Azure DevOps Server — with each company server: a connected account shows its namespaces
+  (GitLab subgroups indented) and their repositories grouped by owner, group or project, with a
+  fuzzy search, private and archived marks, HTTPS or SSH, the folder and the submodules option,
+  and opens the repository once cloned; a list cut at 5 000 says so. A service not connected
+  shows the account form of Settings (token, server URL, *Sign in with browser* through Git
+  Credential Manager) and connects in place. The lists are read in the background, drawn only
+  where in view, kept in a cache of at most 16 MB emptied by *Refresh* and freed when the window
+  closes.
 - *Settings → Cloud & Forge Integrations* has a **Bitbucket** account (an API token with your
   Atlassian account's email) and a **Self-hosted servers** tab where each server says its
   service: GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or Azure DevOps Server.
@@ -35,6 +47,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   cloud services.
 
 ### Fixed
+- The token row of *Settings → Cloud & Forge Integrations* no longer draws Bitbucket's long list
+  of scopes under the token field in a narrow window: it wraps beside it.
 - Pull requests of Azure DevOps read with a Microsoft Entra token (`eyJ…`, what Git Credential
   Manager gives) send it as Bearer instead of as a Personal Access Token.
 - On macOS, the **Browse...** save dialog of *Export as Patch* and *Export as Archive*, and

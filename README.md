@@ -71,6 +71,12 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Quick Pop & Apply latest stash (`stash@{0}`) from the graph context menu or toolbar.
 - **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
+### ☁️ Clone from Your Hosting Accounts
+- **Repository Management** (`Ctrl + Shift + O`), as in GitKraken: *Open*, *Clone* and *Init* tabs.
+- **Clone** lists *Clone with URL* and every hosting service: GitHub.com, GitHub Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure DevOps Server. A connected account shows its organizations, groups (subgroups indented), workspaces, projects or collections, and their repositories grouped by owner, group or project, with a fuzzy search, private and archived marks, HTTPS or SSH, the folder to clone into and the submodules option.
+- **Connect an account in place**: a token, a server's URL, or *Sign in with browser* through Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) — the same form as *Settings → Cloud & Forge Integrations*.
+- **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
+
 ### 🛡️ Safety & Guardrails
 - **Never-Automatic Force Push**: When Git rejects a push due to divergence or rebasing, CtrlGit prompts an explicit confirmation modal with:
   - **Force with Lease (Safe)** (`--force-with-lease`): Overwrites remote only if no collaborator has pushed since your last fetch.
@@ -156,7 +162,7 @@ ctrlgit-app/
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
-│           ├── modals/           # Clone, open-repository and preferences modals
+│           ├── modals/           # Repository Management (Open / Clone / Init, hosting accounts), palette, preferences
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
@@ -189,7 +195,7 @@ ctrlgit-app/
 | **Undo Last Git Action** | `Ctrl + Z` | Global |
 | **Redo Undone Git Action** | `Ctrl + Shift + Z` / `Ctrl + Y` | Global |
 | **Open Repository** | `Ctrl + O` | Global |
-| **Clone Repository** | `Ctrl + Shift + O` | Global |
+| **Repository Management (Clone)** | `Ctrl + Shift + O` | Global: Open / Clone / Init, clone from a URL or from a hosting account |
 | **Zoom In / Out / Reset** | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Global |
 | **Toggle Diagnostic Console** | `Ctrl + \`` or `Ctrl + J` | Global |
 | **Open / Exit Settings** | `Ctrl + ,` | Global |

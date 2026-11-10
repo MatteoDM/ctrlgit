@@ -260,6 +260,49 @@ fn e2e_layout_survives_very_long_names() {
                 problems.push(format!("[{}x{} merge tool] {problem}", size.x, size.y));
             }
         }
+        // The Repository Management window: a namespace, a repository, its description and
+        // URL, and the recent repositories, all longer than their columns.
+        {
+            use super::repo_management::{FakeApi, github_repo, github_through_gcm};
+            const OWNER: &str =
+                "an-organization-with-a-name-far-longer-than-any-column-could-ever-show-whole";
+            const NAME: &str =
+                "sensor-fusion-diagnostics-with-an-extremely-long-repository-name-for-the-audit";
+            let api = FakeApi::start(|path, _| {
+                if path == "/user/orgs" {
+                    return (200, format!(r#"[{{"login":"{OWNER}"}}]"#));
+                }
+                if path == "/user/repos" || path == format!("/orgs/{OWNER}/repos") {
+                    let url = format!("https://git.example.invalid/{OWNER}/{NAME}/{LONG_PATH}.git");
+                    let repo = github_repo(OWNER, NAME, &url, "private archived");
+                    return (200, format!("[{repo}]"));
+                }
+                (404, "{}".to_string())
+            });
+            let config = github_through_gcm(area, &api.base);
+            for size in [vec2(1440.0, 900.0), vec2(1100.0, 760.0), vec2(860.0, 600.0)] {
+                let mut d = Driver::open_with_config(&repo, config.clone());
+                d.viewport = size;
+                d.settle();
+                let before = d.texts.clone();
+                d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+                d.click_label("GitHub.com");
+                super::repo_management::wait_for_listings(&mut d);
+                d.click_label(OWNER);
+                super::repo_management::wait_for_listings(&mut d);
+                d.click_label(NAME);
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!(
+                        "[{}x{} repository management] {problem}",
+                        size.x, size.y
+                    ));
+                }
+                d.click_label("Open");
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!("[{}x{} open tab] {problem}", size.x, size.y));
+                }
+            }
+        }
         problems.dedup();
         assert!(
             problems.is_empty(),

@@ -31,6 +31,7 @@ use appearance::*;
 use general::*;
 use git::*;
 use integrations::*;
+pub(crate) use integrations::{connect_account_form, receive_sign_in};
 pub(crate) use lfs::*;
 use shortcuts::*;
 use widgets::*;

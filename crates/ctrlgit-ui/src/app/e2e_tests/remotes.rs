@@ -1139,7 +1139,11 @@ fn api_answering(body: &'static str) -> String {
 /// A stand-in for Git Credential Manager in `dir`: the credential helper git runs writes each
 /// action to `calls` and answers `get` with a token; a file `slow` makes it wait as a sign-in in
 /// the browser would. With `installed` false, git does not find GCM.
-fn fake_gcm(dir: &Path, api: &str, installed: bool) -> ctrlgit_core::hosting::gcm::Helper {
+pub(super) fn fake_gcm(
+    dir: &Path,
+    api: &str,
+    installed: bool,
+) -> ctrlgit_core::hosting::gcm::Helper {
     fs::create_dir_all(dir).unwrap();
     let dir_text = dir.to_string_lossy().replace('\\', "/");
     let script = [

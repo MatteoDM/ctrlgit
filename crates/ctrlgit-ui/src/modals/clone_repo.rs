@@ -1,15 +1,46 @@
+//! The **Repository Management** window (Ctrl+Shift+O), as GitKraken has it: *Open* a
+//! repository on this computer, *Clone* one — from a URL or from the account of a hosting
+//! service ([`super::hosting_browser`]) — and *Init* a new one. The clone runs on a thread the app
+//! starts ([`RepoManagementAction::Clone`]), with its progress here and a Cancel.
+
+use super::hosting_browser::{HostingBrowser, Service};
 use crate::buttons::*;
 use crate::icons::*;
+use crate::settings::SettingsState;
 use crate::theme::*;
+use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::{clone_progress_percent, extract_repo_name_from_url};
-use egui::{Key, Sense, vec2};
+use egui::{Key, Rect, Sense, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Debug)]
+/// The window's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoTab {
+    Open,
+    Clone,
+    Init,
+}
+
+/// What the window asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoManagementAction {
+    /// Clone `url` into `target`, with its submodules when `recurse`.
+    Clone {
+        url: String,
+        target: PathBuf,
+        recurse: bool,
+    },
+    /// Open the repository at this path.
+    Open(String),
+    /// Pick a folder to open with the system's dialog.
+    BrowseToOpen,
+}
+
 pub struct CloneRepoModal {
     pub is_open: bool,
+    pub tab: RepoTab,
     pub url_input: String,
     pub parent_dir_input: String,
     pub folder_name_input: String,
@@ -21,6 +52,8 @@ pub struct CloneRepoModal {
     pub progress: Arc<Mutex<String>>,
     /// Set to stop the clone in progress; the clone thread watches it.
     pub cancel: Arc<AtomicBool>,
+    /// The services of the Clone tab, their accounts' listings and the repository picked.
+    pub hosting: HostingBrowser,
     /// Put the cursor in the URL field the next time the modal is drawn.
     focus_url: bool,
     last_derived_url: String,
@@ -28,6 +61,9 @@ pub struct CloneRepoModal {
     /// looked at when they change, not on every frame (a network folder that doesn't answer
     /// would freeze the window while typing).
     destination_checked: Option<((String, String), Option<String>)>,
+    /// How tall the Clone tab's lower part (folder, options, buttons) was last drawn: the lists
+    /// above it get the rest.
+    bottom_height: f32,
 }
 
 impl Default for CloneRepoModal {
@@ -43,6 +79,7 @@ impl CloneRepoModal {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
         Self {
             is_open: false,
+            tab: RepoTab::Clone,
             url_input: String::new(),
             parent_dir_input: dir.to_string_lossy().to_string(),
             folder_name_input: String::new(),
@@ -52,9 +89,11 @@ impl CloneRepoModal {
             request_system_picker: false,
             progress: Arc::new(Mutex::new(String::new())),
             cancel: Arc::new(AtomicBool::new(false)),
+            hosting: HostingBrowser::default(),
             focus_url: false,
             last_derived_url: String::new(),
             destination_checked: None,
+            bottom_height: 200.0,
         }
     }
 }
@@ -87,8 +126,10 @@ impl CloneRepoModal {
         self.is_open = true;
         self.destination_checked = None;
         if self.is_cloning {
+            self.tab = RepoTab::Clone;
             return;
         }
+        self.tab = RepoTab::Clone;
         if let Some(d) = default_dir.filter(|p| p.is_dir()) {
             self.parent_dir_input = d.to_string_lossy().to_string();
         }
@@ -105,6 +146,8 @@ impl CloneRepoModal {
         self.is_open = false;
         self.request_system_picker = false;
         self.error_msg = None;
+        // What the services listed is not kept while the window is closed.
+        self.hosting.release();
     }
 
     pub fn set_destination_dir(&mut self, dir: PathBuf) {
@@ -130,6 +173,7 @@ impl CloneRepoModal {
     pub fn finish_success(&mut self) {
         self.is_cloning = false;
         self.is_open = false;
+        self.hosting.release();
         self.url_input.clear();
         self.folder_name_input.clear();
         self.last_derived_url.clear();
@@ -191,42 +235,55 @@ impl CloneRepoModal {
         None
     }
 
-    /// Renders the Clone Repository modal window.
-    /// Returns Some((url, target_path, recurse_submodules)) when confirmed to start cloning.
-    pub fn render(&mut self, ctx: &egui::Context) -> Option<(String, PathBuf, bool)> {
+    /// Draws the window, when open. `config` holds the accounts the Clone tab lists and the
+    /// recent repositories of the Open tab; `settings` the state of the account forms it shares
+    /// with Settings → Integrations. Returns what the user asked for.
+    pub fn render(
+        &mut self,
+        ctx: &egui::Context,
+        config: &mut CtrlGitConfig,
+        settings: &mut SettingsState,
+    ) -> Option<RepoManagementAction> {
         if !self.is_open {
             return None;
         }
+        self.hosting.receive();
+        // A sign-in in the browser started here ends here too, when Settings is not shown.
+        let signing_in = settings.gcm.sign_in.as_ref().map(|job| job.kind);
+        let mut config_changed = crate::settings::receive_sign_in(config, settings);
+        if let Some(kind) = signing_in
+            && settings.gcm.sign_in.is_none()
+            && matches!(&settings.gcm.answer, Some((answered, Ok(_))) if *answered == kind)
+        {
+            config_changed |= self.hosting.signed_in(kind, config);
+        }
 
-        let mut confirmed_action: Option<(String, PathBuf, bool)> = None;
-
-        // Escape closes modal (if not actively cloning)
+        // Escape closes the window (not while cloning).
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.is_cloning {
             self.close();
+            save_if(config_changed, config);
             return None;
         }
 
         let enter_pressed = ctx.input(|i| i.key_pressed(Key::Enter));
 
-        // A fixed width: the window used to take the width of its widest line, so a long URL,
+        // A fixed size: the window used to take the width of its widest line, so a long URL,
         // folder or error message (typed, or printed by git while cloning) kept widening it,
-        // past the edge of the screen. Long lines wrap instead.
+        // past the edge of the screen. Long lines wrap or are shortened instead.
         let screen_rect = ctx.viewport_rect();
-        let modal_w = (screen_rect.width() * 0.58)
-            .clamp(460.0, 640.0)
-            .min(screen_rect.width() - 32.0)
-            .max(280.0);
+        let width = (screen_rect.width() - 40.0).clamp(280.0, ui_px(1000.0));
+        let height = (screen_rect.height() - 110.0).clamp(220.0, ui_px(640.0));
 
         let mut is_open = self.is_open;
         let mut should_close = false;
         let cloning = self.is_cloning;
+        let mut action = None;
 
-        let mut window = egui::Window::new("⬇ Clone Repository")
+        let mut window = egui::Window::new("Repository Management")
+            .id(egui::Id::unique("repository-management"))
             .collapsible(false)
             .resizable(false)
-            .default_width(modal_w)
-            .min_width(modal_w)
-            .max_width(modal_w)
+            .fixed_size(vec2(width, height))
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0));
         // While cloning only "Cancel clone" ends it: the title bar has no ✕ to hide it by.
         if !cloning {
@@ -234,268 +291,561 @@ impl CloneRepoModal {
         }
 
         window.show(ctx, |ui| {
-            ui.set_width(modal_w - 2.0 * ui.spacing().window_margin.leftf());
-            ui.add_space(4.0);
-
+            ui.set_width(width);
+            ui.set_height(height);
             ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                paint_codicon(ui.painter(), icon_rect, Codicon::Cloud, info());
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Clone Remote Repository")
-                            .font(font_heading())
-                            .strong()
-                            .color(text_bright()),
+                for (tab, label) in [
+                    (RepoTab::Open, "Open"),
+                    (RepoTab::Clone, "Clone"),
+                    (RepoTab::Init, "Init"),
+                ] {
+                    let selected = self.tab == tab;
+                    let button = ui.add_enabled(
+                        !cloning || tab == RepoTab::Clone,
+                        segment_button(label, selected),
                     );
+                    if button.clicked() && !selected {
+                        self.tab = tab;
+                    }
+                }
+            });
+            ui.separator();
+            match self.tab {
+                RepoTab::Open => {
+                    action = self.render_open(ui, config, &mut should_close);
+                }
+                RepoTab::Init => render_init(ui, &mut should_close),
+                RepoTab::Clone => {
+                    let (clone, changed) =
+                        self.render_clone(ui, config, settings, enter_pressed, &mut should_close);
+                    action = clone;
+                    config_changed |= changed;
+                }
+            }
+        });
+
+        save_if(config_changed, config);
+        if !is_open || should_close {
+            self.close();
+        }
+        action
+    }
+
+    /// *Open*: a folder picked with the system's dialog, or one of the recent repositories.
+    fn render_open(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &CtrlGitConfig,
+        should_close: &mut bool,
+    ) -> Option<RepoManagementAction> {
+        let mut action = None;
+        heading(
+            ui,
+            Codicon::FolderOpen,
+            "Open a Repository",
+            "A Git repository on this computer, or a folder inside one",
+        );
+        ui.add_space(6.0);
+        if ui
+            .add(solid_button("Browse for a Repository…", Tone::Accent))
+            .on_hover_text("Choose the folder with the system file dialog")
+            .clicked()
+        {
+            action = Some(RepoManagementAction::BrowseToOpen);
+        }
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new("Recent repositories")
+                .font(font_body())
+                .strong()
+                .color(text_primary()),
+        );
+        let buttons_h = ui.spacing().interact_size.y + 16.0;
+        let list_h = (ui.available_height() - buttons_h).max(40.0);
+        let recent = &config.recent_repos;
+        if recent.is_empty() {
+            ui.label(
+                egui::RichText::new("None yet")
+                    .font(font_small())
+                    .color(text_muted()),
+            );
+        }
+        let row_h = ui_px(24.0);
+        egui::ScrollArea::vertical()
+            .id_salt("repo-management-recent")
+            .max_height(list_h)
+            .min_scrolled_height(list_h)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, recent.len(), |ui, range| {
+                for path in &recent[range] {
+                    let enabled = ui.is_enabled();
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                    // The folder's name, then where it is (`\` too: Windows paths).
+                    let trimmed = path.trim_end_matches(['/', '\\']);
+                    let cut = trimmed.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                    let (folders, name) = trimmed.split_at(cut);
+                    let name = if name.is_empty() { path.as_str() } else { name };
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+                    });
+                    if response.hovered() {
+                        ui.painter().rect_filled(rect, 3.0, bg_hover());
+                    }
+                    crate::fit::paint_title_and_tail(
+                        ui.painter(),
+                        rect.left() + 6.0,
+                        rect.center().y,
+                        rect.right() - 6.0,
+                        name,
+                        folders.trim_end_matches(['/', '\\']),
+                        font_body(),
+                        text_primary(),
+                        text_dim(),
+                    );
+                    if response.on_hover_text(path).clicked() {
+                        action = Some(RepoManagementAction::Open(path.clone()));
+                    }
+                }
+            });
+        close_row(ui, should_close);
+        action
+    }
+
+    /// *Clone*: the services on the left, the URL or the account's repositories on the right,
+    /// and under them the folder, the options and the buttons. Returns the clone to start and
+    /// whether the configuration changed.
+    fn render_clone(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &mut CtrlGitConfig,
+        settings: &mut SettingsState,
+        enter_pressed: bool,
+        should_close: &mut bool,
+    ) -> (Option<RepoManagementAction>, bool) {
+        let cloning = self.is_cloning;
+        let body = ui.available_rect_before_wrap();
+        let bottom_h = self.bottom_height.min(body.height() * 0.75);
+        let top = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - bottom_h));
+        let services_w = (body.width() * 0.26).clamp(ui_px(140.0), ui_px(220.0));
+        let services_rect =
+            Rect::from_min_max(top.min, pos2(top.left() + services_w, top.bottom() - 6.0));
+        let content_rect = Rect::from_min_max(
+            pos2(services_rect.right() + 12.0, top.top()),
+            pos2(top.right(), top.bottom() - 6.0),
+        );
+        ui.painter().vline(
+            services_rect.right() + 6.0,
+            services_rect.y_range(),
+            egui::Stroke::new(1.0, border_subtle()),
+        );
+
+        let mut services_ui = ui.new_child(egui::UiBuilder::new().max_rect(services_rect));
+        if cloning {
+            services_ui.disable();
+        }
+        self.hosting.render_services(&mut services_ui, config);
+
+        let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+        content_ui.set_clip_rect(content_rect);
+        if cloning {
+            content_ui.disable();
+        }
+        let mut config_changed = false;
+        let mut clone_now = false;
+        if self.hosting.service == Service::Url {
+            self.render_url(&mut content_ui);
+        } else {
+            let out = self
+                .hosting
+                .render_content(&mut content_ui, config, settings);
+            config_changed |= out.config_changed;
+            clone_now = out.clone_now;
+            // The folder's name follows the repository picked until it is edited by hand.
+            if let Some(name) = out.picked {
+                if self.folder_name_input.is_empty()
+                    || self.folder_name_input == self.last_derived_url
+                {
+                    self.folder_name_input = name.clone();
+                }
+                self.last_derived_url = name;
+            }
+        }
+
+        // The lower part, measured so the lists above get the rest of the window.
+        let bottom_rect = Rect::from_min_max(
+            pos2(body.left(), body.bottom() - bottom_h),
+            pos2(body.right(), body.bottom() + 1000.0),
+        );
+        let mut bottom_ui = ui.new_child(egui::UiBuilder::new().max_rect(bottom_rect));
+        let action =
+            self.render_destination(&mut bottom_ui, enter_pressed, clone_now, should_close);
+        let used = bottom_ui.min_rect().height();
+        if (used - self.bottom_height).abs() > 0.5 {
+            self.bottom_height = used;
+            ui.ctx().request_discard("the clone options changed height");
+        }
+        ui.allocate_rect(body, Sense::hover());
+        (action, config_changed)
+    }
+
+    /// *Clone with URL*: the address to clone.
+    fn render_url(&mut self, ui: &mut egui::Ui) {
+        heading(
+            ui,
+            Codicon::Cloud,
+            "Clone with URL",
+            "Download a Git repository from GitHub, GitLab or any remote URL",
+        );
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Repository URL (HTTPS or SSH):")
+                .font(font_body())
+                .strong()
+                .color(text_primary()),
+        );
+        let url_edit = ui.add(
+            egui::TextEdit::singleline(&mut self.url_input)
+                .hint_text("https://github.com/owner/repository.git")
+                .desired_width(f32::INFINITY),
+        );
+        if self.focus_url {
+            url_edit.request_focus();
+            self.focus_url = false;
+        }
+        // The folder name follows the URL until it is edited by hand.
+        if url_edit.changed() {
+            let derived = extract_repo_name_from_url(&self.url_input);
+            if self.folder_name_input.is_empty() || self.folder_name_input == self.last_derived_url
+            {
+                self.folder_name_input = derived.clone();
+            }
+            self.last_derived_url = derived;
+        }
+    }
+
+    /// The URL this clone takes: the one typed, or the picked repository's with the protocol
+    /// chosen.
+    fn clone_url(&self) -> String {
+        match self.hosting.service {
+            Service::Url => self.url_input.trim().to_string(),
+            _ => self.hosting.clone_url().unwrap_or_default().to_string(),
+        }
+    }
+
+    /// The folder to clone into, the options, the progress or the last error, and the buttons.
+    fn render_destination(
+        &mut self,
+        ui: &mut egui::Ui,
+        enter_pressed: bool,
+        clone_now: bool,
+        should_close: &mut bool,
+    ) -> Option<RepoManagementAction> {
+        let cloning = self.is_cloning;
+        let mut action = None;
+        ui.separator();
+        ui.add_space(4.0);
+        let mut target_path = self.target_directory();
+        let mut problem = None;
+        let label_w = ui_px(110.0);
+        ui.add_enabled_ui(!cloning, |ui| {
+            // How the picked repository is cloned: its HTTPS or its SSH address.
+            if self.hosting.service != Service::Url {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        vec2(label_w, ui.spacing().interact_size.y),
+                        egui::Label::new(
+                            egui::RichText::new("Clone with")
+                                .font(font_body())
+                                .color(text_primary()),
+                        ),
+                    );
+                    if ui.add(segment_button("HTTPS", !self.hosting.ssh)).clicked() {
+                        self.hosting.ssh = false;
+                    }
+                    if ui.add(segment_button("SSH", self.hosting.ssh)).clicked() {
+                        self.hosting.ssh = true;
+                    }
+                    let (text, color) = match (&self.hosting.selected, self.hosting.clone_url()) {
+                        (None, _) => ("Pick a repository to clone".to_string(), text_muted()),
+                        (Some(_), Some(url)) => (url.to_string(), text_secondary()),
+                        (Some(_), None) => (
+                            "This repository has no address of that kind".to_string(),
+                            warning(),
+                        ),
+                    };
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(
-                                "Download a Git repository from GitHub, GitLab or any remote URL",
-                            )
-                            .font(font_small())
-                            .color(text_muted()),
+                            egui::RichText::new(&text).font(font_small()).color(color),
                         )
-                        .wrap(),
-                    );
+                        .truncate(),
+                    )
+                    .on_hover_text(&text);
                 });
+            }
+
+            // The parent folder: typed, or picked with the system's folder dialog.
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(label_w, ui.spacing().interact_size.y),
+                    egui::Label::new(
+                        egui::RichText::new("Clone into")
+                            .font(font_body())
+                            .color(text_primary()),
+                    ),
+                );
+                let browse_w = ui_px(96.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.parent_dir_input)
+                        .hint_text("~/Work")
+                        .desired_width(
+                            (ui.available_width() - browse_w - ui.spacing().item_spacing.x)
+                                .max(80.0),
+                        ),
+                );
+                if ui
+                    .add_sized(
+                        vec2(browse_w, ui.spacing().interact_size.y),
+                        egui::Button::new("Browse…"),
+                    )
+                    .on_hover_text("Choose the folder with the system file dialog")
+                    .clicked()
+                {
+                    self.request_system_picker = true;
+                }
             });
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            let mut target_path = self.target_directory();
-            let mut problem = None;
-            ui.add_enabled_ui(!cloning, |ui| {
-                // 1. Repository URL
-                ui.label(
-                    egui::RichText::new("Repository URL (HTTPS or SSH):")
-                        .font(font_body())
-                        .strong()
-                        .color(text_primary()),
-                );
-                let url_edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.url_input)
-                        .hint_text("https://github.com/owner/repository.git")
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus_url {
-                    url_edit.request_focus();
-                    self.focus_url = false;
-                }
-
-                // The folder name follows the URL until it is edited by hand.
-                if url_edit.changed() {
-                    let derived = extract_repo_name_from_url(&self.url_input);
-                    if self.folder_name_input.is_empty()
-                        || self.folder_name_input == self.last_derived_url
-                    {
-                        self.folder_name_input = derived.clone();
-                    }
-                    self.last_derived_url = derived;
-                }
-
-                ui.add_space(8.0);
-
-                // 2. Parent folder: typed, or picked with the system's folder dialog.
-                ui.label(
-                    egui::RichText::new("Clone into folder:")
-                        .font(font_body())
-                        .strong()
-                        .color(text_primary()),
-                );
-                ui.horizontal(|ui| {
-                    let browse_w = 96.0;
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.parent_dir_input)
-                            .hint_text("~/Work")
-                            .desired_width(
-                                (ui.available_width() - browse_w - ui.spacing().item_spacing.x)
-                                    .max(80.0),
-                            ),
-                    );
-                    if ui
-                        .add_sized(
-                            vec2(browse_w, ui.spacing().interact_size.y),
-                            egui::Button::new("Browse…"),
-                        )
-                        .on_hover_text("Choose the folder with the system file dialog")
-                        .clicked()
-                    {
-                        self.request_system_picker = true;
-                    }
-                });
-
-                ui.add_space(8.0);
-
-                // 3. Name of the new folder
-                ui.label(
-                    egui::RichText::new("Repository folder name:")
-                        .font(font_body())
-                        .strong()
-                        .color(text_primary()),
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(label_w, ui.spacing().interact_size.y),
+                    egui::Label::new(
+                        egui::RichText::new("Folder name")
+                            .font(font_body())
+                            .color(text_primary()),
+                    ),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_input)
                         .hint_text("repo-name")
                         .desired_width(f32::INFINITY),
                 );
-
-                ui.add_space(6.0);
-
-                target_path = self.target_directory();
-                problem = self.checked_destination_problem();
-                ui.horizontal_top(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    let (icon, color, text) = match &problem {
-                        Some(problem) => (Codicon::Warning, warning(), problem.clone()),
-                        None if self.folder_name_input.trim().is_empty() => (
-                            Codicon::Folder,
-                            text_muted(),
-                            "Enter the name of the folder to clone into".to_string(),
-                        ),
-                        None => (
-                            Codicon::Folder,
-                            success(),
-                            format!("Will be cloned to {}", target_path.display()),
-                        ),
-                    };
-                    paint_codicon(ui.painter(), icon_rect, icon, color);
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text).font(font_small()).color(color))
-                            .wrap(),
-                    );
-                });
-
-                ui.add_space(8.0);
-                ui.checkbox(
-                    &mut self.recurse_submodules,
-                    "Clone submodules too (--recurse-submodules)",
-                )
-                .on_hover_text("Clone and check out the submodules the repository has, and theirs");
             });
 
-            // 4. Progress, or why the last attempt failed
-            if cloning {
-                ui.add_space(10.0);
-                let line = self
-                    .progress
-                    .lock()
-                    .map(|line| line.clone())
-                    .unwrap_or_default();
-                if self.cancel_requested() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            egui::RichText::new("Cancelling…")
-                                .font(font_body())
-                                .color(warning())
-                                .strong(),
-                        );
-                    });
-                } else if let Some(percent) = clone_progress_percent(&line) {
-                    let phase = line.split(':').next().unwrap_or("Cloning").trim();
-                    ui.add(
-                        egui::ProgressBar::new(f32::from(percent) / 100.0)
-                            .text(format!("{phase}  {percent}%"))
-                            .desired_width(ui.available_width()),
+            target_path = self.target_directory();
+            problem = self.checked_destination_problem();
+            ui.horizontal_top(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (icon, color, text) = match &problem {
+                    Some(problem) => (Codicon::Warning, warning(), problem.clone()),
+                    None if self.folder_name_input.trim().is_empty() => (
+                        Codicon::Folder,
+                        text_muted(),
+                        "Enter the name of the folder to clone into".to_string(),
+                    ),
+                    None => (
+                        Codicon::Folder,
+                        success(),
+                        format!("Will be cloned to {}", target_path.display()),
+                    ),
+                };
+                paint_codicon(ui.painter(), icon_rect, icon, color);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&text).font(font_small()).color(color))
+                        .truncate(),
+                )
+                .on_hover_text(&text);
+            });
+
+            ui.checkbox(
+                &mut self.recurse_submodules,
+                "Clone submodules too (--recurse-submodules)",
+            )
+            .on_hover_text("Clone and check out the submodules the repository has, and theirs");
+        });
+
+        // Progress, or why the last attempt failed.
+        if cloning {
+            ui.add_space(4.0);
+            let line = self
+                .progress
+                .lock()
+                .map(|line| line.clone())
+                .unwrap_or_default();
+            if self.cancel_requested() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new("Cancelling…")
+                            .font(font_body())
+                            .color(warning())
+                            .strong(),
                     );
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            egui::RichText::new("Connecting to the remote…")
-                                .font(font_body())
-                                .color(info())
-                                .strong(),
-                        );
-                    });
-                }
-                if !line.is_empty() {
+                });
+            } else if let Some(percent) = clone_progress_percent(&line) {
+                let phase = line.split(':').next().unwrap_or("Cloning").trim();
+                ui.add(
+                    egui::ProgressBar::new(f32::from(percent) / 100.0)
+                        .text(format!("{phase}  {percent}%"))
+                        .desired_width(ui.available_width()),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new("Connecting to the remote…")
+                            .font(font_body())
+                            .color(info())
+                            .strong(),
+                    );
+                });
+            }
+            if !line.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&line)
+                            .font(font_small())
+                            .color(text_muted()),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&line);
+            }
+            // The progress comes from another thread: draw it again as it changes.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        } else if let Some(ref err) = self.error_msg {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
+                ui.label(
+                    egui::RichText::new("Clone failed:")
+                        .font(font_small())
+                        .strong()
+                        .color(danger()),
+                );
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("repo-management-clone-error")
+                .max_height(ui_px(60.0))
+                .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(&line)
-                                .font(font_small())
-                                .color(text_muted()),
+                            egui::RichText::new(err).font(font_small()).color(danger()),
                         )
-                        .truncate(),
-                    )
-                    .on_hover_text(&line);
+                        .wrap(),
+                    );
+                });
+        }
+
+        ui.add_space(4.0);
+        button_row(ui, |ui| {
+            if cloning {
+                let cancelling = self.cancel_requested();
+                let cancel_btn =
+                    ui.add_enabled(!cancelling, solid_button("Cancel clone", Tone::Danger));
+                if cancel_btn
+                    .on_hover_text("Stop the clone and remove what it downloaded")
+                    .clicked()
+                {
+                    self.cancel.store(true, Ordering::Relaxed);
                 }
-                // The progress comes from another thread: draw it again as it changes.
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            } else if let Some(ref err) = self.error_msg {
-                ui.add_space(8.0);
-                ui.group(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
-                        ui.label(
-                            egui::RichText::new("Clone failed:")
-                                .font(font_small())
-                                .strong()
-                                .color(danger()),
-                        );
-                    });
-                    ui.add_space(2.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(90.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(err).font(font_small()).color(danger()),
-                                )
-                                .wrap(),
-                            );
-                        });
+                return;
+            }
+            let url = self.clone_url();
+            let can_clone =
+                !url.is_empty() && !self.folder_name_input.trim().is_empty() && problem.is_none();
+
+            let clone_btn = ui.add_enabled(can_clone, solid_button("⬇ Clone", Tone::Accent));
+            if can_clone && (clone_btn.clicked() || enter_pressed || clone_now) {
+                action = Some(RepoManagementAction::Clone {
+                    url,
+                    target: target_path.clone(),
+                    recurse: self.recurse_submodules,
                 });
             }
 
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // 5. Action buttons
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if cloning {
-                    let cancelling = self.cancel_requested();
-                    let cancel_btn =
-                        ui.add_enabled(!cancelling, solid_button("Cancel clone", Tone::Danger));
-                    if cancel_btn
-                        .on_hover_text("Stop the clone and remove what it downloaded")
-                        .clicked()
-                    {
-                        self.cancel.store(true, Ordering::Relaxed);
-                    }
-                    return;
-                }
-                let can_clone = !self.url_input.trim().is_empty()
-                    && !self.folder_name_input.trim().is_empty()
-                    && problem.is_none();
-
-                let clone_btn = ui.add_enabled(can_clone, solid_button("⬇ Clone", Tone::Accent));
-                if clone_btn.clicked() || (enter_pressed && can_clone) {
-                    confirmed_action = Some((
-                        self.url_input.trim().to_string(),
-                        target_path.clone(),
-                        self.recurse_submodules,
-                    ));
-                }
-
-                if ui.button("Cancel").clicked() {
-                    should_close = true;
-                }
-            });
+            if ui.button("Cancel").clicked() {
+                *should_close = true;
+            }
         });
-
-        if !is_open || should_close {
-            self.close();
-        }
-
-        confirmed_action
+        action
     }
+}
+
+/// Saves the configuration when the window changed it (an account's token or sign-in).
+fn save_if(changed: bool, config: &CtrlGitConfig) {
+    if changed {
+        let _ = ctrlgit_core::config::save_config(config);
+    }
+}
+
+/// A tab's title, with its icon and a line under it.
+fn heading(ui: &mut egui::Ui, icon: Codicon, title: &str, subtitle: &str) {
+    ui.horizontal(|ui| {
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+        paint_codicon(ui.painter(), icon_rect, icon, info());
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(font_heading())
+                    .strong()
+                    .color(text_bright()),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(subtitle)
+                        .font(font_small())
+                        .color(text_muted()),
+                )
+                .wrap(),
+            );
+        });
+    });
+}
+
+/// A row of buttons from the right, one button high.
+fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), ui.spacing().interact_size.y + 4.0),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add,
+    );
+}
+
+/// *Close*, at the bottom right.
+fn close_row(ui: &mut egui::Ui, should_close: &mut bool) {
+    ui.add_space(6.0);
+    button_row(ui, |ui| {
+        if ui.button("Close").clicked() {
+            *should_close = true;
+        }
+    });
+}
+
+/// *Init*: a new repository, with its first files and its remote, comes in a later version.
+fn render_init(ui: &mut egui::Ui, should_close: &mut bool) {
+    heading(
+        ui,
+        Codicon::Add,
+        "Initialize a Repository",
+        "A new repository in a folder, with a .gitignore, a license and a README, here or also on your hosting service",
+    );
+    ui.add_space(8.0);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(
+                "Not available yet in this version. Meanwhile, run git init in the folder and open it from the Open tab.",
+            )
+            .font(font_body())
+            .color(text_muted()),
+        )
+        .wrap(),
+    );
+    let room = ui.available_height() - ui.spacing().interact_size.y - 12.0;
+    if room > 0.0 {
+        ui.add_space(room);
+    }
+    close_row(ui, should_close);
 }
 
 #[cfg(test)]
@@ -527,16 +877,23 @@ mod tests {
     fn render(
         modal: &mut CloneRepoModal,
         events: Vec<Event>,
-    ) -> (Option<(String, PathBuf, bool)>, egui::FullOutput) {
+    ) -> (Option<RepoManagementAction>, egui::FullOutput) {
         let ctx = egui::Context::default();
         let mut action = None;
+        let mut config = CtrlGitConfig::default();
+        let mut settings = SettingsState::default();
         let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
                 events,
                 ..Default::default()
             },
-            |ui| action = modal.render(ui.ctx()),
+            // A pass the window discards (to measure itself) has acted already, as in the app.
+            |ui| {
+                if let Some(asked) = modal.render(ui.ctx(), &mut config, &mut settings) {
+                    action = Some(asked);
+                }
+            },
         );
         output.textures_delta.clear();
         (action, output)
@@ -590,11 +947,11 @@ mod tests {
         assert!(!output.shapes.is_empty());
         assert_eq!(
             action,
-            Some((
-                "https://example.test/owner/project.git".into(),
-                root.0.join("project"),
-                true
-            ))
+            Some(RepoManagementAction::Clone {
+                url: "https://example.test/owner/project.git".into(),
+                target: root.0.join("project"),
+                recurse: true
+            })
         );
 
         modal.is_open = true;
@@ -668,6 +1025,8 @@ mod tests {
         let mut modal = CloneRepoModal::new(Some(root.0.clone()), true);
         modal.is_open = true;
         let ctx = egui::Context::default();
+        let mut config = CtrlGitConfig::default();
+        let mut settings = SettingsState::default();
         let mut widths = Vec::new();
         for frame in 0..40 {
             match frame {
@@ -687,7 +1046,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    modal.render(ui.ctx());
+                    modal.render(ui.ctx(), &mut config, &mut settings);
                 },
             );
             output.textures_delta.clear();

@@ -158,6 +158,29 @@ fn render_cloud_account(
     );
     ui.add_space(4.0);
 
+    changed |= account_fields(ui, account, kind);
+
+    let token_before = account.token.clone();
+    if gcm::supports(kind) {
+        ask_whether_gcm_is_installed(ui.ctx(), state, false);
+    }
+    if account.auth == AccountAuth::CredentialManager {
+        changed |= signed_in_with_gcm_row(ui, state, account, kind);
+    } else {
+        changed |= token_row(ui, state, account, kind, true);
+    }
+    changed |= protocol_row(ui, account);
+    ui.separator();
+    ui.add_space(8.0);
+    test_row(ui, state, ForgeTestTarget::Cloud(kind), kind, account);
+    changed |= account.token != token_before;
+    changed
+}
+
+/// What an account on `kind` needs besides its token: Bitbucket's email, the Azure DevOps
+/// organization, a server's URL and an Azure DevOps Server's collection.
+fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKind) -> bool {
+    let mut changed = false;
     match kind {
         HostingKind::Bitbucket => {
             changed |= setting_text_row(
@@ -177,24 +200,49 @@ fn render_cloud_account(
                 "my-organization",
             );
         }
-        _ => {}
+        HostingKind::GitHub | HostingKind::GitLab => {}
+        _ => {
+            changed |= setting_text_row(
+                ui,
+                "Server URL",
+                "With the path it is served under, if any (https://tfs.corp/tfs)",
+                &mut account.host,
+                "https://git.company.com",
+            );
+            if kind == HostingKind::AzureDevOpsServer {
+                changed |= setting_text_row(
+                    ui,
+                    "Project Collection",
+                    "The collection the projects are in",
+                    &mut account.collection,
+                    "DefaultCollection",
+                );
+            }
+        }
     }
+    changed
+}
 
-    let token_before = account.token.clone();
+/// The form that connects `account` on `kind` from the Repository Management window: the same
+/// rows as its card here — what the service needs besides the token, the token with where to
+/// create it, and *Sign in with browser* where Git Credential Manager can.
+pub(crate) fn connect_account_form(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    account: &mut ForgeAccountConfig,
+    kind: HostingKind,
+) -> bool {
+    let mut changed = account_fields(ui, account, kind);
     if gcm::supports(kind) {
         ask_whether_gcm_is_installed(ui.ctx(), state, false);
     }
-    if account.auth == AccountAuth::CredentialManager {
+    let token_before = account.token.clone();
+    if account.auth == AccountAuth::CredentialManager && gcm::supports(kind) {
         changed |= signed_in_with_gcm_row(ui, state, account, kind);
     } else {
         changed |= token_row(ui, state, account, kind, true);
     }
-    changed |= protocol_row(ui, account);
-    ui.separator();
-    ui.add_space(8.0);
-    test_row(ui, state, ForgeTestTarget::Cloud(kind), kind, account);
-    changed |= account.token != token_before;
-    changed
+    changed | (account.token != token_before)
 }
 
 fn account_badge(ui: &mut Ui, account: &ForgeAccountConfig) {
@@ -231,20 +279,13 @@ fn token_row(
         HostingKind::BitbucketDataCenter => "HTTP Access Token",
         _ => "Personal Access Token (PAT)",
     };
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .font(font_body())
-                    .color(text_primary()),
-            );
-            ui.label(
-                egui::RichText::new(scopes)
-                    .font(font_small())
-                    .color(text_dim()),
-            );
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // The field and its button first: the title and the scopes wrap in the width they leave
+    // (Bitbucket's scopes are a long sentence).
+    crate::fit::row_with_trailing(
+        ui,
+        ("token-row", kind),
+        ui_px(160.0),
+        |ui| {
             let toggle_btn = if state.forge_show_token {
                 "Hide"
             } else {
@@ -267,8 +308,25 @@ fn token_row(
                 state.forge_test_status = None;
                 changed = true;
             }
-        });
-    });
+        },
+        |ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(font_body())
+                        .color(text_primary()),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(scopes)
+                            .font(font_small())
+                            .color(text_dim()),
+                    )
+                    .wrap(),
+                );
+            });
+        },
+    );
     if show_storage {
         secrets_storage_status(ui);
     }
@@ -492,7 +550,7 @@ fn start_sign_in(
 
 /// The answers of the threads above: GCM's check, and a sign-in, which switches its account to
 /// Git Credential Manager when it worked.
-fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+pub(crate) fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     if let Some(rx) = &state.gcm.installed_rx
         && let Ok(answer) = rx.try_recv()
     {
@@ -677,21 +735,8 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                     }
                 });
                 ui.add_space(4.0);
-                changed |= setting_text_row(
-                    ui,
-                    "Server URL",
-                    "With the path it is served under, if any (https://tfs.corp/tfs)",
-                    &mut server.host,
-                    "https://git.company.com",
-                );
+                changed |= account_fields(ui, server, kind);
                 if kind == HostingKind::AzureDevOpsServer {
-                    changed |= setting_text_row(
-                        ui,
-                        "Project Collection",
-                        "The collection the projects are in",
-                        &mut server.collection,
-                        "DefaultCollection",
-                    );
                     changed |= setting_text_row(
                         ui,
                         "REST API Version",

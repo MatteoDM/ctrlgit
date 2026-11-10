@@ -56,7 +56,7 @@ use crate::inspector::image_diff::{
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
     AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
-    PaletteCommand, PaletteMode, PreferencesModalState, render_add_worktree,
+    PaletteCommand, PaletteMode, PreferencesModalState, RepoManagementAction, render_add_worktree,
     render_preferences_modal,
 };
 use crate::rebase_editor::{
@@ -3902,7 +3902,26 @@ impl eframe::App for CtrlGitApp {
             }
         }
 
-        if let Some((url, target_path, recurse)) = self.clone_repo_modal.render(&ctx) {
+        let repo_action =
+            self.clone_repo_modal
+                .render(&ctx, &mut self.config, &mut self.settings_state);
+        match &repo_action {
+            Some(RepoManagementAction::Open(path)) => {
+                self.clone_repo_modal.close();
+                self.open_repository(path.clone());
+            }
+            Some(RepoManagementAction::BrowseToOpen) => {
+                self.clone_repo_modal.close();
+                self.open_repository_dialog();
+            }
+            Some(RepoManagementAction::Clone { .. }) | None => {}
+        }
+        if let Some(RepoManagementAction::Clone {
+            url,
+            target: target_path,
+            recurse,
+        }) = repo_action
+        {
             let (cancel, progress) = self.clone_repo_modal.begin_clone();
             self.set_status(format!("Cloning {}...", url));
 

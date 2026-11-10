@@ -1520,6 +1520,7 @@ mod graph;
 mod jobs;
 mod layout;
 mod remotes;
+mod repo_management;
 mod repos;
 mod rewrite;
 mod settings;
