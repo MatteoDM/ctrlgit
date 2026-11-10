@@ -3,8 +3,8 @@
 //! Data Center, Azure DevOps Server) and how pull requests are listed.
 
 use super::*;
-use ctrlgit_core::config::ForgeAccountConfig;
-use ctrlgit_core::hosting::HostingKind;
+use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
+use ctrlgit_core::hosting::{HostingKind, gcm};
 
 /// The services a self-hosted server can run, in the order they are offered.
 const SERVER_KINDS: [HostingKind; 4] = [
@@ -39,6 +39,11 @@ pub(super) fn render_integrations_section(
             "cloud",
             "token",
             "pat",
+            "browser",
+            "sign in",
+            "oauth",
+            "credential manager",
+            "gcm",
             "account",
             "enterprise",
             "remote",
@@ -68,6 +73,7 @@ pub(super) fn render_integrations_section(
         state.forge_test_loading = false;
         state.forge_test_rx = None;
     }
+    changed |= receive_sign_in(config, state);
 
     card_frame(
         ui,
@@ -175,7 +181,14 @@ fn render_cloud_account(
     }
 
     let token_before = account.token.clone();
-    changed |= token_row(ui, state, account, kind, true);
+    if gcm::supports(kind) {
+        ask_whether_gcm_is_installed(ui.ctx(), state, false);
+    }
+    if account.auth == AccountAuth::CredentialManager {
+        changed |= signed_in_with_gcm_row(ui, state, account, kind);
+    } else {
+        changed |= token_row(ui, state, account, kind, true);
+    }
     changed |= protocol_row(ui, account);
     ui.separator();
     ui.add_space(8.0);
@@ -187,6 +200,8 @@ fn render_cloud_account(
 fn account_badge(ui: &mut Ui, account: &ForgeAccountConfig) {
     let (text, color) = if !account.enabled {
         ("Disabled", text_dim())
+    } else if account.auth == AccountAuth::CredentialManager {
+        ("✓ Git Credential Manager", success())
     } else if account.token.trim().is_empty() {
         ("No token set", text_dim())
     } else {
@@ -258,7 +273,10 @@ fn token_row(
         secrets_storage_status(ui);
     }
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    // The cloud accounts may sign in with the browser instead: next to the token, since either
+    // one does.
+    let browser = show_storage && gcm::supports(kind);
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(4.0);
         if ui
             .button("🌐 Generate New Token in Browser...")
@@ -269,8 +287,238 @@ fn token_row(
                 format!("Could not open the browser: {error}")
             });
         }
+        if browser {
+            sign_in_button(ui, state, account, kind, SIGN_IN);
+        }
+    });
+    if browser {
+        sign_in_status(ui, state, kind);
+    } else if show_storage && let Some(reason) = gcm::unsupported_reason(kind) {
+        ui.label(
+            egui::RichText::new(reason)
+                .font(font_small())
+                .color(text_dim()),
+        );
+    }
+    ui.add_space(8.0);
+    changed
+}
+
+const SIGN_IN: &str = "Sign in with browser (Git Credential Manager)";
+
+/// An account signed in with Git Credential Manager: how, what the sign-in answered, and the
+/// way back to a token. The token itself is never shown: CtrlGit holds it in memory only.
+fn signed_in_with_gcm_row(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    account: &mut ForgeAccountConfig,
+    kind: HostingKind,
+) -> bool {
+    let mut changed = false;
+    setting_label(
+        ui,
+        "Signed in with Git Credential Manager",
+        "Through the browser. Git Credential Manager keeps the token; CtrlGit holds it in memory while it runs, never in its keychain entries or config.json.",
+    );
+    if let Some(reason) = gcm::unsupported_reason(kind) {
+        setting_status(ui, false, reason);
+    } else {
+        sign_in_status(ui, state, kind);
+        let shown = state
+            .gcm
+            .answer
+            .as_ref()
+            .is_some_and(|(answered, _)| *answered == kind);
+        let running = state.gcm.sign_in.is_some();
+        if !shown && !running {
+            let note = if gcm::shared().has_token(kind, account) {
+                "Signed in for this session."
+            } else {
+                "Not asked since CtrlGit started: Test Connection or Sign in again asks Git Credential Manager, which may open the browser."
+            };
+            ui.label(
+                egui::RichText::new(note)
+                    .font(font_small())
+                    .color(text_dim()),
+            );
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(4.0);
+        if gcm::supports(kind) {
+            sign_in_button(ui, state, account, kind, "Sign in again");
+        }
+        if ui
+            .button("Use a token instead")
+            .on_hover_text("Sign in with a Personal Access Token; Git Credential Manager keeps its own token for git")
+            .clicked()
+        {
+            account.auth = AccountAuth::Token;
+            gcm::shared().forget(kind, account);
+            if let Some(job) = state.gcm.sign_in.take() {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            state.gcm.answer = None;
+            state.forge_test_status = None;
+            changed = true;
+        }
     });
     ui.add_space(8.0);
+    changed
+}
+
+/// The button that starts a sign-in with Git Credential Manager, or *Cancel* while one waits
+/// for the browser.
+fn sign_in_button(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    account: &ForgeAccountConfig,
+    kind: HostingKind,
+    label: &str,
+) {
+    let running = state.gcm.sign_in.as_ref().map(|job| job.kind);
+    if running == Some(kind) {
+        ui.spinner();
+        if ui
+            .button("Cancel")
+            .on_hover_text("Stop waiting for the sign-in")
+            .clicked()
+            && let Some(job) = &state.gcm.sign_in
+        {
+            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return;
+    }
+    let missing = matches!(state.gcm.installed, Some(Err(_)));
+    let button = ui
+        .add_enabled(!missing && running.is_none(), egui::Button::new(label))
+        .on_hover_text(
+            "Git Credential Manager opens the sign-in in your browser and keeps the token, as it does for git's HTTPS remotes",
+        );
+    if button.clicked() {
+        start_sign_in(ui.ctx(), state, account, kind);
+    }
+}
+
+/// What the sign-in of `kind` is doing or answered, and whether GCM is there at all.
+fn sign_in_status(ui: &mut Ui, state: &mut SettingsState, kind: HostingKind) {
+    if state
+        .gcm
+        .sign_in
+        .as_ref()
+        .is_some_and(|job| job.kind == kind)
+    {
+        ui.label(
+            egui::RichText::new(
+                "Waiting for the browser… Finish the sign-in in the window Git Credential Manager opened.",
+            )
+            .font(font_small())
+            .color(text_dim()),
+        );
+        return;
+    }
+    if let Some(Err(why)) = &state.gcm.installed {
+        let why = why.clone();
+        ui.horizontal_wrapped(|ui| {
+            setting_status(ui, false, &why);
+            if ui.small_button("Check Again").clicked() {
+                ask_whether_gcm_is_installed(ui.ctx(), state, true);
+            }
+        });
+        return;
+    }
+    if let Some((answered, answer)) = &state.gcm.answer
+        && *answered == kind
+    {
+        match answer {
+            Ok(sentence) => setting_status(ui, true, sentence),
+            Err(error) => setting_status(ui, false, error),
+        }
+    }
+}
+
+/// Asks, on a thread, whether Git Credential Manager is installed: once (`again`: once more).
+fn ask_whether_gcm_is_installed(ctx: &egui::Context, state: &mut SettingsState, again: bool) {
+    if state.gcm.installed_rx.is_some() || (state.gcm.installed.is_some() && !again) {
+        return;
+    }
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    state.gcm.installed = None;
+    state.gcm.installed_rx = Some(rx);
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("ctrlgit-gcm-check".into())
+        .spawn(move || {
+            let answer = gcm::shared()
+                .installed(again)
+                .map_err(|error| error.to_string());
+            let _ = tx.send(answer);
+            ctx.request_repaint();
+        })
+        .ok();
+}
+
+/// Starts the sign-in of `account` on `kind`: Git Credential Manager may open its window and
+/// the browser, so it runs on a thread, until the user finishes, cancels or it times out.
+fn start_sign_in(
+    ctx: &egui::Context,
+    state: &mut SettingsState,
+    account: &ForgeAccountConfig,
+    kind: HostingKind,
+) {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.gcm.answer = None;
+    state.gcm.sign_in = Some(GcmSignIn {
+        kind,
+        cancel: cancel.clone(),
+        rx,
+    });
+    let account = account.clone();
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("ctrlgit-gcm-sign-in".into())
+        .spawn(move || {
+            let answer = gcm::shared()
+                .sign_in(kind, &account, &cancel)
+                .map(|user| user.connected_sentence(kind))
+                .map_err(|error| error.message);
+            let _ = tx.send(answer);
+            ctx.request_repaint();
+        })
+        .ok();
+}
+
+/// The answers of the threads above: GCM's check, and a sign-in, which switches its account to
+/// Git Credential Manager when it worked.
+fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+    if let Some(rx) = &state.gcm.installed_rx
+        && let Ok(answer) = rx.try_recv()
+    {
+        state.gcm.installed = Some(answer);
+        state.gcm.installed_rx = None;
+    }
+    let Some(job) = &state.gcm.sign_in else {
+        return false;
+    };
+    let Ok(answer) = job.rx.try_recv() else {
+        return false;
+    };
+    let kind = job.kind;
+    state.gcm.sign_in = None;
+    let mut changed = false;
+    if answer.is_ok()
+        && let Some(account) = config.integrations.cloud_account_mut(kind)
+        && account.auth != AccountAuth::CredentialManager
+    {
+        account.auth = AccountAuth::CredentialManager;
+        changed = true;
+    }
+    if state.forge_test_target == Some(ForgeTestTarget::Cloud(kind)) {
+        state.forge_test_status = None;
+    }
+    state.gcm.answer = Some((kind, answer));
     changed
 }
 
@@ -324,10 +572,11 @@ fn test_row(
                     .color(text_dim()),
             );
         } else {
+            let signed_in_with_gcm = account.auth == AccountAuth::CredentialManager;
             let has_token = !account.token.trim().is_empty();
             let test_btn = ui
                 .add_enabled(
-                    has_token && !state.forge_test_loading,
+                    (has_token || signed_in_with_gcm) && !state.forge_test_loading,
                     egui::Button::new("⚡ Test Connection"),
                 )
                 .on_hover_text("Ask the service who the token belongs to");
@@ -350,6 +599,7 @@ fn test_row(
                     .ok();
             }
             if has_token
+                && !signed_in_with_gcm
                 && ui
                     .button("🗑 Clear Token")
                     .on_hover_text("Remove the saved token")

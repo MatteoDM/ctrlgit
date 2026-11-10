@@ -6,7 +6,8 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 |------|-------|
 | 1 | fatta: account degli 8 provider, Settings → Integrations |
 | 2 | fatta: namespace e repository degli 8 provider (core) |
-| 3–8 | da fare |
+| 3 | fatta: accesso dal browser con Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) |
+| 4–8 | da fare |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 

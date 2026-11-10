@@ -361,6 +361,26 @@ impl IntegrationsConfig {
         moved
     }
 
+    /// The cloud account signed in with Git Credential Manager that answers for the server
+    /// `host` (a remote's host), with its service: its token is asked to GCM.
+    pub fn credential_manager_account(
+        &self,
+        host: &str,
+    ) -> Option<(crate::hosting::HostingKind, &ForgeAccountConfig)> {
+        use crate::hosting::HostingKind as K;
+        let name = forge_host_name(host);
+        [K::GitHub, K::Bitbucket, K::AzureDevOps]
+            .into_iter()
+            .filter_map(|kind| Some((kind, self.cloud_account(kind)?)))
+            .find(|(kind, account)| {
+                account.enabled
+                    && account.auth == AccountAuth::CredentialManager
+                    && (kind.is_cloud_host(&name)
+                        || (*kind == K::Bitbucket && name == "api.bitbucket.org")
+                        || (*kind == K::AzureDevOps && name == "ssh.dev.azure.com"))
+            })
+    }
+
     /// The token saved for the server `host` (a remote's host, with or without a scheme or a
     /// port): the account whose configured host is that server, or `None`. Azure DevOps cloud
     /// also answers for its other names (`ssh.dev.azure.com`, `<org>.visualstudio.com`).
@@ -377,8 +397,11 @@ impl IntegrationsConfig {
                 host
             }
         };
+        // An account signed in with Git Credential Manager keeps the token typed before only to
+        // go back to it: its token is GCM's ([`Self::credential_manager_account`]).
         let token = |account: &ForgeAccountConfig| {
-            Some(account.token.trim().to_string()).filter(|t| account.enabled && !t.is_empty())
+            Some(account.token.trim().to_string())
+                .filter(|t| account.enabled && account.auth == AccountAuth::Token && !t.is_empty())
         };
 
         if name == configured(&self.github, "github.com")

@@ -11,6 +11,7 @@
 
 mod azure;
 mod bitbucket;
+pub mod gcm;
 mod github;
 mod gitlab;
 #[cfg(test)]
@@ -349,18 +350,21 @@ impl HostingApi {
 
     /// The API of a configured account, with `token` (from the keychain or Git Credential
     /// Manager). The built-in accounts are the cloud services; a self-hosted server says its
-    /// service in `account.kind`.
+    /// service in `account.kind`. To send requests with the token of the account's way of
+    /// signing in, use [`gcm::CredentialManager::call`].
     pub fn for_account(kind: HostingKind, account: &ForgeAccountConfig, token: &str) -> Self {
         let server = if account.host.trim().is_empty() {
             kind.default_host()
         } else {
             account.host.trim()
         };
-        let mut api = Self::new(
-            kind,
-            server,
-            Credential::for_token(kind, &account.username, token),
-        );
+        // Git Credential Manager's tokens are OAuth tokens, sent as Bearer: never with the
+        // email Bitbucket's API tokens go with.
+        let user = match account.auth {
+            AccountAuth::Token => account.username.as_str(),
+            AccountAuth::CredentialManager => "",
+        };
+        let mut api = Self::new(kind, server, Credential::for_token(kind, user, token));
         match kind {
             HostingKind::AzureDevOps if api.collection.is_empty() => {
                 // Older settings named the organization in the user name.
@@ -599,18 +603,29 @@ pub fn whoami(api: &HostingApi) -> Result<HostingUser, HostingError> {
 }
 
 /// The sentence *Test Connection* shows for `account` on `kind` with `token`; for Azure DevOps
-/// Server also the API version the server answers, to keep in the account.
+/// Server also the API version the server answers, to keep in the account. An account signed
+/// in with Git Credential Manager is tested with its token (`token` is not used), which GCM may
+/// ask the browser for.
 pub fn test_account(
     kind: HostingKind,
     account: &ForgeAccountConfig,
     token: &str,
 ) -> Result<(String, Option<String>), String> {
-    if account.auth == AccountAuth::Token && token.trim().is_empty() {
+    if account.auth == AccountAuth::CredentialManager && gcm::supports(kind) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let user = gcm::shared().call(kind, account, true, &cancel, whoami)?;
+        return Ok((user.connected_sentence(kind), None));
+    }
+    if token.trim().is_empty() {
         return Err("Paste a token first".to_string());
     }
     if !kind.is_cloud() && account.host.trim().is_empty() {
         return Err(format!("{}: enter the server's URL first", kind.label()));
     }
+    let account = &ForgeAccountConfig {
+        auth: AccountAuth::Token,
+        ..account.clone()
+    };
     let mut api = HostingApi::for_account(kind, account, token);
     if kind == HostingKind::AzureDevOpsServer && api.collection.is_empty() {
         return Err(

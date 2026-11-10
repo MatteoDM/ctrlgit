@@ -402,7 +402,13 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         return None;
     }
     let cfg = crate::config::load_config();
-    if let Some(tok) = cfg.integrations.token_for_host(host) {
+    // An account signed in with Git Credential Manager: its token of this session, or one GCM
+    // gives without opening a window (this runs as soon as a repository opens).
+    if let Some((kind, account)) = cfg.integrations.credential_manager_account(host) {
+        if let Some(tok) = crate::hosting::gcm::shared().quiet_token(kind, account) {
+            return Some(tok);
+        }
+    } else if let Some(tok) = cfg.integrations.token_for_host(host) {
         return Some(tok);
     }
 
@@ -476,6 +482,18 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
         }
     }
     None
+}
+
+/// The `Authorization` of an Azure DevOps request: a Microsoft Entra token (a JSON Web Token,
+/// `eyJ…`, what Git Credential Manager gives) as Bearer, a Personal Access Token as the password
+/// of Basic authentication with an empty user.
+fn azure_authorization(token: &str) -> String {
+    let token = token.trim();
+    if token.starts_with("eyJ") {
+        format!("Bearer {token}")
+    } else {
+        format!("Basic {}", to_base64(format!(":{token}").as_bytes()))
+    }
 }
 
 /// `value` percent-encoded for a URL's path segment or query value: everything but
@@ -1075,7 +1093,7 @@ pub fn test_forge_connection(
         }
         ForgeProvider::AzureDevOps => {
             let (_, host_port, path, base_url) = normalize_forge_endpoint(host, "dev.azure.com");
-            let b64_auth = format!("Basic {}", to_base64(format!(":{clean_token}").as_bytes()));
+            let b64_auth = azure_authorization(clean_token);
 
             // Build candidate URLs
             let mut candidates: Vec<String> = Vec::new();
@@ -1203,7 +1221,7 @@ fn fetch_azure_devops_prs_via_rest(
     let mut headers = vec![("Accept", "application/json"), ("User-Agent", "CtrlGit")];
     let b64_token;
     if let Some(ref t) = token {
-        b64_token = format!("Basic {}", to_base64(format!(":{t}").as_bytes()));
+        b64_token = azure_authorization(t);
         headers.push(("Authorization", &b64_token));
     }
 
@@ -3074,5 +3092,13 @@ mod rest_tests {
             Some("Basic OnBhdA==")
         );
         assert_eq!(header(&requests[1], "Authorization"), None);
+    }
+
+    /// Git Credential Manager gives Azure DevOps a Microsoft Entra token, which goes as Bearer;
+    /// a Personal Access Token goes as the password of Basic authentication.
+    #[test]
+    fn azure_takes_an_entra_token_as_bearer_and_a_pat_as_basic() {
+        assert_eq!(azure_authorization(" eyJ0eXAi.x.y "), "Bearer eyJ0eXAi.x.y");
+        assert_eq!(azure_authorization("pat"), "Basic OnBhdA==");
     }
 }

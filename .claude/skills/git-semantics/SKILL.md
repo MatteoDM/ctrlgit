@@ -228,7 +228,13 @@ secret to CtrlGit's own files or logs, and never let a test touch the real keych
 `crate::secrets` (keychain entries `forge:<host>`, `ai:<provider>`; `skip_serializing` in the
 config): tests `tokens_and_keys_are_saved_in_the_keychain_and_never_in_the_config_file`,
 `old_config_files_move_their_secrets_to_the_keychain` (`secrets.rs`),
-`e2e_settings_cloud_and_forge_integrations`.
+`e2e_settings_cloud_and_forge_integrations`. A cloud account signed in with Git Credential Manager
+(`hosting::gcm`) asks GCM alone (`-c credential.helper=` first), keeps the token in memory only,
+`approve`s it once the service accepted it and `reject`s it after a 401 before asking once more
+— only a token of the API: a password saved in GCM, which git still uses, is never erased;
+reads that run on their own never let GCM open a window, and a cancelled sign-in stops git and
+GCM, never the browser. Tests: `a_refused_token_is_rejected_and_asked_for_again_once` and its
+neighbours in `hosting/gcm/tests.rs`, `e2e_cloud_accounts_sign_in_with_git_credential_manager`.
 
 **Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
 from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the

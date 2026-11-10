@@ -18,6 +18,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   service: GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or Azure DevOps Server.
   An Azure DevOps Server has its project collection, and **Test Connection** finds the REST API
   version it answers (TFS 2015 to Azure DevOps Server 2022) and keeps it.
+- **Sign in with browser (Git Credential Manager)** next to the token of the GitHub, Bitbucket
+  and Azure DevOps accounts: Git Credential Manager (installed with Git for Windows) opens the
+  sign-in in the browser and keeps the token; CtrlGit holds it in memory only, never in its
+  keychain entries or `config.json`, tells GCM when the service accepted it and asks again once
+  when it is refused; a password saved in GCM, which the API does not take, is left there for
+  git and the page says to use a token. The account shows how it signed in, with **Use a token instead** to go
+  back; the sign-in can be cancelled, and the page says when GCM is not installed. GitLab.com
+  keeps the token: GCM's GitLab tokens cannot read its API.
 
 ### Changed
 - **Test Connection** asks each service who the token belongs to and shows the answer next to
@@ -27,6 +35,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   cloud services.
 
 ### Fixed
+- Pull requests of Azure DevOps read with a Microsoft Entra token (`eyJ…`, what Git Credential
+  Manager gives) send it as Bearer instead of as a Personal Access Token.
 - On macOS, the **Browse...** save dialog of *Export as Patch* and *Export as Archive*, and
   **Export…** in the Settings, open in the folder they propose instead of the last one macOS
   remembers (rfd 0.18).

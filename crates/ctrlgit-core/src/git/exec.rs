@@ -211,10 +211,33 @@ pub(crate) enum RunStop {
 /// started when `timeout` passes or `cancel` is set. What it is given never shows in a process
 /// list, unlike an argument, and has no length limit: Windows allows about 32 KB of those.
 pub(crate) fn run_stoppable(
+    cmd: Command,
+    input: &[u8],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<std::process::Output, RunStop> {
+    run_stoppable_in(cmd, input, timeout, cancel, StopScope::Everything)
+}
+
+/// What a stop of [`run_stoppable_in`] ends, besides the process it started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum StopScope {
+    /// Everything it started, but the [`GIT_DAEMONS`].
+    #[default]
+    Everything,
+    /// git and the programs git runs for it (a shell, a credential helper such as Git Credential
+    /// Manager), not what those opened for the user: a browser a sign-in started, which may be
+    /// the only window of the user's browser.
+    GitOnly,
+}
+
+/// [`run_stoppable`], stopping what `scope` says when it has to stop.
+pub(crate) fn run_stoppable_in(
     mut cmd: Command,
     input: &[u8],
     timeout: Duration,
     cancel: &AtomicBool,
+    scope: StopScope,
 ) -> Result<std::process::Output, RunStop> {
     fn read_aside(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
@@ -227,13 +250,14 @@ pub(crate) fn run_stoppable(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A group of its own, stopped whole; git alone otherwise, so a browser it led to open stays.
     #[cfg(unix)]
-    {
+    if scope == StopScope::Everything {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().map_err(RunStop::Failed)?;
-    let tree = ProcessTree::of(&child);
+    let tree = ProcessTree::of(&child, scope);
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -281,14 +305,16 @@ pub(crate) fn run_stoppable(
 struct ProcessTree {
     #[cfg(windows)]
     job: Option<Job>,
+    scope: StopScope,
 }
 
 impl ProcessTree {
     #[cfg_attr(not(windows), allow(unused_variables))]
-    fn of(child: &std::process::Child) -> Self {
+    fn of(child: &std::process::Child, scope: StopScope) -> Self {
         Self {
             #[cfg(windows)]
             job: Job::holding(child),
+            scope,
         }
     }
 }
@@ -339,16 +365,22 @@ impl Job {
         assigned.then_some(job)
     }
 
-    /// Stops every process in the job but the [`GIT_DAEMONS`]. One by one, not with
-    /// `TerminateJobObject`, which would stop those too. A process may start another between
-    /// the listing and its end: the listing is read again until it brings nothing new.
-    fn stop_all(&self) {
+    /// Stops every process in the job but the [`GIT_DAEMONS`] (with [`StopScope::GitOnly`], only
+    /// git's own programs). One by one, not with `TerminateJobObject`, which would stop those
+    /// too. A process may start another between the listing and its end: the listing is read
+    /// again until it brings nothing new.
+    fn stop_all(&self, scope: StopScope) {
         let mut stopped = std::collections::HashSet::new();
         for _ in 0..20 {
             let Some(ids) = self.process_ids() else {
-                // The list could not be read: everything, daemons too, rather than nothing.
-                // SAFETY: the handle is open until `drop`.
-                unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+                // The list could not be read: everything, daemons too, rather than nothing; but
+                // never what a sign-in opened for the user.
+                if scope == StopScope::Everything {
+                    // SAFETY: the handle is open until `drop`.
+                    unsafe {
+                        windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1)
+                    };
+                }
                 return;
             };
             let new: Vec<u32> = ids.into_iter().filter(|id| !stopped.contains(id)).collect();
@@ -356,7 +388,7 @@ impl Job {
                 return;
             }
             for id in new {
-                stop_unless_git_daemon(id);
+                stop_unless_spared(id, scope);
                 stopped.insert(id);
             }
         }
@@ -409,10 +441,11 @@ impl Job {
     }
 }
 
-/// Stops the process `id`, unless it runs one of the [`GIT_DAEMONS`]. A process that is gone
-/// already, or that cannot be opened, is left as it is.
+/// Stops the process `id`, unless it runs one of the [`GIT_DAEMONS`] or, with
+/// [`StopScope::GitOnly`], anything but git's own programs. A process that is gone already, or
+/// that cannot be opened, is left as it is.
 #[cfg(windows)]
-fn stop_unless_git_daemon(id: u32) {
+fn stop_unless_spared(id: u32, scope: StopScope) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
@@ -423,12 +456,39 @@ fn stop_unless_git_daemon(id: u32) {
     if process.is_null() {
         return;
     }
-    if !command_line(process).is_some_and(|line| runs_a_git_daemon(&line)) {
+    let line = command_line(process);
+    let spared = match scope {
+        StopScope::Everything => line.is_some_and(|line| runs_a_git_daemon(&line)),
+        StopScope::GitOnly => !line.is_some_and(|line| is_git_program(&line)),
+    };
+    if !spared {
         // SAFETY: the handle was just opened with `PROCESS_TERMINATE`.
         unsafe { TerminateProcess(process, 1) };
     }
     // SAFETY: opened above, closed only here.
     unsafe { CloseHandle(process) };
+}
+
+/// Whether `command_line` starts git or a program git runs for itself: `git`, `git-*` (Git
+/// Credential Manager is `git-credential-manager`), the shell of a `!` helper and the small
+/// programs a helper script runs. A browser, or anything else a helper opened for the user, is
+/// not.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_git_program(command_line: &str) -> bool {
+    let line = command_line.trim_start();
+    let program = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or(quoted),
+        None => line.split_whitespace().next().unwrap_or(line),
+    };
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    name == "git"
+        || name.starts_with("git-")
+        || matches!(name, "sh" | "bash" | "dash" | "cat" | "sleep")
 }
 
 /// The command line `process` was started with, `None` when Windows does not give it.
@@ -498,7 +558,7 @@ impl Drop for Job {
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
     #[cfg(unix)]
-    if let Ok(group) = i32::try_from(child.id()) {
+    if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
         // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
         // group.
         unsafe { libc::kill(-group, libc::SIGTERM) };
@@ -512,15 +572,18 @@ fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
     #[cfg(windows)]
     {
         if let Some(job) = &tree.job {
-            job.stop_all();
+            job.stop_all(tree.scope);
         }
-        let mut taskkill = Command::new("taskkill");
-        hide_console_window(&mut taskkill);
-        let _ = taskkill
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // `taskkill /T` walks every process git started, a browser too.
+        if tree.scope == StopScope::Everything {
+            let mut taskkill = Command::new("taskkill");
+            hide_console_window(&mut taskkill);
+            let _ = taskkill
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -990,7 +1053,7 @@ fn git_exec_raw<S: AsRef<str>>(
 
     // Only a command that can be cancelled is ever stopped.
     let tree = if cancel.is_some() {
-        ProcessTree::of(&child)
+        ProcessTree::of(&child, StopScope::Everything)
     } else {
         ProcessTree::default()
     };
@@ -1343,6 +1406,29 @@ mod tests {
             "",
         ] {
             assert!(!runs_a_git_daemon(line), "{line}");
+        }
+    }
+
+    /// A cancelled sign-in stops git and Git Credential Manager, never the browser GCM opened.
+    #[test]
+    fn a_sign_in_stops_git_and_its_helpers_but_not_the_browser() {
+        for line in [
+            r#""C:\Program Files\Git\mingw64\bin\git.exe" credential fill"#,
+            r#""C:\Program Files\Git\mingw64\bin\git-credential-manager.exe" get"#,
+            r#""C:\Program Files\Git\usr\bin\sh.exe" -c 'helper.sh' get"#,
+            r"C:\Git\mingw64\libexec\git-core\git-remote-https.exe origin",
+            "/usr/bin/git credential fill",
+            "sleep 1",
+        ] {
+            assert!(is_git_program(line), "{line}");
+        }
+        for line in [
+            r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --single-argument https://github.com/login"#,
+            "/usr/lib/firefox/firefox https://github.com/login",
+            r"C:\Windows\System32\cmd.exe /c start https://github.com",
+            "",
+        ] {
+            assert!(!is_git_program(line), "{line}");
         }
     }
 

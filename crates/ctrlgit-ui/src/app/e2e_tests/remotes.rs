@@ -1112,6 +1112,183 @@ fn e2e_settings_say_when_the_keychain_cannot_keep_a_token() {
     );
 }
 
+/// A web server on 127.0.0.1 answering every request with `body` (status 200): the service's
+/// REST API for the sign-in's "who am I". Returns its address.
+fn api_answering(body: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                line.clear();
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+/// A stand-in for Git Credential Manager in `dir`: the credential helper git runs writes each
+/// action to `calls` and answers `get` with a token; a file `slow` makes it wait as a sign-in in
+/// the browser would. With `installed` false, git does not find GCM.
+fn fake_gcm(dir: &Path, api: &str, installed: bool) -> ctrlgit_core::hosting::gcm::Helper {
+    fs::create_dir_all(dir).unwrap();
+    let dir_text = dir.to_string_lossy().replace('\\', "/");
+    let script = [
+        "#!/bin/sh".to_string(),
+        format!("dir='{dir_text}'"),
+        r#"echo "$1" >> "$dir/calls""#.to_string(),
+        r#"cat > /dev/null"#.to_string(),
+        r#"if [ "$1" != get ]; then exit 0; fi"#.to_string(),
+        r#"i=0; while [ -f "$dir/slow" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done"#
+            .to_string(),
+        r#"printf 'username=octo\npassword=gho_gcm-secret-token\n'"#.to_string(),
+    ]
+    .join("\n");
+    fs::write(dir.join("helper.sh"), script + "\n").unwrap();
+    let version_args = if installed {
+        vec!["--version".to_string()]
+    } else {
+        vec![
+            "credential-ctrlgit-test-missing".to_string(),
+            "--version".to_string(),
+        ]
+    };
+    ctrlgit_core::hosting::gcm::Helper {
+        helper: format!("!sh '{dir_text}/helper.sh'"),
+        version_args,
+        api_base: Some(api.to_string()),
+    }
+}
+
+#[test]
+fn e2e_cloud_accounts_sign_in_with_git_credential_manager() {
+    run_isolated!(
+        "e2e_cloud_accounts_sign_in_with_git_credential_manager",
+        |area| {
+            use ctrlgit_core::config::AccountAuth;
+            use ctrlgit_core::hosting::gcm;
+            const SIGN_IN: &str = "Sign in with browser (Git Credential Manager)";
+            let repo = fixture_repo(area);
+            let keychain = FakeKeychain::default();
+            ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
+            let api = api_answering(r#"{"login":"octocat","name":null,"id":1}"#);
+            let gcm_dir = area.join("gcm");
+            let calls = || fs::read_to_string(gcm_dir.join("calls")).unwrap_or_default();
+
+            // Without Git Credential Manager the page says so, and the token stays the way in.
+            gcm::shared().use_helper(fake_gcm(&gcm_dir, &api, false));
+            let mut d = Driver::open(&repo);
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.run_until("the check for Git Credential Manager", |app| {
+                app.settings_state.gcm.installed.is_some()
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Git Credential Manager is not installed."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Personal Access Token (PAT)"));
+            d.click_label(SIGN_IN);
+            d.settle();
+            assert!(d.app.settings_state.gcm.sign_in.is_none(), "disabled");
+            assert_eq!(calls(), "");
+
+            // Installed: the sign-in asks GCM, checks the token and tells GCM it worked.
+            gcm::shared().use_helper(fake_gcm(&gcm_dir, &api, true));
+            d.click_label("Check Again");
+            d.run_until("the check for Git Credential Manager", |app| {
+                matches!(app.settings_state.gcm.installed, Some(Ok(_)))
+            });
+            d.settle();
+            d.click_label(SIGN_IN);
+            d.run_until("the sign-in", |app| {
+                app.settings_state.gcm.sign_in.is_none() && app.settings_state.gcm.answer.is_some()
+            });
+            d.settle();
+            assert_eq!(
+                d.app.config.integrations.github.auth,
+                AccountAuth::CredentialManager
+            );
+            for shown in [
+                "Connected to GitHub.com as @octocat",
+                "Signed in with Git Credential Manager",
+                "✓ Git Credential Manager",
+                "Use a token instead",
+            ] {
+                assert!(d.has(shown), "{shown}: {:?}", d.visible_labels());
+            }
+            assert!(!d.has("Personal Access Token (PAT)"));
+            assert_eq!(calls(), "get\nstore\n");
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            // The token stays in memory: not on the page, in the keychain or in config.json.
+            ctrlgit_core::secrets::flush(Duration::from_secs(10));
+            assert!(!d.has_text_starting_with("gho_"));
+            assert_eq!(keychain.get("forge:github.com"), None);
+            let file = config_file();
+            assert!(file.contains("\"credentialManager\""), "{file}");
+            assert!(!file.contains("gcm-secret-token"), "{file}");
+            // The pull requests of a github.com repository get it, without asking GCM again.
+            assert_eq!(
+                ctrlgit_core::forge::get_saved_forge_token(
+                    ctrlgit_core::ForgeProvider::GitHub,
+                    "github.com"
+                )
+                .as_deref(),
+                Some("gho_gcm-secret-token")
+            );
+            assert_eq!(calls(), "get\nstore\n");
+
+            // Back to a token.
+            d.click_label("Use a token instead");
+            d.settle();
+            assert_eq!(d.app.config.integrations.github.auth, AccountAuth::Token);
+            assert!(d.has("Personal Access Token (PAT)"));
+            assert!(!d.has("Signed in with Git Credential Manager"));
+
+            // A sign-in waiting for the browser can be cancelled; the account keeps its token.
+            fs::write(gcm_dir.join("slow"), "").unwrap();
+            d.click_label(SIGN_IN);
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Waiting for the browser…"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel");
+            d.run_until("the cancelled sign-in", |app| {
+                app.settings_state.gcm.sign_in.is_none()
+            });
+            d.settle();
+            assert!(d.has("Sign-in cancelled"), "{:?}", d.visible_labels());
+            assert_eq!(d.app.config.integrations.github.auth, AccountAuth::Token);
+            let _ = fs::remove_file(gcm_dir.join("slow"));
+
+            // GitLab.com: GCM's tokens can't read its API, so no button but the reason.
+            d.click_label("GitLab");
+            d.settle();
+            assert!(!d.has(SIGN_IN));
+            assert!(
+                d.has_text_starting_with("Git Credential Manager's GitLab tokens"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
     run_isolated!(

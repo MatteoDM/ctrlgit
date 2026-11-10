@@ -257,6 +257,25 @@ pub enum ForgeTestTarget {
 /// What a *Test Connection* answered: the sentence, and an Azure DevOps Server's API version.
 pub type ForgeTestAnswer = (ForgeTestTarget, Result<(String, Option<String>), String>);
 
+/// *Sign in with browser (Git Credential Manager)* of the cloud accounts.
+#[derive(Default)]
+pub struct GcmState {
+    /// GCM's version, or why it is not there: asked once, on a thread, the first time a cloud
+    /// account shows (a process start, never in a frame).
+    pub installed: Option<Result<String, String>>,
+    pub installed_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    /// The sign-in running: GCM's window or the browser may be open.
+    pub sign_in: Option<GcmSignIn>,
+    /// What the last sign-in answered, for its account: "Connected to … as …" or why not.
+    pub answer: Option<(ctrlgit_core::hosting::HostingKind, Result<String, String>)>,
+}
+
+pub struct GcmSignIn {
+    pub kind: ctrlgit_core::hosting::HostingKind,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub rx: crossbeam_channel::Receiver<Result<String, String>>,
+}
+
 pub struct SettingsState {
     pub active_category: SettingsCategory,
     pub forge_active_tab: ForgeTab,
@@ -266,6 +285,7 @@ pub struct SettingsState {
     pub forge_test_loading: bool,
     pub forge_test_rx: Option<crossbeam_channel::Receiver<ForgeTestAnswer>>,
     pub forge_show_token: bool,
+    pub gcm: GcmState,
     pub custom_host_input: String,
     pub custom_token_input: String,
     /// The service of the self-hosted server about to be added.
@@ -337,6 +357,7 @@ impl Default for SettingsState {
             forge_test_loading: false,
             forge_test_rx: None,
             forge_show_token: false,
+            gcm: GcmState::default(),
             custom_host_input: String::new(),
             custom_token_input: String::new(),
             custom_kind_input: ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
