@@ -12,6 +12,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- On macOS, the **Browse...** save dialog of *Export as Patch* and *Export as Archive*, and
+  **Export…** in the Settings, open in the folder they propose instead of the last one macOS
+  remembers (rfd 0.18).
+
 ## [0.15.1] - 2026-11-08
 
 ### Changed
