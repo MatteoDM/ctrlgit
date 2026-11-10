@@ -65,7 +65,7 @@ Risultati della review pianificata in `PIANO_CODE_REVIEW.md`, sul commit `11e465
 | 5.7 | Basso | Riprodotto | Alt+← mentre si scrive chiude il file aperto o porta al repository padre | **Corretto** |
 | 5.8 | Basso | Verificato sul codice | Alcuni errori si vedono come notizie: 5 secondi, in blu, senza link alla Git Console | **Corretto in parte** (vedi sotto e *Terza ripresa*) |
 | 6.1 | Medio | Riprodotto | Diff di 100.000 righe: 11,6 ms per frame invece di 2,3 (il controllo "binario o LFS" rilegge tutto il diff) | **Corretto** |
-| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | **Corretto in parte** (vedi sotto) |
+| 6.2 | Medio | Riprodotto | La barra laterale disegna tutti i ref a ogni frame: 17,6 ms con 9.399 ref | **Corretto in parte**, il resto accettato con i numeri di Windows (vedi *Quinta ripresa*) |
 | 6.3 | Medio | Riprodotto | Le liste dei file cambiati passano su tutte le righe: 13,3 ms con 50.001 file | **Corretto** |
 | 6.4 | Basso | Riprodotto | Scheda Files con le cartelle aperte: 12,4 ms per frame con 80.001 file | **Corretto** |
 | 6.5 | Basso | Riprodotto | Palette dei file: `git ls-files` sul thread UI, ricerca su tutti i file a ogni tasto | **Corretto** (la ricerca in un secondo passo, vedi *Ripresa*) |
@@ -3399,3 +3399,32 @@ differenza è carico della macchina.
 **Verifica** (Windows 11, antivirus aziendale): `cargo fmt --all --check` e `cargo clippy
 --workspace --all-targets --locked -- -D warnings` puliti; `cargo test --workspace --locked
 --no-fail-fast`: 1065 superati, 0 falliti, 9 ignorati in 36 binari.
+
+### Quinta ripresa: la barra laterale misurata su Windows (2026-11-10, da `75cf905`)
+
+Rimandato nella *Terza ripresa* in attesa di una misura su un repository vero, su Windows. Nuovo
+benchmark `bench_sidebar` (`app/e2e_tests/bench.rs`): frame con il puntatore che si muove sul
+grafo, ogni caso misurato alternando barra visibile e nascosta; la differenza fra le due mediane
+è la barra (layout, righe e tassellazione). Release, `--features heap-count`, due giri.
+
+| Caso | GIMP (59.515 commit; 1 branch locale, 1.099 remoti, 292 tag): barra / frame | Sintetico (3.200 locali, 5.000 remoti, 1.199 tag su commit diversi): barra / frame |
+| :--- | :--- | :--- |
+| Sezioni di default (LOCAL e REMOTE aperte) | 0,48–0,50 / 0,93 ms | 2,13–2,20 / 2,8 ms |
+| Anche TAGS aperta | 0,50 / 0,93 ms | 2,15–2,19 / 2,8 ms |
+| Filtro "a" | 0,48 / 0,92 ms | 2,5–4,0 / 3,2–5,0 ms |
+| Filtro che non trova niente | 0,26 / 0,70 ms | 1,7–2,1 / 2,7 ms |
+
+Il frame senza barra è 0,4–1 ms in entrambi. Su un repository vero la barra costa mezzo
+millisecondo. Con 9.399 ref è 2,1 ms (1,8 su Linux) e, con un filtro scritto, il frame arriva
+a 5 ms, sopra il budget di 4. L'ultima riga dice da dove viene: senza nessuna riga da mostrare
+restano 1,7–2,1 ms, cioè il minuscolo di ogni nome, `branch_tree::build` e i controlli "tutti
+nascosti" su ogni ref a ogni frame, non il disegno.
+
+**Deciso con l'utente**: chiuso così, con questi numeri. La correzione che li toglierebbe (nomi
+in minuscolo e alberi tenuti fra un frame e l'altro, ricostruiti quando cambiano i ref o il
+filtro) resta nella skill `performance` fra i costi noti, con `bench_sidebar` per misurarla.
+
+Il repository sintetico si rifà con `scripts/bench_repos.py history <dir> 30000 1` più 9.000 ref
+aggiunti con `git update-ref --stdin`, ognuno su un commit diverso. Un primo giro con tutti i ref
+sullo stesso commit dava 9,5 ms anche senza barra: è la riga del grafo con 9.399 etichette, un
+caso che un repository vero non ha.

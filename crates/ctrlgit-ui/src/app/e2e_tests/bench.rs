@@ -903,3 +903,83 @@ fn bench_conflicts() {
     report("save and open the next conflict (2 frames)", saves);
     eprintln!("git processes per save: {processes}");
 }
+
+/// What the refs sidebar adds to an idle frame of the graph, by its sections and with a filter:
+/// each case is timed with the sidebar shown and hidden, alternating, so the difference is the
+/// sidebar (its layout, its rows and their tessellation).
+/// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib
+/// bench_sidebar -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_sidebar() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    d.settle();
+    {
+        let repo = d.app.repo_state.as_ref().unwrap();
+        eprintln!(
+            "{} local branches, {} remote branches, {} tags",
+            repo.branches.len(),
+            repo.remote_branches.len(),
+            repo.tags.len()
+        );
+    }
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let median = |mut times: Vec<Duration>| {
+        times.sort();
+        times[times.len() / 2]
+    };
+    // A frame with the pointer over the graph, as when the mouse moves there.
+    let over_graph = pos2(900.0, 500.0);
+    let measure = |d: &mut Driver, what: &str| {
+        let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+        for round in 0..20 {
+            for show in [round % 2 == 0, round % 2 != 0] {
+                d.app.config.show_sidebar = show;
+                for _ in 0..3 {
+                    d.step(vec![Event::PointerMoved(over_graph)]);
+                }
+                for _ in 0..10 {
+                    let started = std::time::Instant::now();
+                    d.step(vec![Event::PointerMoved(over_graph)]);
+                    if show { &mut shown } else { &mut hidden }.push(started.elapsed());
+                }
+            }
+        }
+        let (shown, hidden) = (median(shown), median(hidden));
+        eprintln!(
+            "{what}: frame {:.2} ms with the sidebar, {:.2} ms without: sidebar {:.2} ms",
+            ms(shown),
+            ms(hidden),
+            ms(shown.saturating_sub(hidden))
+        );
+    };
+
+    measure(&mut d, "default sections (local and remote open)");
+    d.app.sidebar_state.tags_open = true;
+    measure(&mut d, "tags open too");
+    d.app.sidebar_state.refs_filter = "a".into();
+    measure(&mut d, "filter \"a\"");
+    d.app.sidebar_state.refs_filter = "zzzz".into();
+    measure(&mut d, "filter matching nothing");
+    d.app.config.show_sidebar = true;
+}

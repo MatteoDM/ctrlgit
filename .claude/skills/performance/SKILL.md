@@ -247,6 +247,13 @@ files (until each diff is drawn, and the first frame, where the layout is built)
 CTRLGIT_BENCH_REPO=<clone> CTRLGIT_BENCH_FILE=src/big.rs CTRLGIT_BENCH_BASE=HEAD~15 cargo test --release -p ctrlgit-ui --features heap-count --lib bench_code_diff -- --ignored --nocapture
 ```
 
+What the refs sidebar adds to a frame, by its sections and with a filter (any repository with
+many refs; the sidebar is timed shown and hidden, alternating):
+
+```bash
+CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-ui --features heap-count --lib bench_sidebar -- --ignored --nocapture
+```
+
 `bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with
 AccessKit off, as the window does without a screen reader: with it on, a long `TextEdit` builds
 a node per row and the numbers are 2× too slow. Turn it on only for the untimed frame that
@@ -309,7 +316,10 @@ prints before committing.
 
 Known remaining costs worth attacking next: the sidebar still visits every row of its open
 sections, builds the branch trees and (with a filter) lowercases every name each frame (1.8 ms
-with 9 400 refs); the working changes as a tree compare the whole list each frame to know
+with 9 400 refs on Linux; on Windows 2.1 ms, 2.5–4 ms with a filter typed, 1.7 ms even when the
+filter shows no row, 0.5 ms on GIMP's 1 400 refs — `bench_sidebar`; accepted as is in the code
+review, the fix is keeping the lowercased names and built trees until the refs or the filter
+change); the working changes as a tree compare the whole list each frame to know
 whether to build the tree again (0.7 ms with 50 000 files); Ctrl+P searches all the files on each
 key (33 ms with 80 000); the graph keeps a line of each commit's description (at most 200 bytes), read with the log: 4% on loading 30 000 commits (565 → 590 ms) and 0.8 MB more without bodies, what the rows show; selecting a commit walks the loaded rows once to tell whether it is
 on HEAD's branch (`branch_menu::is_ancestor`, a map of every row: one 17 ms frame per newly
