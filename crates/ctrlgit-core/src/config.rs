@@ -385,6 +385,17 @@ impl IntegrationsConfig {
     /// port): the account whose configured host is that server, or `None`. Azure DevOps cloud
     /// also answers for its other names (`ssh.dev.azure.com`, `<org>.visualstudio.com`).
     pub fn token_for_host(&self, host: &str) -> Option<String> {
+        self.token_account_for_host(host)
+            .map(|(_, account)| account.token.trim().to_string())
+    }
+
+    /// The account whose token answers for the server `host`, as [`Self::token_for_host`]
+    /// finds it, with its service: an enabled account with a token typed in Settings.
+    pub fn token_account_for_host(
+        &self,
+        host: &str,
+    ) -> Option<(crate::hosting::HostingKind, &ForgeAccountConfig)> {
+        use crate::hosting::HostingKind as K;
         let name = forge_host_name(host);
         if name.is_empty() {
             return None;
@@ -399,41 +410,40 @@ impl IntegrationsConfig {
         };
         // An account signed in with Git Credential Manager keeps the token typed before only to
         // go back to it: its token is GCM's ([`Self::credential_manager_account`]).
-        let token = |account: &ForgeAccountConfig| {
-            Some(account.token.trim().to_string())
-                .filter(|t| account.enabled && account.auth == AccountAuth::Token && !t.is_empty())
+        let has_token = |account: &ForgeAccountConfig| {
+            account.enabled
+                && account.auth == AccountAuth::Token
+                && !account.token.trim().is_empty()
         };
 
-        if name == configured(&self.github, "github.com")
-            && let Some(t) = token(&self.github)
-        {
-            return Some(t);
+        if name == configured(&self.github, "github.com") && has_token(&self.github) {
+            return Some((K::GitHub, &self.github));
         }
-        if name == configured(&self.gitlab, "gitlab.com")
-            && let Some(t) = token(&self.gitlab)
-        {
-            return Some(t);
+        if name == configured(&self.gitlab, "gitlab.com") && has_token(&self.gitlab) {
+            return Some((K::GitLab, &self.gitlab));
         }
         let azure = configured(&self.azure_devops, "dev.azure.com");
         let azure_cloud = azure == "dev.azure.com"
             && (name == "ssh.dev.azure.com"
                 || name == "visualstudio.com"
                 || name.ends_with(".visualstudio.com"));
-        if (name == azure || azure_cloud)
-            && let Some(t) = token(&self.azure_devops)
-        {
-            return Some(t);
+        if (name == azure || azure_cloud) && has_token(&self.azure_devops) {
+            return Some((K::AzureDevOps, &self.azure_devops));
         }
         let bitbucket = configured(&self.bitbucket, "bitbucket.org");
         if (name == bitbucket || (bitbucket == "bitbucket.org" && name == "api.bitbucket.org"))
-            && let Some(t) = token(&self.bitbucket)
+            && has_token(&self.bitbucket)
         {
-            return Some(t);
+            return Some((K::Bitbucket, &self.bitbucket));
         }
         self.custom_hosts
             .iter()
             .filter(|custom| forge_host_name(&custom.host) == name)
-            .find_map(token)
+            .find(|custom| has_token(custom))
+            .map(|custom| {
+                let kind = custom.kind.unwrap_or_else(|| K::guess_server(&custom.host));
+                (kind, custom)
+            })
     }
 }
 

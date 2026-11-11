@@ -97,6 +97,179 @@ fn an_account_gives_its_server_collection_and_api_version() {
 }
 
 #[test]
+fn an_azure_organization_can_be_given_by_its_url() {
+    // Pasted from the browser's address bar: before, the whole URL went into the request's
+    // path and Azure answered 400 ("A potentially dangerous Request.Path value").
+    for typed in [
+        "contoso",
+        " contoso/ ",
+        "https://dev.azure.com/contoso/",
+        "https://dev.azure.com/contoso",
+        "dev.azure.com/contoso/Project%20One/_git/repo",
+        "HTTPS://DEV.AZURE.COM/contoso/",
+        "https://contoso.visualstudio.com/",
+        "contoso.visualstudio.com/DefaultCollection",
+        "https://me@dev.azure.com/contoso/",
+    ] {
+        let account = ForgeAccountConfig {
+            username: typed.into(),
+            ..crate::config::default_azure_devops_account()
+        };
+        let api = HostingApi::for_account(HostingKind::AzureDevOps, &account, "pat");
+        assert_eq!(api.collection, "contoso", "{typed:?}");
+    }
+
+    // Only the service's address: no organization, as an empty field.
+    let account = ForgeAccountConfig {
+        username: "https://dev.azure.com/".into(),
+        ..crate::config::default_azure_devops_account()
+    };
+    let api = HostingApi::for_account(HostingKind::AzureDevOps, &account, "pat");
+    assert_eq!(api.collection, "");
+}
+
+#[test]
+fn a_server_page_pasted_from_the_browser_gives_the_servers_api() {
+    let bases = |kind, server: &str| {
+        let api = HostingApi::new(kind, server, Credential::Anonymous);
+        (api.web_base, api.api_base)
+    };
+    let pair = |web: &str, api: &str| (web.to_string(), api.to_string());
+    use HostingKind as K;
+
+    // GitHub Enterprise Server is served at the root; GitHub Enterprise Cloud with data
+    // residency has its API on a host of its own.
+    for pasted in [
+        "https://github.corp.example/my-org/app",
+        "github.corp.example/my-org/app/pulls",
+        "https://github.corp.example/api/v3",
+    ] {
+        assert_eq!(
+            bases(K::GitHubEnterprise, pasted),
+            pair(
+                "https://github.corp.example",
+                "https://github.corp.example/api/v3"
+            ),
+            "{pasted}"
+        );
+    }
+    assert_eq!(
+        bases(K::GitHubEnterprise, "https://octocorp.ghe.com/team/app"),
+        pair("https://octocorp.ghe.com", "https://api.octocorp.ghe.com")
+    );
+
+    // GitLab under a path keeps it; GitLab's own pages are cut.
+    for pasted in [
+        "https://git.corp.example/gitlab",
+        "https://git.corp.example/gitlab/-/user_settings/personal_access_tokens",
+        "https://git.corp.example/gitlab/dashboard/projects",
+        "https://git.corp.example/gitlab/api/v4",
+    ] {
+        assert_eq!(
+            bases(K::GitLabSelfManaged, pasted),
+            pair(
+                "https://git.corp.example/gitlab",
+                "https://git.corp.example/gitlab/api/v4"
+            ),
+            "{pasted}"
+        );
+    }
+    assert_eq!(
+        bases(
+            K::GitLabSelfManaged,
+            "https://git.corp.example/team/app/-/tree/main"
+        )
+        .1,
+        "https://git.corp.example/team/app/api/v4",
+        "a project page can't be told from a server's path: the server's answer says so"
+    );
+
+    // Bitbucket Data Center.
+    for pasted in [
+        "https://stash.corp.example/bitbucket",
+        "https://stash.corp.example/bitbucket/projects/APP/repos/app/browse",
+        "https://stash.corp.example/bitbucket/scm/app/app.git",
+        "https://stash.corp.example/bitbucket/rest/api/1.0",
+    ] {
+        assert_eq!(
+            bases(K::BitbucketDataCenter, pasted),
+            pair(
+                "https://stash.corp.example/bitbucket",
+                "https://stash.corp.example/bitbucket/rest/api/1.0"
+            ),
+            "{pasted}"
+        );
+    }
+
+    // Azure DevOps Server: the pages after the collection, and the collection itself.
+    for (pasted, collection) in [
+        ("https://tfs.corp.example/tfs", "DefaultCollection"),
+        (
+            "https://tfs.corp.example/tfs/DefaultCollection/App/_git/app",
+            "DefaultCollection",
+        ),
+        (
+            "https://tfs.corp.example/tfs/Default%20Collection/_usersSettings/tokens",
+            "Default Collection",
+        ),
+        // A collection named as the path older servers are under is never cut.
+        ("https://tfs.corp.example/tfs", "tfs"),
+    ] {
+        let account = ForgeAccountConfig {
+            host: pasted.into(),
+            kind: Some(K::AzureDevOpsServer),
+            collection: collection.into(),
+            ..ForgeAccountConfig::default()
+        };
+        let api = HostingApi::for_account(K::AzureDevOpsServer, &account, "pat");
+        assert_eq!(api.api_base, "https://tfs.corp.example/tfs", "{pasted}");
+        assert_eq!(api.collection, collection);
+    }
+}
+
+#[test]
+fn a_bitbucket_api_token_without_its_email_is_said() {
+    let server = Server::answering(vec![answer(401, "")]);
+    let account = ForgeAccountConfig {
+        token: "ATATT3xFfGF0-test".into(),
+        ..crate::config::default_bitbucket_account()
+    };
+    let api = HostingApi::for_account(HostingKind::Bitbucket, &account, &account.token)
+        .at(&server.base, &server.base);
+    let error = whoami(&api).unwrap_err();
+    assert!(error.is_unauthorized(), "{error:?}");
+    assert!(error.message.contains("Atlassian Account Email"), "{error}");
+}
+
+#[test]
+fn an_azure_organization_given_by_its_url_reaches_the_api_by_its_name() {
+    let server = Server::answering(vec![
+        // The profile refuses a token made for one organization…
+        answer(401, r#"{"message":"TF400813: not authorized"}"#),
+        // …and the organization says who it is.
+        answer(
+            200,
+            r#"{"authenticatedUser":{"id":"u-1","providerDisplayName":"Ada","properties":{"Account":{"$value":"ada@corp.example"}}}}"#,
+        ),
+    ]);
+    let account = ForgeAccountConfig {
+        username: "https://dev.azure.com/contoso/".into(),
+        ..crate::config::default_azure_devops_account()
+    };
+    let api = HostingApi::for_account(HostingKind::AzureDevOps, &account, "pat")
+        .at(&server.base, &server.base);
+    let user = whoami(&api).unwrap();
+    assert_eq!(user.login, "ada@corp.example");
+    assert_eq!(
+        server.paths(),
+        [
+            "/_apis/profile/profiles/me?api-version=7.1",
+            "/contoso/_apis/connectionData",
+        ]
+    );
+}
+
+#[test]
 fn each_service_gets_the_kind_of_credential_it_takes() {
     assert_eq!(
         Credential::for_token(HostingKind::GitHub, "", " ghp_x "),

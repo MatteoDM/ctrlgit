@@ -774,6 +774,9 @@ pub struct CtrlGitApp {
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
     applied_theme: Option<crate::theme::ThemeColors>,
+    /// The hosting accounts last given to git (`account_credentials`), so they are given again
+    /// only when Settings change them, not every frame.
+    applied_accounts: Option<ctrlgit_core::config::IntegrationsConfig>,
     /// The UI zoom factor last applied, kept in sync with `config.ui_zoom_factor` and `ctx.zoom_factor()`.
     applied_zoom: f32,
     pub status_after_refresh: Option<String>,
@@ -1166,6 +1169,7 @@ impl CtrlGitApp {
             code_view_settled: false,
             redo_available: false,
             applied_theme: None,
+            applied_accounts: None,
             applied_zoom: initial_zoom,
             status_after_refresh: None,
 

@@ -517,6 +517,21 @@ fn url_encode_project_path(project_path: &str) -> String {
     out
 }
 
+/// Where the REST API of the GitHub at `host_port` starts: `api.github.com` for GitHub.com,
+/// `api.<name>.ghe.com` for GitHub Enterprise Cloud with data residency (`<name>.ghe.com`),
+/// `<server>/api/v3` for GitHub Enterprise Server — always at the server's root, which is the
+/// only place GitHub Enterprise Server is served from.
+pub fn github_api_base(scheme: &str, host_port: &str) -> String {
+    let host = host_port.to_ascii_lowercase();
+    if host == "github.com" || host == "www.github.com" {
+        "https://api.github.com".to_string()
+    } else if host.ends_with(".ghe.com") && !host.starts_with("api.") {
+        format!("https://api.{host}")
+    } else {
+        format!("{scheme}://{host_port}/api/v3")
+    }
+}
+
 /// Normalizes a user-provided or remote host/URL into:
 /// - `scheme`: `"https"` or `"http"` (preserves `"http"` if explicitly provided or on port 8080)
 /// - `host_port`: host and port, e.g. `"tfs.corp.local:8080"` or `"dev.azure.com"`
@@ -918,12 +933,8 @@ fn fetch_github_prs_via_rest(
         "closed" | "merged" => "closed",
         _ => "open",
     };
-    let (_, host_port, _, base_url) = normalize_forge_endpoint(host, "github.com");
-    let api_base = if host_port.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com".to_string()
-    } else {
-        format!("{base_url}/api/v3")
-    };
+    let (scheme, host_port, _, _) = normalize_forge_endpoint(host, "github.com");
+    let api_base = github_api_base(&scheme, &host_port);
     let url = format!("{api_base}/repos/{project_path}/pulls?state={rest_state}&per_page=50");
 
     let run_curl_gh = |token: Option<&str>| -> Result<(Vec<u8>, u16, String), String> {
@@ -1027,12 +1038,8 @@ pub fn test_forge_connection(
 
     match provider {
         ForgeProvider::GitHub => {
-            let (_, host_port, _, base_url) = normalize_forge_endpoint(host, "github.com");
-            let url = if host_port.eq_ignore_ascii_case("github.com") {
-                "https://api.github.com/user".to_string()
-            } else {
-                format!("{base_url}/api/v3/user")
-            };
+            let (scheme, host_port, _, _) = normalize_forge_endpoint(host, "github.com");
+            let url = format!("{}/user", github_api_base(&scheme, &host_port));
             let bearer_str = format!("Bearer {clean_token}");
             let headers = [
                 ("Accept", "application/vnd.github+json"),

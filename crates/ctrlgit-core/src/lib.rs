@@ -1,3 +1,4 @@
+pub mod account_credentials;
 pub mod ai;
 pub use ai::*;
 pub mod askpass;

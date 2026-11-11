@@ -195,7 +195,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
             changed |= setting_text_row(
                 ui,
                 "Organization",
-                "The organization of dev.azure.com/<organization>; with a token for all your organizations it can stay empty",
+                "Its name, or its URL (dev.azure.com/<organization>); with a token for all your organizations it can stay empty",
                 &mut account.username,
                 "my-organization",
             );

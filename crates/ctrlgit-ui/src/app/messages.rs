@@ -13,6 +13,12 @@ impl CtrlGitApp {
             self.config.git_skip_hooks_when_replaying,
         );
         ctrlgit_core::askpass::set_save_credentials(self.config.git_save_credentials);
+        // The tokens of the accounts answer git over HTTPS: given again when Settings change them
+        // (a comparison of a few strings a frame, no copy unless they changed).
+        if self.applied_accounts.as_ref() != Some(&self.config.integrations) {
+            ctrlgit_core::account_credentials::set_accounts(&self.config.integrations);
+            self.applied_accounts = Some(self.config.integrations.clone());
+        }
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         crate::avatars::sync(
             ctx,

@@ -683,6 +683,70 @@ fn submodules_on_the_same_host_ask_the_password_once() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused() {
+    use ctrlgit_core::config::{ForgeAccountConfig, IntegrationsConfig};
+    use ctrlgit_core::hosting::HostingKind;
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("account_token");
+    let (work, served) = (dir.join("work"), dir.join("served"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&served).unwrap();
+    // A GitLab server: a token goes with any user name, `oauth2` as GitLab writes it.
+    let base = git_http_server(served.clone(), "oauth2", "glpat-test-token");
+    publish(&work, &served, "app", &[]);
+    let config = isolated_config(&dir);
+    let server = start_server();
+    let account = |token: &str| {
+        let mut integrations = IntegrationsConfig::default();
+        integrations.custom_hosts.push(ForgeAccountConfig {
+            host: base.clone(),
+            kind: Some(HostingKind::GitLabSelfManaged),
+            token: token.to_string(),
+            ..ForgeAccountConfig::default()
+        });
+        integrations
+    };
+    let clone = |target: &str| {
+        let (dir, config, url) = (dir.clone(), config.clone(), format!("{base}/app.git"));
+        let target = target.to_string();
+        move || ctrlgit_core::git_exec_env(&dir, &["clone", "-q", &url, &target], &envs(&config))
+    };
+
+    // The account's token answers: nobody is asked.
+    ctrlgit_core::account_credentials::set_accounts(&account("glpat-test-token"));
+    let (result, asked) = answering(&server, clone("first"), |_| None);
+    result.expect("cloned with the account's token");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(dir.join("first/app.txt").is_file());
+
+    // A token the server refuses: the clone fails, and the next one asks the user.
+    ctrlgit_core::account_credentials::set_accounts(&account("glpat-expired"));
+    let (result, asked) = answering(&server, clone("second"), |_| None);
+    assert!(result.is_err());
+    assert!(asked.is_empty(), "{asked:?}");
+    let typed = |kind: &PromptKind| match kind {
+        PromptKind::Username { .. } => Some("oauth2".to_string()),
+        PromptKind::Password { .. } => Some("glpat-test-token".to_string()),
+        _ => None,
+    };
+    let (result, asked) = answering(&server, clone("third"), typed);
+    result.expect("cloned with what was typed");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    // Never in the command log.
+    for entry in get_git_command_log() {
+        assert!(
+            !entry.command.contains("glpat-") && !entry.stderr.contains("glpat-"),
+            "{}",
+            entry.command
+        );
+    }
+
+    ctrlgit_core::account_credentials::set_accounts(&IntegrationsConfig::default());
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Against the real keychain of the machine (a Secret Service on Linux, the Keychain on macOS,
 /// the Credential Manager on Windows): ignored where there is none, as on CI.
 /// `cargo test -p ctrlgit --test askpass -- --ignored saved_in_the_system_keychain`

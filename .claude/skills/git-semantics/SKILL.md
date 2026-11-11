@@ -235,6 +235,15 @@ config): tests `tokens_and_keys_are_saved_in_the_keychain_and_never_in_the_confi
 reads that run on their own never let GCM open a window, and a cancelled sign-in stops git and
 GCM, never the browser. Tests: `a_refused_token_is_rejected_and_asked_for_again_once` and its
 neighbours in `hosting/gcm/tests.rs`, `e2e_cloud_accounts_sign_in_with_git_credential_manager`.
+The token of an account typed in Settings answers git too, through CtrlGit's helper
+(`account_credentials`): after the user's helpers and the credentials typed in CtrlGit, only to
+that exact server over the account's protocol, with a user name the service takes with a token
+(`hosting::git_username`; never Bitbucket's email); refused, it is not given again until it
+changes, so the next command asks instead of failing on the same token. Tests:
+`each_service_gets_its_token_with_a_user_name_it_takes`,
+`a_token_goes_only_to_its_own_server_and_protocol`,
+`a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused`
+(`apps/ctrlgit/tests/askpass.rs`).
 
 **Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
 from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the

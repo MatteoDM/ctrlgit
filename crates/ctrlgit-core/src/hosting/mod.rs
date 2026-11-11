@@ -19,8 +19,8 @@ mod tests;
 
 use crate::config::{AccountAuth, ForgeAccountConfig, forge_host_name};
 use crate::forge::{
-    curl_request_stoppable, extract_html_title, is_html_response, normalize_forge_endpoint,
-    to_base64,
+    curl_request_stoppable, extract_html_title, github_api_base, is_html_response,
+    normalize_forge_endpoint, to_base64,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -290,20 +290,145 @@ pub struct HostingApi {
     cancel: Arc<AtomicBool>,
 }
 
+/// The user name git sends over HTTPS with the token of an account on `kind`, when git asks
+/// for `asked` (the user name in the remote's URL, if any). The token is what the service checks;
+/// the name is one it takes with a token:
+/// - GitHub and GitHub Enterprise take any name (`x-access-token`, as Actions does);
+/// - GitLab takes any name with a token (`oauth2`, as its documentation writes it);
+/// - Bitbucket Cloud takes an API token with the account's user name or
+///   `x-bitbucket-api-token-auth`, never with the email its REST API wants;
+/// - Bitbucket Data Center takes a personal token only with its owner's name: the one in the
+///   remote's URL (`https://<user>@server/scm/…`, as the server writes them), or `None` and
+///   git asks;
+/// - Azure DevOps and Azure DevOps Server take any name with a personal access token.
+pub fn git_username(kind: HostingKind, asked: Option<&str>) -> Option<String> {
+    if let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) {
+        return Some(asked.to_string());
+    }
+    let name = match kind.family() {
+        HostingKind::GitHub => "x-access-token",
+        HostingKind::GitLab => "oauth2",
+        HostingKind::Bitbucket if kind == HostingKind::Bitbucket => "x-bitbucket-api-token-auth",
+        HostingKind::Bitbucket => return None,
+        _ => "pat",
+    };
+    Some(name.to_string())
+}
+
 /// The REST API version Azure DevOps (cloud) answers.
 pub const AZURE_CLOUD_API_VERSION: &str = "7.1";
+
+/// The path a server of `kind` is served under, from the path of a URL typed or pasted for it:
+/// a page of the server copied from the browser (a project, a repository, the API) keeps only
+/// what comes before the first part that only the service's own pages have.
+/// - GitHub Enterprise Server is always served at the root: no path.
+/// - GitLab may be under a path (`/gitlab`): cut at `-` (`/-/tree/…`), `api`, and the names
+///   GitLab keeps for its own pages (`dashboard`, `explore`, `users`, `admin`, `help`). A group
+///   or project page (`/gitlab/group/project`) can't be told from a server's path: kept, and the
+///   server answers with a page, which the error says.
+/// - Bitbucket Data Center may be under a path (`/bitbucket`): cut at its pages (`projects`,
+///   `users`, `scm`, `dashboard`, `plugins`, `rest`, `repos`, `account`, `admin`, `login`).
+/// - Azure DevOps Server (`/tfs`): cut at the first part starting with `_` (`_git`, `_apis`,
+///   `_usersSettings`); the collection is cut by [`HostingApi::for_account`], which knows it.
+fn server_path(kind: HostingKind, path: &str) -> String {
+    let stops: &[&str] = match kind {
+        HostingKind::GitHubEnterprise => return String::new(),
+        HostingKind::GitLabSelfManaged => {
+            &["-", "api", "dashboard", "explore", "users", "admin", "help"]
+        }
+        HostingKind::BitbucketDataCenter => &[
+            "projects",
+            "users",
+            "scm",
+            "dashboard",
+            "plugins",
+            "rest",
+            "repos",
+            "account",
+            "admin",
+            "login",
+        ],
+        HostingKind::AzureDevOpsServer => &[],
+        _ => return path.to_string(),
+    };
+    path.split('/')
+        .take_while(|part| {
+            !stops.iter().any(|stop| part.eq_ignore_ascii_case(stop))
+                && !(kind == HostingKind::AzureDevOpsServer && part.starts_with('_'))
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `base` (`https://tfs.corp/tfs/DefaultCollection/Project`) up to the part naming
+/// `collection`, which is left out (`https://tfs.corp/tfs`); `base` itself when no part does.
+/// A collection named `tfs`, the path older servers are served under, is never cut.
+fn without_collection(base: &str, collection: &str) -> String {
+    if collection.is_empty() || collection.eq_ignore_ascii_case("tfs") {
+        return base.to_string();
+    }
+    let after_scheme = base.find("://").map_or(0, |at| at + 3);
+    let Some(path_start) = base[after_scheme..].find('/').map(|at| after_scheme + at) else {
+        return base.to_string();
+    };
+    let mut end = path_start;
+    for part in base[path_start + 1..].split('/') {
+        let decoded = part.replace("%20", " ");
+        if part.eq_ignore_ascii_case(collection) || decoded.eq_ignore_ascii_case(collection) {
+            return base[..end].to_string();
+        }
+        end += 1 + part.len();
+    }
+    base.to_string()
+}
+
+/// The Azure DevOps organization a URL names: `dev.azure.com/<organization>/…` or
+/// `<organization>.visualstudio.com/…` (`host_port` and `path` as
+/// [`normalize_forge_endpoint`] splits them); `None` for another address.
+fn organization_in_url(host_port: &str, path: &str) -> Option<String> {
+    // `https://me@dev.azure.com/org`, as Azure writes its clone URLs.
+    let host = host_port.rsplit('@').next().unwrap_or_default();
+    if host.eq_ignore_ascii_case("dev.azure.com") {
+        return Some(path.split('/').next().unwrap_or_default().to_string());
+    }
+    // A host name, in any case: written as the service writes it, in lower case.
+    host.to_ascii_lowercase()
+        .strip_suffix(".visualstudio.com")
+        .map(str::to_string)
+}
+
+/// The organization of the Organization field of an Azure DevOps account: its name
+/// (`contoso`), or its URL pasted from the browser (`https://dev.azure.com/contoso/`,
+/// `contoso.visualstudio.com`). Only the name ever goes in a request's path: the whole URL
+/// there is refused by Azure with a 400.
+pub fn azure_organization(field: &str) -> String {
+    let field = field.trim();
+    if field.is_empty() {
+        return String::new();
+    }
+    let (_, host_port, path, _) = normalize_forge_endpoint(field, "dev.azure.com");
+    organization_in_url(&host_port, &path).unwrap_or(host_port)
+}
 
 impl HostingApi {
     /// The API of the service `kind` at `server` (ignored for a cloud service, but for Azure
     /// DevOps' organization in its path: `dev.azure.com/my-org`).
     pub fn new(kind: HostingKind, server: &str, credential: Credential) -> Self {
-        let (_, host_port, path, base) = normalize_forge_endpoint(server, kind.default_host());
+        let (scheme, host_port, path, _) = normalize_forge_endpoint(server, kind.default_host());
+        // A page of the server pasted from the browser: only the server's own path is kept.
+        let root = server_path(kind, &path);
+        let base = if root.is_empty() {
+            format!("{scheme}://{host_port}")
+        } else {
+            format!("{scheme}://{host_port}/{root}")
+        };
         let (web_base, api_base) = match kind {
             HostingKind::GitHub => (
                 "https://github.com".to_string(),
                 "https://api.github.com".to_string(),
             ),
-            HostingKind::GitHubEnterprise => (base.clone(), format!("{base}/api/v3")),
+            HostingKind::GitHubEnterprise => (base.clone(), github_api_base(&scheme, &host_port)),
             HostingKind::GitLab => (
                 "https://gitlab.com".to_string(),
                 "https://gitlab.com/api/v4".to_string(),
@@ -320,16 +445,8 @@ impl HostingApi {
             ),
             HostingKind::AzureDevOpsServer => (base.clone(), base.clone()),
         };
-        // `dev.azure.com/my-org` and `my-org.visualstudio.com` name the organization.
         let collection = match kind {
-            HostingKind::AzureDevOps if host_port.eq_ignore_ascii_case("dev.azure.com") => {
-                path.split('/').next().unwrap_or_default().to_string()
-            }
-            HostingKind::AzureDevOps => host_port
-                .to_lowercase()
-                .strip_suffix(".visualstudio.com")
-                .unwrap_or_default()
-                .to_string(),
+            HostingKind::AzureDevOps => organization_in_url(&host_port, &path).unwrap_or_default(),
             _ => String::new(),
         };
         let api_version = match kind.family() {
@@ -367,11 +484,16 @@ impl HostingApi {
         let mut api = Self::new(kind, server, Credential::for_token(kind, user, token));
         match kind {
             HostingKind::AzureDevOps if api.collection.is_empty() => {
-                // Older settings named the organization in the user name.
-                api.collection = account.username.trim().to_string();
+                // The Organization field of Settings (older settings named it in the user name
+                // too): a name, or the organization's URL pasted from the browser.
+                api.collection = azure_organization(&account.username);
             }
             HostingKind::AzureDevOpsServer => {
                 api.collection = account.collection.trim().trim_matches('/').to_string();
+                // A server URL pasted with the collection (`…/tfs/DefaultCollection/Project`):
+                // the collection is added to it again by every request.
+                api.web_base = without_collection(&api.web_base, &api.collection);
+                api.api_base = without_collection(&api.api_base, &api.collection);
                 if !account.api_version.trim().is_empty() {
                     api.api_version = account.api_version.trim().to_string();
                 }
@@ -486,7 +608,15 @@ impl HostingApi {
     fn http_error(&self, status: u16, effective_url: &str, body: &[u8]) -> HostingError {
         let service = self.kind.label();
         let detail = server_message(body);
-        let message = if status == 401 || status == 203 || effective_url.contains("_signin") {
+        let message = if status == 401
+            && self.kind == HostingKind::Bitbucket
+            && matches!(&self.credential, Credential::Bearer(token) if token.starts_with("ATATT"))
+        {
+            // An API token without the email it goes with: sent as an OAuth token, refused.
+            format!(
+                "{service}: the server did not accept the token (HTTP 401). A Bitbucket API token goes with your Atlassian account's email: enter it in 'Atlassian Account Email'."
+            )
+        } else if status == 401 || status == 203 || effective_url.contains("_signin") {
             format!(
                 "{service}: the server did not accept the token (HTTP {status}). Check that it is valid, not expired and has the scopes it needs.{}",
                 detail

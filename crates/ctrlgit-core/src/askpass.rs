@@ -490,10 +490,13 @@ fn serve(
                 "wrong token",
             ));
         }
-        let answer = credentials
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .handle(&exchange.action, &exchange.input, keychain());
+        let answer =
+            crate::account_credentials::around_typed(&exchange.action, &exchange.input, || {
+                credentials
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .handle(&exchange.action, &exchange.input, keychain())
+            });
         wipe(exchange.input);
         answer
     } else {

@@ -12,6 +12,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- A clone, fetch or push over HTTPS to the server of an account with a token in *Settings →
+  Integrations* uses that token, with a user name the service takes with it, instead of asking
+  a user name and a password — which GitLab.com, Bitbucket and Azure DevOps refuse from git,
+  and GitHub always does (on Linux, where Git Credential Manager is rarely installed, a clone
+  from the Repository Management window asked them and then failed). Your own credential helpers
+  still answer first; a token the server refuses is not given again until it changes, and the
+  next command asks.
+- Self-hosted servers: a page of the server pasted from the browser as its URL (a project or
+  repository of GitHub Enterprise or Bitbucket Data Center, GitLab's `/-/…` pages, Azure DevOps
+  Server's collection and `/_git/…` pages) reaches the server's API instead of a page that
+  isn't one.
+- GitHub Enterprise Cloud with data residency (`<name>.ghe.com`): its API is read at
+  `api.<name>.ghe.com`, for the repositories and the pull requests, not at `/api/v3`.
+- Bitbucket: an API token refused because the account's email is missing says so.
+- Azure DevOps: an organization entered as its URL (`https://dev.azure.com/<organization>/`,
+  `<organization>.visualstudio.com`), as pasted from the browser, is read as its name. Before,
+  the whole URL went into the requests and Azure refused them with *HTTP 400*.
+
 ## [0.16.0] - 2026-11-11
 
 ### Added
