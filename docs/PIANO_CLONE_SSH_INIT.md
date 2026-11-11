@@ -9,7 +9,8 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | 3 | fatta: accesso dal browser con Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) |
 | 4 | fatta: finestra Repository Management, scheda Clone per provider (UI) |
 | 5 | fatta: modalità SSH e `GIT_SSH_COMMAND`, chiavi ed25519, known_hosts, caricamento chiave via API (core) |
-| 6–8 | da fare |
+| 6 | fatta: pagina Settings → SSH e pulsanti "Add SSH Key" / "Generate SSH Key…" negli account (UI) |
+| 7–8 | da fare |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 

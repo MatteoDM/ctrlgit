@@ -1,0 +1,300 @@
+//! Settings → SSH: the connection mode, a key generated and used, host key checking, the known
+//! hosts, and a key made from an account's card and added to it. The child process's `.ssh` is
+//! the test area's (`ssh::SSH_DIR_ENV`), never the user's.
+
+use super::*;
+use crate::settings::{ForgeTestTarget, SettingsCategory};
+use ctrlgit_core::ssh::current_command;
+use std::io::{BufRead, BufReader, Read, Write};
+
+fn open_ssh_page(d: &mut Driver) {
+    d.key(Key::Comma, Modifiers::CTRL);
+    d.click_label("SSH");
+    d.settle();
+}
+
+/// Scrolls the Settings content by `notches` wheel notches: down when positive.
+fn scroll_settings(d: &mut Driver, notches: i32) {
+    let over = pos2(900.0, 520.0);
+    d.step(vec![Event::PointerMoved(over)]);
+    for _ in 0..notches.abs() {
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -120.0 * notches.signum() as f32),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+    }
+    d.settle();
+}
+
+const GITHUB_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+const GITLAB_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf";
+
+#[test]
+fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
+    run_isolated!(
+        "e2e_the_ssh_page_generates_a_key_and_git_connects_with_it",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            open_ssh_page(&mut d);
+            assert_eq!(d.app.config.ssh_mode, "system");
+            assert_eq!(current_command(), None);
+            assert!(d.has("No key chosen"));
+            assert_eq!(d.toggled("System (ssh as configured)"), Some(true));
+
+            d.click_label("🔑 Generate New Key…");
+            let private = area.join(".ssh").join("ctrlgit_ed25519");
+            let public = area.join(".ssh").join("ctrlgit_ed25519.pub");
+            {
+                let form = d
+                    .app
+                    .settings_state
+                    .ssh
+                    .generate
+                    .as_mut()
+                    .expect("the form");
+                assert_eq!(PathBuf::from(&form.path), private);
+                // What the user types in the two password fields.
+                form.passphrase = "a long pass phrase".to_string();
+                form.confirm = "a long pass phrase".to_string();
+            }
+            d.settle();
+            d.click_label("Generate");
+            d.run_until("the key to be made and read back", |app| {
+                app.settings_state.ssh.key().is_some()
+            });
+
+            assert!(private.is_file() && public.is_file());
+            let config = &d.app.config;
+            assert_eq!(config.ssh_mode, "ctrlgitKey", "a key generated is used");
+            assert_eq!(config.ssh_private_key_path, private.to_string_lossy());
+            assert_eq!(config.ssh_public_key_path, public.to_string_lossy());
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.ssh_mode, "ctrlgitKey");
+            assert_eq!(saved.ssh_private_key_path, private.to_string_lossy());
+            assert!(
+                d.app.settings_state.ssh.generate.is_none(),
+                "the form closed"
+            );
+            let key = d.app.settings_state.ssh.key().cloned().expect("the key");
+            assert_eq!(key.encrypted, Some(true));
+            d.settle();
+            assert!(
+                d.has_text_starting_with(&format!("ssh-ed25519 {}", key.fingerprint)),
+                "{:?}",
+                d.visible_labels()
+            );
+            let command = current_command().expect("git gets a command");
+            assert!(
+                command.contains("ctrlgit_ed25519' -o IdentitiesOnly=yes")
+                    && command.ends_with("-o StrictHostKeyChecking=ask"),
+                "{command}"
+            );
+
+            // A second key never takes the first one's name.
+            d.click_label("🔑 Generate New Key…");
+            assert_eq!(
+                PathBuf::from(&d.app.settings_state.ssh.generate.as_ref().unwrap().path),
+                area.join(".ssh").join("ctrlgit_ed25519_2")
+            );
+            scroll_settings(&mut d, 6);
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+            d.click_label("Cancel");
+            assert!(d.app.settings_state.ssh.generate.is_none());
+            scroll_settings(&mut d, -20);
+
+            d.click_label("📋 Copy Public Key");
+            assert!(d.has("Copied the public key"));
+
+            d.click_label("Trust new hosts, refuse changed keys");
+            assert_eq!(d.app.config.ssh_strict_host_key_checking, "acceptNew");
+            d.settle();
+            assert!(
+                current_command()
+                    .unwrap()
+                    .ends_with("StrictHostKeyChecking=accept-new")
+            );
+
+            d.click_label("Local SSH agent");
+            assert_eq!(d.app.config.ssh_mode, "localAgent");
+            d.settle();
+            let agent = current_command().expect("the agent's ssh");
+            assert!(!agent.contains("ctrlgit_ed25519"), "{agent}");
+
+            d.click_label("System (ssh as configured)");
+            d.settle();
+            assert_eq!(current_command(), None);
+            assert_eq!(
+                d.app.config.ssh_private_key_path,
+                private.to_string_lossy(),
+                "the key is kept for when it is chosen again"
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_the_ssh_page_lists_known_hosts_and_forgets_one() {
+    run_isolated!(
+        "e2e_the_ssh_page_lists_known_hosts_and_forgets_one",
+        |area| {
+            let ssh_dir = area.join(".ssh");
+            fs::create_dir_all(&ssh_dir).unwrap();
+            let known_hosts = ssh_dir.join("known_hosts");
+            fs::write(
+                &known_hosts,
+                format!("# mine\ngithub.com,140.82.121.4 {GITHUB_KEY}\ngitlab.com {GITLAB_KEY}\n"),
+            )
+            .unwrap();
+            let mut d = Driver::open(&fixture_repo(area));
+            open_ssh_page(&mut d);
+            d.run_until("the known hosts to be read", |app| {
+                app.settings_state.ssh.known_hosts.is_some()
+            });
+            let hosts = d
+                .app
+                .settings_state
+                .ssh
+                .known_hosts
+                .clone()
+                .unwrap()
+                .unwrap();
+            assert_eq!(hosts.len(), 2);
+            scroll_settings(&mut d, 20);
+            assert!(
+                d.has("github.com, 140.82.121.4"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("gitlab.com"));
+
+            d.app.settings_state.ssh.remove_input = "gitlab.com".to_string();
+            d.settle();
+            d.click_label("Forget Host");
+            d.run_until("the host to be forgotten", |app| {
+                app.settings_state.ssh.hosts_message.is_some()
+                    && app.settings_state.ssh.known_hosts.as_ref().is_some()
+            });
+            assert_eq!(
+                d.app.settings_state.ssh.hosts_message,
+                Some(Ok("Forgot gitlab.com".to_string()))
+            );
+            assert_eq!(
+                fs::read_to_string(&known_hosts).unwrap(),
+                format!("# mine\ngithub.com,140.82.121.4 {GITHUB_KEY}\n")
+            );
+            d.run_until("the list to be read again", |app| {
+                app.settings_state
+                    .ssh
+                    .known_hosts
+                    .as_ref()
+                    .is_some_and(|hosts| hosts.as_ref().is_ok_and(|hosts| hosts.len() == 1))
+            });
+        }
+    );
+}
+
+/// A GitHub Enterprise server on 127.0.0.1 that takes one key: answers `201` to the first
+/// request and sends its request line and body to the channel.
+fn key_server() -> (String, crossbeam_channel::Receiver<(String, String)>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+        let mut first = String::new();
+        let _ = reader.read_line(&mut first);
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+        let answer = r#"{"id": 1}"#;
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            )
+            .as_bytes(),
+        );
+        let _ = tx.send((
+            first.trim().to_string(),
+            String::from_utf8_lossy(&body).into_owned(),
+        ));
+    });
+    (base, rx)
+}
+
+#[test]
+fn e2e_a_key_generated_from_an_account_is_added_to_it() {
+    run_isolated!(
+        "e2e_a_key_generated_from_an_account_is_added_to_it",
+        |area| {
+            let (server, asked) = key_server();
+            let mut config = CtrlGitConfig::default();
+            config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.clone(),
+                    token: "t0ken".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
+                    ..Default::default()
+                });
+            let mut d = Driver::open_with_config(&fixture_repo(area), config);
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Cloud & Forge Integrations");
+            d.click_label("Self-hosted servers");
+            d.settle();
+
+            // No key yet: the account offers to make one, on the SSH page.
+            d.click_label("🔑 Generate SSH Key…");
+            assert_eq!(d.app.settings_state.active_category, SettingsCategory::Ssh);
+            assert!(d.app.settings_state.ssh.generate.is_some());
+            d.settle();
+            d.click_label("Generate");
+            d.run_until("the key to be added to the account", |app| {
+                app.settings_state.ssh.upload_answer.is_some()
+            });
+            let (target, answer) = d.app.settings_state.ssh.upload_answer.clone().unwrap();
+            assert_eq!(target, ForgeTestTarget::Server(0));
+            assert_eq!(answer, Ok("Added the key".to_string()));
+
+            let (request, body) = asked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the server was asked");
+            assert!(request.starts_with("POST /api/v3/user/keys "), "{request}");
+            let public = fs::read_to_string(area.join(".ssh").join("ctrlgit_ed25519.pub")).unwrap();
+            assert!(
+                body.contains(&format!("\"key\":\"{}\"", public.trim()))
+                    && body.contains("\"title\":\"CtrlGit"),
+                "{body}"
+            );
+
+            // With a key, the account's card adds it directly.
+            d.click_label("Cloud & Forge Integrations");
+            d.settle();
+            assert!(
+                d.has("🔑 Add SSH Key to GitHub Enterprise"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Added the key"));
+        }
+    );
+}

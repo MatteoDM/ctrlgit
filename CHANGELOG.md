@@ -22,18 +22,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The right-click menu of a remote branch's label in the graph has the actions of its sidebar
   row and more: fast-forward, merge, rebase, compare with the current branch, create a branch,
   tag or worktree there, solo and hide.
-- **SSH modes** (`ctrlgit.ssh.mode` in `config.json`; the *Settings → SSH* page comes next):
-  *System* (the default, nothing changes), *Local SSH agent* (on Windows the system's OpenSSH,
-  the only ssh that reaches Windows' ssh-agent service) and *CtrlGit's key* (one key, its
-  passphrase asked in CtrlGit's dialog), with *strict host key checking* (`ask`, `acceptNew`,
-  `yes`). The two new modes apply to every git CtrlGit starts, clones included, and win over a
+- **Settings → SSH**, as GitKraken's: how git connects over SSH — *System* (the default,
+  nothing changes), *Local SSH agent* (on Windows the system's OpenSSH, the only ssh that
+  reaches Windows' ssh-agent service) or *CtrlGit's key* (one key, its passphrase asked in
+  CtrlGit's dialog) — and *strict host key checking* (ask, trust new hosts, known hosts only).
+  The last two modes apply to every git CtrlGit starts, clones included, and win over a
   repository's `core.sshCommand`; the background fetch never asks a passphrase or a host.
-- Core for the SSH page: ed25519 key pairs made inside CtrlGit with a passphrase (no
-  `ssh-keygen`, nothing on a command line; never replacing a file; readable by the user alone),
-  key pair checks and fingerprints, `known_hosts` listed and a host removed (hashed names
-  included), and public keys added to GitHub, GitLab, Bitbucket and Bitbucket Data Center
-  accounts through their API, or the account's SSH keys page when the token can't (Azure DevOps
-  has no API).
+- **Generate New Key**: an ed25519 pair with a passphrase, made inside CtrlGit (no
+  `ssh-keygen`, the passphrase on no command line) as `~/.ssh/ctrlgit_ed25519`, never replacing
+  a file, readable by you alone, and used at once. The page checks that the chosen private and
+  public keys are a pair, shows the fingerprint and copies the public key.
+- **Add SSH Key to <service>** on each account (and **Generate SSH Key…** when there is no key
+  yet): through the API of GitHub, GitHub Enterprise, GitLab, Bitbucket and Bitbucket Data
+  Center; when the token can't (Git Credential Manager's GitHub token lacks `write:public_key`)
+  or the service has no API (Azure DevOps), the key is copied and the account's SSH keys page
+  opens.
+- **Known hosts**: the servers ssh trusts, with their fingerprints, and *Forget Host*, which
+  removes one as `ssh-keygen -R` does (hashed lines too) and leaves the rest of the file as it
+  was.
 
 ### Fixed
 - A clone, fetch or push over HTTPS to the server of an account with a token in *Settings →

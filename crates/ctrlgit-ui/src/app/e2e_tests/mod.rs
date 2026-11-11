@@ -53,6 +53,7 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)
         .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
+        .env(ctrlgit_core::ssh::SSH_DIR_ENV, area.join(".ssh"))
         .env(CHILD_AREA_ENV, &area)
         .env(CHILD_TEST_ENV, test_name)
         .output()
@@ -1524,5 +1525,6 @@ mod repo_management;
 mod repos;
 mod rewrite;
 mod settings;
+mod ssh;
 mod stash;
 mod tools;

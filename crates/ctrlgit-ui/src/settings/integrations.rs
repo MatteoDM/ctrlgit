@@ -111,8 +111,9 @@ pub(super) fn render_integrations_section(
                     return;
                 }
             };
+            let public_key = ssh::public_key_path(config);
             if let Some(account) = config.integrations.cloud_account_mut(kind) {
-                changed |= render_cloud_account(ui, state, account, kind);
+                changed |= render_cloud_account(ui, state, account, kind, &public_key);
             }
         },
     );
@@ -136,6 +137,7 @@ fn render_cloud_account(
     state: &mut SettingsState,
     account: &mut ForgeAccountConfig,
     kind: HostingKind,
+    public_key: &str,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -170,6 +172,15 @@ fn render_cloud_account(
         changed |= token_row(ui, state, account, kind, true);
     }
     changed |= protocol_row(ui, account);
+    ssh::account_key_row(
+        ui,
+        state,
+        ForgeTestTarget::Cloud(kind),
+        kind,
+        account,
+        public_key,
+    );
+    ui.add_space(4.0);
     ui.separator();
     ui.add_space(8.0);
     test_row(ui, state, ForgeTestTarget::Cloud(kind), kind, account);
@@ -696,6 +707,7 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
     secrets_storage_status(ui);
     ui.add_space(8.0);
 
+    let public_key = ssh::public_key_path(config);
     let mut remove = None;
     for (index, server) in config.integrations.custom_hosts.iter_mut().enumerate() {
         let token_before = server.token.clone();
@@ -747,6 +759,14 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                 }
                 changed |= token_row(ui, state, server, kind, false);
                 changed |= protocol_row(ui, server);
+                ssh::account_key_row(
+                    ui,
+                    state,
+                    ForgeTestTarget::Server(index),
+                    kind,
+                    server,
+                    &public_key,
+                );
                 test_row(ui, state, ForgeTestTarget::Server(index), kind, server);
             });
         });

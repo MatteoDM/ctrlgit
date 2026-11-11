@@ -22,6 +22,7 @@ mod git;
 mod integrations;
 mod lfs;
 mod shortcuts;
+mod ssh;
 #[cfg(test)]
 mod tests;
 mod widgets;
@@ -34,6 +35,8 @@ use integrations::*;
 pub(crate) use integrations::{connect_account_form, receive_sign_in};
 pub(crate) use lfs::*;
 use shortcuts::*;
+pub use ssh::SshPageState;
+use ssh::*;
 use widgets::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,7 @@ pub enum SettingsCategory {
     Appearance,
     GitIdentity,
     Integrations,
+    Ssh,
     GraphView,
     SubmodulesWorktrees,
     GitLfs,
@@ -59,6 +63,7 @@ impl SettingsCategory {
             SettingsCategory::Appearance,
             SettingsCategory::GitIdentity,
             SettingsCategory::Integrations,
+            SettingsCategory::Ssh,
             SettingsCategory::GraphView,
             SettingsCategory::SubmodulesWorktrees,
             SettingsCategory::GitLfs,
@@ -76,6 +81,7 @@ impl SettingsCategory {
             SettingsCategory::Appearance => "Appearance",
             SettingsCategory::GitIdentity => "Git & Identity",
             SettingsCategory::Integrations => "Cloud & Forge Integrations",
+            SettingsCategory::Ssh => "SSH",
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
             SettingsCategory::GitLfs => "Git LFS",
@@ -100,6 +106,9 @@ impl SettingsCategory {
             }
             SettingsCategory::Integrations => {
                 "Connect GitHub, GitLab, Bitbucket and Azure DevOps accounts and self-hosted servers, manage their tokens, and test connections"
+            }
+            SettingsCategory::Ssh => {
+                "How git connects over SSH, the SSH key (generate, copy, add to accounts), host key checking and known hosts"
             }
             SettingsCategory::GraphView => {
                 "Commit graph pagination, column visibility, and lane color palette"
@@ -134,6 +143,7 @@ impl SettingsCategory {
             SettingsCategory::Appearance => Codicon::Eye,
             SettingsCategory::GitIdentity => Codicon::Account,
             SettingsCategory::Integrations => Codicon::GitFork,
+            SettingsCategory::Ssh => Codicon::Lock,
             SettingsCategory::GraphView => Codicon::GitCommit,
             SettingsCategory::SubmodulesWorktrees => Codicon::GitBranch,
             SettingsCategory::GitLfs => Codicon::Cloud,
@@ -287,6 +297,8 @@ pub struct SettingsState {
     pub forge_test_rx: Option<crossbeam_channel::Receiver<ForgeTestAnswer>>,
     pub forge_show_token: bool,
     pub gcm: GcmState,
+    /// The SSH page: key check, generation, known hosts, uploads.
+    pub ssh: SshPageState,
     pub custom_host_input: String,
     pub custom_token_input: String,
     /// The service of the self-hosted server about to be added.
@@ -359,6 +371,7 @@ impl Default for SettingsState {
             forge_test_rx: None,
             forge_show_token: false,
             gcm: GcmState::default(),
+            ssh: SshPageState::default(),
             custom_host_input: String::new(),
             custom_token_input: String::new(),
             custom_kind_input: ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
@@ -771,6 +784,10 @@ pub fn render_settings_content(
         state.initialized = true;
     }
 
+    // What the SSH page's threads answered, whichever page shows: a key made from an account's
+    // card is set up and added there.
+    changed |= ssh::tick(ui.ctx(), config, state);
+
     ui.vertical(|ui| {
         // Content Top Bar
         ui.add_space(4.0);
@@ -889,6 +906,7 @@ pub fn render_settings_content(
                         Some(&filter_str),
                     );
                     changed |= render_integrations_section(ui, config, state, Some(&filter_str));
+                    changed |= render_ssh_section(ui, config, state, Some(&filter_str));
                     changed |= render_graph_view_section(ui, config, Some(&filter_str));
                     changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
                     changed |=
@@ -920,6 +938,9 @@ pub fn render_settings_content(
                         }
                         SettingsCategory::Integrations => {
                             changed |= render_integrations_section(ui, config, state, None);
+                        }
+                        SettingsCategory::Ssh => {
+                            changed |= render_ssh_section(ui, config, state, None);
                         }
                         SettingsCategory::GraphView => {
                             changed |= render_graph_view_section(ui, config, None);

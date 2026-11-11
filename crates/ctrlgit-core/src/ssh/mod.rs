@@ -262,8 +262,17 @@ pub fn home_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
 }
 
-/// `~/.ssh`.
+/// Environment variable naming the folder CtrlGit lists `known_hosts` from and makes keys in, in
+/// place of `~/.ssh`. Tests set it: on Windows the home folder comes from the system, not from
+/// `HOME`, so that alone would let a test write in the user's real `.ssh`. ssh itself still
+/// reads `~/.ssh`.
+pub const SSH_DIR_ENV: &str = "CTRLGIT_SSH_DIR";
+
+/// `~/.ssh`, or the folder of [`SSH_DIR_ENV`].
 pub fn ssh_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(SSH_DIR_ENV).filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
     home_dir().map(|home| home.join(".ssh"))
 }
 
@@ -271,6 +280,19 @@ pub fn ssh_dir() -> Option<PathBuf> {
 /// `id_ed25519` ssh uses by itself and which the system's ssh can use too.
 pub fn default_private_key_path() -> Option<PathBuf> {
     ssh_dir().map(|dir| dir.join("ctrlgit_ed25519"))
+}
+
+/// [`default_private_key_path`], or `ctrlgit_ed25519_2`, `_3`, … when a key (or its `.pub`)
+/// already has that name. Probes the file system: call it on a click, not in a frame.
+pub fn free_private_key_path() -> Option<PathBuf> {
+    let first = default_private_key_path()?;
+    let taken = |path: &Path| path.exists() || keys::public_path_for(path).exists();
+    if !taken(&first) {
+        return Some(first);
+    }
+    (2..100)
+        .map(|n| first.with_file_name(format!("ctrlgit_ed25519_{n}")))
+        .find(|path| !taken(path))
 }
 
 /// The `known_hosts` both Git for Windows' ssh and the system's read: `~/.ssh/known_hosts`.

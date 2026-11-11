@@ -1,0 +1,1034 @@
+//! *SSH*: how git reaches SSH remotes (the system's ssh, the SSH agent, or CtrlGit's key), the
+//! key itself (chosen, checked, generated, copied, added to the accounts), host key checking and
+//! the hosts ssh knows — as GitKraken's *Preferences → SSH*.
+//!
+//! Nothing here reads a file or the network in a frame: the key check, the generation, the
+//! known hosts and the uploads run on threads and come back through [`tick`], which runs every
+//! frame Settings is open, whatever its category.
+
+use super::*;
+use crossbeam_channel::{Receiver, Sender};
+use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
+use ctrlgit_core::hosting::{HostingKind, SshKeyUpload};
+use ctrlgit_core::ssh::keys::KeyInfo;
+use ctrlgit_core::ssh::known_hosts::KnownHost;
+use ctrlgit_core::ssh::{HostKeyChecking, SshMode};
+use std::path::PathBuf;
+
+/// The form of *Generate New Key*.
+#[derive(Default)]
+pub struct GenerateForm {
+    pub path: String,
+    pub comment: String,
+    pub passphrase: String,
+    pub confirm: String,
+}
+
+impl Drop for GenerateForm {
+    // The passphrase doesn't linger in freed memory once the form closes.
+    fn drop(&mut self) {
+        ctrlgit_core::askpass::wipe(std::mem::take(&mut self.passphrase));
+        ctrlgit_core::askpass::wipe(std::mem::take(&mut self.confirm));
+    }
+}
+
+type KeyCheck = ((String, String), Result<KeyInfo, String>);
+
+/// What the SSH page keeps between frames.
+pub struct SshPageState {
+    /// The key fields as typed; written to the settings when the field is left.
+    pub private_input: String,
+    pub public_input: String,
+    /// The settings the fields were filled from: a change elsewhere (Browse…, Generate)
+    /// fills them again.
+    inputs_from: Option<(String, String)>,
+    /// The key of the settings, read on a thread: the paths it was read for and what was found.
+    pub key_check: Option<KeyCheck>,
+    key_check_rx: Option<Receiver<KeyCheck>>,
+    pub generate: Option<GenerateForm>,
+    generating: Option<Receiver<Result<(PathBuf, KeyInfo), String>>>,
+    /// The account whose *Generate SSH Key…* opened the form: the key goes there once made.
+    pub add_after_generate: Option<ForgeTestTarget>,
+    pub known_hosts: Option<Result<Vec<KnownHost>, String>>,
+    known_hosts_rx: Option<Receiver<Result<Vec<KnownHost>, String>>>,
+    /// The host whose *Remove* waits for its confirmation.
+    pub remove_confirm: Option<String>,
+    /// A host typed to be removed (a hashed line names none).
+    pub remove_input: String,
+    removing: Option<Receiver<Result<String, String>>>,
+    /// What the last removal of a host did.
+    pub hosts_message: Option<Result<String, String>>,
+    upload: Option<(ForgeTestTarget, Receiver<Result<SshKeyUpload, String>>)>,
+    pub upload_answer: Option<(ForgeTestTarget, Result<String, String>)>,
+    /// What the last action of the page did.
+    pub message: Option<Result<String, String>>,
+    pub pick_private_tx: Sender<PathBuf>,
+    pick_private_rx: Receiver<PathBuf>,
+    pub pick_public_tx: Sender<PathBuf>,
+    pick_public_rx: Receiver<PathBuf>,
+}
+
+impl Default for SshPageState {
+    fn default() -> Self {
+        let (pick_private_tx, pick_private_rx) = crossbeam_channel::unbounded();
+        let (pick_public_tx, pick_public_rx) = crossbeam_channel::unbounded();
+        Self {
+            private_input: String::new(),
+            public_input: String::new(),
+            inputs_from: None,
+            key_check: None,
+            key_check_rx: None,
+            generate: None,
+            generating: None,
+            add_after_generate: None,
+            known_hosts: None,
+            known_hosts_rx: None,
+            remove_confirm: None,
+            remove_input: String::new(),
+            removing: None,
+            hosts_message: None,
+            upload: None,
+            upload_answer: None,
+            message: None,
+            pick_private_tx,
+            pick_private_rx,
+            pick_public_tx,
+            pick_public_rx,
+        }
+    }
+}
+
+impl SshPageState {
+    /// The key of the settings, when it was read and is a key.
+    pub fn key(&self) -> Option<&KeyInfo> {
+        self.key_check
+            .as_ref()
+            .and_then(|(_, found)| found.as_ref().ok())
+    }
+
+    pub fn generating(&self) -> bool {
+        self.generating.is_some()
+    }
+
+    pub fn uploading(&self) -> Option<ForgeTestTarget> {
+        self.upload.as_ref().map(|(target, _)| *target)
+    }
+
+    /// Opens *Generate New Key* at the first free `~/.ssh/ctrlgit_ed25519…` (a click: the
+    /// file system may be probed), with `comment` (the user's email) as the comment.
+    pub fn open_generate_form(&mut self, comment: &str) {
+        if self.generate.is_some() {
+            return;
+        }
+        let path = ctrlgit_core::ssh::free_private_key_path()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.generate = Some(GenerateForm {
+            path,
+            comment: comment.to_string(),
+            passphrase: String::new(),
+            confirm: String::new(),
+        });
+    }
+}
+
+/// The public key of the settings: the one chosen, or the private key's `.pub`.
+pub(super) fn public_key_path(config: &CtrlGitConfig) -> String {
+    let public = config.ssh_public_key_path.trim();
+    let private = config.ssh_private_key_path.trim();
+    if !public.is_empty() {
+        public.to_string()
+    } else if !private.is_empty() {
+        format!("{private}.pub")
+    } else {
+        String::new()
+    }
+}
+
+/// Spawns `work` on a thread named `name`, its answer sent to the returned channel.
+fn on_thread<T: Send + 'static>(
+    ctx: &egui::Context,
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    if spawned.is_err() {
+        // A channel nobody sends to: the page shows it as still running, as rare as it is.
+        log::warn!("could not start the {name} thread");
+    }
+    rx
+}
+
+/// Every frame Settings is open: takes what the threads of the page answered, and reads the
+/// key of the settings again when its paths changed. Returns whether the settings changed.
+pub(super) fn tick(
+    ctx: &egui::Context,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) -> bool {
+    let ssh = &mut state.ssh;
+    let mut changed = false;
+
+    while let Ok(path) = ssh.pick_private_rx.try_recv() {
+        let private = path.to_string_lossy().into_owned();
+        // A public key that was the old private key's `.pub`, or none, follows the new one.
+        if config.ssh_public_key_path.trim().is_empty()
+            || config.ssh_public_key_path == format!("{}.pub", config.ssh_private_key_path)
+        {
+            config.ssh_public_key_path = format!("{private}.pub");
+        }
+        config.ssh_private_key_path = private;
+        changed = true;
+    }
+    while let Ok(path) = ssh.pick_public_rx.try_recv() {
+        config.ssh_public_key_path = path.to_string_lossy().into_owned();
+        changed = true;
+    }
+    let from = (
+        config.ssh_private_key_path.clone(),
+        config.ssh_public_key_path.clone(),
+    );
+    if ssh.inputs_from.as_ref() != Some(&from) {
+        ssh.private_input = from.0.clone();
+        ssh.public_input = from.1.clone();
+        ssh.inputs_from = Some(from);
+    }
+
+    if let Some(rx) = &ssh.key_check_rx
+        && let Ok(check) = rx.try_recv()
+    {
+        ssh.key_check = Some(check);
+        ssh.key_check_rx = None;
+    }
+    let paths = (
+        config.ssh_private_key_path.trim().to_string(),
+        public_key_path(config),
+    );
+    let checked = ssh
+        .key_check
+        .as_ref()
+        .is_some_and(|(checked, _)| *checked == paths);
+    if !checked && ssh.key_check_rx.is_none() {
+        if paths.0.is_empty() && paths.1.is_empty() {
+            ssh.key_check = None;
+        } else {
+            let asked = paths.clone();
+            ssh.key_check_rx = Some(on_thread(ctx, "ctrlgit-ssh-key", move || {
+                let (private, public) = (
+                    ctrlgit_core::ssh::expand_home(&asked.0),
+                    ctrlgit_core::ssh::expand_home(&asked.1),
+                );
+                let found = if asked.0.is_empty() {
+                    ctrlgit_core::ssh::keys::read_public_key(&public)
+                } else {
+                    ctrlgit_core::ssh::keys::check_pair(&private, &public)
+                };
+                (asked, found)
+            }));
+        }
+    }
+
+    if let Some(rx) = &ssh.generating
+        && let Ok(made) = rx.try_recv()
+    {
+        ssh.generating = None;
+        let after = ssh.add_after_generate.take();
+        match made {
+            Ok((path, info)) => {
+                let private = path.to_string_lossy().into_owned();
+                config.ssh_private_key_path = private.clone();
+                config.ssh_public_key_path = format!("{private}.pub");
+                config.ssh_mode = SshMode::CtrlGitKey.setting().to_string();
+                changed = true;
+                ssh.generate = None;
+                ssh.message = Some(Ok(format!(
+                    "Made {} {} at {private}: git now connects with it (CtrlGit's key)",
+                    info.algorithm, info.fingerprint
+                )));
+                if let Some(target) = after
+                    && let Some((kind, account)) = account_of(config, target)
+                {
+                    start_upload(ctx, ssh, target, kind, account, public_key_path(config));
+                }
+            }
+            Err(error) => ssh.message = Some(Err(error)),
+        }
+    }
+
+    if let Some(rx) = &ssh.known_hosts_rx
+        && let Ok(hosts) = rx.try_recv()
+    {
+        ssh.known_hosts = Some(hosts);
+        ssh.known_hosts_rx = None;
+    }
+    if let Some(rx) = &ssh.removing
+        && let Ok(removed) = rx.try_recv()
+    {
+        ssh.removing = None;
+        ssh.hosts_message = Some(removed);
+        // Read again: the list shows what the file has now.
+        ssh.known_hosts = None;
+    }
+
+    if let Some((target, rx)) = &ssh.upload
+        && let Ok(answer) = rx.try_recv()
+    {
+        let target = *target;
+        ssh.upload = None;
+        let answer = match answer {
+            Ok(SshKeyUpload::Added) => Ok("Added the key".to_string()),
+            Ok(SshKeyUpload::AlreadyThere(said)) => Ok(said),
+            Ok(SshKeyUpload::OpenPage { url, reason }) => {
+                // Copy and open: the user pastes it there.
+                if let Some(key) = ssh.key() {
+                    ctx.copy_text(key.public_line.clone());
+                }
+                crate::external::open(ctx, &url, |error| {
+                    format!("Could not open the SSH keys page: {error}")
+                });
+                Err(format!(
+                    "{reason} The key is copied: paste it on the page that opened ({url})."
+                ))
+            }
+            Err(error) => Err(error),
+        };
+        ssh.upload_answer = Some((target, answer));
+    }
+    changed
+}
+
+/// The account `target` names and its service.
+fn account_of(
+    config: &CtrlGitConfig,
+    target: ForgeTestTarget,
+) -> Option<(HostingKind, ForgeAccountConfig)> {
+    match target {
+        ForgeTestTarget::Cloud(kind) => config
+            .integrations
+            .cloud_account(kind)
+            .map(|account| (kind, account.clone())),
+        ForgeTestTarget::Server(index) => {
+            config.integrations.custom_hosts.get(index).map(|server| {
+                (
+                    server.kind.unwrap_or(HostingKind::AzureDevOpsServer),
+                    server.clone(),
+                )
+            })
+        }
+    }
+}
+
+/// The name the services show the key by: "CtrlGit on <computer>".
+fn key_title() -> String {
+    let computer = ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .map(|name| name.trim().to_string())
+        .find(|name| !name.is_empty());
+    match computer {
+        Some(computer) => format!("CtrlGit on {computer}"),
+        None => "CtrlGit".to_string(),
+    }
+}
+
+/// Adds the public key at `public_key` to `account` (`target`), on a thread. Git Credential
+/// Manager may open the browser: the user clicked for it.
+fn start_upload(
+    ctx: &egui::Context,
+    ssh: &mut SshPageState,
+    target: ForgeTestTarget,
+    kind: HostingKind,
+    account: ForgeAccountConfig,
+    public_key: String,
+) {
+    let public = ctrlgit_core::ssh::expand_home(&public_key);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    ssh.upload_answer = None;
+    let rx = on_thread(ctx, "ctrlgit-ssh-upload", move || {
+        let key = ctrlgit_core::ssh::keys::read_public_key(&public)?;
+        ctrlgit_core::hosting::add_ssh_key_to_account(
+            kind,
+            &account,
+            &key_title(),
+            &key.public_line,
+            &cancel,
+        )
+    });
+    ssh.upload = Some((target, rx));
+}
+
+/// Whether `account` can be asked to take a key: enabled, and signed in — or, for Azure DevOps,
+/// whose page needs no token, with its organization or server set.
+fn can_take_a_key(kind: HostingKind, account: &ForgeAccountConfig) -> bool {
+    let set_up = match kind {
+        HostingKind::AzureDevOps => !account.username.trim().is_empty(),
+        HostingKind::AzureDevOpsServer => !account.host.trim().is_empty(),
+        _ => false,
+    };
+    account.enabled
+        && (set_up
+            || account.auth == AccountAuth::CredentialManager
+            || !account.token.trim().is_empty())
+}
+
+/// *Add SSH Key to <service>* in an account's card, or *Generate SSH Key…* when no key is set
+/// up, and what the last one answered.
+pub(super) fn account_key_row(
+    ui: &mut Ui,
+    state: &mut SettingsState,
+    target: ForgeTestTarget,
+    kind: HostingKind,
+    account: &ForgeAccountConfig,
+    public_key: &str,
+) {
+    let has_key = state.ssh.key().is_some();
+    let busy = state.ssh.uploading();
+    ui.horizontal_wrapped(|ui| {
+        if busy == Some(target) {
+            ui.add_enabled(false, egui::Button::new("Adding the SSH key…"));
+            ui.spinner();
+        } else if has_key {
+            let able = can_take_a_key(kind, account);
+            if ui
+                .add_enabled(
+                    able && busy.is_none(),
+                    egui::Button::new(format!("🔑 Add SSH Key to {}", kind.label())),
+                )
+                .on_hover_text("Add CtrlGit's public key (Settings → SSH) to this account")
+                .on_disabled_hover_text("Connect the account first")
+                .clicked()
+            {
+                start_upload(
+                    ui.ctx(),
+                    &mut state.ssh,
+                    target,
+                    kind,
+                    account.clone(),
+                    public_key.to_string(),
+                );
+            }
+        } else if ui
+            .button("🔑 Generate SSH Key…")
+            .on_hover_text(format!(
+                "Make a new SSH key in Settings → SSH and add it to {}",
+                kind.label()
+            ))
+            .clicked()
+        {
+            state.active_category = SettingsCategory::Ssh;
+            state.ssh.add_after_generate = Some(target);
+            state.ssh.open_generate_form(&state.git_email_input);
+        }
+    });
+    // On a line of its own: next to the button, a long note wrapped over it.
+    if let Some(note) = ctrlgit_core::hosting::ssh_key_note(kind) {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(note)
+                    .font(font_small())
+                    .color(text_dim()),
+            )
+            .wrap(),
+        );
+    }
+    if let Some((answered, answer)) = &state.ssh.upload_answer
+        && *answered == target
+    {
+        match answer {
+            Ok(said) => setting_status(ui, true, said),
+            Err(why) => setting_status(ui, false, why),
+        }
+    }
+}
+
+pub(super) fn render_ssh_section(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    filter: Option<&str>,
+) -> bool {
+    if !matches_filter(
+        filter,
+        &[
+            "ssh",
+            "key",
+            "keys",
+            "agent",
+            "pageant",
+            "ed25519",
+            "passphrase",
+            "fingerprint",
+            "known hosts",
+            "known_hosts",
+            "host key",
+            "strict",
+            "generate",
+        ],
+    ) {
+        return false;
+    }
+    let mut changed = false;
+    changed |= card_frame(
+        ui,
+        "SSH Connection",
+        "How git connects to SSH remotes (git@host:…, ssh://…)",
+        |ui| connection_card(ui, config, state),
+    );
+    changed |= card_frame(
+        ui,
+        "SSH Key",
+        "The key git uses in the CtrlGit's key mode: choose one, or make one here",
+        |ui| key_card(ui, config, state),
+    );
+    card_frame(
+        ui,
+        "Add the Key to Your Accounts",
+        "The services of Cloud & Forge Integrations, through their API, or their page for SSH keys",
+        |ui| accounts_card(ui, config, state),
+    );
+    card_frame(
+        ui,
+        "Known Hosts",
+        "The servers ssh has trusted, in ~/.ssh/known_hosts",
+        |ui| known_hosts_card(ui, state),
+    );
+    changed
+}
+
+fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+    let mut changed = false;
+    let mode = SshMode::from_setting(&config.ssh_mode);
+    setting_label(
+        ui,
+        "Connect with",
+        "Applies to every git CtrlGit starts: fetch, pull, push, clone, submodules",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (choice, hover) in [
+            (
+                SshMode::System,
+                "Leave ssh as it is configured: ~/.ssh/config, a repository's core.sshCommand, GIT_SSH_COMMAND",
+            ),
+            (
+                SshMode::LocalAgent,
+                if cfg!(windows) {
+                    "The keys of Windows' OpenSSH Authentication Agent service, through the system's ssh"
+                } else {
+                    "The keys of the running ssh-agent (SSH_AUTH_SOCK)"
+                },
+            ),
+            (
+                SshMode::CtrlGitKey,
+                "The key chosen below, and only that one; its passphrase is asked in CtrlGit",
+            ),
+        ] {
+            if ui
+                .radio(mode == choice, choice.label())
+                .on_hover_text(hover)
+                .clicked()
+                && mode != choice
+            {
+                config.ssh_mode = choice.setting().to_string();
+                changed = true;
+            }
+        }
+    });
+    match mode {
+        SshMode::System => setting_status(
+            ui,
+            true,
+            "git uses ssh as configured: ~/.ssh/config, a repository's core.sshCommand and GIT_SSH_COMMAND apply",
+        ),
+        SshMode::LocalAgent => {
+            let agent = if cfg!(windows) {
+                "Uses the keys of Windows' OpenSSH Authentication Agent service (add them with ssh-add); Pageant is not supported yet"
+            } else {
+                "Uses the keys of the running ssh-agent (add them with ssh-add)"
+            };
+            setting_status(ui, true, agent);
+        }
+        SshMode::CtrlGitKey => match (config.ssh_private_key_path.trim(), &state.ssh.key_check) {
+            ("", _) => setting_status(ui, false, "No key yet: choose one below or generate one"),
+            (_, Some((_, Err(why)))) => setting_status(ui, false, why),
+            (key, _) => setting_status(ui, true, &format!("Uses {key} only")),
+        },
+    }
+    if mode != SshMode::System {
+        if let Some(command) = ctrlgit_core::ssh::current_command() {
+            // Wrapped: a key in a deep folder makes a line wider than the window.
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("GIT_SSH_COMMAND={command}"))
+                        .font(font_code())
+                        .color(text_dim()),
+                )
+                .wrap(),
+            );
+        }
+        ui.label(
+            egui::RichText::new(
+                "It replaces a repository's own core.sshCommand: choose System to let that apply.",
+            )
+            .font(font_small())
+            .color(text_dim()),
+        );
+    }
+
+    ui.add_space(10.0);
+    setting_label(
+        ui,
+        "Strict host key checking",
+        "What ssh does with a server it has never seen (Local SSH agent and CtrlGit's key; System leaves it to your ssh configuration)",
+    );
+    let checking = HostKeyChecking::from_setting(&config.ssh_strict_host_key_checking);
+    ui.add_enabled_ui(mode != SshMode::System, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for choice in [
+                HostKeyChecking::Ask,
+                HostKeyChecking::AcceptNew,
+                HostKeyChecking::Strict,
+            ] {
+                if ui.radio(checking == choice, choice.label()).clicked() && checking != choice {
+                    config.ssh_strict_host_key_checking = choice.setting().to_string();
+                    changed = true;
+                }
+            }
+        });
+    });
+    ui.label(
+        egui::RichText::new(
+            "The background fetch never asks: a server that needs a passphrase or a confirmation waits for a fetch of yours.",
+        )
+        .font(font_small())
+        .color(text_dim()),
+    );
+    changed
+}
+
+/// A path field with *Browse…*, written to `value` when left after an edit (Enter or a click
+/// elsewhere).
+fn path_row(
+    ui: &mut Ui,
+    title: &str,
+    input: &mut String,
+    value: &mut String,
+    hint: &str,
+    pick: &Sender<PathBuf>,
+    dialog_title: &str,
+) -> bool {
+    let mut changed = false;
+    ui.label(
+        egui::RichText::new(title)
+            .font(font_body())
+            .strong()
+            .color(text_primary()),
+    );
+    ui.horizontal(|ui| {
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(input)
+                    .hint_text(hint)
+                    .desired_width((ui.available_width() - 90.0).clamp(160.0, 760.0)),
+            )
+            .on_hover_text(value.as_str());
+        // Only what the user typed, once the field is left: a path set meanwhile by Browse… or
+        // Generate (which refills the field next frame) is not written over.
+        if response.lost_focus() && input.trim() != value.trim() {
+            *value = input.trim().to_string();
+            changed = true;
+        }
+        if ui.button("Browse…").clicked() {
+            let start = std::path::Path::new(value.trim())
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(std::path::Path::to_path_buf)
+                .or_else(ctrlgit_core::ssh::ssh_dir);
+            crate::dialog::spawn_safe_file_dialog(pick.clone(), start, dialog_title);
+        }
+    });
+    changed
+}
+
+fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
+    let mut changed = false;
+    let ssh = &mut state.ssh;
+    changed |= path_row(
+        ui,
+        "Private key",
+        &mut ssh.private_input,
+        &mut config.ssh_private_key_path,
+        "~/.ssh/id_ed25519",
+        &ssh.pick_private_tx,
+        "Select SSH Private Key",
+    );
+    let public_hint = if config.ssh_private_key_path.trim().is_empty() {
+        "~/.ssh/id_ed25519.pub".to_string()
+    } else {
+        format!("{}.pub", config.ssh_private_key_path.trim())
+    };
+    changed |= path_row(
+        ui,
+        "Public key",
+        &mut ssh.public_input,
+        &mut config.ssh_public_key_path,
+        &public_hint,
+        &ssh.pick_public_tx,
+        "Select SSH Public Key",
+    );
+    ui.add_space(4.0);
+    match &ssh.key_check {
+        _ if ssh.key_check_rx.is_some() => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new("Reading the key…").font(font_small()));
+            });
+        }
+        None => setting_status(ui, false, "No key chosen"),
+        Some((_, Err(why))) => setting_status(ui, false, why),
+        Some((_, Ok(info))) => {
+            let protection = match info.encrypted {
+                Some(true) => " · protected by a passphrase",
+                Some(false) => " · no passphrase",
+                None => "",
+            };
+            let comment = if info.comment.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", info.comment)
+            };
+            setting_status(
+                ui,
+                true,
+                &format!(
+                    "{} {}{comment}{protection}",
+                    info.algorithm, info.fingerprint
+                ),
+            );
+        }
+    }
+    ui.add_space(4.0);
+    let public_line = ssh.key().map(|key| key.public_line.clone());
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                public_line.is_some(),
+                egui::Button::new("📋 Copy Public Key"),
+            )
+            .on_hover_text("Copy the public key, to paste it in a service's SSH keys page")
+            .clicked()
+            && let Some(line) = &public_line
+        {
+            ui.ctx().copy_text(line.clone());
+            ssh.message = Some(Ok("Copied the public key".to_string()));
+        }
+        if ssh.generate.is_none()
+            && ui
+                .button("🔑 Generate New Key…")
+                .on_hover_text("Make a new ed25519 key pair in ~/.ssh and use it")
+                .clicked()
+        {
+            ssh.add_after_generate = None;
+            ssh.open_generate_form(&state.git_email_input);
+        }
+    });
+    if let Some(message) = &ssh.message {
+        match message {
+            Ok(said) => setting_status(ui, true, said),
+            Err(why) => setting_status(ui, false, why),
+        }
+    }
+    generate_form(ui, ssh);
+    changed
+}
+
+fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
+    let generating = ssh.generating.is_some();
+    let Some(form) = ssh.generate.as_mut() else {
+        return;
+    };
+    ui.add_space(8.0);
+    let mut start = false;
+    let mut cancel = false;
+    ui.group(|ui| {
+        ui.label(
+            egui::RichText::new("New ed25519 key")
+                .font(font_body())
+                .strong()
+                .color(text_primary()),
+        );
+        let field = |ui: &mut Ui, label: &str, text: &mut String, hint: &str, password: bool| {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(110.0, 20.0),
+                    egui::Label::new(egui::RichText::new(label).font(font_small())),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .password(password)
+                        .hint_text(hint)
+                        .desired_width((ui.available_width() - 8.0).clamp(160.0, 640.0)),
+                );
+            });
+        };
+        ui.add_enabled_ui(!generating, |ui| {
+            field(
+                ui,
+                "Save as",
+                &mut form.path,
+                "~/.ssh/ctrlgit_ed25519",
+                false,
+            );
+            field(ui, "Comment", &mut form.comment, "you@example.com", false);
+            field(ui, "Passphrase", &mut form.passphrase, "", true);
+            field(ui, "Again", &mut form.confirm, "", true);
+        });
+        let mismatch = form.passphrase != form.confirm;
+        if mismatch && !form.confirm.is_empty() {
+            setting_status(ui, false, "The two passphrases differ");
+        } else if form.passphrase.is_empty() {
+            setting_status(
+                ui,
+                false,
+                "Without a passphrase, anyone who copies the file can use the key",
+            );
+        }
+        ui.horizontal(|ui| {
+            if generating {
+                ui.add_enabled(false, egui::Button::new("Generating…"));
+                ui.spinner();
+            } else {
+                if ui
+                    .add_enabled(
+                        !mismatch && !form.path.trim().is_empty(),
+                        egui::Button::new("Generate"),
+                    )
+                    .clicked()
+                {
+                    start = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            }
+        });
+    });
+    if cancel {
+        ssh.generate = None;
+        ssh.add_after_generate = None;
+        return;
+    }
+    if start {
+        let path = ctrlgit_core::ssh::expand_home(form.path.trim());
+        let comment = form.comment.trim().to_string();
+        let passphrase = std::mem::take(&mut form.passphrase);
+        ctrlgit_core::askpass::wipe(std::mem::take(&mut form.confirm));
+        ssh.message = None;
+        ssh.generating = Some(on_thread(ui.ctx(), "ctrlgit-ssh-keygen", move || {
+            let made = ctrlgit_core::ssh::keys::generate_ed25519(&path, &comment, &passphrase);
+            ctrlgit_core::askpass::wipe(passphrase);
+            made.map(|info| (path, info))
+        }));
+    }
+}
+
+fn accounts_card(ui: &mut Ui, config: &CtrlGitConfig, state: &mut SettingsState) {
+    let public_key = public_key_path(config);
+    let mut targets: Vec<(ForgeTestTarget, HostingKind, String)> = [
+        HostingKind::GitHub,
+        HostingKind::GitLab,
+        HostingKind::Bitbucket,
+        HostingKind::AzureDevOps,
+    ]
+    .into_iter()
+    .filter(|kind| {
+        config
+            .integrations
+            .cloud_account(*kind)
+            .is_some_and(|account| can_take_a_key(*kind, account))
+    })
+    .map(|kind| (ForgeTestTarget::Cloud(kind), kind, kind.label().to_string()))
+    .collect();
+    for (index, server) in config.integrations.custom_hosts.iter().enumerate() {
+        let kind = server.kind.unwrap_or(HostingKind::AzureDevOpsServer);
+        if can_take_a_key(kind, server) {
+            targets.push((
+                ForgeTestTarget::Server(index),
+                kind,
+                format!("{} · {}", kind.label(), server.host),
+            ));
+        }
+    }
+    if targets.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No account is connected: connect one in Cloud & Forge Integrations to add the key there.",
+            )
+            .font(font_small())
+            .color(text_dim()),
+        );
+        return;
+    }
+    if state.ssh.key().is_none() {
+        setting_status(ui, false, "Choose or generate a key above first");
+    }
+    for (target, kind, name) in targets {
+        ui.push_id(("ssh-account", format!("{target:?}")), |ui| {
+            ui.label(egui::RichText::new(&name).font(font_body()).strong());
+            if let Some((_, account)) = account_of(config, target) {
+                account_key_row(ui, state, target, kind, &account, &public_key);
+            }
+            ui.add_space(4.0);
+        });
+    }
+}
+
+fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
+    let ssh = &mut state.ssh;
+    let path = ctrlgit_core::ssh::known_hosts_path();
+    if ssh.known_hosts.is_none() && ssh.known_hosts_rx.is_none() {
+        let path = path.clone();
+        ssh.known_hosts_rx = Some(on_thread(
+            ui.ctx(),
+            "ctrlgit-known-hosts",
+            move || match path {
+                Some(path) => ctrlgit_core::ssh::known_hosts::list(&path),
+                None => Err("The home folder was not found".to_string()),
+            },
+        ));
+    }
+    ui.horizontal(|ui| {
+        // The button first: the path, shortened with "…", takes the width it leaves.
+        if ui.small_button("⟳ Refresh").clicked() && ssh.known_hosts_rx.is_none() {
+            ssh.known_hosts = None;
+        }
+        if let Some(path) = &path {
+            let shown = path.display().to_string();
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&shown)
+                        .font(font_code())
+                        .color(text_dim()),
+                )
+                .truncate(),
+            )
+            .on_hover_text(shown);
+        }
+    });
+    let hosts = match &ssh.known_hosts {
+        None => {
+            ui.spinner();
+            return;
+        }
+        Some(Err(why)) => {
+            setting_status(ui, false, why);
+            return;
+        }
+        Some(Ok(hosts)) => hosts,
+    };
+    if hosts.is_empty() {
+        ui.label(
+            egui::RichText::new("ssh has not trusted any server yet")
+                .font(font_small())
+                .color(text_dim()),
+        );
+    }
+    let mut remove: Option<String> = None;
+    let row_height = 22.0;
+    egui::ScrollArea::vertical()
+        .id_salt("known-hosts")
+        .max_height(260.0)
+        .auto_shrink([false, true])
+        .show_rows(ui, row_height, hosts.len(), |ui, rows| {
+            for host in &hosts[rows] {
+                ui.horizontal(|ui| {
+                    // The first name written as it is: a hashed one can't be read back.
+                    let name = host
+                        .patterns
+                        .iter()
+                        .find(|p| {
+                            *p != "(hashed)" && !p.starts_with('!') && !p.contains(['*', '?'])
+                        })
+                        .cloned();
+                    let confirming = name.is_some() && ssh.remove_confirm == name;
+                    if confirming {
+                        if ui.small_button("Remove").clicked() {
+                            remove = name.clone();
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            ssh.remove_confirm = None;
+                        }
+                    } else if let Some(name) = &name
+                        && ui
+                            .small_button("✕")
+                            .on_hover_text(format!(
+                                "Forget {name}: ssh asks to trust it again next time"
+                            ))
+                            .clicked()
+                    {
+                        ssh.remove_confirm = Some(name.clone());
+                    }
+                    let mut text = host.patterns.join(", ");
+                    if let Some(marker) = &host.marker {
+                        text = format!("{marker} {text}");
+                    }
+                    ui.label(egui::RichText::new(text).strong());
+                    ui.label(
+                        egui::RichText::new(format!("{}  {}", host.key_type, host.fingerprint))
+                            .font(font_code())
+                            .color(text_dim()),
+                    );
+                });
+            }
+        });
+    if let Some(host) = &ssh.remove_confirm {
+        ui.label(
+            egui::RichText::new(format!(
+                "Forget {host}? ssh asks to trust its key again the next time it connects."
+            ))
+            .font(font_small())
+            .color(warning()),
+        );
+    }
+    if let Some(message) = &ssh.hosts_message {
+        match message {
+            Ok(said) => setting_status(ui, true, said),
+            Err(why) => setting_status(ui, false, why),
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut ssh.remove_input)
+                .hint_text("host or [host]:port")
+                .desired_width(220.0),
+        )
+        .on_hover_text("Also a host whose line is hashed, which the list can't name");
+        if ui
+            .add_enabled(
+                !ssh.remove_input.trim().is_empty() && ssh.removing.is_none(),
+                egui::Button::new("Forget Host"),
+            )
+            .clicked()
+        {
+            remove = Some(ssh.remove_input.trim().to_string());
+            ssh.remove_input.clear();
+        }
+    });
+    if let (Some(host), Some(path)) = (remove, path) {
+        ssh.remove_confirm = None;
+        ssh.removing = Some(on_thread(ui.ctx(), "ctrlgit-known-hosts", move || {
+            match ctrlgit_core::ssh::known_hosts::remove_host(&path, &host)? {
+                0 => Err(format!("ssh knows no host named {host}")),
+                1 => Ok(format!("Forgot {host}")),
+                lines => Ok(format!("Forgot {host} ({lines} lines)")),
+            }
+        }));
+    }
+}
