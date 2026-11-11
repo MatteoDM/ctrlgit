@@ -7,13 +7,15 @@
 //! certificate is always checked. Nothing here runs on the UI thread.
 //!
 //! The pull requests of an open repository stay in [`crate::forge`]; this module serves the
-//! windows that work before a repository exists (Clone, Init) and the accounts of Settings.
+//! windows that work before a repository exists (Clone, Init) and the accounts of Settings, and
+//! adds SSH keys to the accounts ([`ssh_keys`]).
 
 mod azure;
 mod bitbucket;
 pub mod gcm;
 mod github;
 mod gitlab;
+pub mod ssh_keys;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +29,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use azure::{detect_api_version, list_collections};
+pub use ssh_keys::{
+    SshKeyUpload, add_ssh_key, add_ssh_key_to_account, ssh_key_note, ssh_keys_page,
+};
 
 /// A service that hosts git repositories, as the Clone window lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -546,9 +551,37 @@ impl HostingApi {
         }
     }
 
+    /// A `POST` of `body` as JSON to `url` (absolute, or a path after [`Self::api_base`]): the
+    /// HTTP status and the answer, whatever the status, for the caller to read (a key already
+    /// added is a 400 or a 422 whose body says so). Only a request that got no answer is an
+    /// error.
+    pub(crate) fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<(u16, Vec<u8>), HostingError> {
+        let url = self.url(url);
+        let (bytes, status, _) = self.exchange(&url, Some(&body.to_string()))?;
+        Ok((status, bytes))
+    }
+
     /// One request, signed; a refused or failed answer is an error saying what to check.
     fn request(&self, url: &str, body: Option<&str>) -> Result<Vec<u8>, HostingError> {
         let url = self.url(url);
+        let (bytes, status, effective) = self.exchange(&url, body)?;
+        if status >= 400 || status == 203 || is_html_response(&bytes) {
+            return Err(self.http_error(status, &effective, &bytes));
+        }
+        Ok(bytes)
+    }
+
+    /// One request to the absolute `url`, signed: the answer, its status and the URL that gave
+    /// it, whatever the status.
+    fn exchange(
+        &self,
+        url: &str,
+        body: Option<&str>,
+    ) -> Result<(Vec<u8>, u16, String), HostingError> {
         let mut headers: Vec<(&str, String)> = vec![("User-Agent", "CtrlGit".to_string())];
         headers.push((
             "Accept",
@@ -567,7 +600,7 @@ impl HostingApi {
         if let Some(auth) = self.credential.header() {
             headers.push(("Authorization", auth));
         }
-        let mut answer = self.send(&url, &headers, body, true)?;
+        let mut answer = self.send(url, &headers, body, true)?;
         // Older GitLab servers take a personal token only as `PRIVATE-TOKEN`, a header curl
         // would carry to another host on a redirect: that second try follows none.
         if answer.1 == 401
@@ -576,17 +609,13 @@ impl HostingApi {
         {
             headers.retain(|(name, _)| *name != "Authorization");
             headers.push(("PRIVATE-TOKEN", token.clone()));
-            if let Ok(retry) = self.send(&url, &headers, body, false)
+            if let Ok(retry) = self.send(url, &headers, body, false)
                 && retry.1 < 400
             {
                 answer = retry;
             }
         }
-        let (bytes, status, effective) = answer;
-        if status >= 400 || status == 203 || is_html_response(&bytes) {
-            return Err(self.http_error(status, &effective, &bytes));
-        }
-        Ok(bytes)
+        Ok(answer)
     }
 
     fn send(

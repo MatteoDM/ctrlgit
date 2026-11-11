@@ -10,7 +10,7 @@ use std::sync::mpsc;
 /// order, then stops.
 pub(crate) struct Server {
     pub(crate) base: String,
-    asked: mpsc::Receiver<Vec<String>>,
+    asked: mpsc::Receiver<(Vec<String>, String)>,
 }
 
 impl Server {
@@ -47,7 +47,7 @@ impl Server {
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 let _ = stream.write_all(answer.as_bytes());
-                let _ = tx.send(lines);
+                let _ = tx.send((lines, String::from_utf8_lossy(&body).into_owned()));
             }
         });
         Self { base, asked }
@@ -55,6 +55,11 @@ impl Server {
 
     /// The request line and headers of each request answered since the last call.
     pub(crate) fn requests(&self) -> Vec<Vec<String>> {
+        self.asked.try_iter().map(|(lines, _)| lines).collect()
+    }
+
+    /// The request line, headers and body of each request answered since the last call.
+    pub(crate) fn requests_with_bodies(&self) -> Vec<(Vec<String>, String)> {
         self.asked.try_iter().collect()
     }
 

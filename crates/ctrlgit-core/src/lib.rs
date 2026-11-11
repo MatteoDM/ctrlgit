@@ -24,6 +24,7 @@ pub mod prefetch;
 pub mod remote_tags;
 pub mod repo;
 pub mod secrets;
+pub mod ssh;
 #[cfg(test)]
 mod test_http;
 pub mod text_diff;

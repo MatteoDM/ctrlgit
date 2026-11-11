@@ -507,6 +507,17 @@ Manage remote forge authentication and code review credentials under *Settings �
 - **Enterprise servers and certificates**: Supports custom HTTP ports (e.g. `:8080`), IIS virtual directories and TFS collections. The server's certificate is always checked, so a token is never sent to a server pretending to be yours: for a company certificate authority, add it to the system's trusted certificates (or point `CURL_CA_BUNDLE` to it).
 - **Pull requests in the sidebar**: a click shows the pull request in the *Pull Requests* dialog, a double click checks it out. Without `gh`/`glab`, the checkout fetches `refs/pull/<n>/head` (GitLab: `refs/merge-requests/<n>/head`) into a `pr-<n>` (`mr-<n>`) branch, which is only created or moved forward: commits you made on it are never reset. Azure DevOps keeps no ref for a pull request's own commits: without `az`, its source branch is checked out, tracking the remote one, as `az repos pr checkout` does; when a completed pull request's branch was deleted, the status bar says so. On GitLab the section, menus and messages say *merge request* and number them `!<n>`. Public projects are listed without a token (GitLab and Azure DevOps REST APIs).
 
+### SSH Connections
+
+How git reaches SSH remotes (`git@github.com:…`, `ssh://…`) is set by `ctrlgit.ssh.mode` in `config.json` (the *Settings → SSH* page comes in a later version):
+- **System** (`system`, the default): CtrlGit changes nothing. Your `~/.ssh/config`, a repository's `core.sshCommand` and a `GIT_SSH_COMMAND` you set work as with git in a terminal.
+- **Local SSH agent** (`localAgent`): the keys of your running SSH agent. On Windows that is the system's OpenSSH (`C:\Windows\System32\OpenSSH\ssh.exe`), the only ssh that talks to Windows' *OpenSSH Authentication Agent* service; Git for Windows' own ssh does not see it. Pageant is not supported yet.
+- **CtrlGit's key** (`ctrlgitKey`): the private key in `ctrlgit.ssh.privateKeyPath` (`~` is your home folder), and only that one (`-i <key> -o IdentitiesOnly=yes`). A passphrase is asked in CtrlGit's dialog.
+
+In the last two modes CtrlGit gives every git it starts, clones included, its own `GIT_SSH_COMMAND`, which **wins over a repository's `core.sshCommand`**: the mode you choose holds for every repository; pick *System* to let a repository's own command apply. They also pass `ctrlgit.ssh.strictHostKeyChecking`: `ask` (the default: a host never seen before is confirmed in CtrlGit's dialog, with its fingerprint), `acceptNew` (new hosts are trusted and remembered, a changed key is refused) or `yes` (only hosts already in `~/.ssh/known_hosts`). The background fetch never asks anything: there ssh runs in batch mode, and a remote that needs a passphrase or an unknown host's confirmation is skipped until you fetch it yourself.
+
+Generating a key, copying it and adding it to your accounts come with the SSH page.
+
 ---
 
 ## 21. Keyboard Arrow Navigation in Diffs & Lists

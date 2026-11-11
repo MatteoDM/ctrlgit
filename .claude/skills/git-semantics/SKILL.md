@@ -245,6 +245,19 @@ changes, so the next command asks instead of failing on the same token. Tests:
 `a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused`
 (`apps/ctrlgit/tests/askpass.rs`).
 
+**SSH.** The SSH mode of Settings (`ssh::set_ssh`) reaches git only through `ssh::apply`, which
+`git_command` and the clone call: a new `Command::new(git)` that may talk to a remote must call it
+too. *System* sets nothing, so `core.sshCommand`, `~/.ssh/config` and the user's own
+`GIT_SSH_COMMAND` stay in charge; the other modes set `GIT_SSH_COMMAND` (winning over
+`core.sshCommand`, as the guide says) with `StrictHostKeyChecking` as chosen and `BatchMode=yes` for
+what runs without the user asking. A key is never written over an existing file, never with
+`ssh-keygen` and its passphrase on a command line, and its private half is readable by the user
+alone. Tests: `every_mode_reaches_the_commands_the_user_runs_and_the_background_ones`,
+`the_system_mode_leaves_core_ssh_command_in_charge_and_the_others_replace_it`,
+`an_ssh_clone_goes_through_the_mode_of_settings` (`tests/ssh_mode.rs`),
+`ssh_keygen_reads_a_generated_key_with_its_passphrase_only` (`tests/ssh_keys_interop.rs`),
+`a_key_is_never_replaced`.
+
 **Worktrees.** *Add Worktree* works like VS Code's `git.createWorktree`: a reference to start
 from, an optional new branch, a folder defaulting to `<repo>.worktrees/<branch>` next to the
 main worktree (`ops::default_worktree_path`), and the new worktree's submodules cloned with

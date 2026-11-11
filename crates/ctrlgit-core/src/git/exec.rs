@@ -807,6 +807,8 @@ fn git_command(
     } else {
         crate::askpass::forbid_prompts(&mut cmd);
     }
+    // The SSH mode of Settings (`GIT_SSH_COMMAND`); nothing in the System mode.
+    crate::ssh::apply(&mut cmd, prompts);
     english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
 

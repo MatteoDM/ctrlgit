@@ -8,7 +8,8 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | 2 | fatta: namespace e repository degli 8 provider (core) |
 | 3 | fatta: accesso dal browser con Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) |
 | 4 | fatta: finestra Repository Management, scheda Clone per provider (UI) |
-| 5–8 | da fare |
+| 5 | fatta: modalità SSH e `GIT_SSH_COMMAND`, chiavi ed25519, known_hosts, caricamento chiave via API (core) |
+| 6–8 | da fare |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 
@@ -112,7 +113,7 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | 2 | **Navigazione e lista repository (core)** | namespace e repository per ogni provider con paginazione, URL HTTPS/SSH (la cache con limite va con la finestra, fase 4: è lei che la libera alla chiusura) | risposte JSON finte per ogni provider, paginazione, errori 401/403/404/HTML |
 | 3 | **Accesso dal browser (core)** | secondo la decisione A/B/C sotto | token finti, `git credential` finto |
 | 4 | **Finestra Repository Management: Clone (UI)** | schede, lista provider a sinistra, connessione (OAuth/PAT + URL server), albero namespace, lista con ricerca, HTTPS/SSH, Browse, opzioni attuali (submodule, progresso, annulla); Settings → Integrations riusa gli stessi form | e2e headless: navigazione, ricerca, avvio clone su repository locale "remoto" |
-| 5 | **SSH (core)** | modalità SSH e `GIT_SSH_COMMAND`, generazione ed25519 con passphrase, validazione coppia e impronta, `known_hosts` (lista, rimozione, strict checking), opzione *Git Credential Manager*, caricamento chiave via API (GitHub/GHE, GitLab, Bitbucket, Bitbucket DC; Azure: copia + apre `/_usersSettings/keys`) | chiave generata letta da `ssh-keygen -y`, env dei git avviati, server finto per l'upload |
+| 5 | **SSH (core)** | modalità SSH e `GIT_SSH_COMMAND`, generazione ed25519 con passphrase, validazione coppia e impronta, `known_hosts` (lista, rimozione, strict checking), caricamento chiave via API (GitHub/GHE, GitLab, Bitbucket, Bitbucket DC; Azure: copia + apre `/_usersSettings/keys`) | chiave generata letta da `ssh-keygen -y`, env dei git avviati, server finto per l'upload |
 | 6 | **SSH (UI)** | pagina *Settings → SSH* come quella di GitKraken + pulsanti "Genera e aggiungi a <provider>" negli account | e2e headless della pagina |
 | 7 | **Init (core + UI)** | scheda Init: cartella + Browse, nome, branch iniziale (default `init.defaultBranch`), `.gitignore` multi-template con ricerca, licenza, README, commit iniziale, remoto, "crea anche su <provider>" (namespace, privato/pubblico) e push | repository temporanei, server finto per la creazione, e2e |
 | 8 | **Chiusura** | prova nella finestra vera (`run-app`), `verify` completo, Linux in Docker, rilettura documenti | tutta la suite |
@@ -138,3 +139,17 @@ Ogni fase aggiorna `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md` e `
    dall'API di GitHub.
 3. **Ordine**: le fasi come sopra (Clone → SSH → Init) o Init prima, perché è la più piccola e
    indipendente.
+
+## 5. Decisioni prese per le fasi 5 e 6 (11 novembre 2026)
+
+- **Opzione Git Credential Manager tolta**: CtrlGit è già l'ultimo `credential.helper` dopo
+  quelli dell'utente, quindi GCM risponde già per HTTPS.
+- **Azure DevOps e ed25519**: si genera sempre ed25519; per Azure la UI mostra
+  `hosting::ssh_key_note` (Azure accetta da tempo solo RSA: se rifiuta, usare una chiave RSA
+  esistente). Nessun crate `rsa` (avviso RUSTSEC-2023-0071).
+- **Pageant**: più avanti; *Agent locale* su Windows usa solo il servizio ssh-agent di Windows.
+- **Chiave generata**: `~/.ssh/ctrlgit_ed25519`, mai sovrascritta.
+- **Prove con account reali**: nessuna in fase 5 (solo server finto); la prova vera è nella fase 8.
+- **`ssh-key` 0.7.0-rc.12** fissata: la 0.6 stabile usa sha2 0.10 / aes 0.8, che si sarebbero
+  compilati accanto a sha2 0.11 / aes 0.9 già nel lockfile. Le altre dipendenze nuove
+  (ed25519-dalek 3, curve25519-dalek 5, bcrypt-pbkdf 0.11, hmac 0.13, sha1 0.11) sono stabili.

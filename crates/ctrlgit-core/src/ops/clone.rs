@@ -127,6 +127,8 @@ pub fn clone_repository_with_progress(
     crate::git::exec::hide_console_window(&mut cmd);
     crate::git::exec::english_messages(&mut cmd);
     crate::askpass::let_git_ask(&mut cmd);
+    // An SSH clone goes through the SSH mode of Settings, as every other git does.
+    crate::ssh::apply(&mut cmd, true);
     cmd.current_dir(parent_dir)
         .args(&str_args)
         // Questions go to CtrlGit's dialog, never to a terminal.

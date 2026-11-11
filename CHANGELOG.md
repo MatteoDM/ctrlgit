@@ -12,6 +12,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **SSH modes** (`ctrlgit.ssh.mode` in `config.json`; the *Settings → SSH* page comes next):
+  *System* (the default, nothing changes), *Local SSH agent* (on Windows the system's OpenSSH,
+  the only ssh that reaches Windows' ssh-agent service) and *CtrlGit's key* (one key, its
+  passphrase asked in CtrlGit's dialog), with *strict host key checking* (`ask`, `acceptNew`,
+  `yes`). The two new modes apply to every git CtrlGit starts, clones included, and win over a
+  repository's `core.sshCommand`; the background fetch never asks a passphrase or a host.
+- Core for the SSH page: ed25519 key pairs made inside CtrlGit with a passphrase (no
+  `ssh-keygen`, nothing on a command line; never replacing a file; readable by the user alone),
+  key pair checks and fingerprints, `known_hosts` listed and a host removed (hashed names
+  included), and public keys added to GitHub, GitLab, Bitbucket and Bitbucket Data Center
+  accounts through their API, or the account's SSH keys page when the token can't (Azure DevOps
+  has no API).
+
 ### Fixed
 - A clone, fetch or push over HTTPS to the server of an account with a token in *Settings →
   Integrations* uses that token, with a user name the service takes with it, instead of asking

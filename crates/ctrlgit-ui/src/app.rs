@@ -878,6 +878,11 @@ impl CtrlGitApp {
             config.git_skip_hooks_when_replaying,
         );
         ctrlgit_core::askpass::set_save_credentials(config.git_save_credentials);
+        ctrlgit_core::ssh::set_ssh(
+            &config.ssh_mode,
+            &config.ssh_private_key_path,
+            &config.ssh_strict_host_key_checking,
+        );
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         crate::theme::apply_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;

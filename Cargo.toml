@@ -58,6 +58,16 @@ keyring = "4.2"
 getrandom = "0.4"
 # The SHA-256 of an email, the name Gravatar knows its picture by (avatars.rs)
 sha2 = "0.11"
+# SSH keys made and read inside CtrlGit (ssh/): ed25519 pairs with a passphrase, their
+# fingerprints, with no ssh-keygen and no passphrase on a command line. The release candidate of
+# 0.7, pinned: 0.6 is on the older RustCrypto crates (sha2 0.10, aes 0.8), which would be built
+# a second time next to the ones above.
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ecdsa", "ed25519", "encryption", "getrandom"] }
+# Hashed known_hosts entries (`|1|salt|hash`): HMAC-SHA1 of the host name (ssh/known_hosts.rs)
+hmac = "0.13"
+sha1 = "0.11"
+# Decoding authorized_keys and known_hosts fields (ssh/)
+base64ct = { version = "1", features = ["alloc"] }
 # Decoding the authors' pictures (ctrlgit-ui avatars.rs); eframe already builds it with PNG
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # setsid for git commands that must not reach the terminal (askpass.rs)

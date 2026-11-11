@@ -382,6 +382,10 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.git.useCustomExecutable": false,
   "ctrlgit.git.executablePath": "",
   "ctrlgit.git.saveCredentials": true,
+  "ctrlgit.ssh.mode": "system",
+  "ctrlgit.ssh.privateKeyPath": "",
+  "ctrlgit.ssh.publicKeyPath": "",
+  "ctrlgit.ssh.strictHostKeyChecking": "ask",
   "ctrlgit.security.trustedRepositories": [],
   "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
   "ctrlgit.confirm.hardReset": true,
@@ -406,6 +410,8 @@ No secret is written to `config.json` (nor to its backups or to exported setting
 `ctrlgit.ui.theme` is one of `dark-plus` (default), `github-dark`, `one-dark`, `dracula`, `monokai`, `nord`, `gruvbox-dark`, `catppuccin-mocha`, `tokyo-night`, `solarized-dark`, `matrix`, `minghie`, `github-light`, or `custom` for the colors in `ctrlgit.ui.customTheme` (`#rrggbb` by key: `background` (the graph and other content), `chrome` (the side panels and the toolbar around it; without it, a step off `background`), `panel` (the title bar, status bar and inputs), `raised`, `hover`, `selection`, `border`, `codeBackground`, `text`, `mutedText`, `brightText`, `accent`, `info`, `success`, `warning`, `danger`, `highlight`, `conflict`, `added`, `removed`, and `lanes`: `classic`, `rainbow` or `green` for the graph's lane colors; a missing key keeps the Dark+ value). The theme does not follow the operating system's light or dark mode.
 
 `ctrlgit.git.inProcessReads` reads the history, branches, status, commit details and diffs in process with gitoxide (`false` starts `git` for everything). CtrlGit runs the `git` found on `PATH`, or the executable in `ctrlgit.git.executablePath` when `ctrlgit.git.useCustomExecutable` is `true`. `ctrlgit.git.saveCredentials` saves the user name and password (or token) an HTTPS remote accepted in the system's keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows); `false` keeps them in memory while CtrlGit is open. `ctrlgit.security.trustedRepositories` lists the repositories whose own settings or hooks run commands that you chose to trust (by their `.git` folder); any other such repository asks before it opens.
+
+`ctrlgit.ssh.mode` chooses how git reaches SSH remotes: `system` (default) changes nothing, so `core.sshCommand`, `~/.ssh/config` and a `GIT_SSH_COMMAND` already set work as with git in a terminal; `localAgent` uses the keys of the running SSH agent (on Windows the system's `C:\Windows\System32\OpenSSH\ssh.exe`, the only ssh that talks to Windows' `ssh-agent` service); `ctrlgitKey` uses the key in `ctrlgit.ssh.privateKeyPath` and only that one (`~` is the home folder; its passphrase is asked in CtrlGit's dialog). In the last two CtrlGit sets `GIT_SSH_COMMAND` for every git it starts, clones included, which wins over a repository's `core.sshCommand`, and passes `ctrlgit.ssh.strictHostKeyChecking`: `ask` (a new host is confirmed in CtrlGit's dialog), `acceptNew` (new hosts are trusted, changed keys refused) or `yes` (only hosts already in `~/.ssh/known_hosts`). The background fetch never asks: there ssh runs with `BatchMode=yes` and fails instead. `ctrlgit.ssh.publicKeyPath` is the public key Settings shows and gives to the services.
 
 The external terminal is detected automatically (on Linux `xdg-terminal-exec`, then common emulators such as `kitty`, `alacritty`, `wezterm`, `foot`, `ptyxis`, `gnome-terminal`, `konsole` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
 

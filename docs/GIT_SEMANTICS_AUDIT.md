@@ -1109,6 +1109,21 @@ argomento, visibile a `ps`, e su Windows è limitato a 30 KB. **Non verificato**
 installato su questa macchina, quindi il percorso è provato solo con un sostituto; fonti di terze
 parti lo segnalano bloccarsi fuori da un terminale, e in quel caso interviene il timeout.
 
+### 32. Modalità SSH: quale ssh esegue git
+
+Canonico: git usa `GIT_SSH_COMMAND`, poi `core.sshCommand`, poi `GIT_SSH`, poi `ssh`. GitKraken
+offre "usa l'agent locale" e "usa questa chiave"; VS Code e Fork lasciano fare al sistema. In
+CtrlGit la modalità *Sistema* (default) non imposta nulla, quindi un `core.sshCommand` del
+repository resta valido; *Agent locale* e *Chiave di CtrlGit* impostano `GIT_SSH_COMMAND` per
+ogni git avviato, clone compreso (il clone avvia git per conto suo e chiama `ssh::apply`), e
+quindi prevalgono su `core.sshCommand`: è voluto e la guida lo dice. Su Windows l'agent di sistema
+lo vede solo `System32\OpenSSH\ssh.exe`; si è verificato che anche quell'ssh (9.5p2) passa la
+domanda sull'host sconosciuto ad askpass. Il fetch in background aggiunge `-o BatchMode=yes`: non
+può chiedere passphrase né conferme. Test: `tests/ssh_mode.rs` (ssh vero verso una porta chiusa:
+il file di identità che nomina dice quale comando git ha eseguito), `tests/ssh_keys_interop.rs`
+(la chiave generata letta da `ssh-keygen -y` di Git for Windows e di Windows, che controlla anche
+l'ACL del file).
+
 ---
 
 ## Verificato e corretto

@@ -635,6 +635,29 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.git.executablePath", default)]
     pub git_executable_path: String,
 
+    /// How git reaches SSH remotes: "system" (as configured, nothing changed), "localAgent" (the
+    /// running SSH agent; on Windows the system's OpenSSH) or "ctrlgitKey" (the key below, only
+    /// it). Read with `ssh::SshMode::from_setting`, applied with `ssh::set_ssh`.
+    #[serde(rename = "ctrlgit.ssh.mode", default = "default_ssh_mode")]
+    pub ssh_mode: String,
+
+    /// The private key of the "ctrlgitKey" mode; `~` is the home folder. Kept when another mode
+    /// is chosen, so switching back restores it.
+    #[serde(rename = "ctrlgit.ssh.privateKeyPath", default)]
+    pub ssh_private_key_path: String,
+
+    /// Its public key, shown and copied in Settings and given to the services.
+    #[serde(rename = "ctrlgit.ssh.publicKeyPath", default)]
+    pub ssh_public_key_path: String,
+
+    /// What ssh does with an unknown host in the "localAgent" and "ctrlgitKey" modes: "ask" (in
+    /// CtrlGit's dialog), "acceptNew" or "yes" (known hosts only).
+    #[serde(
+        rename = "ctrlgit.ssh.strictHostKeyChecking",
+        default = "default_ssh_host_key_checking"
+    )]
+    pub ssh_strict_host_key_checking: String,
+
     #[serde(rename = "ctrlgit.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
@@ -1055,6 +1078,22 @@ impl AppConfig {
             repaired = true;
         }
 
+        if !matches!(
+            self.ssh_mode.as_str(),
+            "system" | "localAgent" | "ctrlgitKey"
+        ) {
+            self.ssh_mode = default_ssh_mode();
+            repaired = true;
+        }
+
+        if !matches!(
+            self.ssh_strict_host_key_checking.as_str(),
+            "ask" | "acceptNew" | "yes"
+        ) {
+            self.ssh_strict_host_key_checking = default_ssh_host_key_checking();
+            repaired = true;
+        }
+
         if !matches!(self.diff_style.as_str(), "unified" | "side-by-side") {
             self.diff_style = default_diff_style();
             repaired = true;
@@ -1252,6 +1291,14 @@ fn default_pull_mode() -> String {
     "gitConfig".to_string()
 }
 
+fn default_ssh_mode() -> String {
+    "system".to_string()
+}
+
+fn default_ssh_host_key_checking() -> String {
+    "ask".to_string()
+}
+
 fn default_false() -> bool {
     false
 }
@@ -1341,6 +1388,10 @@ impl Default for AppConfig {
             git_in_process_reads: true,
             git_use_custom_executable: default_false(),
             git_executable_path: String::new(),
+            ssh_mode: default_ssh_mode(),
+            ssh_private_key_path: String::new(),
+            ssh_public_key_path: String::new(),
+            ssh_strict_host_key_checking: default_ssh_host_key_checking(),
             merge_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
@@ -2342,6 +2393,30 @@ mod tests {
         assert!(!config.fetch_auto_prune);
         assert!(config.checkout_autostash);
         assert!(config.graph_hidden_refs.is_empty());
+    }
+
+    #[test]
+    fn older_config_files_leave_ssh_to_the_system_and_unknown_values_are_reset() {
+        let (config, _) = parse_config(r#"{"ctrlgit.fetch.autoIntervalMinutes": 5}"#);
+        assert_eq!(config.ssh_mode, "system");
+        assert_eq!(config.ssh_private_key_path, "");
+        assert_eq!(config.ssh_public_key_path, "");
+        assert_eq!(config.ssh_strict_host_key_checking, "ask");
+
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.ssh.mode": "ctrlgitKey", "ctrlgit.ssh.privateKeyPath": "~/.ssh/ctrlgit_ed25519", "ctrlgit.ssh.strictHostKeyChecking": "acceptNew"}"#,
+        );
+        assert_eq!(config.ssh_mode, "ctrlgitKey");
+        assert_eq!(config.ssh_private_key_path, "~/.ssh/ctrlgit_ed25519");
+        assert_eq!(config.ssh_strict_host_key_checking, "acceptNew");
+
+        let mut config: AppConfig = serde_json::from_str(
+            r#"{"ctrlgit.ssh.mode": "pageant", "ctrlgit.ssh.strictHostKeyChecking": "no"}"#,
+        )
+        .expect("a hand-edited file");
+        assert!(config.sanitize());
+        assert_eq!(config.ssh_mode, "system");
+        assert_eq!(config.ssh_strict_host_key_checking, "ask");
     }
 
     #[test]

@@ -20,6 +20,12 @@ impl CtrlGitApp {
             self.applied_accounts = Some(self.config.integrations.clone());
         }
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
+        // Three string comparisons a frame; only a change rebuilds `GIT_SSH_COMMAND`.
+        ctrlgit_core::ssh::set_ssh(
+            &self.config.ssh_mode,
+            &self.config.ssh_private_key_path,
+            &self.config.ssh_strict_host_key_checking,
+        );
         crate::avatars::sync(
             ctx,
             self.config.avatars_download,
