@@ -1,5 +1,6 @@
 # cargo-about configuration: the license notices of every crate built into CtrlGit, written to
-# THIRD_PARTY_LICENSES.txt by scripts/third_party_licenses.sh. Keep `accepted` in step with
+# THIRD_PARTY_LICENSES.txt by scripts/third_party_licenses.sh. The Init tab's templates, which are
+# not crates, have their notice at the end of packaging/about.hbs. Keep `accepted` in step with
 # [licenses] allow in deny.toml.
 accepted = [
     "0BSD",

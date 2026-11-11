@@ -181,7 +181,7 @@ fn clone_link(repo: &serde_json::Value, names: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn cloud_repository(repo: &serde_json::Value) -> RemoteRepository {
+pub(super) fn cloud_repository(repo: &serde_json::Value) -> RemoteRepository {
     let full_name = text_at(repo, &["full_name"]);
     RemoteRepository {
         name: text_at(repo, &["name"]),
@@ -207,7 +207,7 @@ fn cloud_repository(repo: &serde_json::Value) -> RemoteRepository {
     }
 }
 
-fn server_repository(repo: &serde_json::Value) -> RemoteRepository {
+pub(super) fn server_repository(repo: &serde_json::Value) -> RemoteRepository {
     let key = text_at(repo, &["project", "key"]);
     let slug = text_at(repo, &["slug"]);
     RemoteRepository {

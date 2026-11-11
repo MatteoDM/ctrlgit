@@ -115,6 +115,14 @@ every push to `main`, and no release is built unless it passes on all three. Tes
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
+**Init templates.** The `.gitignore` templates and the licenses of the Init tab are built into
+the binary from `crates/ctrlgit-core/templates/` (kept byte for byte by `.gitattributes`). To
+take newer ones, clone [github/gitignore](https://github.com/github/gitignore) and
+[choosealicense.com](https://github.com/github/choosealicense.com) with
+`git -c core.autocrlf=false clone --depth 1 …` and run
+`python scripts/update_templates.py <gitignore> <choosealicense>`: it rewrites the folder and
+`crates/ctrlgit-core/src/templates/index.rs`, with the commits it took them from.
+
 **Benchmarks** run on large throwaway repositories built by `scripts/bench_repos.py` (Python 3
 and git), in release mode, and are skipped by the normal test run:
 
@@ -162,7 +170,8 @@ platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
   (`cargo install --locked --features cli cargo-about`), which writes `THIRD_PARTY_LICENSES.txt`,
   the license notices of every crate in the binary, shipped next to `LICENSE` in every package
   ([`scripts/third_party_licenses.sh`](../scripts/third_party_licenses.sh), configured in
-  `packaging/about.toml`).
+  `packaging/about.toml`), and at its end the notices of the Init tab's templates
+  (`packaging/about.hbs`).
 - **Linux**: [nFPM](https://nfpm.goreleaser.com) and
   [appimagetool](https://github.com/AppImage/appimagetool) on `PATH`. CI pins the versions it uses
   in `.github/workflows/release.yml`; download the same ones.

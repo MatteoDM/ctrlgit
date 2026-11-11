@@ -18,7 +18,7 @@ use super::{
 /// The versions tried, newest first, when a server refuses one without naming its own.
 const SERVER_API_VERSIONS: [&str; 8] = ["7.1", "7.0", "6.0", "5.1", "5.0", "4.1", "3.0", "2.0"];
 
-fn text(value: &serde_json::Value, key: &str) -> String {
+pub(super) fn text(value: &serde_json::Value, key: &str) -> String {
     value
         .get(key)
         .and_then(|v| v.as_str())
@@ -267,7 +267,7 @@ pub(super) fn repositories(
     })
 }
 
-fn repository(repo: &serde_json::Value, organization: &str) -> RemoteRepository {
+pub(super) fn repository(repo: &serde_json::Value, organization: &str) -> RemoteRepository {
     let name = text_at(repo, &["name"]);
     let project = text_at(repo, &["project", "name"]);
     RemoteRepository {

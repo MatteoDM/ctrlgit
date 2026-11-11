@@ -10,7 +10,8 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | 4 | fatta: finestra Repository Management, scheda Clone per provider (UI) |
 | 5 | fatta: modalità SSH e `GIT_SSH_COMMAND`, chiavi ed25519, known_hosts, caricamento chiave via API (core) |
 | 6 | fatta: pagina Settings → SSH e pulsanti "Add SSH Key" / "Generate SSH Key…" negli account (UI) |
-| 7–8 | da fare |
+| 7 | fatta: scheda Init (template inclusi nel binario, creazione sul servizio, push `-u`) |
+| 8 | da fare |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 
@@ -154,3 +155,16 @@ Ogni fase aggiorna `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md` e `
 - **`ssh-key` 0.7.0-rc.12** fissata: la 0.6 stabile usa sha2 0.10 / aes 0.8, che si sarebbero
   compilati accanto a sha2 0.11 / aes 0.9 già nel lockfile. Le altre dipendenze nuove
   (ed25519-dalek 3, curve25519-dalek 5, bcrypt-pbkdf 0.11, hmac 0.13, sha1 0.11) sono stabili.
+
+## 6. Decisioni prese per la fase 7 (12 novembre 2026)
+
+- **Template inclusi nel binario** (decisione 2 della sezione 4, come dice l'architettura): tutti
+  i `.gitignore` di github/gitignore (radice e `Global/`, CC0) e le 47 licenze di
+  choosealicense.com (MIT), circa 600 KB, importati da `scripts/update_templates.py`; la nota
+  delle licenze è in fondo a `packaging/about.hbs`.
+- **Primo commit**: solo i file scritti da CtrlGit; ciò che la cartella aveva resta non tracciato.
+  Nessun file già presente viene sovrascritto.
+- **Ordine**: prima il controllo della cartella e del branch, poi la creazione sul servizio, poi
+  il repository locale: un nome già preso non lascia nulla in locale. Un errore dopo `git init`
+  (es. il push) apre comunque il repository e mostra l'errore.
+- **Branch iniziale**: `init.defaultBranch`, altrimenti `main` (non il `master` di git).

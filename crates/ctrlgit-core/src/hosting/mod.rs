@@ -8,10 +8,12 @@
 //!
 //! The pull requests of an open repository stay in [`crate::forge`]; this module serves the
 //! windows that work before a repository exists (Clone, Init) and the accounts of Settings, and
-//! adds SSH keys to the accounts ([`ssh_keys`]).
+//! adds SSH keys to the accounts ([`ssh_keys`]) and creates repositories on them
+//! ([`create_repo`]).
 
 mod azure;
 mod bitbucket;
+pub mod create_repo;
 pub mod gcm;
 mod github;
 mod gitlab;
@@ -29,6 +31,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use azure::{detect_api_version, list_collections};
+pub use create_repo::{
+    NewRemoteRepository, create_repository, create_repository_on_account, creation_namespaces,
+    creation_namespaces_of_account, push_url,
+};
 pub use ssh_keys::{
     SshKeyUpload, add_ssh_key, add_ssh_key_to_account, ssh_key_note, ssh_keys_page,
 };
@@ -827,6 +833,9 @@ pub enum NamespaceKind {
     AzureOrganization,
     /// An Azure DevOps Server project collection.
     Collection,
+    /// A project of an Azure DevOps organization or collection, where a repository is created
+    /// ([`create_repo::creation_namespaces`]): its id is `<organization>/<project id>`.
+    AzureProject,
 }
 
 /// A place repositories are listed from: the first column of the Clone window.

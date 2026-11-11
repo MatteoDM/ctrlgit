@@ -1,0 +1,4 @@
+# The Init tab's templates are built into the binary as they are: no line-ending conversion
+# (a checkout with core.autocrlf=true would give Windows builds other bytes than the others,
+# and Global/macOS.gitignore has a carriage return that matters).
+crates/ctrlgit-core/templates/** -text

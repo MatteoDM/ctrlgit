@@ -3989,6 +3989,23 @@ impl eframe::App for CtrlGitApp {
                 self.clone_repo_modal.close();
                 self.open_repository_dialog();
             }
+            Some(RepoManagementAction::Initialized {
+                path,
+                message,
+                failed,
+            }) => {
+                let status = if *failed {
+                    format!("Error: {message}")
+                } else {
+                    message.clone()
+                };
+                self.clone_repo_modal.close();
+                self.open_repository(path.clone());
+                // Shown once the new repository has loaded, instead of "Repository refreshed":
+                // a push that failed must stay in sight.
+                self.status_after_refresh = Some(status.clone());
+                self.set_status(status);
+            }
             Some(RepoManagementAction::Clone { .. }) | None => {}
         }
         if let Some(RepoManagementAction::Clone {

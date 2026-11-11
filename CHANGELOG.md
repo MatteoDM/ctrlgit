@@ -40,6 +40,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Known hosts**: the servers ssh trusts, with their fingerprints, and *Forget Host*, which
   removes one as `ssh-keygen -R` does (hashed lines too) and leaves the rest of the file as it
   was.
+- **Init** in the Repository Management window (`Ctrl+Shift+O`), as GitKraken's: a new
+  repository in a folder, on the first branch git is configured with (`init.defaultBranch`, else
+  `main`), with a `.gitignore` made of any of github/gitignore's templates (searched, several at
+  once), a license from choosealicense.com with your name and the year, a README, and a first
+  commit of those files only. Its remote is an address, or a new repository created on one of
+  your accounts — GitHub, GitLab, Bitbucket, Azure DevOps, in the cloud or on your company's
+  server — in your account, an organization, a group, a workspace or a project, private or
+  public, and the first commit is pushed there with `git push -u`. The templates are built in:
+  they work offline and behind a proxy.
 
 ### Fixed
 - A clone, fetch or push over HTTPS to the server of an account with a token in *Settings →

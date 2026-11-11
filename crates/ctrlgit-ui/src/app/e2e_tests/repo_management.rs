@@ -10,10 +10,12 @@ use std::io::{BufRead, BufReader, Write as _};
 use std::sync::{Arc, Mutex};
 
 /// A REST API on 127.0.0.1: `answer(path, query)` gives each request's status and JSON body.
-/// `requests` lists what was asked, path and query.
+/// `requests` lists what was asked, path and query; `bodies` each request's method, path and
+/// body (read whole before answering: a body left unread would reset the connection).
 pub(super) struct FakeApi {
     pub base: String,
     pub requests: Arc<Mutex<Vec<String>>>,
+    pub bodies: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 
 impl FakeApi {
@@ -21,7 +23,9 @@ impl FakeApi {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let base = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
+        let sent = Arc::clone(&bodies);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -29,13 +33,25 @@ impl FakeApi {
                 let mut first = String::new();
                 let _ = reader.read_line(&mut first);
                 let mut line = String::new();
+                let mut length = 0usize;
                 while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
                     line.clear();
                 }
+                let mut request_body = vec![0; length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut request_body);
+                let method = first.split_whitespace().next().unwrap_or("GET").to_string();
                 let target = first.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let (path, query) = target.split_once('?').unwrap_or((&target, ""));
                 let (status, body) = answer(path, query);
                 seen.lock().unwrap().push(target.clone());
+                sent.lock().unwrap().push((
+                    method,
+                    path.to_string(),
+                    String::from_utf8_lossy(&request_body).into_owned(),
+                ));
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -43,7 +59,11 @@ impl FakeApi {
                 );
             }
         });
-        Self { base, requests }
+        Self {
+            base,
+            requests,
+            bodies,
+        }
     }
 
     /// How many requests asked for `path`.
@@ -171,7 +191,7 @@ fn e2e_repository_management_clones_from_an_account() {
             d.visible_labels()
         );
         d.click_label("Init");
-        assert!(d.has_text_starting_with("Not available yet"));
+        assert!(d.has("Create Repository") && d.has(".gitignore templates"));
         d.click_label("Clone");
 
         // The account's namespaces, the first one's repositories, grouped by owner.
@@ -397,6 +417,268 @@ fn e2e_repository_management_shows_the_form_of_an_account_not_connected() {
             assert!(d.has("Sign in with browser (Git Credential Manager)"));
             let problems = d.overlay_problems(&before);
             assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}
+
+/// git's user configuration for the child process of an Init test: a first branch other than
+/// git's own default, and an identity for the first commit (the test machine may have none).
+fn init_git_config(area: &Path) {
+    let file = area.join("gitconfig-init");
+    fs::write(
+        &file,
+        "[init]\n\tdefaultBranch = trunk\n[user]\n\tname = Init Tester\n\temail = init@example.invalid\n",
+    )
+    .unwrap();
+    // SAFETY: the child runs this test alone, and nothing has started git yet.
+    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", &file) };
+}
+
+/// A configuration whose clones and new repositories go in `area/new`.
+fn config_creating_in(area: &Path) -> (CtrlGitConfig, PathBuf) {
+    let parent = area.join("new");
+    fs::create_dir_all(&parent).unwrap();
+    let config = CtrlGitConfig {
+        clone_default_folder: parent.to_string_lossy().to_string(),
+        ..CtrlGitConfig::default()
+    };
+    (config, parent)
+}
+
+fn bare_repository(area: &Path, name: &str) -> PathBuf {
+    let bare = area.join(name);
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    bare
+}
+
+#[test]
+fn e2e_init_creates_a_repository_with_its_files_and_pushes_it() {
+    run_isolated!(
+        "e2e_init_creates_a_repository_with_its_files_and_pushes_it",
+        |area| {
+            init_git_config(area);
+            let repo = fixture_repo(area);
+            let bare = bare_repository(area, "remote.git");
+            let (config, parent) = config_creating_in(area);
+            let mut d = Driver::open_with_config(&repo, config);
+            let before = d.texts.clone();
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.click_label("Init");
+            // The first branch is git's init.defaultBranch, read off the frame.
+            d.run_until("git's defaults", |app| {
+                app.clone_repo_modal.init.branch == "trunk"
+            });
+            let problems = d.overlay_problems(&before);
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            d.click_label("new-repository");
+            d.type_text("tool");
+            assert!(
+                d.has_text_starting_with("Will be created in"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // Two templates found by the search, in the order chosen.
+            d.click_label("Search .gitignore templates");
+            d.type_text("rust");
+            d.click_label("Rust");
+            d.click_label("rust");
+            d.key(Key::End, Modifiers::NONE);
+            for _ in 0..4 {
+                d.key(Key::Backspace, Modifiers::NONE);
+            }
+            d.type_text("macos");
+            d.click_label("macOS");
+            assert_eq!(d.app.clone_repo_modal.init.gitignores, ["Rust", "macOS"]);
+            assert!(d.has(".gitignore from Rust, macOS"));
+
+            // The license, its holder from git's user.name.
+            d.click_label("None");
+            d.click_label("MIT License");
+            assert_eq!(d.app.clone_repo_modal.init.license, Some("mit"));
+            assert_eq!(d.app.clone_repo_modal.init.license_holder, "Init Tester");
+
+            d.click_label("URL");
+            d.click_label("https://github.com/owner/repository.git");
+            let url = bare.to_string_lossy().replace('\\', "/");
+            d.type_text(&url);
+            d.click_label("Create Repository");
+            d.run_until("the new repository to open", |app| {
+                !app.clone_repo_modal.is_open && app.repo_root.ends_with("tool")
+            });
+
+            let made = parent.join("tool");
+            assert_eq!(
+                git_stdout(&made, &["ls-files"]).trim(),
+                ".gitignore\nLICENSE\nREADME.md"
+            );
+            assert_eq!(
+                git_stdout(&made, &["log", "--format=%s %an"]).trim(),
+                "Initial commit Init Tester"
+            );
+            assert_eq!(
+                git_stdout(&made, &["symbolic-ref", "--short", "HEAD"]).trim(),
+                "trunk"
+            );
+            let gitignore = fs::read_to_string(made.join(".gitignore")).unwrap();
+            assert!(gitignore.starts_with("### Rust ###\n"), "{gitignore}");
+            assert!(gitignore.contains("### macOS ###\n"));
+            let license = fs::read_to_string(made.join("LICENSE")).unwrap();
+            assert!(license.contains(" Init Tester\n"), "{license}");
+            assert!(!license.contains("[year]"));
+            assert_eq!(
+                fs::read_to_string(made.join("README.md")).unwrap(),
+                "# tool\n"
+            );
+            assert_eq!(
+                git_stdout(&made, &["rev-parse", "--abbrev-ref", "trunk@{upstream}"]).trim(),
+                "origin/trunk"
+            );
+            assert_eq!(
+                git_stdout(&bare, &["rev-parse", "trunk"]),
+                git_stdout(&made, &["rev-parse", "HEAD"])
+            );
+            let status = status_text(&d.app);
+            assert!(status.contains("pushed to origin"), "{status}");
+
+            // Opened again: a new name, and no templates chosen.
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.click_label("Init");
+            assert!(d.app.clone_repo_modal.init.name.is_empty());
+            assert!(d.app.clone_repo_modal.init.gitignores.is_empty());
+            // A folder that is a repository already is refused before anything runs.
+            d.click_label("new-repository");
+            d.type_text("tool");
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "{} is already a Git repository",
+                    made.display()
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_init_creates_the_repository_on_an_account_and_pushes_to_it() {
+    run_isolated!(
+        "e2e_init_creates_the_repository_on_an_account_and_pushes_to_it",
+        |area| {
+            init_git_config(area);
+            ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain::default()));
+            let repo = fixture_repo(area);
+            let bare = bare_repository(area, "service.git");
+            let url = bare.to_string_lossy().replace('\\', "/");
+            let creations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let made = Arc::clone(&creations);
+            let address = url.clone();
+            let api = FakeApi::start(move |path, _| {
+                match path {
+                "/api/v3/user/orgs" => (200, r#"[{"login":"acme"}]"#.to_string()),
+                // The first name is taken; the second is created, with the bare repository
+                // as its address.
+                "/api/v3/orgs/acme/repos"
+                    if made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 =>
+                {
+                    (
+                        422,
+                        r#"{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}"#
+                            .to_string(),
+                    )
+                }
+                "/api/v3/orgs/acme/repos" => (
+                    201,
+                    github_repo("acme", "service-tool-2", &address, "private"),
+                ),
+                _ => (404, r#"{"message":"Not Found"}"#.to_string()),
+            }
+            });
+            let (mut config, parent) = config_creating_in(area);
+            config.integrations.custom_hosts.push(ForgeAccountConfig {
+                host: api.base.clone(),
+                token: "t0ken".to_string(),
+                kind: Some(HostingKind::GitHubEnterprise),
+                ..Default::default()
+            });
+            let mut d = Driver::open_with_config(&repo, config);
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.click_label("Init");
+            d.click_label("new-repository");
+            d.type_text("service-tool");
+            d.click_label("Create on a service");
+            assert!(d.app.clone_repo_modal.init.service.is_none());
+            d.click_label("Choose…");
+            d.click_label(&format!("GitHub Enterprise · {}", api.base));
+            d.run_until("the account's organizations", |app| {
+                app.clone_repo_modal.init.namespace.is_some()
+            });
+            d.settle();
+            d.click_label("Your account");
+            d.click_label("acme");
+            assert_eq!(
+                d.app
+                    .clone_repo_modal
+                    .init
+                    .namespace
+                    .as_ref()
+                    .map(|ns| ns.name.as_str()),
+                Some("acme")
+            );
+
+            // Taken: said, and nothing is made here.
+            d.click_label("Create Repository");
+            d.run_until("the service to answer", |app| {
+                !app.clone_repo_modal.init.running()
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "GitHub Enterprise: there is already a repository named 'service-tool' in acme"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!parent.join("service-tool").exists());
+
+            d.click_label("service-tool");
+            d.key(Key::End, Modifiers::NONE);
+            d.type_text("-2");
+            d.click_label("Create Repository");
+            d.run_until("the new repository to open", |app| {
+                !app.clone_repo_modal.is_open && app.repo_root.ends_with("service-tool-2")
+            });
+            let sent = api.bodies.lock().unwrap().clone();
+            let created: Vec<&(String, String, String)> = sent
+                .iter()
+                .filter(|(method, _, _)| method == "POST")
+                .collect();
+            assert_eq!(created.len(), 2, "{sent:?}");
+            let body = &created[1].2;
+            for sent in [
+                r#""name":"service-tool-2""#,
+                r#""private":true"#,
+                r#""auto_init":false"#,
+            ] {
+                assert!(body.contains(sent), "{sent}: {body}");
+            }
+
+            let local = parent.join("service-tool-2");
+            assert_eq!(
+                git_stdout(&local, &["remote", "get-url", "origin"]).trim(),
+                url
+            );
+            assert_eq!(
+                git_stdout(&bare, &["rev-parse", "trunk"]),
+                git_stdout(&local, &["rev-parse", "HEAD"])
+            );
+            let status = status_text(&d.app);
+            assert!(
+                status.contains("created acme/service-tool-2 on GitHub Enterprise"),
+                "{status}"
+            );
         }
     );
 }

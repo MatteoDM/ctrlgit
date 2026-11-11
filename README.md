@@ -71,9 +71,10 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Quick Pop & Apply latest stash (`stash@{0}`) from the graph context menu or toolbar.
 - **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
-### ☁️ Clone from Your Hosting Accounts
+### ☁️ Clone and Create on Your Hosting Accounts
 - **Repository Management** (`Ctrl + Shift + O`), as in GitKraken: *Open*, *Clone* and *Init* tabs.
 - **Clone** lists *Clone with URL* and every hosting service: GitHub.com, GitHub Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure DevOps Server. A connected account shows its organizations, groups (subgroups indented), workspaces, projects or collections, and their repositories grouped by owner, group or project, with a fuzzy search, private and archived marks, HTTPS or SSH, the folder to clone into and the submodules option.
+- **Init** a new repository: the first branch from git's `init.defaultBranch` (else `main`), a `.gitignore` from any of github/gitignore's templates (searched, several at once), a license from choosealicense.com with your name and the year, a README and a first commit; its remote typed, or created on one of your accounts (your account, an organization, a group, a workspace or a project; private or public) and pushed with `git push -u`. The templates are built in: offline, behind any proxy.
 - **Connect an account in place**: a token, a server's URL, or *Sign in with browser* through Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) — the same form as *Settings → Cloud & Forge Integrations*.
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
@@ -443,3 +444,6 @@ Copyright © 2024-2026 Matteo Dal Molin and Contributors.
 
 Icons are from [Phosphor Icons](https://phosphoricons.com/) (MIT), bundled as
 [`crates/ctrlgit-ui/assets/fonts/Phosphor.ttf`](crates/ctrlgit-ui/assets/fonts/LICENSE-Phosphor.txt).
+The Init tab's `.gitignore` templates are from [github/gitignore](https://github.com/github/gitignore)
+(CC0-1.0) and its licenses from [choosealicense.com](https://github.com/github/choosealicense.com)
+(MIT), bundled in [`crates/ctrlgit-core/templates/`](crates/ctrlgit-core/templates/).

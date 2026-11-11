@@ -86,7 +86,7 @@ pub(super) fn repositories(
     })
 }
 
-fn repository(project: &serde_json::Value) -> RemoteRepository {
+pub(super) fn repository(project: &serde_json::Value) -> RemoteRepository {
     let full_name = text_at(project, &["path_with_namespace"]);
     let group = [
         text_at(project, &["namespace", "full_path"]),

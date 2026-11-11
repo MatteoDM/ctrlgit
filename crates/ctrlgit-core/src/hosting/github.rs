@@ -77,7 +77,7 @@ pub(super) fn repositories(
     })
 }
 
-fn repository(repo: &serde_json::Value) -> RemoteRepository {
+pub(super) fn repository(repo: &serde_json::Value) -> RemoteRepository {
     let flag = |key: &str| repo.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
     RemoteRepository {
         name: text_at(repo, &["name"]),

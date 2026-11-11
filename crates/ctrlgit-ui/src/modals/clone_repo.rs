@@ -1,9 +1,11 @@
 //! The **Repository Management** window (Ctrl+Shift+O), as GitKraken has it: *Open* a
 //! repository on this computer, *Clone* one — from a URL or from the account of a hosting
-//! service ([`super::hosting_browser`]) — and *Init* a new one. The clone runs on a thread the app
-//! starts ([`RepoManagementAction::Clone`]), with its progress here and a Cancel.
+//! service ([`super::hosting_browser`]) — and *Init* a new one ([`super::init_repo`]). The clone
+//! runs on a thread the app starts ([`RepoManagementAction::Clone`]), with its progress here and a
+//! Cancel; a creation on a thread of the Init tab.
 
 use super::hosting_browser::{HostingBrowser, Service};
+use super::init_repo::InitForm;
 use crate::buttons::*;
 use crate::icons::*;
 use crate::settings::SettingsState;
@@ -36,6 +38,13 @@ pub enum RepoManagementAction {
     Open(String),
     /// Pick a folder to open with the system's dialog.
     BrowseToOpen,
+    /// A repository was created at `path` (Init): open it and say `message`, an error when
+    /// `failed` (a step after `git init` failed).
+    Initialized {
+        path: String,
+        message: String,
+        failed: bool,
+    },
 }
 
 pub struct CloneRepoModal {
@@ -54,6 +63,8 @@ pub struct CloneRepoModal {
     pub cancel: Arc<AtomicBool>,
     /// The services of the Clone tab, their accounts' listings and the repository picked.
     pub hosting: HostingBrowser,
+    /// The Init tab. It shares the parent folder with Clone (`parent_dir_input`).
+    pub init: InitForm,
     /// Put the cursor in the URL field the next time the modal is drawn.
     focus_url: bool,
     last_derived_url: String,
@@ -90,6 +101,7 @@ impl CloneRepoModal {
             progress: Arc::new(Mutex::new(String::new())),
             cancel: Arc::new(AtomicBool::new(false)),
             hosting: HostingBrowser::default(),
+            init: InitForm::default(),
             focus_url: false,
             last_derived_url: String::new(),
             destination_checked: None,
@@ -99,7 +111,7 @@ impl CloneRepoModal {
 }
 
 /// `~` and `~/…` as the home folder, as a shell would read them.
-fn expand_home(path: &str) -> PathBuf {
+pub(super) fn expand_home(path: &str) -> PathBuf {
     let trimmed = path.trim();
     let home = || {
         std::env::var_os("HOME")
@@ -129,6 +141,10 @@ impl CloneRepoModal {
             self.tab = RepoTab::Clone;
             return;
         }
+        if self.init.running() {
+            self.tab = RepoTab::Init;
+            return;
+        }
         self.tab = RepoTab::Clone;
         if let Some(d) = default_dir.filter(|p| p.is_dir()) {
             self.parent_dir_input = d.to_string_lossy().to_string();
@@ -138,9 +154,10 @@ impl CloneRepoModal {
         self.focus_url = true;
     }
 
-    /// Hides the modal; a clone in progress cannot be closed, only cancelled.
+    /// Hides the modal; a clone in progress cannot be closed, only cancelled, and a creation
+    /// (Init) only ends.
     pub fn close(&mut self) {
-        if self.is_cloning {
+        if self.busy() {
             return;
         }
         self.is_open = false;
@@ -148,6 +165,12 @@ impl CloneRepoModal {
         self.error_msg = None;
         // What the services listed is not kept while the window is closed.
         self.hosting.release();
+        self.init.release();
+    }
+
+    /// A clone or a creation runs: the window stays on its tab until it ends.
+    pub fn busy(&self) -> bool {
+        self.is_cloning || self.init.running()
     }
 
     pub fn set_destination_dir(&mut self, dir: PathBuf) {
@@ -258,8 +281,8 @@ impl CloneRepoModal {
             config_changed |= self.hosting.signed_in(kind, config);
         }
 
-        // Escape closes the window (not while cloning).
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.is_cloning {
+        // Escape closes the window (not while cloning or creating).
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.busy() {
             self.close();
             save_if(config_changed, config);
             return None;
@@ -276,7 +299,7 @@ impl CloneRepoModal {
 
         let mut is_open = self.is_open;
         let mut should_close = false;
-        let cloning = self.is_cloning;
+        let busy = self.busy();
         let mut action = None;
 
         let mut window = egui::Window::new("Repository Management")
@@ -286,7 +309,7 @@ impl CloneRepoModal {
             .fixed_size(vec2(width, height))
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0));
         // While cloning only "Cancel clone" ends it: the title bar has no ✕ to hide it by.
-        if !cloning {
+        if !busy {
             window = window.open(&mut is_open);
         }
 
@@ -300,10 +323,8 @@ impl CloneRepoModal {
                     (RepoTab::Init, "Init"),
                 ] {
                     let selected = self.tab == tab;
-                    let button = ui.add_enabled(
-                        !cloning || tab == RepoTab::Clone,
-                        segment_button(label, selected),
-                    );
+                    let button =
+                        ui.add_enabled(!busy || tab == self.tab, segment_button(label, selected));
                     if button.clicked() && !selected {
                         self.tab = tab;
                     }
@@ -314,7 +335,21 @@ impl CloneRepoModal {
                 RepoTab::Open => {
                     action = self.render_open(ui, config, &mut should_close);
                 }
-                RepoTab::Init => render_init(ui, &mut should_close),
+                RepoTab::Init => {
+                    if let Some(done) = self.init.render(
+                        ui,
+                        config,
+                        &mut self.parent_dir_input,
+                        &mut self.request_system_picker,
+                        &mut should_close,
+                    ) {
+                        action = Some(RepoManagementAction::Initialized {
+                            path: done.path,
+                            message: done.message,
+                            failed: done.failed,
+                        });
+                    }
+                }
                 RepoTab::Clone => {
                     let (clone, changed) =
                         self.render_clone(ui, config, settings, enter_pressed, &mut should_close);
@@ -820,32 +855,6 @@ fn close_row(ui: &mut egui::Ui, should_close: &mut bool) {
             *should_close = true;
         }
     });
-}
-
-/// *Init*: a new repository, with its first files and its remote, comes in a later version.
-fn render_init(ui: &mut egui::Ui, should_close: &mut bool) {
-    heading(
-        ui,
-        Codicon::Add,
-        "Initialize a Repository",
-        "A new repository in a folder, with a .gitignore, a license and a README, here or also on your hosting service",
-    );
-    ui.add_space(8.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(
-                "Not available yet in this version. Meanwhile, run git init in the folder and open it from the Open tab.",
-            )
-            .font(font_body())
-            .color(text_muted()),
-        )
-        .wrap(),
-    );
-    let room = ui.available_height() - ui.spacing().interact_size.y - 12.0;
-    if room > 0.0 {
-        ui.add_space(room);
-    }
-    close_row(ui, should_close);
 }
 
 #[cfg(test)]
