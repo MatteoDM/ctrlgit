@@ -111,7 +111,14 @@ When clicking a remote branch chip (such as `origin/feature-auth`):
    ```bash
    git merge --ff-only origin/feature-auth
    ```
-   Otherwise it is left where it is and the status bar says why: it has diverged from the remote branch (*1 ahead, 1 behind*: pull to integrate), or it tracks another remote branch (clicking `upstream/main` never moves a `main` that tracks `origin/main`). A name is treated as a remote branch only when `refs/remotes/<name>` exists.
+   When it tracks `origin/feature-auth` but has **diverged** from it — typically because someone rebased or force-pushed the remote branch — a **Branch Has Diverged** dialog asks, as GitKraken does:
+   - **Reset Local to Here** checks out `feature-auth` and moves it to `origin/feature-auth`, dropping the commits only the local branch has. It is a `git reset --keep`, not `--hard`: uncommitted changes are kept (with *Checkout with autostash* on, through a stash when they touch files the reset changes), and **Undo** brings the dropped commits back.
+   - **Checkout Local** checks out `feature-auth` as it is (pull to integrate the remote's commits).
+
+   The same reset is in the right-click menu of the remote branch (its graph label, its sidebar row, or the commit it is on) as **↺ Reset Local '\<branch\>' to Here...** whenever the local branch tracking it points elsewhere. A local branch that tracks another remote branch is left where it is and the status bar says why (clicking `upstream/main` never moves a `main` that tracks `origin/main`). A name is treated as a remote branch only when `refs/remotes/<name>` exists.
+
+### Remote Branch Actions
+Right-click a remote branch — its label in the graph or its row in the sidebar — for: checkout (creating the tracking branch when missing), *Reset Local to Here*, fast-forward / merge into / rebase the current branch onto it (only those that would do something), compare it with the current branch, create a branch, tag or worktree there, solo or hide it in the graph, copy its name, and delete it on the remote.
 
 ### Local Branch Push/Pull Status
 The **LOCAL** sidebar section marks branches without an upstream as `LOCAL`. The first push sets up tracking automatically, preferring the configured push remote and then `origin`:

@@ -521,7 +521,9 @@ fn ref_label_chip(
                 }));
             }
             resp.context_menu(|ui| {
-                action = action.take().or(remote_branch_menu(ui, rb, row, state))
+                action = action
+                    .take()
+                    .or(remote_branch_menu(ui, repo, rb, row, state))
             });
             if resp.double_clicked() {
                 action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
@@ -753,11 +755,11 @@ fn expanded_ref_labels(
 /// The menu of a remote branch's label.
 fn remote_branch_menu(
     ui: &mut Ui,
+    repo: &RepoState,
     rb: &NamedRef,
     row: &Row,
     state: &GraphCanvasState,
 ) -> Option<GraphAction> {
-    let mut action = None;
     ui.set_min_width(240.0);
     ui.label(
         egui::RichText::new(format!("Remote: {}", rb.name))
@@ -765,17 +767,9 @@ fn remote_branch_menu(
             .color(info()),
     );
     ui.separator();
-    if ui
-        .button(format!("Checkout '{}' (create tracking)", rb.name))
-        .clicked()
-    {
-        action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
-        ui.close();
-    }
-    if ui.button("📋 Copy remote branch name").clicked() {
-        action = Some(GraphAction::CopyBranchName(rb.name.clone()));
-        ui.close();
-    }
+    let muted = crate::branch_menu::is_muted(repo, &rb.name);
+    let mut action = crate::branch_menu::remote_branch_menu(ui, repo, &rb.name, &rb.hash, muted)
+        .map(GraphAction::Branch);
     ui.separator();
     if ui
         .button(
@@ -2707,6 +2701,17 @@ pub fn render_graph_canvas(
                                         requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
                                         ui.close();
                                     }
+                                }
+                                // After a rebase or force push on the remote, the local branch can
+                                // only be moved there by a reset.
+                                if let Some(local) = crate::branch_menu::local_to_reset(repo, &rb.name)
+                                    && ui
+                                        .button(egui::RichText::new(format!("↺ Reset Local '{}' to '{}'...", local.name, rb.name)).color(warning()))
+                                        .on_hover_text("Move the local branch to the remote one, dropping commits only it has")
+                                        .clicked()
+                                {
+                                    requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(rb.name.clone())));
+                                    ui.close();
                                 }
 
                                 if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))

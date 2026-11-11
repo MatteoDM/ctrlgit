@@ -2200,7 +2200,6 @@ Push:  {push}"));
                                 let scope = format!("remote/{r_name}");
                                 let folder_eye = show_branch_tree(ui, &tree, 0, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
                                     let rb_name = rb.name.clone();
-                                    let current_branch = repo.branch.clone();
 
                                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
                                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
@@ -2290,65 +2289,17 @@ Push:  {push}"));
                                             }
                                             return;
                                         }
-                                        if ui.button("✓ Checkout as Local Branch").clicked() {
-                                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
-                                            ui.close();
-                                        }
-                                        // Where the checked-out branch stands to it: fast-forward only when it is
-                                        // behind, merge or rebase only when it doesn't contain it already.
-                                        let head = repo.head.as_deref().unwrap_or("");
-                                        let behind = head != rb.hash && crate::branch_menu::is_ancestor(repo, head, &rb.hash) != Some(false);
-                                        let contained = crate::branch_menu::is_ancestor(repo, &rb.hash, head) == Some(true);
-                                        if let Some(ref current) = current_branch {
-                                            let short_name = if let Some(idx) = rb_name.find('/') { &rb_name[idx + 1..] } else { &rb_name };
-                                            if short_name == current && behind
-                                                && ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb_name)).on_hover_text("Align local branch with remote commits (--ff-only)").clicked() {
-                                                    requested_action = Some(SidebarAction::FastForward(rb_name.clone()));
-                                                    ui.close();
-                                                }
+                                        let muted = state.muted_branches.contains(&rb_name);
+                                        if let Some(action) = crate::branch_menu::remote_branch_menu(ui, repo, &rb_name, &rb.hash, muted) {
+                                            requested_action = Some(match action {
+                                                // The sidebar keeps its own set of muted branches.
+                                                BranchAction::ToggleMute(name) => SidebarAction::ToggleMuteBranch(name),
+                                                action => SidebarAction::Branch(action),
+                                            });
                                         }
                                         ui.separator();
-                                        if let Some(ref current) = current_branch.as_ref().filter(|_| !contained) {
-                                            if ui.button(format!("Merge '{}' into '{}'", rb_name, current)).clicked() {
-                                                requested_action = Some(SidebarAction::MergeBranch(rb_name.clone()));
-                                                ui.close();
-                                            }
-                                            if ui.button(format!("Rebase '{}' onto '{}'", current, rb_name)).clicked() {
-                                                requested_action = Some(SidebarAction::RebaseOnto(rb_name.clone()));
-                                                ui.close();
-                                            }
-                                        }
-                                        ui.separator();
-                                        if crate::branch_menu::is_solo_ref(repo, &crate::branch_menu::remote_solo_ref(&rb_name)) {
-                                            if ui.button("✕ Show All Branches (exit solo)").clicked() {
-                                                requested_action = Some(SidebarAction::ExitSolo);
-                                                ui.close();
-                                            }
-                                        } else if ui.button("🎯 Solo this Branch in Graph").clicked() {
-                                            requested_action = Some(SidebarAction::SoloRemoteBranch(rb_name.clone()));
-                                            ui.close();
-                                        }
-                                        if state.muted_branches.contains(&rb_name) {
-                                            if ui.button("👁 Show Branch in Graph (Unhide)").clicked() {
-                                                requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
-                                                ui.close();
-                                            }
-                                        } else if ui.button("👁 Hide Branch in Graph (Mute)").clicked() {
-                                            requested_action = Some(SidebarAction::ToggleMuteBranch(rb_name.clone()));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Create Worktree...").clicked() {
-                                            requested_action = Some(SidebarAction::AddWorktreePrompt(Some(rb_name.clone())));
-                                            ui.close();
-                                        }
-                                        ui.separator();
-                                        if ui.button("🗑 Delete Remote Branch").clicked() {
+                                        if ui.button(egui::RichText::new("🗑 Delete Remote Branch").color(danger())).clicked() {
                                             requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
-                                            ui.close();
-                                        }
-                                        if ui.button("📋 Copy Branch Name").clicked() {
-                                            requested_action = Some(SidebarAction::CopyBranchName(rb_name.clone()));
                                             ui.close();
                                         }
                                     });

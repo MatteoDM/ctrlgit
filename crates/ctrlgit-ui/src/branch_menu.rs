@@ -32,6 +32,10 @@ pub enum BranchAction {
     /// Add a worktree checking out the branch, or a new branch from it.
     CreateWorktreePrompt(String),
     Solo(String),
+    /// Solo remote branch `origin/feat` and the local branches tracking it.
+    SoloRemote(String),
+    /// Ask to reset the local branch tracking this remote branch to it ("Reset Local to Here").
+    ResetLocalToRemote(String),
     /// Leave solo mode and show every branch again.
     ExitSolo,
     /// Toggle muting/hiding this branch from graph visualization.
@@ -189,6 +193,161 @@ pub fn is_ancestor(repo: &RepoState, ancestor: &str, descendant: &str) -> Option
         }
     }
     complete.then_some(false)
+}
+
+/// The local branch that tracks remote branch `remote_name` (`origin/feat`) and points elsewhere:
+/// the one "Reset Local to Here" moves.
+pub fn local_to_reset<'a>(repo: &'a RepoState, remote_name: &str) -> Option<&'a Branch> {
+    let remote = repo
+        .remote_branches
+        .iter()
+        .find(|rb| rb.name == remote_name)?;
+    let name = ctrlgit_core::ops::local_name_of_remote_branch(remote_name);
+    repo.branches.iter().find(|b| {
+        b.name == name
+            && b.hash != remote.hash
+            && b.upstream
+                .as_ref()
+                .is_some_and(|u| u.name == remote_name && !u.gone)
+    })
+}
+
+/// The menu of remote branch `name` at commit `hash`, shared by its graph label and its sidebar
+/// row: checkout, Reset Local to Here, how the checked-out branch can take it in, and the
+/// graph's view of it. What is specific to each place (delete, tags) is added by the caller.
+pub fn remote_branch_menu(
+    ui: &mut Ui,
+    repo: &RepoState,
+    name: &str,
+    hash: &str,
+    muted: bool,
+) -> Option<BranchAction> {
+    let mut action = None;
+    let mut item = |ui: &mut Ui, text: egui::WidgetText, hover: &str, chosen: BranchAction| {
+        let mut button = ui.button(text);
+        if !hover.is_empty() {
+            button = button.on_hover_text(hover);
+        }
+        if button.clicked() {
+            action = Some(chosen);
+            ui.close();
+        }
+    };
+    let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
+    let local_exists = repo.branches.iter().any(|b| b.name == local);
+    let checkout_label = if local_exists {
+        format!("✓ Checkout '{local}'")
+    } else {
+        format!("✓ Checkout as '{local}' (tracking '{name}')")
+    };
+    item(
+        ui,
+        checkout_label.into(),
+        "",
+        BranchAction::Checkout(name.to_string()),
+    );
+    if let Some(branch) = local_to_reset(repo, name) {
+        item(
+            ui,
+            egui::RichText::new(format!("↺ Reset Local '{}' to Here...", branch.name))
+                .color(warning())
+                .into(),
+            "Move the local branch to this remote branch, dropping commits only it has: after a rebase or force push on the remote",
+            BranchAction::ResetLocalToRemote(name.to_string()),
+        );
+    }
+    if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
+        let behind = head != hash && is_ancestor(repo, head, hash) != Some(false);
+        let contained = is_ancestor(repo, hash, head) == Some(true);
+        if behind {
+            item(
+                ui,
+                format!("⏩ Fast-forward '{current}' to '{name}'").into(),
+                "git merge --ff-only",
+                BranchAction::FastForwardCurrent(name.to_string()),
+            );
+        }
+        if !contained {
+            item(
+                ui,
+                format!("Merge '{name}' into '{current}'").into(),
+                "",
+                BranchAction::MergeIntoCurrent(name.to_string()),
+            );
+            if !behind {
+                item(
+                    ui,
+                    format!("Rebase '{current}' onto '{name}'").into(),
+                    "",
+                    BranchAction::RebaseCurrentOnto(name.to_string()),
+                );
+            }
+        }
+        if head != hash {
+            item(
+                ui,
+                format!("⇄ Compare '{name}' with '{current}'").into(),
+                "",
+                BranchAction::Compare {
+                    base: current.to_string(),
+                    head: name.to_string(),
+                },
+            );
+        }
+    }
+    ui.separator();
+    item(
+        ui,
+        "+ Create Branch Here...".into(),
+        "",
+        BranchAction::CreateBranchPrompt(name.to_string()),
+    );
+    item(
+        ui,
+        "🏷 Create Tag Here...".into(),
+        "",
+        BranchAction::CreateTagPrompt(name.to_string()),
+    );
+    item(
+        ui,
+        "Create Worktree...".into(),
+        "",
+        BranchAction::CreateWorktreePrompt(name.to_string()),
+    );
+    if is_solo_ref(repo, &remote_solo_ref(name)) {
+        item(
+            ui,
+            "✕ Show All Branches (exit solo)".into(),
+            "",
+            BranchAction::ExitSolo,
+        );
+    } else {
+        item(
+            ui,
+            "🎯 Solo this Branch in Graph".into(),
+            "",
+            BranchAction::SoloRemote(name.to_string()),
+        );
+    }
+    let mute_label = if muted {
+        "👁 Show Branch in Graph (Unmute)"
+    } else {
+        "👁 Hide Branch in Graph (Mute)"
+    };
+    item(
+        ui,
+        mute_label.into(),
+        "",
+        BranchAction::ToggleMute(name.to_string()),
+    );
+    ui.separator();
+    item(
+        ui,
+        "📋 Copy Branch Name".into(),
+        "",
+        BranchAction::CopyName(name.to_string()),
+    );
+    action
 }
 
 fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&'a str> {

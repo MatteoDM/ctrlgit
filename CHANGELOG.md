@@ -13,6 +13,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Reset Local to Here**: checking out a remote branch the local one has diverged from — after
+  someone rebased or force-pushed it — asks, as GitKraken does, whether to reset the local branch
+  there or check it out as it is. Before, the local branch was checked out and left where it was,
+  with no way to move it but a reset on the commit. The reset keeps uncommitted changes
+  (`git reset --keep`, through a stash with *Checkout with autostash*) and Undo brings the
+  dropped commits back. It is also in the remote branch's right-click menus.
+- The right-click menu of a remote branch's label in the graph has the actions of its sidebar
+  row and more: fast-forward, merge, rebase, compare with the current branch, create a branch,
+  tag or worktree there, solo and hide.
 - **SSH modes** (`ctrlgit.ssh.mode` in `config.json`; the *Settings → SSH* page comes next):
   *System* (the default, nothing changes), *Local SSH agent* (on Windows the system's OpenSSH,
   the only ssh that reaches Windows' ssh-agent service) and *CtrlGit's key* (one key, its

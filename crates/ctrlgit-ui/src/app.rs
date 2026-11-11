@@ -244,6 +244,33 @@ fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob>
     })
 }
 
+/// Checks out the local branch of `remote_branch` and resets it there ("Reset Local to Here"),
+/// with the configured autostash.
+fn reset_local_to_remote_job(remote_branch: &str, autostash: bool) -> Option<QueuedJob> {
+    let remote_branch = remote_branch.to_string();
+    let follow_up = Some(JobFollowUp::Checkout {
+        target: local_name_of_remote_branch(&remote_branch).to_string(),
+    });
+    queue(
+        format!("Resetting local branch to '{remote_branch}'"),
+        follow_up,
+        move |root| {
+            let reset = || reset_branch_to_remote(root, &remote_branch);
+            if autostash {
+                checkout_with_autostash(root, &remote_branch, reset).map(|(message, note)| {
+                    match note {
+                        Some(note) => format!("{message}; {note}"),
+                        None => message,
+                    }
+                })
+            } else {
+                reset()
+            }
+            .map_err(|e| format!("Reset failed: {e}"))
+        },
+    )
+}
+
 /// `git stash push` with the Stash Changes dialog's options, on the local Git worker.
 fn stash_save_job(
     message: &str,
@@ -3061,6 +3088,15 @@ impl CtrlGitApp {
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
+        // A remote branch the local one has diverged from, after a rebase or force push on the
+        // remote: checking out the local one would not move it, so ask, as GitKraken does.
+        if let Some(modal) = self
+            .reset_local_prompt(branch_or_ref)
+            .filter(|m| matches!(m, PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0))
+        {
+            self.prompt_modal = Some(modal);
+            return;
+        }
         let target = branch_or_ref.to_string();
         let job_target = target.clone();
         let autostash = self.config.checkout_autostash;
@@ -3082,6 +3118,25 @@ impl CtrlGitApp {
                 done.map_err(|e| format!("Checkout failed: {}", e))
             },
         );
+    }
+
+    /// The "Reset Local to Here" question for remote branch `remote_branch` (`origin/feat`), when
+    /// the local branch of its name tracks it and points elsewhere; `None` otherwise.
+    pub(crate) fn reset_local_prompt(&self, remote_branch: &str) -> Option<PromptModal> {
+        let repo = self.repo_state.as_ref()?;
+        // A local branch named like a remote one (`origin/feat`) is what `git checkout` takes.
+        if repo.branches.iter().any(|b| b.name == remote_branch) {
+            return None;
+        }
+        let local = crate::branch_menu::local_to_reset(repo, remote_branch)?;
+        let upstream = local.upstream.as_ref()?;
+        Some(PromptModal::ResetLocalToRemote {
+            branch: local.name.clone(),
+            remote_branch: remote_branch.to_string(),
+            ahead: upstream.ahead.max(0) as usize,
+            behind: upstream.behind.max(0) as usize,
+            current: local.current,
+        })
     }
 
     /// Opens **Add Worktree**, checking out `reference` (the current branch when `None`).
@@ -3822,6 +3877,17 @@ impl eframe::App for CtrlGitApp {
                     self.queue_local_job(&label, follow_up, job);
                 }
             }
+            Some(DialogRun::ResetLocalToRemote(remote_branch)) => {
+                if let Some(QueuedJob {
+                    label,
+                    follow_up,
+                    job,
+                }) = reset_local_to_remote_job(&remote_branch, self.config.checkout_autostash)
+                {
+                    self.queue_local_job(&label, follow_up, job);
+                }
+            }
+            Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);

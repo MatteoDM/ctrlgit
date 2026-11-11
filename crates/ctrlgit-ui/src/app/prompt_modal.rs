@@ -159,6 +159,17 @@ pub enum PromptModal {
         branch: String,
         pull: (PullMode, PullOptions),
     },
+    /// Local branch `branch` tracks `remote_branch` but points elsewhere — typically after a
+    /// rebase or force push on the remote: reset it there ("Reset Local to Here", as GitKraken
+    /// asks), or check out the local one as it is. `ahead` / `behind` count the commits only
+    /// the local / only the remote branch has.
+    ResetLocalToRemote {
+        branch: String,
+        remote_branch: String,
+        ahead: usize,
+        behind: usize,
+        current: bool,
+    },
     /// The current branch pushed to a remote branch the user names (`git push <remote>
     /// <branch>:<target>`). `upstream` is the upstream's branch when git refused a plain push
     /// because its name differs from the branch's (`push.default=simple`).
@@ -286,6 +297,10 @@ pub(super) enum DialogRun {
         name: String,
         at: String,
     },
+    /// Reset the local branch of this remote branch to it, with the configured autostash.
+    ResetLocalToRemote(String),
+    /// Check out this branch, as a double click on it does.
+    Checkout(String),
     /// Leave the repository or quit, confirmed; `wait` quits once the running Git command ends.
     Leave {
         target: LeaveTarget,
@@ -605,6 +620,10 @@ pub(super) fn render_prompt_modal(
             PromptModal::LockWorktree { .. } => "Lock Worktree",
             PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
             PromptModal::PushRejected { .. } => "Push Rejected",
+            PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
+                "Branch Has Diverged"
+            }
+            PromptModal::ResetLocalToRemote { .. } => "Reset Local Branch",
             PromptModal::PushTo {
                 upstream: Some(_), ..
             } => "Where to Push?",
@@ -1631,6 +1650,59 @@ Commits on your local branches will not be affected."
                                         branch: branch.clone(),
                                         reason: "The remote has commits your branch doesn't have. A force push deletes them from the remote.".to_string(),
                                     });
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::ResetLocalToRemote { branch, remote_branch, ahead, behind, current } => {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                        let (ahead, behind) = (*ahead, *behind);
+                        let situation = if ahead > 0 && behind > 0 {
+                            format!(
+                                "'{branch}' and '{remote_branch}' have diverged: {behind} commit(s) are only on '{remote_branch}' and {ahead} only on '{branch}'. Someone probably rebased or force-pushed '{remote_branch}'."
+                            )
+                        } else if ahead > 0 {
+                            format!("'{branch}' has {ahead} commit(s) that '{remote_branch}' doesn't have.")
+                        } else {
+                            format!("'{branch}' is {behind} commit(s) behind '{remote_branch}'.")
+                        };
+                        ui.label(egui::RichText::new(situation).font(font_body()).color(text_bright()));
+                        ui.add_space(4.0);
+                        let consequence = if ahead > 0 {
+                            format!(
+                                "Reset Local to Here moves '{branch}' to '{remote_branch}' and drops the {ahead} commit(s) only '{branch}' has (Undo brings them back). Uncommitted changes are kept."
+                            )
+                        } else {
+                            format!("Reset Local to Here moves '{branch}' to '{remote_branch}'. Uncommitted changes are kept.")
+                        };
+                        ui.label(egui::RichText::new(consequence).font(font_small()).color(text_muted()));
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel (Esc)").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let tone = if ahead > 0 { Tone::Danger } else { Tone::Accent };
+                                if ui
+                                    .add(solid_button("Reset Local to Here", tone))
+                                    .on_hover_text(format!("Check out '{branch}' and reset it to '{remote_branch}' (git reset --keep)"))
+                                    .clicked()
+                                {
+                                    *run = Some(DialogRun::ResetLocalToRemote(remote_branch.clone()));
+                                    close = true;
+                                }
+                                if !*current {
+                                    ui.add_space(4.0);
+                                    if ui
+                                        .button("Checkout Local")
+                                        .on_hover_text(format!("Check out '{branch}' as it is"))
+                                        .clicked()
+                                    {
+                                        *run = Some(DialogRun::Checkout(branch.clone()));
+                                        close = true;
+                                    }
                                 }
                             });
                         });

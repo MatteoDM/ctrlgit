@@ -1123,6 +1123,74 @@ fn checkout_of_a_remote_branch_says_when_the_local_one_has_diverged() {
 }
 
 #[test]
+fn reset_local_to_a_rewritten_remote_branch_keeps_changes_and_can_be_undone() {
+    let area = TestArea::new("reset_local_to_remote");
+    let (repo, _, remote_tip) = remote_branch_repo(&area);
+    // Someone force-pushed origin/feat: the local feat has a commit the remote no longer has.
+    git(&repo, &["checkout", "-q", "feat"]);
+    let own = commit_file(&repo, "l.txt", "l\n", "local work");
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("a.txt"), "a\nmine\n").expect("uncommitted change");
+
+    let message = ctrlgit_core::ops::reset_branch_to_remote(root(&repo), "origin/feat")
+        .expect("reset feat to origin/feat");
+    assert!(message.contains("dropping 1 commit"), "{message}");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feat");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), remote_tip);
+    assert_eq!(
+        git(&repo, &["rev-parse", "--abbrev-ref", "feat@{upstream}"]),
+        "origin/feat",
+        "still tracks it"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "a\nmine\n",
+        "uncommitted changes are kept"
+    );
+
+    // Undo puts the dropped commit back.
+    ctrlgit_core::ops::undo(root(&repo)).expect("undo the reset");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), own);
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feat");
+}
+
+#[test]
+fn reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed() {
+    let area = TestArea::new("reset_local_autostash");
+    let (repo, _, remote_tip) = remote_branch_repo(&area);
+    git(&repo, &["checkout", "-q", "feat"]);
+    let own = commit_file(&repo, "l.txt", "l\n", "local work");
+    // l.txt does not exist on origin/feat: `reset --keep` would lose this change.
+    fs::write(repo.join("l.txt"), "l\nmine\n").expect("uncommitted change");
+
+    let refused =
+        ctrlgit_core::ops::reset_branch_to_remote(root(&repo), "origin/feat").expect_err("refused");
+    assert!(
+        ctrlgit_core::ops::is_checkout_blocked_by_changes(&refused.to_string()),
+        "{refused}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), own, "not moved");
+
+    let (message, note) =
+        ctrlgit_core::ops::checkout_with_autostash(root(&repo), "origin/feat", || {
+            ctrlgit_core::ops::reset_branch_to_remote(root(&repo), "origin/feat")
+        })
+        .expect("reset with autostash");
+    assert!(message.contains("Reset 'feat'"), "{message}");
+    assert!(note.is_some(), "the changes went through a stash");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), remote_tip);
+    assert_eq!(
+        fs::read_to_string(repo.join("l.txt")).unwrap(),
+        "l\nmine\n",
+        "the change is back"
+    );
+
+    // Not a remote branch, or nothing local to reset: refused / a plain checkout.
+    assert!(ctrlgit_core::ops::reset_branch_to_remote(root(&repo), "origin/missing").is_err());
+    assert!(ctrlgit_core::ops::reset_branch_to_remote(root(&repo), "--force").is_err());
+}
+
+#[test]
 fn checkout_of_a_remote_branch_fast_forwards_only_the_branch_tracking_it() {
     let area = TestArea::new("checkout_tracking");
     let (repo, base, remote_tip) = remote_branch_repo(&area);

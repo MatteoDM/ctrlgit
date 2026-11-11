@@ -587,6 +587,17 @@ impl CtrlGitApp {
             BranchAction::Solo(branch) => {
                 self.set_solo(Some(crate::branch_menu::local_solo_ref(&branch)));
             }
+            BranchAction::SoloRemote(branch) => {
+                self.set_solo(Some(crate::branch_menu::remote_solo_ref(&branch)));
+            }
+            BranchAction::ResetLocalToRemote(remote_branch) => {
+                match self.reset_local_prompt(&remote_branch) {
+                    Some(modal) => self.prompt_modal = Some(modal),
+                    None => self.set_status(format!(
+                        "No local branch tracking '{remote_branch}' points elsewhere: nothing to reset"
+                    )),
+                }
+            }
             BranchAction::ExitSolo => self.set_solo(None),
             BranchAction::ToggleMute(branch) => {
                 if self.muted_branches.contains(&branch) {

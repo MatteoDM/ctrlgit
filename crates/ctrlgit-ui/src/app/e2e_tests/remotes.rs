@@ -586,6 +586,78 @@ fn e2e_solo_mode_on_a_remote_branch_shows_its_history() {
 }
 
 #[test]
+fn e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here() {
+    run_isolated!(
+        "e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/repo.git",
+                ],
+            );
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            // origin/feature was rebased or force-pushed by someone else: the local feature
+            // has a commit it no longer has, and it has one the local branch doesn't.
+            let rewritten = commit_at(&repo, "2030-01-01T10:00:00", "remote.txt");
+            git(
+                &repo,
+                &["update-ref", "refs/remotes/origin/feature", &rewritten],
+            );
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            commit_at(&repo, "2030-01-02T10:00:00", "local.txt");
+            git(&repo, &["branch", "-q", "--set-upstream-to=origin/feature"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
+            d.settle();
+            d.context_click_label("Remote branch origin/feature");
+            assert!(
+                d.has("↺ Reset Local 'feature' to Here..."),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("✓ Checkout 'feature'");
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::ResetLocalToRemote {
+                        ahead: 1,
+                        behind: 1,
+                        current: false,
+                        ..
+                    })
+                ),
+                "a plain checkout would leave feature where it is: {:?}",
+                d.app.prompt_modal
+            );
+            assert!(d.has("Checkout Local"));
+
+            d.click_label("Reset Local to Here");
+            d.run_until("feature reset to origin/feature", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.branch.as_deref() == Some("feature")
+                        && r.head.as_deref() == Some(rewritten.as_str())
+                })
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]).trim(), rewritten);
+            assert!(
+                !git_stdout(&repo, &["status", "--porcelain"])
+                    .trim()
+                    .is_empty(),
+                "the uncommitted changes are kept"
+            );
+        },
+    );
+}
+
+#[test]
 fn e2e_fetch_button_arrow_chooses_the_default_operation() {
     run_isolated!(
         "e2e_fetch_button_arrow_chooses_the_default_operation",

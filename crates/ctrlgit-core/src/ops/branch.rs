@@ -29,9 +29,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         return Ok(format!("Checked out '{ref_name}'"));
     }
 
-    let branch_name = ref_name
-        .split_once('/')
-        .map_or(ref_name, |(_, branch)| branch);
+    let branch_name = local_name_of_remote_branch(ref_name);
     if !reference_exists(root, &format!("refs/heads/{branch_name}")) {
         if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_ok() {
             return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'"));
@@ -79,7 +77,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     }
     if ahead > 0 {
         return Ok(format!(
-            "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate"
+            "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate, or reset it to '{ref_name}'"
         ));
     }
     match git_exec(root, &["merge", "--ff-only", ref_name]) {
@@ -90,6 +88,54 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "Checked out '{branch_name}', but could not fast-forward it to '{ref_name}': {e}"
         )),
     }
+}
+
+/// The local branch a remote-tracking branch is checked out as: `feat` for `origin/feat`, as
+/// [`checkout`] names it.
+pub fn local_name_of_remote_branch(remote_branch: &str) -> &str {
+    remote_branch
+        .split_once('/')
+        .map_or(remote_branch, |(_, branch)| branch)
+}
+
+/// GitKraken's "Reset Local to Here" on a remote branch: checks out its local branch and moves it
+/// to the remote branch, dropping the commits only the local one has — what is needed after
+/// someone rebased or force-pushed the branch the local one tracks.
+///
+/// `reset --keep`, not `--hard`: uncommitted changes stay, and git refuses when they touch files
+/// the reset would change (with autostash they go through a stash, as for a checkout). The reset
+/// is a `reset:` entry of the reflog, so Undo puts the dropped commits back.
+pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<String> {
+    not_an_option(remote_branch, "remote branch")?;
+    if !reference_exists(root, &format!("refs/remotes/{remote_branch}")) {
+        return Err(AppError::GitError(format!(
+            "'{remote_branch}' is not a remote branch."
+        )));
+    }
+    let branch = local_name_of_remote_branch(remote_branch);
+    if !reference_exists(root, &format!("refs/heads/{branch}")) {
+        return checkout(root, remote_branch);
+    }
+    super::undo::refuse_during_operation(root, "resetting a branch")?;
+    let current = git_exec(root, &["branch", "--show-current"])?;
+    if current.trim() != branch {
+        git_exec(root, &["checkout", branch])?;
+    }
+    let dropped = git_exec(
+        root,
+        &["rev-list", "--count", &format!("{remote_branch}..HEAD")],
+    )?
+    .trim()
+    .parse::<usize>()
+    .unwrap_or(0);
+    git_exec(root, &["reset", "--keep", remote_branch])?;
+    Ok(if dropped == 0 {
+        format!("Reset '{branch}' to '{remote_branch}'")
+    } else {
+        format!(
+            "Reset '{branch}' to '{remote_branch}', dropping {dropped} commit(s) only '{branch}' had (Undo brings them back)"
+        )
+    })
 }
 
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
@@ -146,10 +192,12 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
     Ok(())
 }
 
-/// Whether git refused to switch branches because uncommitted changes, or untracked files,
-/// would be overwritten. Messages are in English (`git::exec::english_messages`).
+/// Whether git refused to switch branches, or to `reset --keep`, because uncommitted changes,
+/// or untracked files, would be overwritten. Messages are in English
+/// (`git::exec::english_messages`).
 pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
     error.contains("would be overwritten by checkout")
+        || error.contains("not uptodate. Cannot merge")
 }
 
 /// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
