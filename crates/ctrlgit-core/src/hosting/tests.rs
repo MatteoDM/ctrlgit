@@ -815,6 +815,12 @@ fn github_repositories_carry_both_urls_and_are_grouped_by_owner() {
 
 #[test]
 fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent() {
+    // An older server: its short answer has no visibility, so the whole one is read.
+    let projects = r#"[{"name":"api","path_with_namespace":"acme/platform/api","namespace":{"full_path":"acme/platform"},
+                "http_url_to_repo":"https://gitlab.com/acme/platform/api.git","ssh_url_to_repo":"git@gitlab.com:acme/platform/api.git",
+                "web_url":"https://gitlab.com/acme/platform/api","visibility":"public","default_branch":"main",
+                "last_activity_at":"2026-11-02T08:00:00Z","archived":false,"description":"The API"},
+               {"name":"old","path_with_namespace":"acme/platform/old","archived":true}]"#;
     let server = Server::answering(vec![
         answer(
             200,
@@ -823,14 +829,8 @@ fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent
                 {"id":7,"full_path":"acme","full_name":"Acme"},
                 {"id":13,"full_path":"acme/platform/tools","full_name":"Acme / Platform / Tools"}]"#,
         ),
-        answer(
-            200,
-            r#"[{"name":"api","path_with_namespace":"acme/platform/api","namespace":{"full_path":"acme/platform"},
-                "http_url_to_repo":"https://gitlab.com/acme/platform/api.git","ssh_url_to_repo":"git@gitlab.com:acme/platform/api.git",
-                "web_url":"https://gitlab.com/acme/platform/api","visibility":"public","default_branch":"main",
-                "last_activity_at":"2026-11-02T08:00:00Z","archived":false,"description":"The API"},
-               {"name":"old","path_with_namespace":"acme/platform/old","archived":true}]"#,
-        ),
+        answer(200, projects),
+        answer(200, projects),
     ]);
     let api = HostingApi::new(HostingKind::GitLabSelfManaged, &server.base, bearer("t"));
     let listing = list_namespaces(&api).unwrap();
@@ -871,7 +871,58 @@ fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent
         server.paths(),
         [
             "/api/v4/groups?min_access_level=10&all_available=false&per_page=100&page=1",
+            "/api/v4/groups/12/projects?include_subgroups=false&order_by=path&sort=asc&simple=true&per_page=100&page=1",
             "/api/v4/groups/12/projects?include_subgroups=false&order_by=path&sort=asc&per_page=100&page=1",
+        ]
+    );
+}
+
+#[test]
+fn gitlab_reads_the_short_answer_and_asks_the_archived_projects_apart() {
+    // Measured on gitlab.com: the short answer is a fifth of the bytes and a third of the
+    // time. It has the visibility but not `archived`.
+    let server = Server::answering(vec![
+        answer(
+            200,
+            r#"[{"id":41,"name":"api","path_with_namespace":"me/api","namespace":{"full_path":"me"},
+                "http_url_to_repo":"https://gitlab.com/me/api.git","ssh_url_to_repo":"git@gitlab.com:me/api.git",
+                "visibility":"private","default_branch":"main"},
+               {"id":42,"name":"old","path_with_namespace":"me/old","namespace":{"full_path":"me"},
+                "visibility":"public"},
+               {"id":43,"name":"site","path_with_namespace":"me/site","namespace":{"full_path":"me"},
+                "visibility":"public"}]"#,
+        ),
+        answer(
+            200,
+            r#"[{"id":42,"name":"old","path_with_namespace":"me/old"}]"#,
+        ),
+    ]);
+    let api = HostingApi::new(HostingKind::GitLabSelfManaged, &server.base, bearer("t"));
+    let mine = Namespace {
+        kind: NamespaceKind::Mine,
+        id: String::new(),
+        name: "Your projects".into(),
+        depth: 0,
+    };
+    let repos = list_repositories(&api, &mine).unwrap().items;
+    let seen: Vec<(&str, bool, bool)> = repos
+        .iter()
+        .map(|r| (r.full_name.as_str(), r.private, r.archived))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("me/api", true, false),
+            ("me/old", false, true),
+            ("me/site", false, false)
+        ]
+    );
+    assert_eq!(repos[0].ssh_url, "git@gitlab.com:me/api.git");
+    assert_eq!(
+        server.paths(),
+        [
+            "/api/v4/projects?membership=true&order_by=path&sort=asc&simple=true&per_page=100&page=1",
+            "/api/v4/projects?membership=true&order_by=path&sort=asc&archived=true&simple=true&per_page=100&page=1",
         ]
     );
 }

@@ -223,7 +223,11 @@ Osservazioni, non corrette:
 
 In ordine di utilità. Nessuno blocca la release; ognuno è un lavoro a sé.
 
-1. **GitLab lento a elencare i progetti.** Misurato su gitlab.com (43 progetti, 16 gruppi):
+1. **Fatto (dopo la v0.17.0)** — **GitLab lento a elencare i progetti.** Ora `simple=true` più
+   la richiesta degli archiviati, con ritorno alla risposta completa se manca `visibility`;
+   misurato su gitlab.com: 0,9–1,4 s e 42 KB invece di ~2,3 s e 224 KB. Test
+   `gitlab_reads_the_short_answer_and_asks_the_archived_projects_apart`. Misura di partenza
+   (43 progetti, 16 gruppi):
    *Your projects* (`projects?membership=true`) risponde in ~2,3 s con 229 KB; con
    `simple=true` in ~0,7 s con 43 KB. Un gruppo: 0,5 s / 7,8 KB contro 0,3 s / 1,8 KB. La
    risposta `simple` ha `visibility` (il lucchetto) ma **non** `archived`: servirebbe una
@@ -237,9 +241,13 @@ In ordine di utilità. Nessuno blocca la release; ognuno è un lavoro a sé.
    sessione; per CtrlGit sarebbe una scelta di sicurezza da decidere (in memoria, mai su disco,
    passata a ssh solo tramite askpass e solo per quella chiave), oppure caricare la chiave
    nell'agent di sistema con un pulsante. Intanto la guida consiglia *Local SSH agent*.
-3. **«Add SSH Key» mostra un solo esito alla volta** (`SshPageState::upload_answer`): l'avviso
-   di GitHub («incolla la chiave nella pagina che si è aperta») sparisce appena si aggiunge la
-   chiave a un altro account. Meglio un esito per account.
+3. **Fatto (dopo la v0.17.0)** — **«Add SSH Key» mostrava un solo esito alla volta**: l'avviso
+   di GitHub («incolla la chiave nella pagina che si è aperta») spariva appena si aggiungeva la
+   chiave a un altro account. Ora `SshPageState::upload_answers` ne tiene uno per account,
+   ognuno con l'impronta della chiave caricata: quando la pagina rilegge la chiave restano solo
+   quelli di quella chiave (anche se arrivati prima della rilettura, come per una chiave
+   generata da un account). Test `e2e_a_key_generated_from_an_account_is_added_to_it` e
+   `an_answer_about_the_key_stays_whenever_the_key_is_read`.
 4. **Lint fuori dalla CI**: GitHub Actions è fermo per la fatturazione, quindi il job Lint
    (Linux) non gira. Il 12 novembre `cargo fmt --check` e clippy `-D warnings` su Linux, in
    Docker `rust:1-trixie`, sono puliti su 35a9da6; macOS (`--target aarch64-apple-darwin`) è

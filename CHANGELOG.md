@@ -12,6 +12,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- GitLab lists its projects about twice as fast, in a fifth of the data: the Clone window
+  reads their short form and asks the archived ones apart (on gitlab.com, 43 projects in about
+  1 s and 42 KB instead of 2.3 s and 224 KB). An older server whose short form lacks the
+  visibility is read in full, as before.
+
+### Fixed
+- *Add SSH Key*: each account keeps what it answered. Adding the key to a second account no
+  longer clears the first one's note, such as the page where the key is to be pasted.
+
 ## [0.17.0] - 2026-11-12
 
 ### Added

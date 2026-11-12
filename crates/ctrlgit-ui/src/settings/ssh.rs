@@ -58,14 +58,27 @@ pub struct SshPageState {
     removing: Option<Receiver<Result<String, String>>>,
     /// What the last removal of a host did.
     pub hosts_message: Option<Result<String, String>>,
-    upload: Option<(ForgeTestTarget, Receiver<Result<SshKeyUpload, String>>)>,
-    pub upload_answer: Option<(ForgeTestTarget, Result<String, String>)>,
+    upload: Option<(ForgeTestTarget, Receiver<UploadDone>)>,
+    /// What *Add SSH Key* answered, one per account: adding the key to another account keeps
+    /// what this one said (a page to paste the key on), as long as it is about the key set up.
+    pub upload_answers: Vec<UploadAnswer>,
     /// What the last action of the page did.
     pub message: Option<Result<String, String>>,
     pub pick_private_tx: Sender<PathBuf>,
     pick_private_rx: Receiver<PathBuf>,
     pub pick_public_tx: Sender<PathBuf>,
     pick_public_rx: Receiver<PathBuf>,
+}
+
+/// What an upload thread found: the key it read (fingerprint and public line, empty when it
+/// could not be read) and what the service did with it.
+type UploadDone = (String, String, Result<SshKeyUpload, String>);
+
+/// What *Add SSH Key* answered for one account, about the key with `fingerprint`.
+pub struct UploadAnswer {
+    pub target: ForgeTestTarget,
+    pub fingerprint: String,
+    pub answer: Result<String, String>,
 }
 
 impl Default for SshPageState {
@@ -88,7 +101,7 @@ impl Default for SshPageState {
             removing: None,
             hosts_message: None,
             upload: None,
-            upload_answer: None,
+            upload_answers: Vec::new(),
             message: None,
             pick_private_tx,
             pick_private_rx,
@@ -112,6 +125,14 @@ impl SshPageState {
 
     pub fn uploading(&self) -> Option<ForgeTestTarget> {
         self.upload.as_ref().map(|(target, _)| *target)
+    }
+
+    /// What *Add SSH Key* last answered for `target`.
+    pub fn upload_answer(&self, target: ForgeTestTarget) -> Option<&Result<String, String>> {
+        self.upload_answers
+            .iter()
+            .find(|answered| answered.target == target)
+            .map(|answered| &answered.answer)
     }
 
     /// Opens *Generate New Key* at the first free `~/.ssh/ctrlgit_ed25519…` (a click: the
@@ -206,6 +227,11 @@ pub(super) fn tick(
     {
         ssh.key_check = Some(check);
         ssh.key_check_rx = None;
+        // What the accounts said about another key goes. An answer about this key stays, even
+        // one that came before this check (a key made from an account is added at once).
+        let now = ssh.key().map(|key| key.fingerprint.clone());
+        ssh.upload_answers
+            .retain(|answered| Some(&answered.fingerprint) == now.as_ref());
     }
     let paths = (
         config.ssh_private_key_path.trim().to_string(),
@@ -278,7 +304,7 @@ pub(super) fn tick(
     }
 
     if let Some((target, rx)) = &ssh.upload
-        && let Ok(answer) = rx.try_recv()
+        && let Ok((fingerprint, public_line, answer)) = rx.try_recv()
     {
         let target = *target;
         ssh.upload = None;
@@ -286,10 +312,9 @@ pub(super) fn tick(
             Ok(SshKeyUpload::Added) => Ok("Added the key".to_string()),
             Ok(SshKeyUpload::AlreadyThere(said)) => Ok(said),
             Ok(SshKeyUpload::OpenPage { url, reason }) => {
-                // Copy and open: the user pastes it there.
-                if let Some(key) = ssh.key() {
-                    ctx.copy_text(key.public_line.clone());
-                }
+                // Copy and open: the user pastes it there. The key sent, not the one the page
+                // may not have read yet.
+                ctx.copy_text(public_line);
                 crate::external::open(ctx, &url, |error| {
                     format!("Could not open the SSH keys page: {error}")
                 });
@@ -299,7 +324,13 @@ pub(super) fn tick(
             }
             Err(error) => Err(error),
         };
-        ssh.upload_answer = Some((target, answer));
+        ssh.upload_answers
+            .retain(|answered| answered.target != target);
+        ssh.upload_answers.push(UploadAnswer {
+            target,
+            fingerprint,
+            answer,
+        });
     }
     changed
 }
@@ -350,16 +381,22 @@ fn start_upload(
 ) {
     let public = ctrlgit_core::ssh::expand_home(&public_key);
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    ssh.upload_answer = None;
+    // Only this account's answer goes: the others' stay.
+    ssh.upload_answers
+        .retain(|answered| answered.target != target);
     let rx = on_thread(ctx, "ctrlgit-ssh-upload", move || {
-        let key = ctrlgit_core::ssh::keys::read_public_key(&public)?;
-        ctrlgit_core::hosting::add_ssh_key_to_account(
+        let key = match ctrlgit_core::ssh::keys::read_public_key(&public) {
+            Ok(key) => key,
+            Err(error) => return (String::new(), String::new(), Err(error)),
+        };
+        let outcome = ctrlgit_core::hosting::add_ssh_key_to_account(
             kind,
             &account,
             &key_title(),
             &key.public_line,
             &cancel,
-        )
+        );
+        (key.fingerprint, key.public_line, outcome)
     });
     ssh.upload = Some((target, rx));
 }
@@ -438,9 +475,7 @@ pub(super) fn account_key_row(
             .wrap(),
         );
     }
-    if let Some((answered, answer)) = &state.ssh.upload_answer
-        && *answered == target
-    {
+    if let Some(answer) = state.ssh.upload_answer(target) {
         match answer {
             Ok(said) => setting_status(ui, true, said),
             Err(why) => setting_status(ui, false, why),
@@ -1030,5 +1065,62 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
                 lines => Ok(format!("Forgot {host} ({lines} lines)")),
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(fingerprint: &str) -> KeyInfo {
+        KeyInfo {
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: fingerprint.into(),
+            comment: String::new(),
+            public_line: format!("ssh-ed25519 {fingerprint}"),
+            encrypted: Some(false),
+        }
+    }
+
+    fn answered(target: ForgeTestTarget, fingerprint: &str) -> UploadAnswer {
+        UploadAnswer {
+            target,
+            fingerprint: fingerprint.into(),
+            answer: Ok("Added the key".into()),
+        }
+    }
+
+    /// A key made from an account is added at once: the service can answer before the page
+    /// has read the new key. That answer stays; one about another key goes. (Under a loaded
+    /// test run the answer came first and was dropped.)
+    #[test]
+    fn an_answer_about_the_key_stays_whenever_the_key_is_read() {
+        let ctx = egui::Context::default();
+        let mut config = CtrlGitConfig {
+            ssh_private_key_path: "/keys/new".into(),
+            ssh_public_key_path: "/keys/new.pub".into(),
+            ..CtrlGitConfig::default()
+        };
+        let mut state = SettingsState::default();
+        let (first, second) = (ForgeTestTarget::Server(0), ForgeTestTarget::Server(1));
+        state.ssh.upload_answers = vec![
+            answered(first, "SHA256:new"),
+            answered(second, "SHA256:old"),
+        ];
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let paths = (
+            config.ssh_private_key_path.clone(),
+            public_key_path(&config),
+        );
+        tx.send((paths, Ok(key("SHA256:new")))).unwrap();
+        state.ssh.key_check_rx = Some(rx);
+
+        tick(&ctx, &mut config, &mut state);
+
+        assert_eq!(
+            state.ssh.upload_answer(first),
+            Some(&Ok("Added the key".to_string()))
+        );
+        assert_eq!(state.ssh.upload_answer(second), None);
     }
 }

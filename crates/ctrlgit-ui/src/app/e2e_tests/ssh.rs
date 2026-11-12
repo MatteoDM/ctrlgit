@@ -202,6 +202,14 @@ fn e2e_the_ssh_page_lists_known_hosts_and_forgets_one() {
 /// A GitHub Enterprise server on 127.0.0.1 that takes one key: answers `201` to the first
 /// request and sends its request line and body to the channel.
 fn key_server() -> (String, crossbeam_channel::Receiver<(String, String)>) {
+    key_server_answering("201 Created", r#"{"id": 1}"#)
+}
+
+/// [`key_server`] answering `status` and `answer` instead.
+fn key_server_answering(
+    status: &'static str,
+    answer: &'static str,
+) -> (String, crossbeam_channel::Receiver<(String, String)>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -224,10 +232,9 @@ fn key_server() -> (String, crossbeam_channel::Receiver<(String, String)>) {
         }
         let mut body = vec![0; length];
         let _ = reader.read_exact(&mut body);
-        let answer = r#"{"id": 1}"#;
         let _ = stream.write_all(
             format!(
-                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
             )
             .as_bytes(),
@@ -246,34 +253,50 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
         "e2e_a_key_generated_from_an_account_is_added_to_it",
         |area| {
             let (server, asked) = key_server();
+            // A second server that has the key already.
+            let (other, _) = key_server_answering(
+                "422 Unprocessable Entity",
+                r#"{"message":"Validation Failed","errors":[{"message":"key is already in use"}]}"#,
+            );
             let mut config = CtrlGitConfig::default();
-            config
-                .integrations
-                .custom_hosts
-                .push(ctrlgit_core::config::ForgeAccountConfig {
-                    host: server.clone(),
-                    token: "t0ken".to_string(),
-                    kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
-                    ..Default::default()
-                });
+            for host in [&server, &other] {
+                config
+                    .integrations
+                    .custom_hosts
+                    .push(ctrlgit_core::config::ForgeAccountConfig {
+                        host: host.clone(),
+                        token: "t0ken".to_string(),
+                        kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
+                        ..Default::default()
+                    });
+            }
             let mut d = Driver::open_with_config(&fixture_repo(area), config);
             d.key(Key::Comma, Modifiers::CTRL);
             d.click_label("Cloud & Forge Integrations");
             d.click_label("Self-hosted servers");
             d.settle();
 
-            // No key yet: the account offers to make one, on the SSH page.
-            d.click_label("🔑 Generate SSH Key…");
+            // No key yet: each account offers to make one, on the SSH page; the first server's.
+            let mut generates: Vec<Pos2> = d
+                .widget_matches("🔑 Generate SSH Key…")
+                .iter()
+                .map(|w| w.center)
+                .collect();
+            generates.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!(generates.len(), 2, "{:?}", d.visible_labels());
+            d.click(generates[0]);
             assert_eq!(d.app.settings_state.active_category, SettingsCategory::Ssh);
             assert!(d.app.settings_state.ssh.generate.is_some());
             d.settle();
             d.click_label("Generate");
+            let first = ForgeTestTarget::Server(0);
             d.run_until("the key to be added to the account", |app| {
-                app.settings_state.ssh.upload_answer.is_some()
+                app.settings_state.ssh.upload_answer(first).is_some()
             });
-            let (target, answer) = d.app.settings_state.ssh.upload_answer.clone().unwrap();
-            assert_eq!(target, ForgeTestTarget::Server(0));
-            assert_eq!(answer, Ok("Added the key".to_string()));
+            assert_eq!(
+                d.app.settings_state.ssh.upload_answer(first),
+                Some(&Ok("Added the key".to_string()))
+            );
 
             let (request, body) = asked
                 .recv_timeout(Duration::from_secs(5))
@@ -295,6 +318,34 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
                 d.visible_labels()
             );
             assert!(d.has("Added the key"));
+
+            // Adding it to the second account keeps what the first said: found with real
+            // accounts, the first one's note (a page to paste the key on) went away.
+            let second = ForgeTestTarget::Server(1);
+            // Both server cards in view, the second below the first.
+            d.viewport = vec2(1440.0, 1800.0);
+            d.settle();
+            let mut adds: Vec<Pos2> = d
+                .widget_matches("🔑 Add SSH Key to GitHub Enterprise")
+                .iter()
+                .map(|w| w.center)
+                .collect();
+            adds.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!(adds.len(), 2, "{:?}", d.visible_labels());
+            d.click(adds[1]);
+            d.run_until("the second server to answer", |app| {
+                app.settings_state.ssh.upload_answer(second).is_some()
+            });
+            d.settle();
+            assert_eq!(
+                d.app.settings_state.ssh.upload_answer(second),
+                Some(&Ok("GitHub Enterprise already has this key.".to_string()))
+            );
+            assert_eq!(
+                d.app.settings_state.ssh.upload_answer(first),
+                Some(&Ok("Added the key".to_string()))
+            );
+            assert!(d.has("Added the key") && d.has("GitHub Enterprise already has this key."));
         }
     );
 }
