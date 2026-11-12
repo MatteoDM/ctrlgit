@@ -312,6 +312,7 @@ fn e2e_a_result_from_a_repository_left_meanwhile_stays_there() {
                     elsewhere.to_string_lossy().into_owned(),
                     "Push".into(),
                     Err("! [rejected] main -> main (non-fast-forward)".into()),
+                    Some(false),
                 ))
                 .expect("send the push result");
             d.settle();

@@ -113,6 +113,10 @@ impl CtrlGitApp {
                     if root == self.repo_root {
                         self.ai_generating = false;
                         if self.prompt_modal.is_none() {
+                            // "Sending..." was said before the check: nothing has gone yet.
+                            self.set_status(
+                                "\u{E6A2} Nothing sent yet: the changes may hold a password or a key.",
+                            );
                             let text = send.text().lines().map(str::to_string).collect();
                             self.prompt_modal = Some(PromptModal::SendCommitToAi {
                                 root,
@@ -652,7 +656,7 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((root, label, result)) = self.git_action_rx.try_recv() {
+        while let Ok((root, label, result, conflicts)) = self.git_action_rx.try_recv() {
             self.git_actions.remove(&root);
             if let Err(error) = &result
                 && ctrlgit_core::git::exec::is_cancelled(error)
@@ -687,9 +691,7 @@ impl CtrlGitApp {
             // stash details still selected (its untracked files would otherwise seem missing).
             // Conflicts make git fail, and they are working-tree changes to resolve too.
             if matches!(label.as_str(), "Apply stash" | "Pop stash")
-                && (result.is_ok()
-                    || get_unresolved_conflict_paths(&self.repo_root)
-                        .is_ok_and(|paths| !paths.is_empty()))
+                && (result.is_ok() || conflicts == Some(true))
             {
                 self.show_working_changes();
             }
@@ -721,11 +723,7 @@ impl CtrlGitApp {
                     self.open_push_to(true);
                     None
                 }
-                Err(_error)
-                    if label == "Continue rebase"
-                        && get_unresolved_conflict_paths(&self.repo_root)
-                            .is_ok_and(|paths| !paths.is_empty()) =>
-                {
+                Err(_error) if label == "Continue rebase" && conflicts == Some(true) => {
                     self.open_first_conflict_now();
                     Some(
                         "Rebase paused at conflicts in the next commit; resolve them and continue"
@@ -742,7 +740,7 @@ impl CtrlGitApp {
                 Err(error)
                     if label.starts_with("Continue ")
                         && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
-                        && get_unresolved_conflict_paths(&self.repo_root).is_ok_and(|paths| paths.is_empty()) =>
+                        && conflicts == Some(false) =>
                 {
                     Some(format!(
                         "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"

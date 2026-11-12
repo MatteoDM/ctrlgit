@@ -414,6 +414,11 @@ fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
             d.settle();
             assert!(!d.app.ai_generating, "nothing is on its way");
             assert!(
+                status_text(&d.app).contains("Nothing sent yet"),
+                "the status no longer says it is sending: {}",
+                status_text(&d.app)
+            );
+            assert!(
                 d.has_text_starting_with("The changes to 'settings.py' may hold a password"),
                 "{:?}",
                 d.visible_labels()
@@ -569,7 +574,7 @@ fn e2e_rebase_editor_stops_at_a_commit_to_edit() {
         let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
         d.app.selected_hashes = [head].into_iter().collect();
         d.context_click_label("second");
-        d.click_label("Interactive rebase from here...");
+        d.click_label("\u{E026} Interactive rebase from here...");
         d.target("Start Rebase").expect("the editor is shown");
         d.key(Key::E, Modifiers::NONE);
         d.settle();

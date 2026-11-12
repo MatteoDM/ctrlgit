@@ -2860,7 +2860,7 @@ pub fn render_graph_canvas(
                     }
                     if on_branch
                         && ui
-                            .button("Interactive rebase from here...")
+                            .button("\u{E026} Interactive rebase from here...")
                             .on_hover_text("Reorder, reword, squash or drop the commits from this one to HEAD")
                             .clicked()
                     {
@@ -2870,7 +2870,7 @@ pub fn render_graph_canvas(
                     if on_branch {
                         if !repo.working.staged.is_empty() {
                             if ui
-                                .button("Create fixup! Commit for This")
+                                .button("\u{E2DE} Create fixup! Commit for This")
                                 .on_hover_text("Commit the staged changes as a fixup of this commit (git commit --fixup)")
                                 .clicked()
                             {
@@ -2878,7 +2878,7 @@ pub fn render_graph_canvas(
                                 ui.close();
                             }
                             if ui
-                                .button("Create squash! Commit for This...")
+                                .button("\u{E466} Create squash! Commit for This...")
                                 .on_hover_text("Commit the staged changes as a squash of this commit, with a message (git commit --squash)")
                                 .clicked()
                             {
@@ -2887,7 +2887,7 @@ pub fn render_graph_canvas(
                             }
                         }
                         if ui
-                            .button("Autosquash Rebase from Here...")
+                            .button("\u{E2DE} Autosquash Rebase from Here...")
                             .on_hover_text("Rebase onto parent with automatic fixup! and squash! melding")
                             .clicked()
                         {

@@ -1469,6 +1469,7 @@ fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
                     repo.to_string_lossy().into_owned(),
                     "Merge".to_string(),
                     Err("CONFLICT (content): Merge conflict in conflict.txt".to_string()),
+                    Some(true),
                 ))
                 .expect("send the outcome");
             d.step(Vec::new());

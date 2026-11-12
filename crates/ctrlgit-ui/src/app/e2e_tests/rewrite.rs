@@ -727,7 +727,7 @@ fn e2e_a_plan_made_before_the_branch_changed_is_not_applied() {
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
             d.app.selected_hashes = [head.clone()].into_iter().collect();
             d.context_click_label("second");
-            d.click_label("Interactive rebase from here...");
+            d.click_label("\u{E026} Interactive rebase from here...");
             d.target("Start Rebase").expect("the editor is shown");
             fs::write(repo.join("late.txt"), "late\n").expect("write late.txt");
             git(&repo, &["add", "late.txt"]);

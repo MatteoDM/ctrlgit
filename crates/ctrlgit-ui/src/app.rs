@@ -151,6 +151,11 @@ pub type AiConflictsAnswer = (
     Result<Vec<ctrlgit_core::ai::AiResolution>, String>,
 );
 
+/// A Git action of `run_git_action_async` that ended: the repository it ran in, its label, its
+/// outcome and, after a failure, whether conflicts are left (`None` when that could not be read).
+/// The conflicts are read on the action's thread, never on the UI thread.
+pub type GitActionDone = (String, String, Result<(), String>, Option<bool>);
+
 /// What the thread of a commit message gives back, for its repository.
 #[derive(Debug)]
 pub enum AiCommitAnswer {
@@ -779,9 +784,9 @@ pub struct CtrlGitApp {
     /// The last background fetch failed; the error is reported once, not on every retry.
     pub auto_fetch_failing: bool,
 
-    /// Results of `run_git_action_async`: the repository it ran in, its label and outcome.
-    pub git_action_tx: crossbeam_channel::Sender<(String, String, Result<(), String>)>,
-    pub git_action_rx: crossbeam_channel::Receiver<(String, String, Result<(), String>)>,
+    /// Results of `run_git_action_async`.
+    pub git_action_tx: crossbeam_channel::Sender<GitActionDone>,
+    pub git_action_rx: crossbeam_channel::Receiver<GitActionDone>,
     /// The `run_git_action_async` actions running: the repository's root and the action's label.
     /// One at a time per repository.
     pub git_actions: HashMap<String, String>,
@@ -2605,7 +2610,16 @@ impl CtrlGitApp {
                     })
                     .and_then(|result| result)
                 };
-                let _ = tx.send((root, label.to_string(), result));
+                // A failure may be a stop at conflicts: what the UI does next depends on it.
+                let conflicts = match &result {
+                    Err(error) if !ctrlgit_core::git::exec::is_cancelled(error) => {
+                        get_unresolved_conflict_paths(&root)
+                            .ok()
+                            .map(|paths| !paths.is_empty())
+                    }
+                    _ => None,
+                };
+                let _ = tx.send((root, label.to_string(), result, conflicts));
                 repaint.request_repaint();
             })
         {
@@ -5051,6 +5065,7 @@ mod tests {
                 app.repo_root.clone(),
                 "Push".into(),
                 Err("non-fast-forward update rejected".into()),
+                Some(false),
             ))
             .expect("send rejected push result");
         app.clone_dest_pick_tx

@@ -29,6 +29,39 @@ fn e2e_toolbar_stash_then_pop_restores_the_change() {
 }
 
 #[test]
+fn e2e_a_stash_applied_onto_conflicts_shows_the_working_changes() {
+    run_isolated!(
+        "e2e_a_stash_applied_onto_conflicts_shows_the_working_changes",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_string();
+            // A change of another file, which the stash does not touch.
+            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.app.selected_hashes.clear();
+            d.app.selected_hashes.insert(stash);
+
+            d.app.run_git_action_async("Apply stash", |root| {
+                ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+            });
+            d.run_until("the apply to stop at its conflict", |app| {
+                app.git_actions.is_empty() && !app.is_refreshing
+            });
+            assert!(has_unmerged_files(&repo), "git stopped at the conflict");
+            assert!(
+                d.app.selected_hashes.contains("WORKTREE") && d.app.inspector_state.is_working_tree,
+                "the conflict is a working-tree change to resolve, not the stash still selected"
+            );
+        }
+    );
+}
+
+#[test]
 fn e2e_sidebar_stash_with_message_saves_a_named_stash() {
     run_isolated!(
         "e2e_sidebar_stash_with_message_saves_a_named_stash",
