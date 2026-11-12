@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-11-12
+
 ### Added
 - **SSH key passphrases can be remembered**, chosen in the dialog that asks one (*Remember
   it*) or in *Settings → SSH* → *Key passphrases*: *Ask every time* (the default), *Remember
@@ -1621,7 +1623,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.0...v0.15.1
