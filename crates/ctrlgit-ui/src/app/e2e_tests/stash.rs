@@ -15,8 +15,10 @@ fn e2e_toolbar_stash_then_pop_restores_the_change() {
         assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
 
         d.click_label("Pop");
+        // `git stash pop` applies the changes before it drops the stash: a refresh can show
+        // them while git still rewrites `refs/stash`, so wait for the command too.
         d.run_until("the stash to be popped", |app| {
-            app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
+            app.repo_state.as_ref().is_some_and(|r| r.changes > 0) && !app.repo_busy(&app.repo_root)
         });
         assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
         assert_eq!(
