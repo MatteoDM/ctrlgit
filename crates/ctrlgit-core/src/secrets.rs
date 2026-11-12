@@ -1,7 +1,8 @@
 //! The secrets of the settings — the forge Personal Access Tokens and the AI assistant's API
 //! key — live in the system's keychain ([`SystemKeychain`], service [`KEYCHAIN_SERVICE`]), never in
 //! `config.json`: a token under `forge:<host>` (the exact server name,
-//! [`forge_host_name`]), a key under `ai:<provider>`. The config's fields (`ForgeAccountConfig::token`,
+//! [`forge_host_name`]), a key under `ai:<provider>`, the passphrase of an SSH key under
+//! `ssh-passphrase:<fingerprint>` ([`crate::ssh::passphrase`], only when the user chose so). The config's fields (`ForgeAccountConfig::token`,
 //! `AiConfig::api_key`) are read from old files but never written; they are the in-memory copy
 //! Settings edits and requests read, filled from here when a config is loaded ([`fill`]) and
 //! written back here when it is saved ([`save`]).
@@ -296,6 +297,59 @@ impl SecretStore {
         }
     }
 
+    /// The secret saved under `entry`, once the keychain has been read (it may take a moment:
+    /// off the UI thread).
+    pub fn secret(&self, entry: &str) -> Option<String> {
+        self.ready().values.get(entry).cloned()
+    }
+
+    /// Saves `secret` under `entry`, or deletes the entry with `None`; written to the keychain
+    /// a moment later, as a token is.
+    pub fn set_secret(&self, entry: &str, secret: Option<&str>) {
+        let mut state = self.ready();
+        let changed = match secret {
+            Some(secret) => {
+                state.values.get(entry).map(String::as_str) != Some(secret) && {
+                    state.values.insert(entry.to_string(), secret.to_string());
+                    true
+                }
+            }
+            None => state.values.remove(entry).is_some(),
+        };
+        if changed {
+            state.generation += 1;
+            if let Some(writer) = &state.writer {
+                let _ = writer.send(Wake::Change);
+            }
+        }
+    }
+
+    /// Deletes every entry whose name starts with `prefix`.
+    pub fn remove_prefix(&self, prefix: &str) {
+        let mut state = self.ready();
+        let before = state.values.len();
+        state.values.retain(|entry, _| !entry.starts_with(prefix));
+        if state.values.len() != before {
+            state.generation += 1;
+            if let Some(writer) = &state.writer {
+                let _ = writer.send(Wake::Change);
+            }
+        }
+    }
+
+    /// How many entries start with `prefix`; `None` while the keychain is still being read.
+    /// Never waits: Settings asks it while drawing.
+    pub fn count_prefix(&self, prefix: &str) -> Option<usize> {
+        let state = self.lock();
+        (!state.loading).then(|| {
+            state
+                .values
+                .keys()
+                .filter(|entry| entry.starts_with(prefix))
+                .count()
+        })
+    }
+
     /// The API key saved for `provider`, empty when none: Settings shows it when the provider
     /// is chosen.
     pub fn ai_key(&self, provider: AiProvider) -> String {
@@ -436,6 +490,26 @@ pub fn migrate(config: &AppConfig, after_saved: impl FnOnce() + Send + 'static) 
 /// See [`SecretStore::flush`].
 pub fn flush(timeout: Duration) {
     STORE.flush(timeout);
+}
+
+/// See [`SecretStore::secret`].
+pub fn secret(entry: &str) -> Option<String> {
+    STORE.secret(entry)
+}
+
+/// See [`SecretStore::set_secret`].
+pub fn set_secret(entry: &str, secret: Option<&str>) {
+    STORE.set_secret(entry, secret);
+}
+
+/// See [`SecretStore::remove_prefix`].
+pub fn remove_prefix(prefix: &str) {
+    STORE.remove_prefix(prefix);
+}
+
+/// See [`SecretStore::count_prefix`].
+pub fn count_prefix(prefix: &str) -> Option<usize> {
+    STORE.count_prefix(prefix)
 }
 
 /// See [`SecretStore::ai_key`].

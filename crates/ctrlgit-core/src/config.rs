@@ -658,6 +658,18 @@ pub struct AppConfig {
     )]
     pub ssh_strict_host_key_checking: String,
 
+    /// What becomes of the passphrase of the "ctrlgitKey" key once typed and checked against
+    /// the key: "ask" (nothing, asked each time ssh needs it), "session" (kept in memory until
+    /// CtrlGit closes) or "keychain" (also saved in the system's keychain, so it is not asked
+    /// again after a restart). Either way it is given to ssh for that key only, the background
+    /// fetch included. Read with `ssh::passphrase::PassphraseStorage::from_setting`, applied with
+    /// `ssh::passphrase::set_storage`.
+    #[serde(
+        rename = "ctrlgit.ssh.passphraseStorage",
+        default = "default_ssh_passphrase_storage"
+    )]
+    pub ssh_passphrase_storage: String,
+
     #[serde(rename = "ctrlgit.graph.branchLabelColors", default = "default_true")]
     pub graph_branch_label_colors: bool,
 
@@ -1094,6 +1106,14 @@ impl AppConfig {
             repaired = true;
         }
 
+        if !matches!(
+            self.ssh_passphrase_storage.as_str(),
+            "ask" | "session" | "keychain"
+        ) {
+            self.ssh_passphrase_storage = default_ssh_passphrase_storage();
+            repaired = true;
+        }
+
         if !matches!(self.diff_style.as_str(), "unified" | "side-by-side") {
             self.diff_style = default_diff_style();
             repaired = true;
@@ -1295,6 +1315,10 @@ fn default_ssh_mode() -> String {
     "system".to_string()
 }
 
+fn default_ssh_passphrase_storage() -> String {
+    "ask".to_string()
+}
+
 fn default_ssh_host_key_checking() -> String {
     "ask".to_string()
 }
@@ -1392,6 +1416,7 @@ impl Default for AppConfig {
             ssh_private_key_path: String::new(),
             ssh_public_key_path: String::new(),
             ssh_strict_host_key_checking: default_ssh_host_key_checking(),
+            ssh_passphrase_storage: default_ssh_passphrase_storage(),
             merge_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
@@ -2402,21 +2427,34 @@ mod tests {
         assert_eq!(config.ssh_private_key_path, "");
         assert_eq!(config.ssh_public_key_path, "");
         assert_eq!(config.ssh_strict_host_key_checking, "ask");
+        // Remembering the passphrase is the user's choice.
+        assert_eq!(config.ssh_passphrase_storage, "ask");
 
         let (config, _) = parse_config(
-            r#"{"ctrlgit.ssh.mode": "ctrlgitKey", "ctrlgit.ssh.privateKeyPath": "~/.ssh/ctrlgit_ed25519", "ctrlgit.ssh.strictHostKeyChecking": "acceptNew"}"#,
+            r#"{"ctrlgit.ssh.mode": "ctrlgitKey", "ctrlgit.ssh.privateKeyPath": "~/.ssh/ctrlgit_ed25519", "ctrlgit.ssh.strictHostKeyChecking": "acceptNew", "ctrlgit.ssh.passphraseStorage": "keychain"}"#,
         );
         assert_eq!(config.ssh_mode, "ctrlgitKey");
         assert_eq!(config.ssh_private_key_path, "~/.ssh/ctrlgit_ed25519");
         assert_eq!(config.ssh_strict_host_key_checking, "acceptNew");
+        assert_eq!(config.ssh_passphrase_storage, "keychain");
+
+        // A file of a build between releases had a yes/no under another key: it is left out,
+        // and nothing else of the file is lost with it.
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.ssh.mode": "ctrlgitKey", "ctrlgit.ssh.rememberPassphrase": true, "ctrlgit.fetch.autoIntervalMinutes": 7}"#,
+        );
+        assert_eq!(config.ssh_mode, "ctrlgitKey");
+        assert_eq!(config.auto_fetch_interval_minutes, 7);
+        assert_eq!(config.ssh_passphrase_storage, "ask");
 
         let mut config: AppConfig = serde_json::from_str(
-            r#"{"ctrlgit.ssh.mode": "pageant", "ctrlgit.ssh.strictHostKeyChecking": "no"}"#,
+            r#"{"ctrlgit.ssh.mode": "pageant", "ctrlgit.ssh.strictHostKeyChecking": "no", "ctrlgit.ssh.passphraseStorage": "disk"}"#,
         )
         .expect("a hand-edited file");
         assert!(config.sanitize());
         assert_eq!(config.ssh_mode, "system");
         assert_eq!(config.ssh_strict_host_key_checking, "ask");
+        assert_eq!(config.ssh_passphrase_storage, "ask");
     }
 
     #[test]

@@ -14,10 +14,13 @@
 //! In the last two `GIT_SSH_COMMAND` wins over a repository's `core.sshCommand`, as it does in
 //! git: choosing a mode in CtrlGit is choosing it for every repository. Both also pass
 //! `StrictHostKeyChecking` as chosen, and `BatchMode=yes` to what runs without the user asking
-//! (the background fetch), so that ssh fails there instead of asking.
+//! (the background fetch), so that ssh fails there instead of asking — unless the passphrase of
+//! CtrlGit's key is kept ([`passphrase`]): then that ssh may ask askpass, which answers the
+//! passphrase of that key and refuses everything else.
 
 pub mod keys;
 pub mod known_hosts;
+pub mod passphrase;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -152,6 +155,8 @@ fn shell_quote(path: &Path) -> String {
 struct Applied {
     given: (String, String, String),
     command: Option<String>,
+    /// The key of the CtrlGit key mode, when that is the mode.
+    ctrlgit_key: Option<PathBuf>,
 }
 
 static APPLIED: RwLock<Option<Applied>> = RwLock::new(None);
@@ -179,6 +184,9 @@ pub fn set_ssh(mode: &str, private_key_path: &str, host_key_checking: &str) {
         None
     };
     let command = ssh_command(&settings, windows_ssh.as_deref());
+    let ctrlgit_key = (settings.mode == SshMode::CtrlGitKey)
+        .then_some(settings.private_key)
+        .flatten();
     *APPLIED
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Applied {
@@ -188,7 +196,17 @@ pub fn set_ssh(mode: &str, private_key_path: &str, host_key_checking: &str) {
             host_key_checking.to_string(),
         ),
         command,
+        ctrlgit_key,
     });
+}
+
+/// The private key git connects with in the CtrlGit key mode; `None` in the other modes.
+pub fn ctrlgit_key() -> Option<PathBuf> {
+    APPLIED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|applied| applied.ctrlgit_key.clone())
 }
 
 /// The settings the three saved values name; a key path starting with `~` is in the home folder.

@@ -212,7 +212,14 @@ clone does). What runs without the user asking — the background fetch, reads a
 goes through `git_exec_without_prompts` and asks nothing; a background fetch stopped only by a
 question (`ops::background_fetch_needs_an_answer`) is said as a remote skipped, not a failure
 (tests `a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure`,
-`e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`). Never log a question's answer. Tests:
+`e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`). The one answer it may
+get is an SSH key's passphrase remembered with `ctrlgit.ssh.passphraseStorage` (or the
+dialog's *Remember it*; `ssh::passphrase`, in memory or also in the keychain, any key in any
+mode): remembered only once it opened the key, checked again when read back from the keychain,
+given only for that key, through a token that answers nothing else (tests
+`a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too`,
+`a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back`). Never log a
+question's answer. Tests:
 `an_https_remote_asks_the_user_name_and_password_in_ctrlgit`,
 `the_background_fetch_and_the_answering_thread_never_ask`,
 `ssh_asks_the_passphrase_of_a_key_in_ctrlgit` (`apps/ctrlgit/tests/askpass.rs`),

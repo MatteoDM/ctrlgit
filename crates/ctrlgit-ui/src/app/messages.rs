@@ -26,6 +26,12 @@ impl CtrlGitApp {
             &self.config.ssh_private_key_path,
             &self.config.ssh_strict_host_key_checking,
         );
+        // A comparison a frame; a change of choice or key queues its keychain work on a thread.
+        ctrlgit_core::ssh::passphrase::set_storage(
+            ctrlgit_core::ssh::passphrase::PassphraseStorage::from_setting(
+                &self.config.ssh_passphrase_storage,
+            ),
+        );
         crate::avatars::sync(
             ctx,
             self.config.avatars_download,

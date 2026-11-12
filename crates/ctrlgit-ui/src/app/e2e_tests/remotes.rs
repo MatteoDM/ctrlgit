@@ -272,12 +272,41 @@ fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
             d.click_label("Trust and Connect");
             assert_eq!(asked.join().unwrap(), Some("yes".to_string()));
 
-            // Nothing typed reached the log.
+            // A key's passphrase: the dialog offers to remember it, as the settings say at first;
+            // a choice made there becomes the setting, for every key.
+            assert_eq!(d.app.config.ssh_passphrase_storage, "ask");
+            let asked = ask("Enter passphrase for key '/nowhere/.ssh/id_ed25519': ");
+            d.run_until("the passphrase dialog", |app| app.askpass_dialog.is_some());
+            d.settle();
             assert!(
-                ctrlgit_core::get_git_command_log()
-                    .iter()
-                    .all(|entry| !format!("{entry:?}").contains("s3cret-pw"))
+                d.has("SSH Key Passphrase") && d.has("Remember it"),
+                "{:?}",
+                d.visible_labels()
             );
+            assert_eq!(d.toggled("No"), Some(true));
+            d.click_label("In the system keychain");
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Saved in the system keychain once it opens the key"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Until CtrlGit closes");
+            d.type_text("s3cret-phrase");
+            assert!(!shows(&d, "s3cret-phrase"), "the passphrase is on screen");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(asked.join().unwrap(), Some("s3cret-phrase".to_string()));
+            assert_eq!(d.app.config.ssh_passphrase_storage, "session");
+            assert_eq!(
+                ctrlgit_core::config::load_config().ssh_passphrase_storage,
+                "session"
+            );
+
+            // Nothing typed reached the log.
+            assert!(ctrlgit_core::get_git_command_log().iter().all(|entry| {
+                let entry = format!("{entry:?}");
+                !entry.contains("s3cret-pw") && !entry.contains("s3cret-phrase")
+            }));
         },
     );
 }

@@ -639,11 +639,13 @@ fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Settings
     });
     ui.label(
         egui::RichText::new(
-            "The background fetch never asks: a server that needs a passphrase or a confirmation waits for a fetch of yours.",
+            "The background fetch never asks: a server that needs a passphrase or a confirmation waits for a fetch of yours, unless the passphrase is remembered (below).",
         )
         .font(font_small())
         .color(text_dim()),
     );
+    ui.add_space(10.0);
+    changed |= passphrase_rows(ui, config);
     changed
 }
 
@@ -780,6 +782,99 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
         }
     }
     generate_form(ui, ssh);
+    changed
+}
+
+/// *Passphrase*: ask it each time, remember it until CtrlGit closes, or in the system keychain,
+/// for every key ssh asks about; what is remembered now, and *Forget*.
+fn passphrase_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    use ctrlgit_core::secrets::SecretsStatus;
+    use ctrlgit_core::ssh::passphrase::{self, PassphraseStorage};
+    let mut changed = false;
+    let storage = PassphraseStorage::from_setting(&config.ssh_passphrase_storage);
+    setting_label(
+        ui,
+        "Key passphrases",
+        "For every key ssh asks about, in every mode: remembered only once it opens the key, given to ssh for that key alone (the background fetch included), never written to a file of CtrlGit's. Also chosen in the dialog that asks it.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for choice in PassphraseStorage::ALL {
+            if ui
+                .radio(storage == choice, choice.label())
+                .on_hover_text(choice.explanation())
+                .clicked()
+                && storage != choice
+            {
+                config.ssh_passphrase_storage = choice.setting().to_string();
+                changed = true;
+            }
+        }
+    });
+    if storage == PassphraseStorage::Keychain {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "In the keychain a passphrase is protected by your sign-in to this computer, as CtrlGit's tokens are: whoever uses your account, or a program running as you, can read it.",
+                )
+                .font(font_small())
+                .color(text_dim()),
+            )
+            .wrap(),
+        );
+    }
+    if storage == PassphraseStorage::Ask {
+        return changed;
+    }
+    // Without a keychain the passphrases live as long as CtrlGit, whatever was chosen.
+    let session_only = match ctrlgit_core::secrets::status() {
+        SecretsStatus::SessionOnly(why) if storage == PassphraseStorage::Keychain => Some(why),
+        _ => None,
+    };
+    if let Some(why) = &session_only {
+        setting_status(
+            ui,
+            false,
+            &format!("The system keychain can't be used ({why}): remembered until CtrlGit closes"),
+        );
+    }
+    let keys = |count: usize| {
+        if count == 1 {
+            "1 key".to_string()
+        } else {
+            format!("{count} keys")
+        }
+    };
+    let said = match (storage, session_only.is_none(), passphrase::saved_count()) {
+        (PassphraseStorage::Keychain, true, Some(saved)) if saved > 0 => {
+            Some(format!("Saved in the system keychain for {}", keys(saved)))
+        }
+        _ => match passphrase::kept_count() {
+            0 => None,
+            kept => Some(format!(
+                "Remembered for {} until CtrlGit closes",
+                keys(kept)
+            )),
+        },
+    };
+    match said {
+        Some(said) => {
+            ui.horizontal_wrapped(|ui| {
+                setting_status(ui, true, &said);
+                if ui
+                    .button("Forget")
+                    .on_hover_text("Forget every remembered passphrase now, from the keychain too: ssh asks again")
+                    .clicked()
+                {
+                    passphrase::forget();
+                }
+            });
+        }
+        None => setting_status(
+            ui,
+            true,
+            "Asked once per key, the next time ssh needs it, then remembered",
+        ),
+    }
     changed
 }
 

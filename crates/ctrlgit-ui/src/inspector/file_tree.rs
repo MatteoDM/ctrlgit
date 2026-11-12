@@ -5,14 +5,38 @@ use ctrlgit_core::types::FileChange;
 use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Ui, pos2, vec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// A name in a file tree, ordered as people read names (`m2` before `m10`): see
-/// [`ctrlgit_core::types::natural_cmp`].
+/// A name in a file tree. Folders come before files, as in a file manager and in VS Code's
+/// explorer, then names are ordered as people read them (`m2` before `m10`): see
+/// [`ctrlgit_core::types::natural_cmp`]. A file and a folder may share a name (a file that became
+/// a folder in a diff): they are two entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeName(pub String);
+pub struct TreeName {
+    pub folder: bool,
+    pub name: String,
+}
+
+impl TreeName {
+    pub fn folder(name: &str) -> Self {
+        Self {
+            folder: true,
+            name: name.to_string(),
+        }
+    }
+
+    pub fn file(name: &str) -> Self {
+        Self {
+            folder: false,
+            name: name.to_string(),
+        }
+    }
+}
 
 impl Ord for TreeName {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        ctrlgit_core::types::natural_cmp(&self.0, &other.0)
+        other
+            .folder
+            .cmp(&self.folder)
+            .then_with(|| ctrlgit_core::types::natural_cmp(&self.name, &other.name))
     }
 }
 
@@ -24,6 +48,23 @@ impl PartialOrd for TreeName {
 
 /// A folder's entries, in the order they are drawn.
 pub type FileTree = BTreeMap<TreeName, TreeNode>;
+
+/// How two file paths compare in a tree: the order [`TreeNode::build_tree`] draws them in, its
+/// folders before its files at each level. Stepping through the files of a tree (`Alt+Down`)
+/// goes in this order.
+pub fn tree_path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (xs, ys): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
+        let (x_folder, y_folder) = (i + 1 < xs.len(), i + 1 < ys.len());
+        let order = y_folder
+            .cmp(&x_folder)
+            .then_with(|| ctrlgit_core::types::natural_cmp(x, y));
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    xs.len().cmp(&ys.len())
+}
 
 pub enum TreeNode {
     Folder {
@@ -60,7 +101,7 @@ impl TreeNode {
 
         if parts.len() == 1 {
             nodes.insert(
-                TreeName(parts[0].to_string()),
+                TreeName::file(parts[0]),
                 TreeNode::File {
                     name: parts[0].to_string(),
                     file,
@@ -74,7 +115,7 @@ impl TreeNode {
                 format!("{}/{}", parent_path, folder_name)
             };
             let entry = nodes
-                .entry(TreeName(folder_name.clone()))
+                .entry(TreeName::folder(&folder_name))
                 .or_insert_with(|| TreeNode::Folder {
                     path: folder_path.clone(),
                     name: folder_name,
@@ -1303,6 +1344,73 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    /// Each level lists its folders first, then its files, both in natural order, as a file
+    /// manager does. A file and a folder of the same name (a file that became a folder) are
+    /// both there.
+    #[test]
+    fn folders_come_before_files_at_every_level() {
+        let tree = TreeNode::build_tree_from_paths(&[
+            "README.md".into(),
+            "a.txt".into(),
+            "src/z.rs".into(),
+            "src/lib/m10.rs".into(),
+            "src/lib/m2.rs".into(),
+            "src/a.rs".into(),
+            "docs/guide.md".into(),
+            "build".into(),
+            "build/out.txt".into(),
+        ]);
+        fn names(tree: &FileTree) -> Vec<String> {
+            tree.values()
+                .map(|node| match node {
+                    TreeNode::Folder { name, .. } => format!("{name}/"),
+                    TreeNode::File { name, .. } => name.clone(),
+                })
+                .collect()
+        }
+        assert_eq!(
+            names(&tree),
+            ["build/", "docs/", "src/", "a.txt", "build", "README.md"]
+        );
+        let Some(TreeNode::Folder { children: src, .. }) = tree.get(&TreeName::folder("src"))
+        else {
+            panic!("src is a folder");
+        };
+        assert_eq!(names(src), ["lib/", "a.rs", "z.rs"]);
+        let Some(TreeNode::Folder { children: lib, .. }) = src.get(&TreeName::folder("lib")) else {
+            panic!("lib is a folder");
+        };
+        assert_eq!(names(lib), ["m2.rs", "m10.rs"]);
+        let Some(TreeNode::Folder { file_count, .. }) = tree.get(&TreeName::folder("build")) else {
+            panic!("build is a folder too");
+        };
+        assert_eq!(*file_count, 1);
+
+        // Stepping through the files goes in the order they are drawn.
+        let mut paths = vec![
+            "README.md",
+            "a.txt",
+            "src/z.rs",
+            "src/lib/m10.rs",
+            "src/lib/m2.rs",
+            "src/a.rs",
+            "docs/guide.md",
+        ];
+        paths.sort_by(|a, b| tree_path_cmp(a, b));
+        assert_eq!(
+            paths,
+            [
+                "docs/guide.md",
+                "src/lib/m2.rs",
+                "src/lib/m10.rs",
+                "src/a.rs",
+                "src/z.rs",
+                "a.txt",
+                "README.md"
+            ]
+        );
     }
 
     #[test]

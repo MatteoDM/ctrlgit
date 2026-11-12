@@ -1573,6 +1573,50 @@ fn e2e_files_go_in_natural_order_everywhere() {
     });
 }
 
+/// A tree lists each level's folders before its files, as a file manager does, and stepping
+/// through the files (the chevrons, `Alt+Down`) goes in that order — not git's, which puts
+/// `README.md` before `a.txt` and `a.txt` before `dir/b.txt`.
+#[test]
+fn e2e_a_tree_lists_folders_first_and_steps_through_it_in_that_order() {
+    run_isolated!(
+        "e2e_a_tree_lists_folders_first_and_steps_through_it_in_that_order",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "local\n").expect("edit a.txt");
+            fs::write(repo.join("README.md"), "readme\n").expect("write README.md");
+            let mut d = Driver::open(&repo);
+            d.run_until("the three changes", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 3)
+            });
+            d.settle();
+            assert!(d.app.inspector_state.tree_mode);
+            let y = |d: &Driver, label: &str| d.target(label).expect(label).y;
+            assert!(
+                y(&d, "dir") < y(&d, "a.txt") && y(&d, "a.txt") < y(&d, "README.md"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            d.click_label("b.txt");
+            let selected = |d: &Driver| {
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.clone())
+                    .unwrap_or_default()
+            };
+            assert_eq!(selected(&d), "dir/b.txt");
+            let mut stepped = Vec::new();
+            for _ in 0..3 {
+                d.app.step_inspector_file(true);
+                stepped.push(selected(&d));
+            }
+            assert_eq!(stepped, ["a.txt", "README.md", "dir/b.txt"]);
+        }
+    );
+}
+
 /// What the diff, the file view and Compare share has the same name and comes in the same order,
 /// with the file steps on the left of the file and the change steps among the diff's controls.
 #[test]

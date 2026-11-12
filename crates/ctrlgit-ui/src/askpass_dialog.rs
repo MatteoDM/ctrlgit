@@ -9,6 +9,7 @@ use crate::buttons::{Tone, solid_button};
 use crate::icons::{Codicon, paint_codicon};
 use crate::theme::*;
 use ctrlgit_core::askpass::{AskpassRequest, PromptKind, wipe};
+use ctrlgit_core::ssh::passphrase::PassphraseStorage;
 use egui::{Key, Modifiers, Sense, vec2};
 
 /// The text field's id, to drop its undo history (copies of what was typed) on close.
@@ -19,6 +20,10 @@ pub struct AskpassDialog {
     request: AskpassRequest,
     input: String,
     focused: bool,
+    /// For a key's passphrase: whether and where to remember it, from the settings at first.
+    remember: PassphraseStorage,
+    /// What the settings said when the dialog opened.
+    remember_at_open: PassphraseStorage,
 }
 
 /// What the user chose this frame.
@@ -29,11 +34,15 @@ enum Choice {
 }
 
 impl AskpassDialog {
-    pub fn new(request: AskpassRequest) -> Self {
+    /// A dialog for `request`; a key's passphrase offers to remember it as `remember` (the
+    /// setting `ctrlgit.ssh.passphraseStorage`).
+    pub fn new(request: AskpassRequest, remember: PassphraseStorage) -> Self {
         Self {
             request,
             input: String::new(),
             focused: false,
+            remember,
+            remember_at_open: remember,
         }
     }
 
@@ -42,8 +51,10 @@ impl AskpassDialog {
     }
 
     /// Draws the dialog over everything else. Returns it while it waits for the user; once
-    /// answered or cancelled the answer is on its way and `None` is returned.
-    pub fn show(mut self, ctx: &egui::Context) -> Option<Self> {
+    /// answered or cancelled the answer is on its way and `None` is returned. The second value
+    /// is the choice of remembering a passphrase, when the user changed it and unlocked: the
+    /// setting is to follow it.
+    pub fn show(mut self, ctx: &egui::Context) -> (Option<Self>, Option<PassphraseStorage>) {
         let input_id = egui::Id::unique(INPUT_ID);
         let mut choice = None;
         let yes_no = matches!(
@@ -132,7 +143,47 @@ impl AskpassDialog {
                         if enter {
                             choice = Some(Choice::Submit);
                         }
-                        if kind.is_secret() {
+                        if matches!(kind, PromptKind::Passphrase { key } if !key.is_empty()) {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new("Remember it").font(font_small()).color(text_dim()));
+                            ui.horizontal_wrapped(|ui| {
+                                for (choice, label) in [
+                                    (PassphraseStorage::Ask, "No"),
+                                    (PassphraseStorage::Session, "Until CtrlGit closes"),
+                                    (PassphraseStorage::Keychain, "In the system keychain"),
+                                ] {
+                                    if ui
+                                        .radio(self.remember == choice, label)
+                                        .on_hover_text(choice.explanation())
+                                        .clicked()
+                                    {
+                                        self.remember = choice;
+                                        // Back to the field: what is typed next goes there.
+                                        ui.memory_mut(|m| m.request_focus(input_id));
+                                    }
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(match self.remember {
+                                        PassphraseStorage::Ask => "Passed to ssh only: CtrlGit doesn't save or log it.",
+                                        PassphraseStorage::Session => "Kept in memory once it opens the key, for this key only; never saved or logged.",
+                                        PassphraseStorage::Keychain => "Saved in the system keychain once it opens the key, for this key only: protected by your sign-in to this computer.",
+                                    })
+                                    .font(font_small())
+                                    .color(text_muted()),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("For every key, as in Settings → SSH.")
+                                        .font(font_small())
+                                        .color(text_muted()),
+                                )
+                                .wrap(),
+                            );
+                        } else if kind.is_secret() {
                             ui.add_space(4.0);
                             ui.add(
                                 egui::Label::new(
@@ -172,11 +223,23 @@ impl AskpassDialog {
             });
 
         let Some(choice) = choice else {
-            return Some(self);
+            return (Some(self), None);
         };
         ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(input_id));
-        let Self { request, input, .. } = self;
+        let Self {
+            request,
+            input,
+            remember,
+            remember_at_open,
+            ..
+        } = self;
+        let mut chosen = None;
         match choice {
+            Choice::Submit if matches!(&request.kind, PromptKind::Passphrase { key } if !key.is_empty()) =>
+            {
+                request.answer_remembering(input, remember);
+                chosen = (remember != remember_at_open).then_some(remember);
+            }
             Choice::Submit => request.answer(input),
             Choice::Cancel => {
                 wipe(input);
@@ -187,7 +250,7 @@ impl AskpassDialog {
                 request.confirm(yes);
             }
         }
-        None
+        (None, chosen)
     }
 }
 

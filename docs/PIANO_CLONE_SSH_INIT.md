@@ -235,7 +235,18 @@ In ordine di utilità. Nessuno blocca la release; ognuno è un lavoro a sé.
    circa 1 s in tutto invece di 2,3. Su server vecchi `simple` può mancare anche di
    `visibility` (allora tutto risulta privato, come oggi quando il campo manca). Codice:
    `hosting/gitlab.rs::repositories`.
-2. **Fetch in background con *CtrlGit's key* protetta da passphrase**: non può mai riuscire (ssh
+2. **Fatto (dopo la v0.17.0, scelta A)** — *Remember the passphrase until CtrlGit closes*
+   (`ctrlgit.ssh.passphraseStorage`: *ask* di default, *session*, oppure *keychain*, aggiunta
+   su richiesta perché non la si debba riscrivere dopo ogni riavvio; nel portachiavi è
+   verificata prima di salvarla e di nuovo ogni volta che la si rilegge, e una che non apre più
+   la chiave viene cancellata, test
+   `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back`;
+   poi estesa a ogni chiave che ssh nomina, anche in modalità *System*, con la scelta anche nel
+   dialogo della passphrase e una riga che dice che nel portachiavi la protegge il login): la passphrase della chiave di CtrlGit,
+   verificata aprendo la chiave in process, resta in memoria e risponde a ssh solo per quella
+   chiave; il fetch in background la riceve con un token askpass che non risponde ad altro
+   (`ssh::passphrase`, test `a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too`).
+   Il problema di partenza: **Fetch in background con *CtrlGit's key* protetta da passphrase**: non poteva mai riuscire (ssh
    in batch mode, nessun agent tiene la chiave sbloccata). Dalla fase 8 la barra lo dice come
    remoto saltato invece che come errore. GitKraken tiene la passphrase in memoria per la
    sessione; per CtrlGit sarebbe una scelta di sicurezza da decidere (in memoria, mai su disco,

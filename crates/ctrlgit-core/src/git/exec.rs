@@ -802,13 +802,15 @@ fn git_command(
 
     // No terminal prompts: questions go to CtrlGit's dialog, or nowhere.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
-    if prompts {
+    // ssh may still be answered the kept passphrase of CtrlGit's key when git may not ask.
+    let ssh_may_ask = if prompts {
         crate::askpass::let_git_ask(&mut cmd);
+        true
     } else {
-        crate::askpass::forbid_prompts(&mut cmd);
-    }
+        crate::askpass::forbid_prompts(&mut cmd)
+    };
     // The SSH mode of Settings (`GIT_SSH_COMMAND`); nothing in the System mode.
-    crate::ssh::apply(&mut cmd, prompts);
+    crate::ssh::apply(&mut cmd, ssh_may_ask);
     english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
 

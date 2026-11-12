@@ -747,6 +747,44 @@ fn a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused() 
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The real keychain under a service of this test process's own, set once for all its tests:
+/// what they save, read and forget is never the credentials of the machine's user.
+fn use_the_test_keychain_service() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let service = format!("CtrlGit-test-{}", std::process::id());
+        assert!(ctrlgit_core::credential_cache::use_keychain_service_for_tests(service));
+    });
+}
+
+/// Against the real keychain (ignored as above): an SSH passphrase's entry, named by the key's
+/// fingerprint (`/`, `+`, `:` in it), is written, read back and deleted as any other.
+/// `cargo test -p ctrlgit --test askpass -- --ignored a_passphrase_entry`
+#[test]
+#[ignore]
+fn a_passphrase_entry_is_written_read_and_deleted_in_the_system_keychain() {
+    use ctrlgit_core::credential_cache::{Keychain, SystemKeychain};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use_the_test_keychain_service();
+    let entry = "ssh-passphrase:SHA256:rR/EGkX+uafcSgNLZo7apVdov3K3vPOamgOk10gAJWs";
+    struct DeleteIt(&'static str);
+    impl Drop for DeleteIt {
+        fn drop(&mut self) {
+            let _ = SystemKeychain.delete(self.0);
+        }
+    }
+    let _delete = DeleteIt(entry);
+    SystemKeychain
+        .write(entry, "correct horse battery")
+        .expect("written");
+    assert_eq!(
+        SystemKeychain.read(entry).expect("read").as_deref(),
+        Some("correct horse battery")
+    );
+    SystemKeychain.delete(entry).expect("deleted");
+    assert_eq!(SystemKeychain.read(entry).expect("read"), None);
+}
+
 /// Against the real keychain of the machine (a Secret Service on Linux, the Keychain on macOS,
 /// the Credential Manager on Windows): ignored where there is none, as on CI.
 /// `cargo test -p ctrlgit --test askpass -- --ignored saved_in_the_system_keychain`
@@ -756,8 +794,8 @@ fn a_clone_from_an_accounts_server_uses_its_token_and_asks_once_it_is_refused() 
 #[ignore]
 fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use_the_test_keychain_service();
     let service = format!("CtrlGit-test-{}", std::process::id());
-    assert!(ctrlgit_core::credential_cache::use_keychain_service_for_tests(service.clone()));
     // A test stopped halfway would leave its entries under a service no later run uses (the
     // process id is in its name): they go when it ends, whatever happened. The service is the
     // test's own, so this forgets nothing of the user's.
@@ -835,4 +873,324 @@ fn a_credential_saved_in_the_system_keychain_is_not_asked_after_a_restart() {
         Ok(None),
         "left in {service}"
     );
+}
+
+/// Puts the SSH settings and the remembered passphrases back as they were, whatever the test did.
+struct SshReset;
+impl Drop for SshReset {
+    fn drop(&mut self) {
+        use ctrlgit_core::ssh::passphrase::{self, PassphraseStorage};
+        passphrase::set_storage(PassphraseStorage::Ask);
+        passphrase::forget_session();
+        ctrlgit_core::ssh::set_ssh("system", "", "ask");
+    }
+}
+
+/// The SSH settings with CtrlGit's `key`, or `None` for the System mode, and the passphrase
+/// choice, applied as the window applies them every frame.
+fn apply_ssh(key: Option<&Path>, storage: ctrlgit_core::ssh::passphrase::PassphraseStorage) {
+    match key {
+        Some(key) => ctrlgit_core::ssh::set_ssh("ctrlgitKey", &key.to_string_lossy(), "yes"),
+        None => ctrlgit_core::ssh::set_ssh("system", "", "yes"),
+    }
+    ctrlgit_core::ssh::passphrase::set_storage(storage);
+}
+
+/// A git alias asking as ssh does: `$SSH_ASKPASS` with ssh's question for the key at `path`.
+fn asking_for_key(path: &str) -> String {
+    format!("alias.askkey=!\"$SSH_ASKPASS\" \"Enter passphrase for key '{path}': \"")
+}
+
+/// `path` with forward slashes, as CtrlGit gives it to ssh on Windows.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// Waits for a passphrase typed in the dialog to be checked against its key and remembered: that
+/// happens after the answer went to ssh.
+fn wait_until_kept(count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while ctrlgit_core::ssh::passphrase::kept_count() < count {
+        assert!(
+            Instant::now() < deadline,
+            "the passphrase was not remembered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// With *Remember until CtrlGit closes*, the passphrase of a key — the user's own key in the
+/// System mode as much as CtrlGit's key — is remembered once typed and checked, answers ssh's
+/// question for that key without a dialog, in a background fetch too (which still can't ask
+/// anything else), and is forgotten with *Ask every time*.
+#[test]
+fn a_kept_passphrase_answers_ssh_for_its_key_only_and_the_background_fetch_too() {
+    use ctrlgit_core::ssh::passphrase::{self, PassphraseStorage};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = SshReset;
+    let dir = temp_dir("kept");
+    init_repo(&dir);
+    // The user's own key: the System mode, ssh finds it by itself.
+    let own = dir.join("id_ed25519");
+    ctrlgit_core::ssh::keys::generate_ed25519(&own, "test", "correct horse").expect("a key");
+    apply_ssh(None, PassphraseStorage::Session);
+    let server = start_server();
+    let ours = asking_for_key(&slashed(&own));
+    let in_ctrlgit = |alias: String, typed: &'static str| {
+        let root = dir.clone();
+        answering(
+            &server,
+            move || git_exec(&root, &["-c", &alias, "askkey"]),
+            move |_| Some(typed.to_string()),
+        )
+    };
+    let unattended = |alias: String| {
+        let root = dir.clone();
+        answering(
+            &server,
+            move || git_exec_without_prompts(&root, &["-c", &alias, "askkey"]),
+            |_| Some("typed".into()),
+        )
+    };
+
+    // A wrong passphrase goes to ssh but is not remembered: the next question shows the dialog.
+    let (result, asked) = in_ctrlgit(ours.clone(), "wrong horse");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(result.expect("answered").trim(), "wrong horse");
+    let (result, asked) = in_ctrlgit(ours.clone(), "correct horse");
+    assert_eq!(asked.len(), 1, "the wrong one was remembered: {asked:?}");
+    assert_eq!(result.expect("answered").trim(), "correct horse");
+    wait_until_kept(1);
+
+    // Remembered: no dialog, for a command of the user's and for the background fetch.
+    let (result, asked) = in_ctrlgit(ours.clone(), "typed again");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(result.expect("answered").trim(), "correct horse");
+    let (result, asked) = unattended(ours.clone());
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(
+        result.expect("answered in the background").trim(),
+        "correct horse"
+    );
+    // Git for Windows' ssh names the same file as /d/…: the same key.
+    #[cfg(windows)]
+    {
+        let text = slashed(&own);
+        let msys = format!("/{}{}", text[..1].to_lowercase(), &text[2..]);
+        let (result, asked) = unattended(asking_for_key(&msys));
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(result.expect("the same key").trim(), "correct horse");
+    }
+
+    // CtrlGit's key too, alongside: each key its own passphrase.
+    let ctrlgit = dir.join("ctrlgit_ed25519");
+    ctrlgit_core::ssh::keys::generate_ed25519(&ctrlgit, "test", "battery staple").expect("a key");
+    apply_ssh(Some(&ctrlgit), PassphraseStorage::Session);
+    let (_, asked) = in_ctrlgit(asking_for_key(&slashed(&ctrlgit)), "battery staple");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    wait_until_kept(2);
+    let (result, _) = unattended(asking_for_key(&slashed(&ctrlgit)));
+    assert_eq!(result.expect("answered").trim(), "battery staple");
+    let (result, _) = unattended(ours.clone());
+    assert_eq!(result.expect("answered").trim(), "correct horse");
+    // ssh of the background fetch is not in batch mode, which would not ask askpass.
+    let ssh_command = git_exec_without_prompts(
+        &dir,
+        &["-c", "alias.seen=!printf '%s' \"$GIT_SSH_COMMAND\"", "seen"],
+    )
+    .unwrap();
+    assert!(
+        ssh_command.contains("IdentitiesOnly=yes") && !ssh_command.contains("BatchMode"),
+        "{ssh_command}"
+    );
+
+    // A key nothing is remembered for, or anything else, is refused in the background and
+    // never shown.
+    let (result, asked) = unattended(asking_for_key(&slashed(&dir.join("id_other"))));
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(result.is_err(), "another key got an answer: {result:?}");
+    let username = "alias.askkey=!\"$SSH_ASKPASS\" \"Username for 'https://example.invalid': \"";
+    let (result, asked) = unattended(username.to_string());
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(result.is_err(), "a user name was answered: {result:?}");
+
+    // Ask every time: forgotten, and the background fetch is back to batch mode.
+    passphrase::set_storage(PassphraseStorage::Ask);
+    assert_eq!(passphrase::kept_count(), 0);
+    let (result, asked) = unattended(ours);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(
+        result.is_err(),
+        "answered after being forgotten: {result:?}"
+    );
+    let ssh_command = git_exec_without_prompts(
+        &dir,
+        &["-c", "alias.seen=!printf '%s' \"$GIT_SSH_COMMAND\"", "seen"],
+    )
+    .unwrap();
+    assert!(ssh_command.contains("BatchMode=yes"), "{ssh_command}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A keychain in memory: tests never reach the system's.
+#[derive(Clone, Default)]
+struct MemoryKeychain(Arc<Mutex<std::collections::BTreeMap<String, String>>>);
+
+impl ctrlgit_core::credential_cache::Keychain for MemoryKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(account).cloned())
+    }
+    fn write(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(account.to_string(), secret.to_string());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+/// With *Remember in the system keychain*, a passphrase is saved there only once it opened the
+/// key, and read back after a restart — the first time ssh asks for that key — only if it still
+/// opens it: a saved one that no longer does is deleted, and the user is asked again. Moving
+/// into the keychain saves what memory holds, checked again; out of it deletes the saved
+/// copies; *Forget* deletes them too. The choice made in the dialog counts at once.
+#[test]
+fn a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back() {
+    use ctrlgit_core::ssh::passphrase::{self, PassphraseStorage};
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = SshReset;
+    let keychain = MemoryKeychain::default();
+    ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
+    let dir = temp_dir("keychain");
+    init_repo(&dir);
+    let key = dir.join("id_ed25519");
+    ctrlgit_core::ssh::keys::generate_ed25519(&key, "test", "correct horse").expect("a key");
+    let entry = format!(
+        "ssh-passphrase:{}",
+        ctrlgit_core::ssh::keys::read_public_key(&key)
+            .expect("the key")
+            .fingerprint
+    );
+    let ask = asking_for_key(&slashed(&key));
+    let server = start_server();
+    let settle = || {
+        passphrase::settle(Duration::from_secs(30));
+        ctrlgit_core::secrets::flush(Duration::from_secs(10));
+    };
+    let saved = || keychain.0.lock().unwrap().get(&entry).cloned();
+    let in_ctrlgit = |typed: &'static str, remember: Option<PassphraseStorage>| {
+        let (root, alias) = (dir.clone(), ask.clone());
+        let worker = std::thread::spawn(move || git_exec(&root, &["-c", &alias, "askkey"]));
+        let mut asked = 0;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "git did not finish");
+            match server.next_request() {
+                // As the dialog does: with the choice it shows, or as the settings say.
+                Some(request) => {
+                    asked += 1;
+                    match remember {
+                        Some(remember) => request.answer_remembering(typed.into(), remember),
+                        None => request.answer(typed.into()),
+                    }
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        (worker.join().unwrap(), asked)
+    };
+    let unattended = || {
+        let (root, alias) = (dir.clone(), ask.clone());
+        answering(
+            &server,
+            move || git_exec_without_prompts(&root, &["-c", &alias, "askkey"]),
+            |_| Some("typed".into()),
+        )
+    };
+
+    apply_ssh(None, PassphraseStorage::Keychain);
+    settle();
+    assert_eq!(passphrase::kept_count(), 0, "nothing saved yet");
+
+    // A wrong passphrase reaches neither the memory nor the keychain.
+    let (_, asked) = in_ctrlgit("wrong horse", None);
+    assert_eq!(asked, 1);
+    settle();
+    assert_eq!(passphrase::kept_count(), 0);
+    assert_eq!(saved(), None);
+
+    // The right one, checked against the key (after the answer went to ssh), is kept and saved.
+    let (_, asked) = in_ctrlgit("correct horse", None);
+    assert_eq!(asked, 1);
+    wait_until_kept(1);
+    settle();
+    assert_eq!(saved().as_deref(), Some("correct horse"));
+
+    // As after a restart: memory empty; the background fetch reads it back from the keychain,
+    // checks it opens the key, and uses it without any dialog.
+    passphrase::forget_session();
+    let (result, asked) = unattended();
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(result.expect("answered").trim(), "correct horse");
+    assert_eq!(passphrase::kept_count(), 1, "kept once read back");
+
+    // A saved passphrase that no longer opens the key (the file was replaced, say) is not used
+    // and is deleted: the user is asked again.
+    ctrlgit_core::secrets::set_secret(&entry, Some("stale horse"));
+    settle();
+    passphrase::forget_session();
+    let (result, asked) = unattended();
+    assert!(asked.is_empty() && result.is_err(), "{asked:?} {result:?}");
+    settle();
+    assert_eq!(saved(), None, "a stale passphrase stayed in the keychain");
+    assert_eq!(passphrase::kept_count(), 0, "a stale passphrase was used");
+
+    // Until CtrlGit closes: typed again, kept in memory only. Back to the keychain: checked
+    // again and saved. Out of it: deleted there, kept in memory.
+    apply_ssh(None, PassphraseStorage::Session);
+    let (_, asked) = in_ctrlgit("correct horse", None);
+    assert_eq!(asked, 1);
+    wait_until_kept(1);
+    settle();
+    assert_eq!(saved(), None, "saved while only the session was chosen");
+    apply_ssh(None, PassphraseStorage::Keychain);
+    settle();
+    assert_eq!(saved().as_deref(), Some("correct horse"));
+    apply_ssh(None, PassphraseStorage::Session);
+    settle();
+    assert_eq!(
+        saved(),
+        None,
+        "left in the keychain after choosing the session"
+    );
+    assert_eq!(passphrase::kept_count(), 1);
+
+    // Forget: gone from memory and from the keychain.
+    apply_ssh(None, PassphraseStorage::Keychain);
+    settle();
+    assert_eq!(saved().as_deref(), Some("correct horse"));
+    passphrase::forget();
+    settle();
+    assert_eq!(passphrase::kept_count(), 0);
+    assert_eq!(saved(), None);
+
+    // Chosen in the dialog while the settings say Ask: remembered at once, and saved once the
+    // settings follow the choice, as the window makes them.
+    apply_ssh(None, PassphraseStorage::Ask);
+    let (_, asked) = in_ctrlgit("correct horse", Some(PassphraseStorage::Keychain));
+    assert_eq!(asked, 1);
+    wait_until_kept(1);
+    passphrase::set_storage(PassphraseStorage::Keychain);
+    settle();
+    assert_eq!(saved().as_deref(), Some("correct horse"));
+    passphrase::forget();
+    settle();
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
 }

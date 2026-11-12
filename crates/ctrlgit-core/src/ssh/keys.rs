@@ -113,6 +113,20 @@ pub fn check_pair(private_key: &Path, public_key: &Path) -> Result<KeyInfo, Stri
     })
 }
 
+/// Whether `passphrase` opens the encrypted OpenSSH private key at `private_key`: decrypted in
+/// process, as ssh would. `false` for a key without a passphrase, a key that can't be read, an
+/// older PEM key or a type this build can't decrypt. Takes a moment (the key derivation): call it
+/// off the UI thread.
+pub fn passphrase_opens(private_key: &Path, passphrase: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(private_key) else {
+        return false;
+    };
+    PrivateKey::from_openssh(&text)
+        .ok()
+        .filter(PrivateKey::is_encrypted)
+        .is_some_and(|key| key.decrypt(passphrase).is_ok())
+}
+
 /// Makes a new ed25519 pair at `private_key` and `<private_key>.pub`, with `comment` (often an
 /// email) and the private half encrypted with `passphrase` (none when empty). Refuses when
 /// either file exists. Takes a moment (the passphrase's key derivation): call it off the UI

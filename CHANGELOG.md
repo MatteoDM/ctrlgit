@@ -12,7 +12,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **SSH key passphrases can be remembered**, chosen in the dialog that asks one (*Remember
+  it*) or in *Settings → SSH* → *Key passphrases*: *Ask every time* (the default), *Remember
+  until CtrlGit closes*, or *Remember in the system keychain*, where CtrlGit keeps its tokens,
+  so they are not asked again after a restart. For any key ssh asks about, your own `~/.ssh`
+  keys in the System mode included. A passphrase is remembered only once it opened its key
+  (CtrlGit checks it itself); in the keychain it is checked again when it is read back, and one
+  that no longer opens the key is deleted. It goes to ssh for that key alone, so the
+  background fetch can reach SSH remotes with a protected key; git's own questions never get
+  it. The page says what protects them in the keychain: your sign-in to the computer.
+  **Forget** (and *Forget Saved Credentials*) drop them from memory and from the keychain.
+
 ### Changed
+- File trees — the changes, a commit's files, Compare, the *Files* tab — list each folder's
+  subfolders before its files, as a file manager does, and *Previous / Next File* (`Alt+Up` /
+  `Alt+Down`) steps through them in that order. A file and a folder of the same name (a file
+  that became a folder) are both listed; before, the folder's files were left out.
 - GitLab lists its projects about twice as fast, in a fifth of the data: the Clone window
   reads their short form and asks the archived ones apart (on gitlab.com, 43 projects in about
   1 s and 42 KB instead of 2.3 s and 224 KB). An older server whose short form lacks the

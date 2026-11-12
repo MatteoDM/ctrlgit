@@ -910,6 +910,11 @@ impl CtrlGitApp {
             &config.ssh_private_key_path,
             &config.ssh_strict_host_key_checking,
         );
+        ctrlgit_core::ssh::passphrase::set_storage(
+            ctrlgit_core::ssh::passphrase::PassphraseStorage::from_setting(
+                &config.ssh_passphrase_storage,
+            ),
+        );
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
         crate::theme::apply_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;
@@ -2485,7 +2490,12 @@ impl CtrlGitApp {
                 egui::UserAttentionType::Informational,
             ));
         }
-        self.askpass_dialog = Some(crate::askpass_dialog::AskpassDialog::new(request));
+        self.askpass_dialog = Some(crate::askpass_dialog::AskpassDialog::new(
+            request,
+            ctrlgit_core::ssh::passphrase::PassphraseStorage::from_setting(
+                &self.config.ssh_passphrase_storage,
+            ),
+        ));
     }
 
     /// Whether a Git action runs in the repository shown.
@@ -3208,32 +3218,41 @@ impl CtrlGitApp {
     /// Steps through the list of changed files in the inspector (commit, multi-commit, or working directory),
     /// selecting the file, opening it in the editor or requesting its diff, and scrolling the inspector row into view.
     pub fn step_inspector_file(&mut self, forward: bool) {
+        // In a tree the files go in the order it draws them: folders first at each level.
+        let tree = self.inspector_state.tree_mode;
+        let as_shown = |mut files: Vec<FileChange>| {
+            if tree {
+                files.sort_by(|a, b| crate::inspector::file_tree::tree_path_cmp(&a.path, &b.path));
+            }
+            files
+        };
         if let Some(ref md) = self.multi_commit_detail.clone() {
-            if md.files.is_empty() {
+            let md_files = as_shown(md.files.clone());
+            if md_files.is_empty() {
                 return;
             }
             let current_idx = self
                 .inspector_state
                 .selected_file
                 .as_ref()
-                .and_then(|sel| md.files.iter().position(|f| f.path == sel.path));
+                .and_then(|sel| md_files.iter().position(|f| f.path == sel.path));
             let next_idx = match current_idx {
                 Some(idx) => {
                     if forward {
-                        (idx + 1) % md.files.len()
+                        (idx + 1) % md_files.len()
                     } else {
-                        (idx + md.files.len() - 1) % md.files.len()
+                        (idx + md_files.len() - 1) % md_files.len()
                     }
                 }
                 None => {
                     if forward {
                         0
                     } else {
-                        md.files.len() - 1
+                        md_files.len() - 1
                     }
                 }
             };
-            let file = md.files[next_idx].clone();
+            let file = md_files[next_idx].clone();
             self.inspector_state.conflict_editor = None;
             self.inspector_state.selected_file = Some(file.clone());
             self.inspector_state.is_working_tree = false;
@@ -3254,9 +3273,9 @@ impl CtrlGitApp {
         }
 
         if let Some(ref d) = self.commit_detail.clone() {
-            let mut files = d.files.clone();
+            let mut files = as_shown(d.files.clone());
             if let Some(ref untracked) = d.untracked {
-                files.extend(untracked.files.clone());
+                files.extend(as_shown(untracked.files.clone()));
             }
             if files.is_empty() {
                 return;
@@ -3334,11 +3353,11 @@ impl CtrlGitApp {
         // Working tree changes (WIP mode: unstaged first, staged second)
         if let Some(ref repo) = self.repo_state.clone() {
             let mut items: Vec<(FileChange, bool)> = Vec::new();
-            for f in &repo.working.unstaged {
-                items.push((f.clone(), false));
+            for f in as_shown(repo.working.unstaged.clone()) {
+                items.push((f, false));
             }
-            for f in &repo.working.staged {
-                items.push((f.clone(), true));
+            for f in as_shown(repo.working.staged.clone()) {
+                items.push((f, true));
             }
             if items.is_empty() {
                 return;
@@ -3545,7 +3564,13 @@ impl eframe::App for CtrlGitApp {
         let ctx = ui.ctx().clone();
         // First, so its Enter and Escape reach no other dialog or shortcut.
         if let Some(dialog) = self.askpass_dialog.take() {
-            self.askpass_dialog = dialog.show(&ctx);
+            let (dialog, remember) = dialog.show(&ctx);
+            self.askpass_dialog = dialog;
+            // Chosen in the dialog: the setting follows, for every key, as in Settings → SSH.
+            if let Some(remember) = remember {
+                self.config.ssh_passphrase_storage = remember.setting().to_string();
+                let _ = ctrlgit_core::config::save_config(&self.config);
+            }
         }
         // Before any shortcut: while the terminal has the keyboard, its keys go to the shell.
         self.terminal_state.capture_input(&ctx);
@@ -4080,6 +4105,8 @@ impl eframe::App for CtrlGitApp {
         }
         if self.settings_state.request_forget_credentials {
             self.settings_state.request_forget_credentials = false;
+            // The passphrase of CtrlGit's key is one of the things remembered, too.
+            ctrlgit_core::ssh::passphrase::forget();
             match self.askpass.as_ref() {
                 Some(server) => {
                     let (tx, ctx) = (self.credentials_forgotten_tx.clone(), ctx.clone());
@@ -4172,8 +4199,12 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         let _ = ctrlgit_core::config::save_config(&self.config);
-        // A token typed just before closing is still to be written to the keychain.
+        // A passphrase just typed is checked and handed to the secrets first (when it goes to
+        // the keychain); then a token typed just before closing is still to be written there.
+        ctrlgit_core::ssh::passphrase::settle(Duration::from_secs(2));
         ctrlgit_core::secrets::flush(Duration::from_secs(2));
+        // Overwritten in memory before the process ends.
+        ctrlgit_core::ssh::passphrase::forget_session();
         // Removes the askpass socket and its folder now: a question still open is cancelled.
         self.askpass_dialog = None;
         self.askpass = None;

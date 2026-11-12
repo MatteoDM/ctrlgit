@@ -207,13 +207,27 @@ pub struct AskpassRequest {
     /// The question exactly as git or ssh asked it.
     pub prompt: String,
     pub kind: PromptKind,
-    reply: Sender<Option<String>>,
+    reply: Sender<Option<Reply>>,
 }
+
+/// The user's answer, and for a key's passphrase what they chose to do with it in the dialog
+/// (`None`: what the settings say).
+type Reply = (String, Option<crate::ssh::passphrase::PassphraseStorage>);
 
 impl AskpassRequest {
     /// Hands `answer` to the program that asked; it is overwritten once sent.
     pub fn answer(self, answer: String) {
-        let _ = self.reply.send(Some(answer));
+        let _ = self.reply.send(Some((answer, None)));
+    }
+
+    /// [`Self::answer`] for a key's passphrase, remembered as `storage` says (the choice the
+    /// dialog showed, which the settings follow).
+    pub fn answer_remembering(
+        self,
+        answer: String,
+        storage: crate::ssh::passphrase::PassphraseStorage,
+    ) {
+        let _ = self.reply.send(Some((answer, Some(storage))));
     }
 
     /// The user declined: git stops with "could not read Username", ssh skips the key.
@@ -234,7 +248,7 @@ impl AskpassRequest {
 
     /// A question used in a test, answered through `reply`.
     #[cfg(test)]
-    fn for_test(prompt: &str) -> (Self, Receiver<Option<String>>) {
+    fn for_test(prompt: &str) -> (Self, Receiver<Option<Reply>>) {
         let (reply, answers) = crossbeam_channel::bounded(1);
         (
             Self {
@@ -254,11 +268,13 @@ pub struct Endpoint {
     pub token: String,
 }
 
-/// The tokens a server accepts: one to ask the user, one only to read and store credentials.
+/// The tokens a server accepts: one to ask the user, one only to read and store credentials,
+/// one only to be given the kept passphrase of CtrlGit's key ([`crate::ssh::passphrase`]).
 #[derive(Clone)]
 struct Tokens {
     askpass: String,
     credential: String,
+    passphrase: String,
 }
 
 impl std::fmt::Debug for Endpoint {
@@ -274,6 +290,9 @@ struct Active {
     program: Option<PathBuf>,
     endpoint: Endpoint,
     credential_token: String,
+    /// Given to the ssh of a git that may not ask: it is answered the kept passphrase of
+    /// CtrlGit's key, and nothing else.
+    passphrase_token: String,
     /// The thread that answers the questions: a git it starts must not ask.
     answering: ThreadId,
 }
@@ -318,6 +337,7 @@ impl AskpassServer {
     ) -> std::io::Result<Self> {
         let token = random_hex(32)?;
         let credential_token = random_hex(32)?;
+        let passphrase_token = random_hex(32)?;
         #[cfg(unix)]
         let (listener, address, dir) = bind()?;
         #[cfg(not(unix))]
@@ -331,6 +351,7 @@ impl AskpassServer {
             let tokens = Tokens {
                 askpass: endpoint.token.clone(),
                 credential: credential_token.clone(),
+                passphrase: passphrase_token.clone(),
             };
             let (stop, credentials) = (stop.clone(), credentials.clone());
             std::thread::Builder::new()
@@ -368,6 +389,7 @@ impl AskpassServer {
                 program,
                 endpoint: endpoint.clone(),
                 credential_token,
+                passphrase_token,
                 answering: std::thread::current().id(),
             });
         }
@@ -483,6 +505,9 @@ fn serve(
     wipe(line);
     let mut question = parsed?;
     let may_ask = same_secret(question.token.as_bytes(), tokens.askpass.as_bytes());
+    // The key whose passphrase the user typed, if that is what was asked, and what they chose to
+    // do with it.
+    let mut typed_for_key: Option<(String, crate::ssh::passphrase::PassphraseStorage)> = None;
     let answer = if let Some(exchange) = question.credential.take() {
         if !may_ask && !same_secret(question.token.as_bytes(), tokens.credential.as_bytes()) {
             return Err(std::io::Error::new(
@@ -500,23 +525,45 @@ fn serve(
         wipe(exchange.input);
         answer
     } else {
-        if !may_ask {
+        let only_passphrase =
+            !may_ask && same_secret(question.token.as_bytes(), tokens.passphrase.as_bytes());
+        if !may_ask && !only_passphrase {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "wrong token",
             ));
         }
-        let (reply, answers) = crossbeam_channel::bounded(1);
-        let request = AskpassRequest {
-            kind: classify(&question.prompt, question.hint.as_deref()),
-            prompt: question.prompt,
-            reply,
+        let kind = classify(&question.prompt, question.hint.as_deref());
+        let asked_key = match &kind {
+            PromptKind::Passphrase { key } => Some(key.clone()),
+            _ => None,
         };
-        if requests.send(request).is_ok() {
-            wake();
-            answers.recv().ok().flatten()
-        } else {
+        // The kept passphrase of CtrlGit's key answers ssh's question for that key, without a
+        // dialog; the token of a git that may not ask gets that and nothing else.
+        if let Some(kept) = asked_key
+            .as_deref()
+            .and_then(crate::ssh::passphrase::answer_for)
+        {
+            Some(kept)
+        } else if only_passphrase {
             None
+        } else {
+            let (reply, answers) = crossbeam_channel::bounded(1);
+            let request = AskpassRequest {
+                kind,
+                prompt: question.prompt,
+                reply,
+            };
+            if requests.send(request).is_ok() {
+                wake();
+                answers.recv().ok().flatten().map(|(answer, chosen)| {
+                    typed_for_key = asked_key
+                        .map(|key| (key, chosen.unwrap_or_else(crate::ssh::passphrase::storage)));
+                    answer
+                })
+            } else {
+                None
+            }
         }
     };
     // Room for the longest escaped form, so the secret is never copied by a reallocation.
@@ -532,6 +579,10 @@ fn serve(
     message.fill(0);
     std::hint::black_box(&message);
     if let Some(answer) = answer.answer {
+        // ssh has it already; checking it against the key takes a moment.
+        if let Some((key, chosen)) = typed_for_key {
+            crate::ssh::passphrase::offer(&key, &answer, chosen);
+        }
         wipe(answer);
     }
     written
@@ -697,7 +748,7 @@ pub(crate) fn let_git_ask(cmd: &mut Command) {
     if active.answering == std::thread::current().id() {
         // Nobody would show the question while this thread waits for git.
         drop(guard);
-        forbid_prompts(cmd);
+        let _ = forbid_prompts(cmd);
         return;
     }
     let Some(program) = active.program.as_ref() else {
@@ -747,12 +798,18 @@ fn credential_helper_command(program: &std::path::Path) -> String {
 /// `GIT_ASKPASS` also hides `core.askPass` and `SSH_ASKPASS` from git), none for ssh, no Git
 /// Credential Manager window. On Unix git runs in a session of its own, so ssh cannot open the
 /// terminal CtrlGit was started from either. A remote that needs an answer fails instead.
-pub(crate) fn forbid_prompts(cmd: &mut Command) {
+///
+/// One exception, which asks the user nothing either: with the passphrase of CtrlGit's key kept
+/// ([`crate::ssh::passphrase`]), ssh gets CtrlGit as its askpass with a token answered that
+/// passphrase and nothing else; `GIT_ASKPASS` stays empty, so git itself still can't ask.
+/// Returns whether it did, so ssh is not put in batch mode, which would not ask askpass.
+pub(crate) fn forbid_prompts(cmd: &mut Command) -> bool {
     cmd.env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never")
         .env_remove(SOCKET_ENV)
         .env_remove(TOKEN_ENV);
+    let mut kept_passphrase = false;
     // The credentials of this session ask nothing: a background fetch uses them too.
     if let Some(active) = ACTIVE
         .read()
@@ -760,6 +817,15 @@ pub(crate) fn forbid_prompts(cmd: &mut Command) {
         .as_ref()
     {
         use_session_credentials(cmd, active);
+        if let Some(program) = active.program.as_ref()
+            && crate::ssh::passphrase::ready()
+        {
+            cmd.env("SSH_ASKPASS", program)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env(SOCKET_ENV, &active.endpoint.address)
+                .env(TOKEN_ENV, &active.passphrase_token);
+            kept_passphrase = true;
+        }
     }
     #[cfg(unix)]
     {
@@ -772,6 +838,7 @@ pub(crate) fn forbid_prompts(cmd: &mut Command) {
             });
         }
     }
+    kept_passphrase
 }
 
 fn random_hex(bytes: usize) -> std::io::Result<String> {
@@ -920,10 +987,10 @@ mod tests {
         let host_key = "The authenticity of host 'h' can't be established.\nAre you sure you want to continue connecting (yes/no)? ";
         let (request, answers) = AskpassRequest::for_test(host_key);
         request.confirm(false);
-        assert_eq!(answers.recv().unwrap(), Some("no".to_string()));
+        assert_eq!(answers.recv().unwrap(), Some(("no".to_string(), None)));
         let (request, answers) = AskpassRequest::for_test("Please type 'yes' or 'no': ");
         request.confirm(false);
-        assert_eq!(answers.recv().unwrap(), Some("no".to_string()));
+        assert_eq!(answers.recv().unwrap(), Some(("no".to_string(), None)));
         let (reply, answers) = crossbeam_channel::bounded(1);
         let request = AskpassRequest {
             prompt: "Allow use of key?".into(),

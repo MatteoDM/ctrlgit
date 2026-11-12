@@ -62,6 +62,9 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
                 form.passphrase = "a long pass phrase".to_string();
                 form.confirm = "a long pass phrase".to_string();
             }
+            // The form opens under the key card: the whole page in view.
+            let viewport = d.viewport;
+            d.viewport = vec2(viewport.x, 1800.0);
             d.settle();
             d.click_label("Generate");
             d.run_until("the key to be made and read back", |app| {
@@ -94,6 +97,45 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
                     && command.ends_with("-o StrictHostKeyChecking=ask"),
                 "{command}"
             );
+
+            // Remembering its passphrase is a choice, none at first; chosen, the page says when
+            // it will be asked, and when the keychain can't be used. (Keeping, saving and giving
+            // it: apps/ctrlgit/tests/askpass.rs.)
+            assert_eq!(d.app.config.ssh_passphrase_storage, "ask");
+            assert_eq!(d.toggled("Ask every time"), Some(true));
+            d.click_label("Remember until CtrlGit closes");
+            assert_eq!(d.app.config.ssh_passphrase_storage, "session");
+            assert_eq!(
+                ctrlgit_core::config::load_config().ssh_passphrase_storage,
+                "session"
+            );
+            d.settle();
+            assert!(
+                d.has("Asked once per key, the next time ssh needs it, then remembered"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The keychain says what then protects a passphrase; this test's CtrlGit has none, so
+            // the page says it lasts the session only.
+            d.click_label("Remember in the system keychain");
+            assert_eq!(d.app.config.ssh_passphrase_storage, "keychain");
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "In the keychain a passphrase is protected by your sign-in to this computer"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with("The system keychain can't be used ("),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Ask every time");
+            assert_eq!(d.app.config.ssh_passphrase_storage, "ask");
+            d.settle();
+            assert!(!d.has_text_starting_with("Asked once"));
 
             // A second key never takes the first one's name.
             d.click_label("🔑 Generate New Key…");
@@ -287,6 +329,8 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
             d.click(generates[0]);
             assert_eq!(d.app.settings_state.active_category, SettingsCategory::Ssh);
             assert!(d.app.settings_state.ssh.generate.is_some());
+            // The form opens under the key card: the whole page in view.
+            d.viewport = vec2(1440.0, 1800.0);
             d.settle();
             d.click_label("Generate");
             let first = ForgeTestTarget::Server(0);
@@ -313,7 +357,8 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
             d.click_label("Cloud & Forge Integrations");
             d.settle();
             assert!(
-                d.has("🔑 Add SSH Key to GitHub Enterprise"),
+                !d.widget_matches("🔑 Add SSH Key to GitHub Enterprise")
+                    .is_empty(),
                 "{:?}",
                 d.visible_labels()
             );
