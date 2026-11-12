@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-12
+
 ### Added
 - **Reset Local to Here**: checking out a remote branch the local one has diverged from — after
   someone rebased or force-pushed it — asks, as GitKraken does, whether to reset the local branch
@@ -1589,7 +1591,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.14.0...v0.15.0
