@@ -4428,6 +4428,7 @@ mod action_tests {
             "Copied branch name: failed-build",
             "Deleted branches: 2",
             "Created the worktree at '/w/x'",
+            "Background fetch skipped a remote that needs an answer (a key's passphrase, a new host or a sign-in): Fetch to give it",
         ] {
             assert!(!super::is_failure_status(news), "{news}");
         }

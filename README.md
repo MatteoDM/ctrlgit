@@ -76,6 +76,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Clone** lists *Clone with URL* and every hosting service: GitHub.com, GitHub Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure DevOps Server. A connected account shows its organizations, groups (subgroups indented), workspaces, projects or collections, and their repositories grouped by owner, group or project, with a fuzzy search, private and archived marks, HTTPS or SSH, the folder to clone into and the submodules option.
 - **Init** a new repository: the first branch from git's `init.defaultBranch` (else `main`), a `.gitignore` from any of github/gitignore's templates (searched, several at once), a license from choosealicense.com with your name and the year, a README and a first commit; its remote typed, or created on one of your accounts (your account, an organization, a group, a workspace or a project; private or public) and pushed with `git push -u`. The templates are built in: offline, behind any proxy.
 - **Connect an account in place**: a token, a server's URL, or *Sign in with browser* through Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) — the same form as *Settings → Cloud & Forge Integrations*.
+- **SSH as in GitKraken** (*Settings → SSH*): connect with the system's setup (the default, nothing changes), the local SSH agent or one key of CtrlGit's; generate an ed25519 key with a passphrase inside CtrlGit (no `ssh-keygen`, never over an existing file), add it to your accounts through their API (or copy it and open the service's page), choose how strictly host keys are checked and forget known hosts.
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
 ### 🛡️ Safety & Guardrails
@@ -110,7 +111,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
     - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
-  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Graph View, Submodules & Worktrees, Diff & Blame, Confirmations, Shortcuts).
+  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS, Diff & Blame, Editor & Line Endings, Confirmations, AI Assistant, Shortcuts).
   - Persisted to standard OS configuration paths (`~/.config/ctrlgit/config.json`).
 
 ---

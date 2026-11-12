@@ -399,3 +399,56 @@ fn tags_deleted_locally_stay_visible_as_remote_tags_until_restored() {
     );
     assert!(!git(&local, &["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
 }
+
+/// A remote whose SSH key needs its passphrase stops the background fetch, which may not ask:
+/// that is told apart from a real failure, so the window says "skipped", not "failed".
+#[test]
+fn a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure() {
+    use ctrlgit_core::ops::background_fetch_needs_an_answer;
+
+    let area = TestArea::new("needs_answer");
+    let local = area.repo("local");
+    commit_file(&local, "file.txt", "one\n", "one");
+    // What ssh says in batch mode when the only key has a passphrase and no agent holds it.
+    let fake_ssh = area.0.join("fake-ssh.sh");
+    std::fs::write(
+        &fake_ssh,
+        "echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255\n",
+    )
+    .expect("write the fake ssh");
+    let fake_ssh = fake_ssh.to_string_lossy().replace('\\', "/");
+    git(
+        &local,
+        &["config", "core.sshCommand", &format!("sh '{fake_ssh}'")],
+    );
+    git(
+        &local,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@example.invalid:me/locked.git",
+        ],
+    );
+
+    let error = fetch_in_background(root(&local), true)
+        .expect_err("the remote needs a passphrase")
+        .to_string();
+    assert!(background_fetch_needs_an_answer(&error), "{error}");
+
+    // A remote that is simply not there is a failure to show as one.
+    git(&local, &["remote", "remove", "origin"]);
+    let missing = area.0.join("missing.git");
+    git(&local, &["remote", "add", "origin", root(&missing)]);
+    let error = fetch_in_background(root(&local), true)
+        .expect_err("nothing is at that path")
+        .to_string();
+    assert!(!background_fetch_needs_an_answer(&error), "{error}");
+
+    for asked in [
+        "Git error: Host key verification failed.\nfatal: Could not read from remote repository.",
+        "Git error: fatal: could not read Username for 'https://example.invalid': terminal prompts disabled",
+    ] {
+        assert!(background_fetch_needs_an_answer(asked), "{asked}");
+    }
+}

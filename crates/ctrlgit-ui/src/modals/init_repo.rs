@@ -339,20 +339,25 @@ impl InitForm {
         }
         self.namespaces = None;
         self.namespace = None;
+        // A refusal of the account left is not about this one.
+        self.error = None;
         let Some((kind, account)) = account_of(config, &service) else {
             return;
         };
         self.ssh = account.preferred_protocol == "ssh";
         let account = account.clone();
         self.service = Some(service);
-        self.load_namespaces(ctx, kind, account);
+        self.load_namespaces(ctx, kind, account, true);
     }
 
+    /// `interactive` only after a click: Git Credential Manager may then open the browser to
+    /// sign in. Reading them again when the window reopens asks GCM only for a token it has.
     fn load_namespaces(
         &mut self,
         ctx: &egui::Context,
         kind: HostingKind,
         account: ForgeAccountConfig,
+        interactive: bool,
     ) {
         let (tx, rx) = bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -360,8 +365,8 @@ impl InitForm {
         std::thread::Builder::new()
             .name("ctrlgit-init-namespaces".into())
             .spawn(move || {
-                // After a click: Git Credential Manager may open the browser to sign in.
-                let answer = hosting::creation_namespaces_of_account(kind, &account, true, &stop);
+                let answer =
+                    hosting::creation_namespaces_of_account(kind, &account, interactive, &stop);
                 if !stop.load(Ordering::Relaxed) {
                     let _ = tx.send(answer);
                     ctx.request_repaint();
@@ -964,7 +969,7 @@ impl InitForm {
                     {
                         let account = account.clone();
                         self.namespaces = None;
-                        self.load_namespaces(ui.ctx(), kind, account);
+                        self.load_namespaces(ui.ctx(), kind, account, true);
                     }
                     ui.add(
                         egui::Label::new(
@@ -976,7 +981,14 @@ impl InitForm {
                     )
                     .on_hover_text(&error);
                 }
-                (None, None) => {}
+                // The window was closed (`release`) with this account chosen: its places are
+                // read again, or "Where" would stay empty with nothing to click.
+                (None, None) => {
+                    if let Some((kind, account)) = account_of(config, &service) {
+                        let account = account.clone();
+                        self.load_namespaces(ui.ctx(), kind, account, false);
+                    }
+                }
             }
         });
         let azure = service

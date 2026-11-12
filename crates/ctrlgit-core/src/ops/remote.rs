@@ -31,6 +31,23 @@ pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
     crate::remote_tags::refresh_remote_tags(root)
 }
 
+/// Whether a failed [`fetch_in_background`] stopped only because a remote needed an answer it
+/// may not ask for: the passphrase of an SSH key (ssh in batch mode then says *Permission
+/// denied (publickey)*), a host never seen (*Host key verification failed*), or HTTPS
+/// credentials (*terminal prompts disabled*). The user's own Fetch asks them in CtrlGit's
+/// dialog. ssh's and git's messages are in English (`git::exec::english_messages`).
+pub fn background_fetch_needs_an_answer(error: &str) -> bool {
+    [
+        "Permission denied (publickey",
+        "Host key verification failed",
+        "terminal prompts disabled",
+        "could not read Username",
+        "could not read Password",
+    ]
+    .iter()
+    .any(|said| error.contains(said))
+}
+
 /// How a pull integrates the remote's commits, from the `ctrlgit.pull.mode` setting or a
 /// toolbar choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

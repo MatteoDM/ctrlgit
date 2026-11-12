@@ -43,8 +43,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - Lint levels live in `[workspace.lints]` in the root `Cargo.toml` (`too_many_arguments` and
   `type_complexity` are allowed there). Fix a warning rather than silencing it; when the pattern
   is deliberate, put `#[allow(clippy::…)]` on the item with a one-line reason.
-- CI lints on Linux only: in code under `cfg(windows)` / `cfg(target_os = "macos")`, check by
-  reading that you did not add what clippy would flag.
+- CI lints on Linux only. Lint the macOS code too, from any OS (the target is installed with
+  `rustup target add aarch64-apple-darwin`; clippy links nothing, so no Apple SDK is needed):
+  ```bash
+  cargo clippy -p ctrlgit-core -p ctrlgit-ui --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+  ```
+  The `ctrlgit` binary is left out: `mimalloc`'s build script needs a C compiler for macOS.
+  Its `cfg(target_os = "macos")` lines (`apps/ctrlgit/src/main.rs`) and any `cfg(windows)`
+  code when you are not on Windows are checked by reading.
 - If you changed dependencies, `cargo deny check` (licenses, advisories; `deny.toml`) is what the
   *Dependencies* workflow runs.
 

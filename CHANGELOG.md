@@ -51,6 +51,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   they work offline and behind a proxy.
 
 ### Fixed
+- The background fetch of a remote that needs an answer it may not ask — the passphrase of an
+  SSH key, a host never seen, an HTTPS sign-in — is said once as a remote skipped, with
+  *Fetch* to give the answer, instead of *Background fetch failed: Git error…* in red at every
+  repository opened.
 - A clone, fetch or push over HTTPS to the server of an account with a token in *Settings →
   Integrations* uses that token, with a user name the service takes with it, instead of asking
   a user name and a password — which GitLab.com, Bitbucket and Azure DevOps refuse from git,

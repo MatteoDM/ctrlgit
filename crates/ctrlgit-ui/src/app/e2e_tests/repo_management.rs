@@ -603,6 +603,15 @@ fn e2e_init_creates_the_repository_on_an_account_and_pushes_to_it() {
                 kind: Some(HostingKind::GitHubEnterprise),
                 ..Default::default()
             });
+            let other_host = format!("{}/gitlab", api.base);
+            config.integrations.custom_hosts.push(ForgeAccountConfig {
+                host: other_host.clone(),
+                token: "t0ken".to_string(),
+                kind: Some(HostingKind::GitLabSelfManaged),
+                ..Default::default()
+            });
+            let github_label = format!("GitHub Enterprise · {}", api.base);
+            let other_label = format!("{} · {other_host}", HostingKind::GitLabSelfManaged.label());
             let mut d = Driver::open_with_config(&repo, config);
             d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
             d.click_label("Init");
@@ -643,6 +652,24 @@ fn e2e_init_creates_the_repository_on_an_account_and_pushes_to_it() {
             );
             assert!(!parent.join("service-tool").exists());
 
+            // Another account: the refusal of the first is not about it.
+            d.click_label(&github_label);
+            d.click_label(&other_label);
+            d.settle();
+            assert!(
+                !d.has_text_starting_with("GitHub Enterprise: there is already"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label(&other_label);
+            d.click_label(&github_label);
+            d.run_until("the account's organizations again", |app| {
+                app.clone_repo_modal.init.namespace.is_some()
+            });
+            d.settle();
+            d.click_label("Your account");
+            d.click_label("acme");
+
             d.click_label("service-tool");
             d.key(Key::End, Modifiers::NONE);
             d.type_text("-2");
@@ -679,6 +706,16 @@ fn e2e_init_creates_the_repository_on_an_account_and_pushes_to_it() {
                 status.contains("created acme/service-tool-2 on GitHub Enterprise"),
                 "{status}"
             );
+
+            // Opened again, the account is still chosen and its places are read again: found
+            // with a real account, "Where" stayed empty with nothing to choose.
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.click_label("Init");
+            d.run_until("the account's places to be read again", |app| {
+                app.clone_repo_modal.init.namespace.is_some()
+            });
+            d.settle();
+            assert!(d.has("Your account"), "{:?}", d.visible_labels());
         }
     );
 }

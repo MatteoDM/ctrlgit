@@ -11,7 +11,7 @@ Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fas
 | 5 | fatta: modalità SSH e `GIT_SSH_COMMAND`, chiavi ed25519, known_hosts, caricamento chiave via API (core) |
 | 6 | fatta: pagina Settings → SSH e pulsanti "Add SSH Key" / "Generate SSH Key…" negli account (UI) |
 | 7 | fatta: scheda Init (template inclusi nel binario, creazione sul servizio, push `-u`) |
-| 8 | da fare |
+| 8 | fatta: prove con account reali (GitHub via GCM, GitLab con token), verify, Linux in Docker, documenti riletti (sezione 7) |
 
 ## 1. Cosa fanno gli altri client (ricerca, novembre 2026)
 
@@ -168,3 +168,51 @@ Ogni fase aggiorna `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md` e `
   il repository locale: un nome già preso non lascia nulla in locale. Un errore dopo `git init`
   (es. il push) apre comunque il repository e mostra l'errore.
 - **Branch iniziale**: `init.defaultBranch`, altrimenti `main` (non il `master` di git).
+
+## 7. Fase 8: prove con account reali e chiusura (12 novembre 2026)
+
+Build di debug con `CTRLGIT_CONFIG_DIR` e `CTRLGIT_SSH_DIR` in una cartella temporanea, su
+Windows 11 con Git for Windows (GCM 2.9.1), account dell'autore.
+
+| Prova | Esito |
+|-------|-------|
+| GitHub.com, *Sign in with browser* (GCM) | ok: GCM aveva già un token, nessuna finestra; 54 repository elencati (proprietario e collaboratore) |
+| Clone HTTPS da GitHub | ok, il repository si apre |
+| GitLab.com con il token del keychain (`forge:gitlab.com`) | ok: gruppi e sottogruppi indentati, 42 progetti (lettura ~8 s) |
+| *Generate New Key…* con passphrase | ok: ed25519, ACL del file solo per l'utente, modalità passata a *CtrlGit's key* |
+| *Add SSH Key to GitHub.com* (token GCM) | come previsto: HTTP 404 (manca `write:public_key`), chiave copiata e `github.com/settings/ssh/new` aperta |
+| *Add SSH Key to GitLab.com* (PAT con `api`) | ok: *Added the key* |
+| Clone SSH da GitLab con quella chiave | ok: passphrase chiesta nel dialogo di CtrlGit |
+| Init → *Create on a service* su GitHub (privato, HTTPS, `.gitignore` Rust, MIT) | ok: repository privato creato, primo commit, `push -u` |
+| Init → *Create on a service* su GitLab (*Your projects*, privato, SSH) | ok: progetto creato, push SSH con passphrase, upstream impostato |
+| Nome già preso su GitHub e su GitLab | ok: una frase chiara, niente creato in locale |
+
+Difetti trovati e corretti (con test):
+- **Fetch in background con una chiave protetta da passphrase**: a ogni repository aperto la
+  barra di stato diceva in rosso *Background fetch failed: Git error…*, mentre la guida promette
+  che il remoto è saltato. Ora `ops::background_fetch_needs_an_answer` riconosce i casi in cui
+  serviva solo una risposta (ssh in batch mode, host nuovo, credenziali HTTPS) e la barra dice
+  una volta, come informazione, che il remoto è stato saltato e che *Fetch* chiede la risposta.
+  Test `a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure` (core, ssh finto)
+  e `e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`.
+- **Init, finestra riaperta**: l'account scelto restava ma *Where* era vuoto e non si rileggeva
+  (`release` libera i namespace). Ora si rileggono da soli, senza aprire il browser di GCM.
+- **Init, errore di un altro account**: cambiando account restava l'errore del precedente.
+  Entrambi coperti da `e2e_init_creates_the_repository_on_an_account_and_pushes_to_it`.
+
+Verifica: Windows 1174 test passati, 0 falliti, fmt e clippy puliti; Linux in Docker
+(`rust:1-trixie`) 1187 passati e 8 falliti, tutti test di indice/conflitti/patch che falliscono
+a caso nel container (11 al primo giro, 8 al secondo, insiemi diversi), nessuno di hosting,
+SSH o Init; i test nuovi passano anche lì. Clippy per macOS (`--target aarch64-apple-darwin`,
+mai fatto prima: la CI lo fa solo su Linux) ha trovato 2 errori in `ops/tools.rs`
+(`collapsible_if`, `needless_return`), corretti; ora è nella skill `verify`.
+
+Osservazioni, non corrette:
+- Con *CtrlGit's key* protetta da passphrase il fetch in background non può mai riuscire (nessun
+  agent la tiene sbloccata): GitKraken tiene la passphrase in memoria per la sessione. Possibile
+  passo successivo; intanto la guida suggerisce *Local SSH agent*.
+- OpenSSH tronca a 100 caratteri il nome della chiave nella sua domanda (`'%.100s'`): con un
+  percorso lunghissimo il dialogo mostra il percorso tagliato.
+- Non provati con account reali: Bitbucket, Bitbucket Data Center, Azure DevOps (e Server),
+  GitHub Enterprise, GitLab Self-Managed (nessun account disponibile); restano coperti dai server
+  finti delle fasi 1–7.

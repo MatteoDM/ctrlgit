@@ -140,7 +140,17 @@ impl CtrlGitApp {
                 }
                 Err(error) => {
                     if !self.auto_fetch_failing {
-                        self.set_status(format!("Background fetch failed: {}", error));
+                        self.set_status(
+                            if ctrlgit_core::ops::background_fetch_needs_an_answer(&error) {
+                                // Not a failure: the background fetch may not ask (a key's
+                                // passphrase, a new host, a sign-in); the user's Fetch does.
+                                "Background fetch skipped a remote that needs an answer (a key's \
+                                 passphrase, a new host or a sign-in): Fetch to give it"
+                                    .to_string()
+                            } else {
+                                format!("Background fetch failed: {}", error)
+                            },
+                        );
                     }
                     self.auto_fetch_failing = true;
                 }

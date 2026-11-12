@@ -242,10 +242,8 @@ pub fn get_editor_detected_path(command: &str) -> Option<String> {
             if std::path::Path::new("/Applications/Cursor.app").exists() {
                 return Some("/Applications/Cursor.app".to_string());
             }
-        } else if bin == "subl" {
-            if std::path::Path::new("/Applications/Sublime Text.app").exists() {
-                return Some("/Applications/Sublime Text.app".to_string());
-            }
+        } else if bin == "subl" && std::path::Path::new("/Applications/Sublime Text.app").exists() {
+            return Some("/Applications/Sublime Text.app".to_string());
         }
     }
 
@@ -390,7 +388,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
             .args(["-a", app_name, clean_path])
             .spawn()
             .map_err(|e| format!("Failed to launch app '{}': {}", app_name, e))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

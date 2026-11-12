@@ -1569,3 +1569,48 @@ fn e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it()
         },
     );
 }
+
+#[test]
+fn e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed() {
+    run_isolated!(
+        "e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed",
+        |area| {
+            // Found trying a real GitLab account: with CtrlGit's key and its passphrase, every
+            // repository opened said "Background fetch failed: Git error..." in red, though the
+            // background fetch only may not ask and the user's Fetch does.
+            let repo = fixture_repo(area);
+            let fake_ssh = area.join("fake-ssh.sh");
+            fs::write(
+                &fake_ssh,
+                "echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255\n",
+            )
+            .expect("write the fake ssh");
+            let fake_ssh = fake_ssh.to_string_lossy().replace('\\', "/");
+            git(
+                &repo,
+                &["config", "core.sshCommand", &format!("sh '{fake_ssh}'")],
+            );
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "git@example.invalid:me/locked.git",
+                ],
+            );
+
+            // `core.sshCommand` runs a command of the repository's: trusted beforehand.
+            let mut d = Driver::open_trusted(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            d.app.next_auto_fetch = std::time::Instant::now();
+            d.run_until("the background fetch to report", |app| {
+                app.auto_fetch_failing && !app.auto_fetch_running
+            });
+            let (status, _) = d.app.status_message.clone().expect("a status");
+            assert!(status.starts_with("Background fetch skipped"), "{status}");
+            assert!(status.contains("Fetch to give it"), "{status}");
+            assert!(!crate::app::is_failure_status(&status), "{status}");
+        }
+    );
+}
