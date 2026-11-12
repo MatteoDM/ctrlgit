@@ -193,7 +193,7 @@ impl CtrlGitApp {
             self.refresh_incremental();
         }
 
-        while let Ok((root, result, follow_up)) = self.local_result_rx.try_recv() {
+        while let Ok((root, result, follow_up, conflicts)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             self.repo_work.answered(&root);
             let result = result.map_err(cancelled_message);
@@ -252,9 +252,9 @@ impl CtrlGitApp {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();
                     }
-                    let stopped = self.conflict_stop_message(&message);
+                    let stopped = self.conflict_stop_message(&message, conflicts.as_deref());
                     if stopped.is_some() {
-                        self.open_first_conflict_now();
+                        self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
                         self.drop_refresh_in_flight();
                     }
                     let message = stopped.unwrap_or(message);
@@ -691,7 +691,7 @@ impl CtrlGitApp {
             // stash details still selected (its untracked files would otherwise seem missing).
             // Conflicts make git fail, and they are working-tree changes to resolve too.
             if matches!(label.as_str(), "Apply stash" | "Pop stash")
-                && (result.is_ok() || conflicts == Some(true))
+                && (result.is_ok() || conflicts.as_ref().is_some_and(|paths| !paths.is_empty()))
             {
                 self.show_working_changes();
             }
@@ -723,8 +723,11 @@ impl CtrlGitApp {
                     self.open_push_to(true);
                     None
                 }
-                Err(_error) if label == "Continue rebase" && conflicts == Some(true) => {
-                    self.open_first_conflict_now();
+                Err(_error)
+                    if label == "Continue rebase"
+                        && conflicts.as_ref().is_some_and(|paths| !paths.is_empty()) =>
+                {
+                    self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
                     Some(
                         "Rebase paused at conflicts in the next commit; resolve them and continue"
                             .to_string(),
@@ -740,16 +743,16 @@ impl CtrlGitApp {
                 Err(error)
                     if label.starts_with("Continue ")
                         && !ctrlgit_core::git::exec::skip_hooks_when_replaying()
-                        && conflicts == Some(false) =>
+                        && conflicts.as_ref().is_some_and(Vec::is_empty) =>
                 {
                     Some(format!(
                         "{label} failed: {error} — if a repository hook stopped it, use Continue without hooks"
                     ))
                 }
                 Err(error) => {
-                    let stopped = self.conflict_stop_message(&error);
+                    let stopped = self.conflict_stop_message(&error, conflicts.as_deref());
                     if stopped.is_some() {
-                        self.open_first_conflict_now();
+                        self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
                     }
                     Some(stopped.unwrap_or_else(|| format!("{} failed: {}", label, error)))
                 }

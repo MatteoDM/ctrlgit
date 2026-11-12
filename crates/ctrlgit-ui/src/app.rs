@@ -152,9 +152,8 @@ pub type AiConflictsAnswer = (
 );
 
 /// A Git action of `run_git_action_async` that ended: the repository it ran in, its label, its
-/// outcome and, after a failure, whether conflicts are left (`None` when that could not be read).
-/// The conflicts are read on the action's thread, never on the UI thread.
-pub type GitActionDone = (String, String, Result<(), String>, Option<bool>);
+/// outcome and, after a failure, the files left in conflict ([`conflicts_after`]).
+pub type GitActionDone = (String, String, Result<(), String>, Option<Vec<String>>);
 
 /// What the thread of a commit message gives back, for its repository.
 #[derive(Debug)]
@@ -341,8 +340,26 @@ type TagDetailAnswer = (
     String,
     Result<ctrlgit_core::types::TagDetail, String>,
 );
-/// (repository root, job result, follow-up) from the local Git worker.
-type LocalJobResult = (String, Result<String, String>, Option<JobFollowUp>);
+/// (repository root, job result, follow-up, conflicts) from the local Git worker. After a
+/// failure, the files left in conflict, read on the worker's thread (`None`: not read, or
+/// unreadable), so the UI never asks git itself whether the job stopped at conflicts.
+type LocalJobResult = (
+    String,
+    Result<String, String>,
+    Option<JobFollowUp>,
+    Option<Vec<String>>,
+);
+
+/// The files left in conflict after `result`, read on the thread that ran the Git command: only
+/// after a failure that was not a cancel, as success leaves nothing new to resolve.
+fn conflicts_after<T>(root: &str, result: &Result<T, String>) -> Option<Vec<String>> {
+    match result {
+        Err(error) if !ctrlgit_core::git::exec::is_cancelled(error) => {
+            get_unresolved_conflict_paths(root).ok()
+        }
+        _ => None,
+    }
+}
 
 /// (request id, repository root, commit hash, detail or error) from a background load.
 type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, String>);
@@ -2611,14 +2628,7 @@ impl CtrlGitApp {
                     .and_then(|result| result)
                 };
                 // A failure may be a stop at conflicts: what the UI does next depends on it.
-                let conflicts = match &result {
-                    Err(error) if !ctrlgit_core::git::exec::is_cancelled(error) => {
-                        get_unresolved_conflict_paths(&root)
-                            .ok()
-                            .map(|paths| !paths.is_empty())
-                    }
-                    _ => None,
-                };
+                let conflicts = conflicts_after(&root, &result);
                 let _ = tx.send((root, label.to_string(), result, conflicts));
                 repaint.request_repaint();
             })
@@ -5065,7 +5075,7 @@ mod tests {
                 app.repo_root.clone(),
                 "Push".into(),
                 Err("non-fast-forward update rejected".into()),
-                Some(false),
+                Some(Vec::new()),
             ))
             .expect("send rejected push result");
         app.clone_dest_pick_tx
@@ -5183,7 +5193,7 @@ mod tests {
             app.local_jobs_pending, 1,
             "checkout runs on the local Git worker"
         );
-        let (_, result, follow_up) = app
+        let (_, result, follow_up, _) = app
             .local_result_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("checkout result");

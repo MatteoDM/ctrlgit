@@ -369,27 +369,8 @@ impl CtrlGitApp {
             .conflict_editor
             .as_ref()
             .is_some_and(|editor| paths.contains(&editor.path));
-        if open_resolved && all_resolved {
-            match get_unresolved_conflict_paths(&self.repo_root) {
-                Ok(remaining) => {
-                    if let Some(next_path) = remaining.first() {
-                        self.open_conflict_file(FileChange {
-                            status: "C".to_string(),
-                            path: next_path.clone(),
-                            old_path: None,
-                        });
-                    } else {
-                        self.inspector_state.conflict_editor = None;
-                        self.inspector_state.selected_file = None;
-                        self.inspector_state.diff_content = None;
-                    }
-                }
-                Err(_) => {
-                    self.inspector_state.conflict_editor = None;
-                    self.inspector_state.selected_file = None;
-                    self.inspector_state.diff_content = None;
-                }
-            }
+        if open_resolved && all_resolved && self.open_next_conflict(&paths).is_err() {
+            self.close_conflict_editor();
         }
         self.refresh_state();
     }
@@ -535,19 +516,12 @@ impl CtrlGitApp {
                     self.status_after_refresh =
                         Some(format!("Resolved '{path}' in {}", outcome.tool));
                     self.refresh_state();
-                    if editing_this {
-                        match get_unresolved_conflict_paths(&self.repo_root) {
-                            Ok(paths) if !paths.is_empty() => self.open_conflict_file(FileChange {
-                                status: "C".to_string(),
-                                path: paths[0].clone(),
-                                old_path: None,
-                            }),
-                            _ => {
-                                self.inspector_state.conflict_editor = None;
-                                self.inspector_state.selected_file = None;
-                                self.inspector_state.diff_content = None;
-                            }
-                        }
+                    if editing_this
+                        && self
+                            .open_next_conflict(std::slice::from_ref(&path))
+                            .is_err()
+                    {
+                        self.close_conflict_editor();
                     }
                 }
                 Err(error) => {
@@ -603,14 +577,55 @@ impl CtrlGitApp {
     /// Goes to the first conflicted file as soon as git stops on it, not once the whole
     /// repository is read again, which takes seconds on a long history. The refresh then fills
     /// in the conflicts panel around it.
-    pub(super) fn open_first_conflict_now(&mut self) {
+    /// Once `resolved` are resolved, opens the next file in conflict in the merge editor, or
+    /// closes it when none is left. The list is the last refresh's, with no git on the UI thread;
+    /// the index is read only when that list is older than the files just resolved (they are not
+    /// in it: the refresh after git stopped at them has not landed yet).
+    pub(super) fn open_next_conflict(&mut self, resolved: &[String]) -> Result<(), String> {
+        let known: Vec<String> = self
+            .repo_state
+            .as_ref()
+            .map(|repo| {
+                repo.working
+                    .conflicts
+                    .iter()
+                    .map(|file| file.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut remaining: Vec<String> = if resolved.iter().all(|path| known.contains(path)) {
+            known
+                .into_iter()
+                .filter(|path| !resolved.contains(path))
+                .collect()
+        } else {
+            get_unresolved_conflict_paths(&self.repo_root).map_err(|error| error.to_string())?
+        };
+        // In the order git lists them, as before.
+        remaining.sort();
+        match remaining.into_iter().next() {
+            Some(path) => self.open_conflict_file(FileChange {
+                status: "C".to_string(),
+                path,
+                old_path: None,
+            }),
+            None => self.close_conflict_editor(),
+        }
+        Ok(())
+    }
+
+    fn close_conflict_editor(&mut self) {
+        self.inspector_state.conflict_editor = None;
+        self.inspector_state.selected_file = None;
+        self.inspector_state.diff_content = None;
+    }
+
+    /// `conflicts` are the files git left in conflict, read on the thread that ran it.
+    pub(super) fn open_first_conflict_now(&mut self, conflicts: &[String]) {
         if self.inspector_state.conflict_editor.is_some() {
             return;
         }
-        let Some(path) = get_unresolved_conflict_paths(&self.repo_root)
-            .ok()
-            .and_then(|paths| paths.into_iter().next())
-        else {
+        let Some(path) = conflicts.first().cloned() else {
             return;
         };
         if !self.config.show_inspector {
@@ -682,8 +697,13 @@ impl CtrlGitApp {
 
     /// What to say when a merge, rebase, cherry-pick, revert, pull or stash stopped on conflicts:
     /// git reports that as a failure (or with rerere's "Recorded preimage" first), but it is the
-    /// expected stop before resolving them. `None` when `error` is something else.
-    pub(super) fn conflict_stop_message(&self, error: &str) -> Option<String> {
+    /// expected stop before resolving them. `None` when `error` is something else. `conflicts`
+    /// are the files left in conflict, read on the thread that ran git (`None`: unknown).
+    pub(super) fn conflict_stop_message(
+        &self,
+        error: &str,
+        conflicts: Option<&[String]>,
+    ) -> Option<String> {
         let lower = error.to_lowercase();
         let about_conflicts = ["conflict", "preimage", "could not apply", "fix them up"]
             .iter()
@@ -691,7 +711,7 @@ impl CtrlGitApp {
         if !about_conflicts {
             return None;
         }
-        let count = get_unresolved_conflict_paths(&self.repo_root).ok()?.len();
+        let count = conflicts?.len();
         (count > 0).then(|| {
             let files = if count == 1 {
                 "1 conflicted file".to_string()

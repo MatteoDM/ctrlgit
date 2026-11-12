@@ -479,24 +479,11 @@ impl CtrlGitApp {
                             Ok(()) => {
                                 self.refresh_state();
                                 self.set_status(format!("Used {version} version for '{}'", file.path));
-                                match get_unresolved_conflict_paths(&self.repo_root) {
-                                    Ok(paths) => {
-                                        if let Some(next_path) = paths.first() {
-                                            self.open_conflict_file(FileChange {
-                                                status: "C".to_string(),
-                                                path: next_path.clone(),
-                                                old_path: None,
-                                            });
-                                        } else {
-                                            self.inspector_state.conflict_editor = None;
-                                            self.inspector_state.selected_file = None;
-                                            self.inspector_state.diff_content = None;
-                                        }
-                                    }
-                                    Err(error) => self.set_status(format!(
+                                if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
+                                    self.set_status(format!(
                                         "Resolved '{}', but could not load the remaining conflicts: {}",
                                         file.path, error
-                                    )),
+                                    ));
                                 }
                             }
                             Err(error) => self.set_status(format!(
@@ -530,24 +517,11 @@ impl CtrlGitApp {
                                     Ok(()) => {
                                         self.refresh_state();
                                         self.set_status(format!("Resolved '{}'", file.path));
-                                        match get_unresolved_conflict_paths(&self.repo_root) {
-                                            Ok(paths) => {
-                                                if let Some(next_path) = paths.first() {
-                                                    self.open_conflict_file(FileChange {
-                                                        status: "C".to_string(),
-                                                        path: next_path.clone(),
-                                                        old_path: None,
-                                                    });
-                                                } else {
-                                                    self.inspector_state.conflict_editor = None;
-                                                    self.inspector_state.selected_file = None;
-                                                    self.inspector_state.diff_content = None;
-                                                }
-                                            }
-                                            Err(error) => self.set_status(format!(
+                                        if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
+                                            self.set_status(format!(
                                                 "Resolved '{}', but could not load the remaining conflicts: {}",
                                                 file.path, error
-                                            )),
+                                            ));
                                         }
                                     }
                                     Err(error) => self.set_status(format!(

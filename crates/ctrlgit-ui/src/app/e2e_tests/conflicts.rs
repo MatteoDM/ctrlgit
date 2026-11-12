@@ -1469,7 +1469,7 @@ fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
                     repo.to_string_lossy().into_owned(),
                     "Merge".to_string(),
                     Err("CONFLICT (content): Merge conflict in conflict.txt".to_string()),
-                    Some(true),
+                    Some(vec!["conflict.txt".to_string()]),
                 ))
                 .expect("send the outcome");
             d.step(Vec::new());
@@ -1572,26 +1572,7 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
     run_isolated!(
         "e2e_the_merge_tool_steps_through_the_conflicted_files",
         |area| {
-            let repo = area.join("two-files");
-            fs::create_dir_all(&repo).expect("create repository");
-            git(&repo, &["init", "-q", "-b", "main"]);
-            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
-            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
-            git(&repo, &["config", "core.autocrlf", "false"]);
-            fs::write(repo.join("a.txt"), "base\n").unwrap();
-            fs::write(repo.join("b.txt"), "base\n").unwrap();
-            git(&repo, &["add", "-A"]);
-            git(&repo, &["commit", "-qm", "base"]);
-            git(&repo, &["checkout", "-q", "-b", "incoming"]);
-            fs::write(repo.join("a.txt"), "incoming\n").unwrap();
-            fs::write(repo.join("b.txt"), "incoming\n").unwrap();
-            git(&repo, &["commit", "-qam", "incoming"]);
-            git(&repo, &["checkout", "-q", "main"]);
-            fs::write(repo.join("a.txt"), "current\n").unwrap();
-            fs::write(repo.join("b.txt"), "current\n").unwrap();
-            git(&repo, &["commit", "-qam", "current"]);
-            assert!(!git_output_ok(&repo, &["merge", "incoming"]));
-            let repo = canonical_path(&repo).expect("canonicalize");
+            let repo = two_file_merge_conflict_repo(area);
 
             let mut d = Driver::open(&repo);
             d.run_until("the merge tool", |app| {
@@ -1610,6 +1591,81 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
                 Some("b.txt")
             );
             assert!(d.has("file 2 of 2"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+/// A merge of `incoming` into `main` stopped on conflicts in `a.txt` and `b.txt`.
+fn two_file_merge_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("two-files");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("a.txt"), "base\n").unwrap();
+    fs::write(repo.join("b.txt"), "base\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("a.txt"), "incoming\n").unwrap();
+    fs::write(repo.join("b.txt"), "incoming\n").unwrap();
+    git(&repo, &["commit", "-qam", "incoming"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("a.txt"), "current\n").unwrap();
+    fs::write(repo.join("b.txt"), "current\n").unwrap();
+    git(&repo, &["commit", "-qam", "current"]);
+    assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+    canonical_path(&repo).expect("canonicalize")
+}
+
+#[test]
+fn e2e_resolving_a_file_opens_the_next_conflict_even_before_a_refresh() {
+    run_isolated!(
+        "e2e_resolving_a_file_opens_the_next_conflict_even_before_a_refresh",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+            d.settle();
+            let open = |app: &CtrlGitApp| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| editor.path.clone())
+            };
+            assert_eq!(open(&d.app).as_deref(), Some("a.txt"));
+
+            // A list older than the files git stopped at (as before the refresh after the merge
+            // lands): the index says what is left, and the next file opens.
+            d.app
+                .repo_state
+                .as_mut()
+                .expect("loaded")
+                .working
+                .conflicts
+                .clear();
+            fs::write(repo.join("a.txt"), "current\n").unwrap();
+            d.app
+                .mark_conflicts_resolved(vec!["a.txt".to_string()], false);
+            assert_eq!(open(&d.app).as_deref(), Some("b.txt"));
+            d.run_until("the refresh", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.working.conflicts.len() == 1)
+            });
+
+            // The list of the last refresh is up to date: what is left comes from it, here
+            // nothing, and the merge tool closes.
+            fs::write(repo.join("b.txt"), "current\n").unwrap();
+            d.app
+                .mark_conflicts_resolved(vec!["b.txt".to_string()], false);
+            assert_eq!(open(&d.app), None, "no conflict is left");
+            assert!(!has_unmerged_files(&repo));
         },
     );
 }

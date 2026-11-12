@@ -138,7 +138,11 @@ impl RepoWork {
                         run_caught(|| ctrlgit_core::git::exec::cancellable(cancel, || job(&root)))
                             .and_then(|result| result)
                     };
-                    if results.send((root.clone(), result, follow_up)).is_err() {
+                    let conflicts = super::conflicts_after(&root, &result);
+                    if results
+                        .send((root.clone(), result, follow_up, conflicts))
+                        .is_err()
+                    {
                         break;
                     }
                     repaint.request_repaint();
