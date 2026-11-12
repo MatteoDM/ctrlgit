@@ -1,6 +1,8 @@
 # Piano: Clone per provider, gestione SSH, Init (stile GitKraken)
 
-Stato: **approvato** (accesso OAuth: opzione A, Git Credential Manager). Una fase = un commit su `main`, fatto solo quando l'utente lo chiede.
+Stato: **concluso** il 12 novembre 2026 (fasi 1–8, rilasciate in v0.17.0). Accesso OAuth:
+opzione A, Git Credential Manager. Una fase = un commit su `main`. Il lavoro rimasto aperto è
+nella sezione 8.
 
 | Fase | Stato |
 |------|-------|
@@ -216,3 +218,45 @@ Osservazioni, non corrette:
 - Non provati con account reali: Bitbucket, Bitbucket Data Center, Azure DevOps (e Server),
   GitHub Enterprise, GitLab Self-Managed (nessun account disponibile); restano coperti dai server
   finti delle fasi 1–7.
+
+## 8. Dopo il piano: punti aperti (approfonditi il 12 novembre 2026)
+
+In ordine di utilità. Nessuno blocca la release; ognuno è un lavoro a sé.
+
+1. **GitLab lento a elencare i progetti.** Misurato su gitlab.com (43 progetti, 16 gruppi):
+   *Your projects* (`projects?membership=true`) risponde in ~2,3 s con 229 KB; con
+   `simple=true` in ~0,7 s con 43 KB. Un gruppo: 0,5 s / 7,8 KB contro 0,3 s / 1,8 KB. La
+   risposta `simple` ha `visibility` (il lucchetto) ma **non** `archived`: servirebbe una
+   seconda richiesta `…&archived=true&simple=true` per marcare gli archiviati (di solito pochi),
+   circa 1 s in tutto invece di 2,3. Su server vecchi `simple` può mancare anche di
+   `visibility` (allora tutto risulta privato, come oggi quando il campo manca). Codice:
+   `hosting/gitlab.rs::repositories`.
+2. **Fetch in background con *CtrlGit's key* protetta da passphrase**: non può mai riuscire (ssh
+   in batch mode, nessun agent tiene la chiave sbloccata). Dalla fase 8 la barra lo dice come
+   remoto saltato invece che come errore. GitKraken tiene la passphrase in memoria per la
+   sessione; per CtrlGit sarebbe una scelta di sicurezza da decidere (in memoria, mai su disco,
+   passata a ssh solo tramite askpass e solo per quella chiave), oppure caricare la chiave
+   nell'agent di sistema con un pulsante. Intanto la guida consiglia *Local SSH agent*.
+3. **«Add SSH Key» mostra un solo esito alla volta** (`SshPageState::upload_answer`): l'avviso
+   di GitHub («incolla la chiave nella pagina che si è aperta») sparisce appena si aggiunge la
+   chiave a un altro account. Meglio un esito per account.
+4. **Lint fuori dalla CI**: GitHub Actions è fermo per la fatturazione, quindi il job Lint
+   (Linux) non gira. Il 12 novembre `cargo fmt --check` e clippy `-D warnings` su Linux, in
+   Docker `rust:1-trixie`, sono puliti su 35a9da6; macOS (`--target aarch64-apple-darwin`) è
+   pulito per `ctrlgit-core` e `ctrlgit-ui` (skill `verify`), mentre il binario `ctrlgit` resta
+   escluso perché `mimalloc` vuole un compilatore C per macOS. Finché Actions è fermo, il
+   clippy per Linux va lanciato in Docker prima di ogni release.
+5. **Servizi mai provati con account reali**: Bitbucket.org, Bitbucket Data Center, Azure DevOps
+   e Azure DevOps Server, GitHub Enterprise, GitLab Self-Managed (solo server finti). Da provare
+   appena c'è un account, soprattutto Azure (creazione con `project.id`, chiavi SSH solo RSA).
+6. **Rimandati per scelta**: Pageant (sezione 5); app OAuth di CtrlGit con device flow per
+   GitHub e GitLab (opzione B della sezione 4, non scelta).
+
+Verificati e chiusi:
+- **GitHub senza organizzazioni** nella lista: l'account non ne ha (`gh api user/orgs` vuoto),
+  quindi *Your repositories* da solo è corretto. Con un account che ne ha, il token di GCM
+  (`repo gist workflow`, senza `read:org`) potrebbe non vederle tutte: da provare allora.
+- **Percorso della chiave tagliato** nel dialogo della passphrase: è OpenSSH (`'%.100s'`), non
+  CtrlGit.
+- **Test che falliscono nel container Linux**: gli stessi test di indice/conflitti/patch, a caso
+  e diversi a ogni giro, anche su `main` prima di queste fasi; nessuno di hosting, SSH o Init.
