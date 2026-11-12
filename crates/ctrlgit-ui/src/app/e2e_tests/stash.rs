@@ -60,7 +60,7 @@ fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
             assert!(git_stdout(&repo, &["stash", "list"]).contains("to drop"));
 
             d.context_click_label("Stash stash@{0}");
-            d.click_label("🗑 Drop Stash");
+            d.click_label("\u{E4A6} Drop Stash");
             d.click_label("Drop stash");
             // The drop runs in the background after the dialog closes: wait for its result.
             d.run_until("the stash to be dropped", |app| {
@@ -132,7 +132,7 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
             // The sidebar stepped aside for the diff: back to the graph to reach the stash.
             d.key(Key::Escape, Modifiers::NONE);
             d.context_click_label("Stash stash@{0}");
-            d.click_label("📥 Apply Stash (keep in list)");
+            d.click_label("\u{E010} Apply Stash (keep in list)");
             d.run_until("the stash to be applied", |app| !app.git_action_running());
             assert_eq!(
                 fs::read_to_string(repo.join("notes.txt")).expect("restored untracked file"),
@@ -386,7 +386,7 @@ fn e2e_individual_tag_and_stash_muting() {
         );
 
         // 4. Click Show All (Unmute All) to restore stash
-        d.click_label("👁 Show All (Unmute All)");
+        d.click_label("\u{E220} Show All (Unmute All)");
         d.run_until("all items to be unmuted", |app| {
             !app.is_refreshing && app.muted_stashes.is_empty() && app.muted_tags.is_empty()
         });
@@ -501,7 +501,7 @@ fn e2e_single_tags_and_stashes_show_again_after_hide_all() {
             let stashes: Vec<&String> = d.app.graph_state.stashes_by_hash.keys().collect();
             assert_eq!(stashes, [&stash_one.hash], "only the stash shown again");
             assert!(
-                d.has("👁 Elements hidden in graph: all tags but 1, all stashes but 1"),
+                d.has("\u{E220} Elements hidden in graph: all tags but 1, all stashes but 1"),
                 "{:?}",
                 d.visible_labels()
             );
@@ -640,7 +640,7 @@ fn e2e_with_checkout_autostash_off_git_refuses_as_it_would() {
             d.app.config.checkout_autostash = false;
 
             d.context_click_label("base");
-            d.click_label("+ Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here...");
             d.type_text("refused");
             d.click_label("Create & Checkout");
             d.run_until("git to refuse", |app| {
@@ -678,7 +678,7 @@ fn e2e_settings_turn_auto_prune_and_checkout_autostash_off() {
             d.click_label("General");
             d.click_label("Checkout with autostash");
             assert!(!d.app.config.checkout_autostash);
-            d.click_label("🔍 Filter settings...");
+            d.click_label("\u{E30C} Filter settings...");
             d.type_text("prune");
             d.click_label("Auto-Prune");
             assert!(!d.app.config.fetch_auto_prune);

@@ -260,11 +260,11 @@ fn account_badge(ui: &mut Ui, account: &ForgeAccountConfig) {
     let (text, color) = if !account.enabled {
         ("Disabled", text_dim())
     } else if account.auth == AccountAuth::CredentialManager {
-        ("✓ Git Credential Manager", success())
+        ("\u{E182} Git Credential Manager", success())
     } else if account.token.trim().is_empty() {
         ("No token set", text_dim())
     } else {
-        ("✓ Configured", success())
+        ("\u{E182} Configured", success())
     };
     ui.label(
         egui::RichText::new(text)
@@ -348,7 +348,7 @@ fn token_row(
     ui.horizontal_wrapped(|ui| {
         ui.add_space(4.0);
         if ui
-            .button("🌐 Generate New Token in Browser...")
+            .button("\u{E288} Generate New Token in Browser...")
             .on_hover_text(format!("Open {token_url}"))
             .clicked()
         {
@@ -646,7 +646,7 @@ fn test_row(
             let test_btn = ui
                 .add_enabled(
                     (has_token || signed_in_with_gcm) && !state.forge_test_loading,
-                    egui::Button::new("⚡ Test Connection"),
+                    egui::Button::new("\u{E2DE} Test Connection"),
                 )
                 .on_hover_text("Ask the service who the token belongs to");
             if test_btn.clicked() {
@@ -670,7 +670,7 @@ fn test_row(
             if has_token
                 && !signed_in_with_gcm
                 && ui
-                    .button("🗑 Clear Token")
+                    .button("\u{E4A6} Clear Token")
                     .on_hover_text("Remove the saved token")
                     .clicked()
             {
@@ -722,7 +722,7 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                     ("forge-server-head", index),
                     160.0,
                     |ui| {
-                        if ui.small_button("✕ Remove").clicked() {
+                        if ui.small_button("\u{E4F6} Remove").clicked() {
                             remove = Some(index);
                         }
                         let label = if *enabled { "Enabled" } else { "Disabled" };
@@ -810,7 +810,8 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                 .hint_text("Personal Access Token")
                 .desired_width(200.0),
         );
-        if ui.button("+ Add Server").clicked() && !state.custom_host_input.trim().is_empty() {
+        if ui.button("\u{E3D4} Add Server").clicked() && !state.custom_host_input.trim().is_empty()
+        {
             let kind = state.custom_kind_input;
             config.integrations.custom_hosts.push(ForgeAccountConfig {
                 host: state.custom_host_input.trim().to_string(),

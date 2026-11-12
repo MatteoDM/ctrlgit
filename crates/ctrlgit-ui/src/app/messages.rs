@@ -117,7 +117,9 @@ impl CtrlGitApp {
                 Ok((summary, description)) => {
                     self.inspector_state.commit_message = summary.clone();
                     self.inspector_state.commit_description = description;
-                    self.set_status(format!("✨ AI generated commit message: \"{summary}\""));
+                    self.set_status(format!(
+                        "\u{E6A2} AI generated commit message: \"{summary}\""
+                    ));
                 }
                 Err(err) => {
                     self.set_status(format!("AI generation failed: {err}"));

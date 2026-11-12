@@ -453,7 +453,7 @@ fn app_panels_settings_and_modals_render_headlessly() {
 #[test]
 fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
     for (conflicted, ahead, behind, expected) in [
-        (true, Some(0), Some(0), "⚠ conflict"),
+        (true, Some(0), Some(0), "\u{E4E0} conflict"),
         (false, Some(2), Some(0), "↑2"),
         (false, Some(0), Some(2), "↓2"),
     ] {

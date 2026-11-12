@@ -455,7 +455,7 @@ fn e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_res
             );
 
             // Shown again and saved: a restart shows it.
-            d.click_label("👁 Show All (Unmute All)");
+            d.click_label("\u{E220} Show All (Unmute All)");
             d.run_until("everything shown", |app| {
                 !app.is_refreshing && shows("hidden work")(app)
             });

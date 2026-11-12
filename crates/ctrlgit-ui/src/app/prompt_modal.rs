@@ -1510,7 +1510,7 @@ Commits on your local branches will not be affected."
                             );
                             if impact.published {
                                 ui.label(
-                                    egui::RichText::new("⚠ Already pushed: the branch will need a force push afterwards.")
+                                    egui::RichText::new("\u{E4E0} Already pushed: the branch will need a force push afterwards.")
                                         .font(font_small())
                                         .color(danger()),
                                 );
@@ -1870,7 +1870,7 @@ Commits on your local branches will not be affected."
                         );
                         ui.add_space(6.0);
                         ui.label(
-                            egui::RichText::new("⚠️ Warning: Force pushing will overwrite commits on the remote repository. Remote commits that do not exist locally will be permanently lost for all collaborators.")
+                            egui::RichText::new("\u{E4E0} Warning: Force pushing will overwrite commits on the remote repository. Remote commits that do not exist locally will be permanently lost for all collaborators.")
                                 .font(font_small())
                                 .color(text_muted()),
                         );
@@ -2023,7 +2023,7 @@ Commits on your local branches will not be affected."
                             );
                             ui.add_space(6.0);
                             ui.label(
-                                egui::RichText::new("⚠️ Warning: Force deleting (-D) this branch will permanently discard those unmerged commits.")
+                                egui::RichText::new("\u{E4E0} Warning: Force deleting (-D) this branch will permanently discard those unmerged commits.")
                                     .font(font_small())
                                     .color(text_muted()),
                             );
@@ -2094,7 +2094,7 @@ Commits on your local branches will not be affected."
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new("⚠️ Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
+                            egui::RichText::new("\u{E4E0} Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
                                 .font(font_small())
                                 .color(text_muted()),
                         );
@@ -2143,7 +2143,7 @@ Commits on your local branches will not be affected."
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(format!("⚠️ Warning: This will delete the tag from the remote repository (git push {remote} --delete)."))
+                            egui::RichText::new(format!("\u{E4E0} Warning: This will delete the tag from the remote repository (git push {remote} --delete)."))
                                 .font(font_small())
                                 .color(text_muted()),
                         );
@@ -2383,7 +2383,7 @@ Commits on your local branches will not be affected."
                         let s = source_hash.clone();
                         let t = target_hash.clone();
                         ui.horizontal(|ui| {
-                            if ui.button("🔨 Squash (Combine Messages)").on_hover_text("Combines both commits and keeps their messages").clicked() {
+                            if ui.button("\u{E466} Squash (Combine Messages)").on_hover_text("Combines both commits and keeps their messages").clicked() {
                                 let s_cl = s.clone();
                                 let t_cl = t.clone();
                                 *run = DialogRun::job(queue("Squashing commit", None, move |root| {
@@ -2394,7 +2394,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
 
-                            if ui.button("⚡ Fixup (Keep Target Message)").on_hover_text("Melds source into target and discards source message").clicked() {
+                            if ui.button("\u{E2DE} Fixup (Keep Target Message)").on_hover_text("Melds source into target and discards source message").clicked() {
                                 let s_cl = s.clone();
                                 let t_cl = t.clone();
                                 *run = DialogRun::job(queue("Fixing up commit", None, move |root| {
@@ -2450,7 +2450,7 @@ Commits on your local branches will not be affected."
                                         ui.label(egui::RichText::new(crate::settings::lfs_lock_owner_text(&lock)).color(text_muted()));
                                         let path = lock.path.clone();
                                         if lock.ours != Some(false)
-                                            && ui.button("🔓 Unlock").on_hover_text("Release your lock (git lfs unlock)").clicked()
+                                            && ui.button("\u{E306} Unlock").on_hover_text("Release your lock (git lfs unlock)").clicked()
                                         {
                                             let path = path.clone();
                                             *run = DialogRun::job(queue(format!("Unlocking LFS file '{path}'"), None, move |root| {
@@ -2607,10 +2607,10 @@ Commits on your local branches will not be affected."
                             ui.add_space(4.0);
                             match res {
                                 Ok(()) => {
-                                    ui.label(egui::RichText::new("✓ Patch applies cleanly without conflicts.").color(success()).strong());
+                                    ui.label(egui::RichText::new("\u{E182} Patch applies cleanly without conflicts.").color(success()).strong());
                                 }
                                 Err(err) => {
-                                    ui.label(egui::RichText::new(format!("⚠ Patch test failed:
+                                    ui.label(egui::RichText::new(format!("\u{E4E0} Patch test failed:
 {err}")).color(danger()));
                                 }
                             }
@@ -2777,7 +2777,7 @@ Commits on your local branches will not be affected."
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("↻ Refresh").on_hover_text(format!("Reload {item_title}s from remote")).clicked() {
+                                if ui.small_button("\u{E094} Refresh").on_hover_text(format!("Reload {item_title}s from remote")).clicked() {
                                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("ctrlgit_trigger_pr_refresh"), true));
                                 }
                             });
@@ -3034,7 +3034,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                             for t in tags.iter() {
-                                ui.label(egui::RichText::new(format!("🏷 {}", t)).font(font_code()).color(warning()));
+                                ui.label(egui::RichText::new(format!("\u{E478} {}", t)).font(font_code()).color(warning()));
                             }
                         });
 

@@ -547,7 +547,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
             crate::toolbar::filter_field(
                 ui,
                 &mut state.search_query,
-                "🔍 Filter settings...",
+                "\u{E30C} Filter settings...",
                 width,
             );
         });
@@ -664,7 +664,7 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             if ui
-                .small_button("📁")
+                .small_button("\u{E24A}")
                 .on_hover_text("Open the configuration folder in the file manager")
                 .clicked()
             {
@@ -684,14 +684,14 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
     ui.horizontal_wrapped(|ui| {
         ui.add_space(6.0);
         if ui
-            .button("📤 Export…")
+            .button("\u{EE52} Export…")
             .on_hover_text("Export all settings and custom themes to a versioned JSON file")
             .clicked()
         {
             state.request_export_settings_picker = true;
         }
         if ui
-            .button("📥 Import…")
+            .button("\u{E010} Import…")
             .on_hover_text("Import settings and custom themes from a JSON file")
             .clicked()
         {
@@ -704,7 +704,7 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
         ui.add_space(6.0);
         if !state.confirm_reset
             && ui
-                .button("↺ Reset Defaults")
+                .button("\u{E038} Reset Defaults")
                 .on_hover_text("Reset all application settings to factory defaults")
                 .clicked()
         {
@@ -800,7 +800,7 @@ pub fn render_settings_content(
                 ui.add_space(12.0);
 
                 // Prominent Exit Settings button in English
-                let exit_btn = solid_button("✕ Exit Settings (Esc)", Tone::Accent);
+                let exit_btn = solid_button("\u{E4F6} Exit Settings (Esc)", Tone::Accent);
 
                 if ui
                     .add(exit_btn)
@@ -815,7 +815,7 @@ pub fn render_settings_content(
                     && time.elapsed() < std::time::Duration::from_secs(3)
                 {
                     ui.label(
-                        egui::RichText::new("✓ Saved")
+                        egui::RichText::new("\u{E182} Saved")
                             .font(font_small())
                             .color(success())
                             .strong(),

@@ -363,7 +363,7 @@ fn e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored() {
             );
 
             d.context_click_label("Remote tag release-1");
-            d.click_label("⬇ Restore Tag from origin");
+            d.click_label("\u{E20C} Restore Tag from origin");
             d.run_until("the tag to be restored locally", |app| {
                 app.repo_state.as_ref().is_some_and(|r| {
                     r.tags.iter().any(|t| t.name == "release-1") && r.remote_only_tags.is_empty()
@@ -434,14 +434,14 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
 
                 let sidebar_right = d.app.config.sidebar_width;
                 assert!(
-                    d.texts.iter().any(|hit| hit.text.starts_with("➕")),
+                    d.texts.iter().any(|hit| hit.text.starts_with("\u{E3D4}")),
                     "expected the show-more button at width {width}: {:?}",
                     d.visible_labels()
                 );
                 let badges: Vec<&TextHit> = d
                     .texts
                     .iter()
-                    .filter(|hit| matches!(hit.text.as_str(), "synced" | "✓"))
+                    .filter(|hit| matches!(hit.text.as_str(), "synced" | "\u{E182}"))
                     .collect();
                 assert_eq!(
                     badges.len(),
@@ -449,11 +449,11 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                     "one submodule badge at width {width}: {:?}",
                     d.visible_labels()
                 );
-                for hit in badges
-                    .iter()
-                    .copied()
-                    .chain(d.texts.iter().filter(|hit| hit.text.starts_with("➕")))
-                {
+                for hit in badges.iter().copied().chain(
+                    d.texts
+                        .iter()
+                        .filter(|hit| hit.text.starts_with("\u{E3D4}")),
+                ) {
                     assert!(
                         hit.rect.right() <= sidebar_right,
                         "`{}` ends at x={} past the sidebar edge {sidebar_right} (width {width})",
@@ -517,12 +517,12 @@ fn e2e_dragging_local_branch_onto_remote_branch_pushes_changes() {
                 (menu.source.as_str(), menu.target.as_str()),
                 ("feat-dnd", "origin/main")
             );
-            assert!(d.has("🚀 Push 'feat-dnd' to 'origin/main'"));
-            assert!(d.has("🔗 Push 'feat-dnd' and set upstream to 'origin/main'"));
-            assert!(d.has("🔍 Compare 'feat-dnd' with 'origin/main'"));
+            assert!(d.has("\u{E4C0} Push 'feat-dnd' to 'origin/main'"));
+            assert!(d.has("\u{E2E2} Push 'feat-dnd' and set upstream to 'origin/main'"));
+            assert!(d.has("\u{E30C} Compare 'feat-dnd' with 'origin/main'"));
 
             // Click push
-            d.click_label("🚀 Push 'feat-dnd' to 'origin/main'");
+            d.click_label("\u{E4C0} Push 'feat-dnd' to 'origin/main'");
             d.run_until("push job to complete", |app| {
                 app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
             });
@@ -602,14 +602,18 @@ fn e2e_solo_mode_on_a_remote_branch_shows_its_history() {
             let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
             d.settle();
             d.context_click_label("Remote branch origin/feature");
-            d.click_label("🎯 Solo this Branch in Graph");
+            d.click_label("\u{E47C} Solo this Branch in Graph");
             d.run_until("solo mode on origin/feature", solo_loaded);
             d.settle();
 
             let rows = graph_hashes(&d.app);
             assert_eq!(rows.first(), Some(&feature), "{rows:?}");
             assert!(!rows.contains(&newer), "{rows:?}");
-            assert!(d.has("✕ Show All Branches"), "{:?}", d.visible_labels());
+            assert!(
+                d.has("\u{E4F6} Show All Branches"),
+                "{:?}",
+                d.visible_labels()
+            );
         },
     );
 }
@@ -648,11 +652,11 @@ fn e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here() {
             d.settle();
             d.context_click_label("Remote branch origin/feature");
             assert!(
-                d.has("↺ Reset Local 'feature' to Here..."),
+                d.has("\u{E038} Reset Local 'feature' to Here..."),
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("✓ Checkout 'feature'");
+            d.click_label("\u{E182} Checkout 'feature'");
             assert!(
                 matches!(
                     d.app.prompt_modal,
@@ -1035,7 +1039,7 @@ fn e2e_settings_cloud_and_forge_integrations() {
             crate::settings::ForgeTab::GitHub
         );
         assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
-        assert!(d.has("✓ Configured"), "{:?}", d.visible_labels());
+        assert!(d.has("\u{E182} Configured"), "{:?}", d.visible_labels());
         assert!(
             d.has("Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json"),
             "{:?}",
@@ -1106,7 +1110,7 @@ fn e2e_settings_cloud_and_forge_integrations() {
         d.click_label("Azure DevOps Server");
         d.app.settings_state.custom_host_input = "git.mycompany.internal".to_string();
         d.app.settings_state.custom_token_input = "custom-company-pat".to_string();
-        d.click_label("+ Add Server");
+        d.click_label("\u{E3D4} Add Server");
         d.settle();
 
         assert_eq!(d.app.config.integrations.custom_hosts.len(), 1);
@@ -1170,7 +1174,7 @@ fn e2e_settings_cloud_and_forge_integrations() {
         // Clearing a token removes it from the keychain.
         d.click_label("Azure DevOps");
         d.settle();
-        d.click_label("🗑 Clear Token");
+        d.click_label("\u{E4A6} Clear Token");
         d.settle();
         ctrlgit_core::secrets::flush(Duration::from_secs(10));
         assert_eq!(keychain.get("forge:dev.azure.com"), None);
@@ -1328,7 +1332,7 @@ fn e2e_cloud_accounts_sign_in_with_git_credential_manager() {
             for shown in [
                 "Connected to GitHub.com as @octocat",
                 "Signed in with Git Credential Manager",
-                "✓ Git Credential Manager",
+                "\u{E182} Git Credential Manager",
                 "Use a token instead",
             ] {
                 assert!(d.has(shown), "{shown}: {:?}", d.visible_labels());
@@ -1459,7 +1463,7 @@ fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
 
             // One branch, from the graph's menu.
             d.context_click_label("base");
-            d.click_label("🗑 Delete remote branch 'origin/topic1' from origin...");
+            d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
             assert!(
                 matches!(
                     d.app.prompt_modal,
@@ -1472,7 +1476,7 @@ fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
             d.settle();
             assert!(has_ref("refs/heads/topic1"));
             d.context_click_label("base");
-            d.click_label("🗑 Delete remote branch 'origin/topic1' from origin...");
+            d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
             d.click_label("Delete from Remote");
             d.run_until("topic1 to go", |app| {
                 app.local_jobs_pending == 0

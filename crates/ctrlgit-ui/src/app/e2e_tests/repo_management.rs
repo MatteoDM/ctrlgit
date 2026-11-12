@@ -234,7 +234,7 @@ fn e2e_repository_management_clones_from_an_account() {
         assert!(d.has("git@example.invalid:acme/web-app.git"));
         d.click_label("HTTPS");
 
-        d.click_label("⬇ Clone");
+        d.click_label("\u{E20C} Clone");
         d.run_until("the clone to open", |app| {
             !app.clone_repo_modal.is_open && app.repo_root.ends_with("web-app")
         });

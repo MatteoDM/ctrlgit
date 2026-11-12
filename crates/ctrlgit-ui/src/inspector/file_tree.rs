@@ -49,23 +49,6 @@ impl PartialOrd for TreeName {
 /// A folder's entries, in the order they are drawn.
 pub type FileTree = BTreeMap<TreeName, TreeNode>;
 
-/// How two file paths compare in a tree: the order [`TreeNode::build_tree`] draws them in, its
-/// folders before its files at each level. Stepping through the files of a tree (`Alt+Down`)
-/// goes in this order.
-pub fn tree_path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (xs, ys): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
-    for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
-        let (x_folder, y_folder) = (i + 1 < xs.len(), i + 1 < ys.len());
-        let order = y_folder
-            .cmp(&x_folder)
-            .then_with(|| ctrlgit_core::types::natural_cmp(x, y));
-        if order != std::cmp::Ordering::Equal {
-            return order;
-        }
-    }
-    xs.len().cmp(&ys.len())
-}
-
 pub enum TreeNode {
     Folder {
         path: String,
@@ -555,7 +538,7 @@ pub fn render_repo_tree_node_actions(
                 if lfs {
                     ui.separator();
                     if ui
-                        .button("🔒 Lock (Git LFS)")
+                        .button("\u{E308} Lock (Git LFS)")
                         .on_hover_text(
                             "Lock the file on the LFS server so others can't push changes to it",
                         )
@@ -565,7 +548,7 @@ pub fn render_repo_tree_node_actions(
                         ui.close();
                     }
                     if ui
-                        .button("🔓 Unlock (Git LFS)")
+                        .button("\u{E306} Unlock (Git LFS)")
                         .on_hover_text("Release your lock on the file")
                         .clicked()
                     {
@@ -1398,7 +1381,7 @@ mod tests {
             "src/a.rs",
             "docs/guide.md",
         ];
-        paths.sort_by(|a, b| tree_path_cmp(a, b));
+        paths.sort_by(|a, b| ctrlgit_core::types::natural_path_cmp(a, b));
         assert_eq!(
             paths,
             [

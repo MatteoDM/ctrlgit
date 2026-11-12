@@ -135,21 +135,22 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
             // Previous/Next File step through the stream with wrap-around.
             let selected =
                 |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
-            assert_eq!(selected(&d.app).as_deref(), Some("a.txt"));
-            d.click_label("Next File (Alt+Down)");
+            // Folders first, as the tree lists them.
             assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
+            d.click_label("Next File (Alt+Down)");
+            assert_eq!(selected(&d.app).as_deref(), Some("a.txt"));
             d.settle();
             d.click_label("Next File (Alt+Down)");
             assert_eq!(
                 selected(&d.app).as_deref(),
-                Some("a.txt"),
+                Some("dir/ws.txt"),
                 "wraps around to the first file"
             );
             d.settle();
             d.click_label("Previous File (Alt+Up)");
             assert_eq!(
                 selected(&d.app).as_deref(),
-                Some("dir/ws.txt"),
+                Some("a.txt"),
                 "wraps around to the last file"
             );
 
@@ -1120,8 +1121,8 @@ fn e2e_compare_with_the_working_tree() {
             .collect();
         assert_eq!(
             paths,
-            ["a.txt", "dir/b.txt", "dir/c.txt"],
-            "HEAD~1 to the files on disk"
+            ["dir/b.txt", "dir/c.txt", "a.txt"],
+            "HEAD~1 to the files on disk, folders first"
         );
         assert!(d.app.compare_diff_cache["dir/b.txt"].contains("+bee changed"));
 
@@ -1178,7 +1179,8 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
             });
             d.settle();
             let paths: Vec<String> = d.app.compare_files.iter().map(|f| f.path.clone()).collect();
-            assert_eq!(paths, ["big.txt", "dir/b.txt"]);
+            // Folders first: dir/b.txt (one change), then big.txt (three).
+            assert_eq!(paths, ["dir/b.txt", "big.txt"]);
 
             let selected = d.app.compare_selected_file.clone();
             let active = |d: &Driver| d.app.compare_stream.active_change;
@@ -1195,7 +1197,7 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
             }
             assert_eq!(
                 seen,
-                [(0, 0), (0, 1), (0, 2), (1, 0), (0, 0)],
+                [(0, 0), (1, 0), (1, 1), (1, 2), (0, 0)],
                 "on to the next file, and around"
             );
             assert_eq!(
@@ -1207,7 +1209,7 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
             d.settle();
             assert_eq!(
                 active(&d),
-                Some((1, 0)),
+                Some((1, 2)),
                 "Shift+F7 goes back, around the start"
             );
             d.key(Key::F7, Modifiers::NONE);
@@ -1215,7 +1217,9 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
             assert_eq!(active(&d), Some((0, 0)), "F7 goes forward");
 
             // A file collapsed is passed over, and with all of them there is nothing to step to.
-            d.app.compare_collapsed_files.insert("big.txt".to_string());
+            d.app
+                .compare_collapsed_files
+                .insert("dir/b.txt".to_string());
             d.settle();
             d.key(Key::F7, Modifiers::NONE);
             d.settle();
@@ -1236,7 +1240,7 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
                     .compare_selected_file
                     .as_ref()
                     .map(|f| f.path.as_str()),
-                Some("dir/b.txt")
+                Some("big.txt")
             );
         },
     );

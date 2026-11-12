@@ -1293,7 +1293,7 @@ impl CtrlGitApp {
             ""
         };
         self.set_status(format!(
-            "✨ Sending the changes to {}{tools} for a commit message...",
+            "\u{E6A2} Sending the changes to {}{tools} for a commit message...",
             recipient.describe(&self.config.ai)
         ));
 
@@ -2002,7 +2002,7 @@ impl CtrlGitApp {
                                 .color(text_dim()),
                         );
                         for (stash_ref, message) in &stashes {
-                            if ui.button(format!("🍿 Pop '{}' ({})", stash_ref, message)).clicked() {
+                            if ui.button(format!("\u{EE54} Pop '{}' ({})", stash_ref, message)).clicked() {
                                 let stash_ref = stash_ref.clone();
                                 self.run_git_action_async("Pop stash", move |root| {
                                     stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
@@ -3218,12 +3218,9 @@ impl CtrlGitApp {
     /// Steps through the list of changed files in the inspector (commit, multi-commit, or working directory),
     /// selecting the file, opening it in the editor or requesting its diff, and scrolling the inspector row into view.
     pub fn step_inspector_file(&mut self, forward: bool) {
-        // In a tree the files go in the order it draws them: folders first at each level.
-        let tree = self.inspector_state.tree_mode;
+        // In the order the lists show them, tree or flat: folders first at each level.
         let as_shown = |mut files: Vec<FileChange>| {
-            if tree {
-                files.sort_by(|a, b| crate::inspector::file_tree::tree_path_cmp(&a.path, &b.path));
-            }
+            ctrlgit_core::types::sort_files_naturally(&mut files);
             files
         };
         if let Some(ref md) = self.multi_commit_detail.clone() {
@@ -3637,7 +3634,11 @@ impl eframe::App for CtrlGitApp {
                     )
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("🎯 Solo Mode").strong().color(info()));
+                            ui.label(
+                                egui::RichText::new("\u{E47C} Solo Mode")
+                                    .strong()
+                                    .color(info()),
+                            );
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(format!(
@@ -3653,8 +3654,11 @@ impl eframe::App for CtrlGitApp {
                                 |ui| {
                                     let exit = ui
                                         .add(
-                                            solid_button("✕ Show All Branches", Tone::Accent)
-                                                .min_size(vec2(0.0, 24.0)),
+                                            solid_button(
+                                                "\u{E4F6} Show All Branches",
+                                                Tone::Accent,
+                                            )
+                                            .min_size(vec2(0.0, 24.0)),
                                         )
                                         .on_hover_text(
                                             "Exit solo mode and show every branch in the graph",
@@ -3710,14 +3714,14 @@ impl eframe::App for CtrlGitApp {
                             let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
                             ui.label(
-                                egui::RichText::new(format!("👁 Elements hidden in graph: {hidden_summary}"))
+                                egui::RichText::new(format!("\u{E220} Elements hidden in graph: {hidden_summary}"))
                                     .strong()
                                     .color(warning()),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let exit = ui
                                     .add(
-                                        solid_button("👁 Show All (Unmute All)", Tone::Accent)
+                                        solid_button("\u{E220} Show All (Unmute All)", Tone::Accent)
                                             .min_size(vec2(0.0, 24.0)),
                                     )
                                     .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph");

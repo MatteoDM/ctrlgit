@@ -6,7 +6,7 @@ use super::*;
 /// The label of the primary tab of the file open in the editor: its name and a close mark.
 pub(super) fn editor_tab_label(path: &str) -> String {
     let base_name = path.rsplit('/').next().unwrap_or(path);
-    format!("{base_name} ✕")
+    format!("{base_name} \u{E4F6}")
 }
 
 pub(super) fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {

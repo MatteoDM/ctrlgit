@@ -53,7 +53,7 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label(&format!("Local branch {long}"));
-            d.click_label("🗑 Delete Branch");
+            d.click_label("\u{E4A6} Delete Branch");
             // `git branch -d` runs in the background and refuses; the dialog then offers -D.
             d.run_until("the unmerged branch to offer -D", |app| {
                 matches!(
@@ -340,7 +340,11 @@ fn e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window() {
                 for problem in d.layout_problems() {
                     problems.push(format!("[{}x{} rebase editor] {problem}", size.x, size.y));
                 }
-                for label in ["Start Rebase", "⚡ Autosquash", "Drag a row to reorder"] {
+                for label in [
+                    "Start Rebase",
+                    "\u{E2DE} Autosquash",
+                    "Drag a row to reorder",
+                ] {
                     if !d
                         .texts
                         .iter()
@@ -361,7 +365,7 @@ fn e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window() {
                 };
                 let mut wanted = vec!["Shortcuts (Cheat Sheet)"];
                 if size.y >= 760.0 {
-                    wanted.extend(["📥 Import…", "↺ Reset Defaults"]);
+                    wanted.extend(["\u{E010} Import…", "\u{E038} Reset Defaults"]);
                 }
                 for label in wanted {
                     if !whole(&d, label) {

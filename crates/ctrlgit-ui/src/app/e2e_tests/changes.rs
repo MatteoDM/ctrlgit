@@ -552,7 +552,7 @@ fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
             d.type_text("half written");
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
             d.context_click_label("base");
-            d.click_label("🏷 Create Tag Here...");
+            d.click_label("\u{E478} Create Tag Here...");
             d.type_text("v1");
             d.key(Key::Enter, Modifiers::COMMAND);
             d.run_until("the tag", |app| {
@@ -1456,7 +1456,7 @@ fn e2e_export_import_patch_and_archive() {
         d.click_label("Test Patch Cleanliness (apply --check)");
         d.settle();
         assert!(
-            d.has("✓ Patch applies cleanly without conflicts."),
+            d.has("\u{E182} Patch applies cleanly without conflicts."),
             "cleanliness check should succeed"
         );
 

@@ -793,7 +793,7 @@ impl HostingBrowser {
             ui_px(120.0),
             |ui| {
                 refresh = ui
-                    .button("⟳ Refresh")
+                    .button("\u{E094} Refresh")
                     .on_hover_text("List the namespaces and repositories again")
                     .clicked();
                 edit = ui

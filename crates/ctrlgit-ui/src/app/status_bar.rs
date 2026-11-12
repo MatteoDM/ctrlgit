@@ -30,7 +30,7 @@ impl CtrlGitApp {
                         format!("Git Console ({})", logs_len)
                     };
                     if err_count > 0 {
-                        console_label.push_str(&format!(" ⚠ {}", err_count));
+                        console_label.push_str(&format!(" \u{E4E0} {}", err_count));
                     }
 
                     let has_editor = ctrlgit_core::is_editor_available(&self.config.editor_command);

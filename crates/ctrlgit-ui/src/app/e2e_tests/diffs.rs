@@ -399,7 +399,7 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
             app.config.ai.endpoint = "http://127.0.0.1:9".into();
         });
         d.settle();
-        d.click_label("✨ AI Generate");
+        d.click_label("\u{E6A2} AI Generate");
         assert!(
             status_text(&d.app).contains("Ollama (llama3) at 127.0.0.1:9"),
             "{}",
@@ -427,7 +427,7 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
             "{:?}",
             d.visible_labels()
         );
-        d.click_label("⚡ Test Connection");
+        d.click_label("\u{E2DE} Test Connection");
         d.run_until("the test to end", |app| {
             app.settings_state.ai_test_status.is_some()
         });
@@ -459,7 +459,7 @@ fn e2e_rebase_editor_rewords_several_selected_commits() {
             d.app.selected_hashes = commits;
 
             d.context_click_label("second");
-            d.click_label("✏ Edit messages of 2 commits...");
+            d.click_label("\u{E3B4} Edit messages of 2 commits...");
             assert!(
                 d.app.rebase_editor.is_some(),
                 "the editor replaces the graph"
@@ -601,7 +601,7 @@ fn e2e_diffs_and_refreshes_start_no_git_process() {
         d.key(Key::Escape, Modifiers::NONE);
 
         d.context_click_label("second");
-        d.click_label("🏷 Create Tag Here...");
+        d.click_label("\u{E478} Create Tag Here...");
         match d.app.prompt_modal.as_mut() {
             Some(PromptModal::CreateTag { name, .. }) => *name = "v1".into(),
             _ => panic!("expected the tag dialog"),
@@ -639,15 +639,15 @@ fn e2e_settings_lfs_actions_run_on_the_job_queue() {
         d.settle();
 
         if !ctrlgit_core::ops::is_lfs_installed() {
-            d.click_label("🧹 Prune LFS Cache Now");
+            d.click_label("\u{EC54} Prune LFS Cache Now");
             assert_eq!(
                 d.app.settings_state.lfs_actions_pending, 0,
                 "nothing to run without git-lfs"
             );
-            assert!(d.has("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files."));
+            assert!(d.has("\u{E4E0} git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files."));
             return;
         }
-        d.click_label("🧹 Prune LFS Cache Now");
+        d.click_label("\u{EC54} Prune LFS Cache Now");
         assert_eq!(
             d.app.settings_state.lfs_actions_pending, 1,
             "queued, not run in the click's frame"
@@ -694,7 +694,7 @@ fn e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs() {
             assert!(d.has("locked by Alice, since 2026-11-01"));
             assert!(d.has("locked by Me (you), since 2026-11-01"));
             assert_eq!(
-                d.count_text("🔓 Unlock"),
+                d.count_text("\u{E306} Unlock"),
                 1,
                 "only your own lock is released plainly"
             );
@@ -1301,7 +1301,7 @@ fn e2e_diff_banner_stage_and_unstage_hunk_buttons() {
         open_unstaged_diff(&mut d, "hunk.txt", "+BLOCK1_A");
 
         // Check buttons exist on the hunk banners (both hunks have stage & discard buttons)
-        let mut stage_buttons = d.widget_matches("+ Stage Hunk");
+        let mut stage_buttons = d.widget_matches("\u{E3D4} Stage Hunk");
         assert_eq!(stage_buttons.len(), 2, "each hunk has a stage button");
         stage_buttons.sort_by(|a, b| a.center.y.partial_cmp(&b.center.y).unwrap());
 

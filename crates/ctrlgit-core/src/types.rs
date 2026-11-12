@@ -279,23 +279,19 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Paths folder by folder in [`natural_cmp`] order: the order a tree of them is drawn in.
+/// Paths folder by folder, the order a tree of them is drawn in: at each level the folders
+/// before the files, as a file manager lists them, then names in [`natural_cmp`] order.
 pub fn natural_path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut x = a.split('/');
-    let mut y = b.split('/');
-    loop {
-        match (x.next(), y.next()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-            (Some(p), Some(q)) => {
-                let order = natural_cmp(p, q);
-                if order != std::cmp::Ordering::Equal {
-                    return order;
-                }
-            }
+    let (xs, ys): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
+        // A name with more after it is a folder at this level.
+        let (x_folder, y_folder) = (i + 1 < xs.len(), i + 1 < ys.len());
+        let order = y_folder.cmp(&x_folder).then_with(|| natural_cmp(x, y));
+        if order != std::cmp::Ordering::Equal {
+            return order;
         }
     }
+    xs.len().cmp(&ys.len())
 }
 
 /// Puts files in the order their tree shows them, so a flat list, a tree and stepping through
@@ -806,15 +802,19 @@ mod natural_order_tests {
             "src/f2.rs",
         ];
         paths.sort_by(|a, b| natural_path_cmp(a, b));
+        // Folders before files at every level, as the tree draws them.
         assert_eq!(
             paths,
             [
                 "a/x.txt",
-                "a-b.txt",
+                "src/ui/u2.rs",
                 "src/f2.rs",
                 "src/f10.rs",
-                "src/ui/u2.rs"
+                "a-b.txt"
             ]
         );
+        let mut paths = vec!["README.md", "docs/guide.md", "a.txt", "Zeta/z.txt"];
+        paths.sort_by(|a, b| natural_path_cmp(a, b));
+        assert_eq!(paths, ["docs/guide.md", "Zeta/z.txt", "a.txt", "README.md"]);
     }
 }

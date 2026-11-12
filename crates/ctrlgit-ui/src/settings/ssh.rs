@@ -436,7 +436,7 @@ pub(super) fn account_key_row(
             if ui
                 .add_enabled(
                     able && busy.is_none(),
-                    egui::Button::new(format!("🔑 Add SSH Key to {}", kind.label())),
+                    egui::Button::new(format!("\u{E2D6} Add SSH Key to {}", kind.label())),
                 )
                 .on_hover_text("Add CtrlGit's public key (Settings → SSH) to this account")
                 .on_disabled_hover_text("Connect the account first")
@@ -452,7 +452,7 @@ pub(super) fn account_key_row(
                 );
             }
         } else if ui
-            .button("🔑 Generate SSH Key…")
+            .button("\u{E2D6} Generate SSH Key…")
             .on_hover_text(format!(
                 "Make a new SSH key in Settings → SSH and add it to {}",
                 kind.label()
@@ -756,7 +756,7 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
         if ui
             .add_enabled(
                 public_line.is_some(),
-                egui::Button::new("📋 Copy Public Key"),
+                egui::Button::new("\u{E1CA} Copy Public Key"),
             )
             .on_hover_text("Copy the public key, to paste it in a service's SSH keys page")
             .clicked()
@@ -767,7 +767,7 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
         }
         if ssh.generate.is_none()
             && ui
-                .button("🔑 Generate New Key…")
+                .button("\u{E2D6} Generate New Key…")
                 .on_hover_text("Make a new ed25519 key pair in ~/.ssh and use it")
                 .clicked()
         {
@@ -1035,7 +1035,7 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
     }
     ui.horizontal(|ui| {
         // The button first: the path, shortened with "…", takes the width it leaves.
-        if ui.small_button("⟳ Refresh").clicked() && ssh.known_hosts_rx.is_none() {
+        if ui.small_button("\u{E094} Refresh").clicked() && ssh.known_hosts_rx.is_none() {
             ssh.known_hosts = None;
         }
         if let Some(path) = &path {
@@ -1096,7 +1096,7 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
                         }
                     } else if let Some(name) = &name
                         && ui
-                            .small_button("✕")
+                            .small_button("\u{E4F6}")
                             .on_hover_text(format!(
                                 "Forget {name}: ssh asks to trust it again next time"
                             ))

@@ -153,9 +153,9 @@ pub fn render_conflict_merge(
                 ui.colored_label(
                     incoming_color(),
                     if active_locked && !ai_in_view {
-                        "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
+                        "\u{E3B4} This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
                     } else {
-                        "✎ Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
+                        "\u{E3B4} Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
                     },
                 );
                 if ui.small_button("Discard edits").clicked() {
@@ -243,7 +243,7 @@ fn render_header(
         180.0,
         |ui| {
             if ui
-                .add(egui::Button::new("✕").frame(false))
+                .add(egui::Button::new("\u{E4F6}").frame(false))
                 .on_hover_text("Close the merge tool (Esc)")
                 .clicked()
             {
@@ -392,7 +392,7 @@ fn render_output_toolbar(
             }
             if state.shared_lines(active) > 0 {
                 let label = if state.combined.get(active).copied().unwrap_or(false) {
-                    "✓ Combine"
+                    "\u{E182} Combine"
                 } else {
                     "Combine"
                 };
@@ -824,7 +824,11 @@ fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered:
     ui.painter().text(
         check.center(),
         egui::Align2::CENTER_CENTER,
-        if taken == Taken::All { "✓" } else { "–" },
+        if taken == Taken::All {
+            "\u{E182}"
+        } else {
+            "–"
+        },
         FontId::proportional(12.0),
         text_on(diff_add()),
     );
@@ -1231,7 +1235,7 @@ fn render_output_editor(
                 let (fill, letter, color) = match origin {
                     Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
                     Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
-                    Origin::Manual => (None, "✎", Color32::GRAY),
+                    Origin::Manual => (None, "\u{E3B4}", Color32::GRAY),
                     Origin::Ai(confidence) => (Some(ai_color(*confidence)), "AI", ai_color(*confidence)),
                     Origin::Unresolved(_) => (Some(unresolved_color()), "", Color32::GRAY),
                     Origin::Common => (None, "", Color32::GRAY),

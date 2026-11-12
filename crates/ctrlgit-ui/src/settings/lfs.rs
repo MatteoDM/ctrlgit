@@ -98,9 +98,9 @@ pub(super) fn render_git_lfs_section(
                 let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
                 ui.horizontal_wrapped(|ui| {
                     if lfs_installed {
-                        ui.label(egui::RichText::new("✓ git-lfs is installed").color(success()).strong());
+                        ui.label(egui::RichText::new("\u{E182} git-lfs is installed").color(success()).strong());
                     } else {
-                        ui.label(egui::RichText::new("⚠ git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files.").color(warning()).strong());
+                        ui.label(egui::RichText::new("\u{E4E0} git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files.").color(warning()).strong());
                     }
                 });
                 ui.add_space(4.0);
@@ -111,7 +111,7 @@ pub(super) fn render_git_lfs_section(
                 let filters_missing = lfs_installed && local_lfs.filters_configured == Some(false);
                 ui.horizontal_wrapped(|ui| {
                     if local_lfs.has_lfs_attributes {
-                        ui.label(egui::RichText::new("✓ Git LFS is configured in this repository (.gitattributes)").color(info()));
+                        ui.label(egui::RichText::new("\u{E182} Git LFS is configured in this repository (.gitattributes)").color(info()));
                     } else {
                         ui.label(egui::RichText::new("Git LFS is not yet active in this repository: track a pattern below to start.").color(text_muted()));
                     }
@@ -120,7 +120,7 @@ pub(super) fn render_git_lfs_section(
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "⚠ Git doesn't run the LFS filter here (git lfs install was never run): tracked files would be committed whole and checked out as pointers.",
+                            "\u{E4E0} Git doesn't run the LFS filter here (git lfs install was never run): tracked files would be committed whole and checked out as pointers.",
                         )
                         .color(warning()),
                     );
@@ -155,7 +155,7 @@ pub(super) fn render_git_lfs_section(
                                 .color(warning()),
                             );
                             if ui
-                                .add_enabled(idle, egui::Button::new("⬇ Download Them"))
+                                .add_enabled(idle, egui::Button::new("\u{E20C} Download Them"))
                                 .on_hover_text("Downloads the LFS files of the checked-out commit (git lfs pull)")
                                 .clicked()
                             {
@@ -212,7 +212,7 @@ pub(super) fn render_git_lfs_section(
                 ui.horizontal_wrapped(|ui| {
                     let keep = config.lfs_prune_older_than_days;
                     if ui
-                        .add_enabled(idle, egui::Button::new("🧹 Prune LFS Cache Now"))
+                        .add_enabled(idle, egui::Button::new("\u{EC54} Prune LFS Cache Now"))
                         .on_hover_text(format!(
                             "Deletes local LFS objects not needed by the checked-out commit, unpushed commits or the commits of the last {keep} days (git lfs prune)"
                         ))
@@ -225,7 +225,7 @@ pub(super) fn render_git_lfs_section(
                         }
                     }
 
-                    if ui.add_enabled(idle, egui::Button::new("⬇ Pull LFS Files")).on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
+                    if ui.add_enabled(idle, egui::Button::new("\u{E20C} Pull LFS Files")).on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
@@ -233,7 +233,7 @@ pub(super) fn render_git_lfs_section(
                         }
                     }
 
-                    if ui.add_enabled(idle, egui::Button::new("📦 Fetch All LFS Objects")).on_hover_text("Downloads all Git LFS objects for all branches and references").clicked() {
+                    if ui.add_enabled(idle, egui::Button::new("\u{E00C} Fetch All LFS Objects")).on_hover_text("Downloads all Git LFS objects for all branches and references").clicked() {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
@@ -310,7 +310,7 @@ pub(super) fn render_git_lfs_section(
                                 .desired_width(200.0),
                         );
                         let add_clicked = ui
-                            .add_enabled(idle, egui::Button::new("+ Track Pattern"))
+                            .add_enabled(idle, egui::Button::new("\u{E3D4} Track Pattern"))
                             .clicked()
                             || (idle
                                 && resp.lost_focus()
@@ -367,7 +367,7 @@ pub(super) fn render_git_lfs_section(
                         && ui
                             .add_enabled(
                                 local_lfs.has_lfs_attributes,
-                                egui::Button::new("↻ Refresh").small(),
+                                egui::Button::new("\u{E094} Refresh").small(),
                             )
                             .on_hover_text("Ask the LFS server again (git lfs locks)")
                             .clicked()

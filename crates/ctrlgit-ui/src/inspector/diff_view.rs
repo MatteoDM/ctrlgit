@@ -1825,8 +1825,13 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     requested_action = Some(DiffAction::UnstageHunk(hunk));
                 }
             } else {
-                let (_, clicked_stage) =
-                    draw_btn(right_cursor, 86.0, "+ Stage Hunk", success(), "stage");
+                let (_, clicked_stage) = draw_btn(
+                    right_cursor,
+                    86.0,
+                    "\u{E3D4} Stage Hunk",
+                    success(),
+                    "stage",
+                );
                 right_cursor -= 86.0 + 6.0;
                 if clicked_stage {
                     requested_action = Some(DiffAction::StageHunk(hunk));

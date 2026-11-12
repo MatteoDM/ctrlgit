@@ -232,12 +232,12 @@ fn test_card(
             let size = vec2(104.0, 30.0);
             let answers = [
                 (
-                    solid_button("✓ Good", Tone::Success),
+                    solid_button("\u{E182} Good", Tone::Success),
                     BisectVerdict::Good,
                     "The problem is not there (G)",
                 ),
                 (
-                    solid_button("✗ Bad", Tone::Danger),
+                    solid_button("\u{E4F6} Bad", Tone::Danger),
                     BisectVerdict::Bad,
                     "The problem is there (B)",
                 ),

@@ -138,7 +138,7 @@ ctrlgit/
         │   │   ├── commit_info.rs # The selected commit's information card
         │   │   ├── conflict_merge/ # Three-way merge tool: state, ai, layout, find, render; tests/
         │   │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
-        │   │   ├── file_tree.rs  # Stage file tree & flat file list (folders before files: TreeName, tree_path_cmp)
+        │   │   ├── file_tree.rs  # Stage file tree & flat file list (folders before files: TreeName, as types::natural_path_cmp sorts every list)
         │   │   ├── hex_diff.rs   # Hex dump diff viewer
         │   │   ├── history_view.rs # A file's history: its commits and the diff of the one selected
         │   │   ├── image_diff.rs # Image diff: 2-Up, Swipe, Onion Skin
@@ -344,8 +344,13 @@ A comparison can change thousands of files, so the tab costs what is on screen:
 - **Icons**: `Codicon` names an icon; `paint_codicon` draws its glyph from the bundled Phosphor
   font (`assets/fonts/Phosphor.ttf`, regular weight, MIT), centred on the glyph's drawn bounds.
   `install_icon_font` puts the font after the text font in the proportional family (it also maps
-  a-z). `paint_file_status` draws a file's git status (M, A, D, R, ?, C) as a tinted square with
-  a symbol; use it for every file list.
+  a-z) and last in the monospace one. `paint_file_status` draws a file's git status (M, A, D, R,
+  ?, C) as a tinted square with a symbol; use it for every file list.
+- **Icons in labels**: a menu item, button or status that starts with an icon writes the
+  Phosphor glyph as an escape in its text (`"\u{E4A6} Delete Branch"`, the codes are those of
+  `Codicon::glyph`, or any Phosphor icon's), never an emoji: emoji come from another font, with
+  their own colours, sizes and baselines on each system, while a glyph takes the text's colour
+  and size. Arrows and marks that are part of a sentence (`↑3`, `→`, `▼`) stay text.
 
 ### 4.6 Text That Fits (`fit.rs`)
 Branch, tag, remote and file names have no length limit, so variable text never decides the

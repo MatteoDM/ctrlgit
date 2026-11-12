@@ -97,7 +97,7 @@ impl DropAction {
     pub fn label(&self) -> String {
         match self {
             DropAction::FastForward { branch, to } => {
-                format!("⏩ Fast-forward '{branch}' to '{to}'")
+                format!("\u{E6A6} Fast-forward '{branch}' to '{to}'")
             }
             DropAction::Merge { source, into } => format!("Merge '{source}' into '{into}'"),
             DropAction::Rebase { branch, onto } => format!("Rebase '{branch}' onto '{onto}'"),
@@ -110,22 +110,24 @@ impl DropAction {
             } => {
                 let target = format!("{remote}/{remote_branch}");
                 if *force {
-                    format!("⚠️ Force Push (with lease) '{local}' to '{target}'")
+                    format!("\u{E4E0} Force Push (with lease) '{local}' to '{target}'")
                 } else if *set_upstream {
-                    format!("🔗 Push '{local}' and set upstream to '{target}'")
+                    format!("\u{E2E2} Push '{local}' and set upstream to '{target}'")
                 } else {
-                    format!("🚀 Push '{local}' to '{target}'")
+                    format!("\u{E4C0} Push '{local}' to '{target}'")
                 }
             }
-            DropAction::Compare { base, head } => format!("🔍 Compare '{head}' with '{base}'"),
+            DropAction::Compare { base, head } => {
+                format!("\u{E30C} Compare '{head}' with '{base}'")
+            }
             DropAction::CheckoutRemote {
                 remote_branch,
                 local_name,
             } => {
-                format!("✓ Check out '{local_name}' (tracking '{remote_branch}')")
+                format!("\u{E182} Check out '{local_name}' (tracking '{remote_branch}')")
             }
             DropAction::CreatePullRequest { head, base } => {
-                format!("🌐 Create Pull Request ('{head}' → '{base}')")
+                format!("\u{E288} Create Pull Request ('{head}' → '{base}')")
             }
         }
     }
@@ -236,9 +238,9 @@ pub fn remote_branch_menu(
     let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
     let local_exists = repo.branches.iter().any(|b| b.name == local);
     let checkout_label = if local_exists {
-        format!("✓ Checkout '{local}'")
+        format!("\u{E182} Checkout '{local}'")
     } else {
-        format!("✓ Checkout as '{local}' (tracking '{name}')")
+        format!("\u{E182} Checkout as '{local}' (tracking '{name}')")
     };
     item(
         ui,
@@ -249,7 +251,7 @@ pub fn remote_branch_menu(
     if let Some(branch) = local_to_reset(repo, name) {
         item(
             ui,
-            egui::RichText::new(format!("↺ Reset Local '{}' to Here...", branch.name))
+            egui::RichText::new(format!("\u{E038} Reset Local '{}' to Here...", branch.name))
                 .color(warning())
                 .into(),
             "Move the local branch to this remote branch, dropping commits only it has: after a rebase or force push on the remote",
@@ -262,7 +264,7 @@ pub fn remote_branch_menu(
         if behind {
             item(
                 ui,
-                format!("⏩ Fast-forward '{current}' to '{name}'").into(),
+                format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
                 "git merge --ff-only",
                 BranchAction::FastForwardCurrent(name.to_string()),
             );
@@ -286,7 +288,7 @@ pub fn remote_branch_menu(
         if head != hash {
             item(
                 ui,
-                format!("⇄ Compare '{name}' with '{current}'").into(),
+                format!("\u{E0A0} Compare '{name}' with '{current}'").into(),
                 "",
                 BranchAction::Compare {
                     base: current.to_string(),
@@ -298,13 +300,13 @@ pub fn remote_branch_menu(
     ui.separator();
     item(
         ui,
-        "+ Create Branch Here...".into(),
+        "\u{E3D4} Create Branch Here...".into(),
         "",
         BranchAction::CreateBranchPrompt(name.to_string()),
     );
     item(
         ui,
-        "🏷 Create Tag Here...".into(),
+        "\u{E478} Create Tag Here...".into(),
         "",
         BranchAction::CreateTagPrompt(name.to_string()),
     );
@@ -317,22 +319,22 @@ pub fn remote_branch_menu(
     if is_solo_ref(repo, &remote_solo_ref(name)) {
         item(
             ui,
-            "✕ Show All Branches (exit solo)".into(),
+            "\u{E4F6} Show All Branches (exit solo)".into(),
             "",
             BranchAction::ExitSolo,
         );
     } else {
         item(
             ui,
-            "🎯 Solo this Branch in Graph".into(),
+            "\u{E47C} Solo this Branch in Graph".into(),
             "",
             BranchAction::SoloRemote(name.to_string()),
         );
     }
     let mute_label = if muted {
-        "👁 Show Branch in Graph (Unmute)"
+        "\u{E220} Show Branch in Graph (Unmute)"
     } else {
-        "👁 Hide Branch in Graph (Mute)"
+        "\u{E220} Hide Branch in Graph (Mute)"
     };
     item(
         ui,
@@ -343,7 +345,7 @@ pub fn remote_branch_menu(
     ui.separator();
     item(
         ui,
-        "📋 Copy Branch Name".into(),
+        "\u{E1CA} Copy Branch Name".into(),
         "",
         BranchAction::CopyName(name.to_string()),
     );
@@ -932,11 +934,15 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     if branch.current {
         if branch.upstream.is_some() {
             let pull = ctrlgit_core::ops::PullMode::from_setting(&repo.default_pull);
-            item(ui, format!("⬇ {}", pull.label()).into(), BranchAction::Pull);
+            item(
+                ui,
+                format!("\u{E20C} {}", pull.label()).into(),
+                BranchAction::Pull,
+            );
         }
         let push_label = branch.upstream.as_ref().map_or_else(
-            || "⬆ Push and set upstream".to_string(),
-            |upstream| format!("⬆ Push to {}", upstream.name),
+            || "\u{E4C0} Push and set upstream".to_string(),
+            |upstream| format!("\u{E4C0} Push to {}", upstream.name),
         );
         item(ui, push_label.into(), BranchAction::Push);
         if let Some(upstream) = &branch.upstream {
@@ -948,7 +954,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             if !upstream.gone {
                 item(
                     ui,
-                    format!("⇄ Compare with '{}'", upstream.name).into(),
+                    format!("\u{E0A0} Compare with '{}'", upstream.name).into(),
                     BranchAction::Compare {
                         base: upstream.name.clone(),
                         head: name.clone(),
@@ -959,7 +965,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     } else {
         item(
             ui,
-            "✓ Checkout Branch".into(),
+            "\u{E182} Checkout Branch".into(),
             BranchAction::Checkout(name.clone()),
         );
         if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
@@ -968,7 +974,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             if current_behind != Some(false) && head != branch.hash {
                 item(
                     ui,
-                    format!("⏩ Fast-forward '{current}' to '{name}'").into(),
+                    format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
                     BranchAction::FastForwardCurrent(name.clone()),
                 );
             }
@@ -994,7 +1000,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             }
             item(
                 ui,
-                format!("⇄ Compare '{name}' with '{current}'").into(),
+                format!("\u{E0A0} Compare '{name}' with '{current}'").into(),
                 BranchAction::Compare {
                     base: current.to_string(),
                     head: name.clone(),
@@ -1005,12 +1011,12 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     ui.separator();
     item(
         ui,
-        "+ Create Branch Here...".into(),
+        "\u{E3D4} Create Branch Here...".into(),
         BranchAction::CreateBranchPrompt(name.clone()),
     );
     item(
         ui,
-        "🏷 Create Tag Here...".into(),
+        "\u{E478} Create Tag Here...".into(),
         BranchAction::CreateTagPrompt(name.clone()),
     );
     item(
@@ -1021,55 +1027,55 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     if is_solo(repo, name) {
         item(
             ui,
-            "✕ Show All Branches (exit solo)".into(),
+            "\u{E4F6} Show All Branches (exit solo)".into(),
             BranchAction::ExitSolo,
         );
     } else {
         item(
             ui,
-            "🎯 Solo this Branch in Graph".into(),
+            "\u{E47C} Solo this Branch in Graph".into(),
             BranchAction::Solo(name.clone()),
         );
     }
     if is_muted(repo, name) {
         item(
             ui,
-            "👁 Show Branch in Graph (Unmute)".into(),
+            "\u{E220} Show Branch in Graph (Unmute)".into(),
             BranchAction::ToggleMute(name.clone()),
         );
     } else {
         item(
             ui,
-            "👁 Hide Branch in Graph (Mute)".into(),
+            "\u{E220} Hide Branch in Graph (Mute)".into(),
             BranchAction::ToggleMute(name.clone()),
         );
     }
     ui.separator();
     item(
         ui,
-        "✏ Rename Branch...".into(),
+        "\u{E3B4} Rename Branch...".into(),
         BranchAction::RenamePrompt(name.clone()),
     );
     item(
         ui,
-        "📋 Copy Branch Name".into(),
+        "\u{E1CA} Copy Branch Name".into(),
         BranchAction::CopyName(name.clone()),
     );
     item(
         ui,
-        "📦 Export Branch as Archive...".into(),
+        "\u{E00C} Export Branch as Archive...".into(),
         BranchAction::ExportArchive(name.clone()),
     );
     if !branch.current {
         ui.separator();
         item(
             ui,
-            "🗑 Delete Branch".into(),
+            "\u{E4A6} Delete Branch".into(),
             BranchAction::Delete(name.clone()),
         );
         item(
             ui,
-            egui::RichText::new("🗑 Force Delete (-D)...")
+            egui::RichText::new("\u{E4A6} Force Delete (-D)...")
                 .color(danger())
                 .into(),
             BranchAction::ForceDeletePrompt(name.clone()),

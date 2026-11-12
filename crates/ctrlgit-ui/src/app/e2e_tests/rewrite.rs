@@ -191,7 +191,7 @@ fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
             // Both rebase, merge, push and compare are offered
             assert!(d.has("Rebase 'feature' onto 'origin/main'"));
             assert!(d.has("Merge 'origin/main' into 'feature'"));
-            assert!(d.has("🚀 Push 'feature' to 'origin/main'"));
+            assert!(d.has("\u{E4C0} Push 'feature' to 'origin/main'"));
 
             // Click Rebase
             d.click_label("Rebase 'feature' onto 'origin/main'");
@@ -288,7 +288,7 @@ fn e2e_graph_rewords_an_older_commit_through_a_rebase() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("base");
-            d.click_label("✏ Edit commit message...");
+            d.click_label("\u{E3B4} Edit commit message...");
             // What the rewrite involves is read in the background; the button waits for it.
             d.run_until("what the rewrite involves", |app| {
                 !matches!(
@@ -466,7 +466,11 @@ fn e2e_bisect_finds_the_commit_that_broke_it() {
             let broken = fs::read_to_string(repo.join("state.txt"))
                 .unwrap()
                 .starts_with("broken");
-            d.click_label(if broken { "✗ Bad" } else { "✓ Good" });
+            d.click_label(if broken {
+                "\u{E4F6} Bad"
+            } else {
+                "\u{E182} Good"
+            });
             d.run_until("the next answer to be read", |app| {
                 app.local_jobs_pending == 0
                     && !app.is_refreshing
@@ -1130,7 +1134,7 @@ fn e2e_a_commit_dropped_on_another_is_squashed_or_fixed_up_only_when_chosen() {
             assert_eq!(subjects(&repo), "third\nsecond\nbase\n");
 
             drop_on_second(&mut d, &third);
-            d.click_label("⚡ Fixup (Keep Target Message)");
+            d.click_label("\u{E2DE} Fixup (Keep Target Message)");
             d.run_until("the fixup", |app| {
                 app.local_jobs_pending == 0 && status_text(app).starts_with("Fixed up")
             });
@@ -1160,7 +1164,7 @@ fn e2e_a_commit_dropped_on_another_is_squashed_or_fixed_up_only_when_chosen() {
                 target_summary: "second".to_string(),
             });
             d.settle();
-            d.click_label("🔨 Squash (Combine Messages)");
+            d.click_label("\u{E466} Squash (Combine Messages)");
             d.run_until("the squash", |app| {
                 app.local_jobs_pending == 0 && status_text(app).starts_with("Squashed")
             });

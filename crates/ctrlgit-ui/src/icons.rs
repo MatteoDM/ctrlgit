@@ -90,6 +90,12 @@ pub fn install_icon_font(ctx: &egui::Context) {
         .or_default();
     let at = proportional.len().min(1);
     proportional.insert(at, ICON_FONT_NAME.to_owned());
+    // Last for code: a label in the code font may start with an icon too (the console's ✔).
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .push(ICON_FONT_NAME.to_owned());
     ctx.set_fonts(fonts);
 }
 
@@ -566,6 +572,41 @@ pub fn codicon_icon_toggle_button_enabled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Labels draw their icons with the Phosphor glyphs of the icon font, never with emoji, which
+    /// each system draws from another font in its own colours and sizes (or not at all): no
+    /// emoji in the code of the crate, comments aside.
+    #[test]
+    fn labels_use_the_icon_font_not_emoji() {
+        fn emoji(ch: char) -> bool {
+            matches!(
+                u32::from(ch),
+                0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B06 | 0x2B07 | 0x23E9 | 0xFE0F
+            )
+        }
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("read the sources") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("a source file");
+                    for (number, line) in text.lines().enumerate() {
+                        let code = line.split("//").next().unwrap_or_default();
+                        if code.chars().any(emoji) {
+                            found.push(format!("{}:{}", path.display(), number + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(found.is_empty(), "emoji in labels: {found:#?}");
+    }
 
     const ALL_CODICONS: &[Codicon] = &[
         Codicon::GitBranch,

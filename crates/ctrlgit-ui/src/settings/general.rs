@@ -340,7 +340,7 @@ pub(super) fn render_general_section(
                         let is_active = state.editor_command_input.trim() == cmd;
                         let is_avail = ctrlgit_core::is_editor_available(cmd);
                         let label = if is_avail {
-                            format!("{} ✓", name)
+                            format!("{} \u{E182}", name)
                         } else {
                             name.to_string()
                         };
@@ -501,7 +501,7 @@ pub(super) fn render_general_section(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
-                                        .small_button("✕")
+                                        .small_button("\u{E4F6}")
                                         .on_hover_text("Remove from recent list")
                                         .clicked()
                                     {
@@ -602,14 +602,14 @@ pub(super) fn render_general_section(
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .button("📤 Export Settings to File…")
+                        .button("\u{EE52} Export Settings to File…")
                         .on_hover_text("Save all settings and custom themes to a JSON file")
                         .clicked()
                     {
                         state.request_export_settings_picker = true;
                     }
                     if ui
-                        .button("📥 Import Settings from File…")
+                        .button("\u{E010} Import Settings from File…")
                         .on_hover_text("Load settings and custom themes from a JSON file")
                         .clicked()
                     {
@@ -775,7 +775,7 @@ fn render_merge_tool_card(
                         .unwrap_or(false);
                     let active = state.merge_tool_input.trim() == preset.command;
                     let label = if installed {
-                        format!("{} ✓", preset.name)
+                        format!("{} \u{E182}", preset.name)
                     } else {
                         preset.name.to_string()
                     };

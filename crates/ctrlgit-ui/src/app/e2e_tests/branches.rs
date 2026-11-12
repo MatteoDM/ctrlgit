@@ -41,7 +41,7 @@ fn e2e_sidebar_checks_out_a_branch_from_its_context_menu() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("Local branch topic");
-            d.click_label("✓ Checkout Branch");
+            d.click_label("\u{E182} Checkout Branch");
             d.run_until("the branch checkout to finish", |app| {
                 app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("topic")
             });
@@ -63,7 +63,7 @@ fn e2e_sidebar_deletes_a_merged_branch_from_its_context_menu() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("Local branch old");
-            d.click_label("🗑 Delete Branch");
+            d.click_label("\u{E4A6} Delete Branch");
             d.run_until("the branch to disappear from the sidebar state", |app| {
                 app.repo_state
                     .as_ref()
@@ -162,7 +162,7 @@ fn e2e_force_removing_a_worktree_asks_first() {
         });
         d.settle_until_still();
         d.context_click_label("side-tree");
-        d.click_label("⚠ Force Remove Worktree");
+        d.click_label("\u{E4E0} Force Remove Worktree");
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::DestructiveConfirm {
@@ -174,7 +174,7 @@ fn e2e_force_removing_a_worktree_asks_first() {
         assert!(side.join("work.txt").exists());
 
         d.context_click_label("side-tree");
-        d.click_label("⚠ Force Remove Worktree");
+        d.click_label("\u{E4E0} Force Remove Worktree");
         d.click_label("Force remove worktree");
         d.run_until("the worktree to be removed", |app| {
             app.local_jobs_pending == 0
@@ -224,7 +224,7 @@ fn e2e_graph_context_menu_creates_a_branch_at_a_commit() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("base");
-            d.click_label("+ Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here...");
             d.type_text("from-base");
             d.click_label("Create & Checkout");
             d.run_until("the branch to be created at the commit", |app| {
@@ -272,7 +272,7 @@ fn e2e_graph_creates_a_tag_at_a_commit() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("base");
-        d.click_label("🏷 Create Tag Here...");
+        d.click_label("\u{E478} Create Tag Here...");
         d.type_text("v0.1-e2e");
         d.click_label("Create Tag");
         // The dialog closes at once and `git tag` runs in the background: wait for its result.
@@ -387,7 +387,7 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
         // The commit menu offers rename for each local branch on the commit.
         d.context_click_label("second");
         assert!(
-            d.has("✏ Rename branch 'topic'..."),
+            d.has("\u{E3B4} Rename branch 'topic'..."),
             "{:?}",
             d.visible_labels()
         );
@@ -398,9 +398,9 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
         let main = d.target("Branch label main").expect("main label");
         hover(&mut d, main);
         d.context_click_label("Branch label topic");
-        assert!(d.has("✓ Checkout Branch"));
-        assert!(d.has("🗑 Delete Branch"));
-        d.click_label("✏ Rename Branch...");
+        assert!(d.has("\u{E182} Checkout Branch"));
+        assert!(d.has("\u{E4A6} Delete Branch"));
+        d.click_label("\u{E3B4} Rename Branch...");
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::RenameBranch { .. })
@@ -472,7 +472,7 @@ fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
                 ("topic", "main")
             );
             assert!(d.has("Merge 'topic' into 'main'"));
-            d.click_label("⏩ Fast-forward 'main' to 'topic'");
+            d.click_label("\u{E6A6} Fast-forward 'main' to 'topic'");
             d.run_until("main to be fast-forwarded", |app| {
                 app.branch_drop_menu.is_none()
                     && app
@@ -505,7 +505,7 @@ fn e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches() {
             d.drag_label_onto("Local branch topic", "Branch label main");
             assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
             assert!(
-                !d.has("⏩ Fast-forward 'main' to 'topic'"),
+                !d.has("\u{E6A6} Fast-forward 'main' to 'topic'"),
                 "diverged branches cannot be fast-forwarded"
             );
             assert!(d.has("Rebase 'main' onto 'topic'"));
@@ -531,17 +531,17 @@ fn e2e_solo_mode_has_a_visible_exit_button() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("Branch label topic");
-        d.click_label("🎯 Solo this Branch in Graph");
+        d.click_label("\u{E47C} Solo this Branch in Graph");
         d.run_until("solo mode", |app| {
             app.solo_ref.as_deref() == Some("refs/heads/topic") && !app.is_refreshing
         });
         d.settle();
         // The branch's menu now offers the way out too.
         d.context_click_label("Branch label topic");
-        assert!(d.has("✕ Show All Branches (exit solo)"));
+        assert!(d.has("\u{E4F6} Show All Branches (exit solo)"));
         d.key(Key::Escape, Modifiers::NONE);
 
-        d.click_label("✕ Show All Branches");
+        d.click_label("\u{E4F6} Show All Branches");
         assert!(d.app.solo_ref.is_none());
     });
 }
@@ -562,7 +562,7 @@ fn e2e_solo_mode_lays_out_only_the_branch() {
         assert_eq!(d.app.graph_state.max_lanes, 2);
 
         d.context_click_label("Branch label main");
-        d.click_label("🎯 Solo this Branch in Graph");
+        d.click_label("\u{E47C} Solo this Branch in Graph");
         d.run_until("solo mode on main", solo_loaded);
         d.settle();
         let rows = graph_hashes(&d.app);
@@ -606,7 +606,7 @@ fn e2e_solo_mode_shows_the_upstream_and_hides_other_branches() {
             let mut d = Driver::open(&repo);
             d.settle();
             d.context_click_label("Branch label topic");
-            d.click_label("🎯 Solo this Branch in Graph");
+            d.click_label("\u{E47C} Solo this Branch in Graph");
             d.run_until("solo mode on topic", solo_loaded);
             d.settle();
 
@@ -630,7 +630,7 @@ fn e2e_solo_mode_shows_the_upstream_and_hides_other_branches() {
                 "the worktree of main is not labelled either"
             );
 
-            d.click_label("✕ Show All Branches");
+            d.click_label("\u{E4F6} Show All Branches");
             d.run_until("every branch again", solo_loaded);
             d.settle();
             assert!(graph_hashes(&d.app).contains(&other));
@@ -668,7 +668,11 @@ fn e2e_branch_tag_column_shows_the_first_label_and_opens_every_label_on_hover() 
             assert!(d.has("Tag label v1.0"), "{labels:?}");
             // Each label of the list has its own menu, and the list stays open while it is open.
             d.context_click_label("Branch label topic");
-            assert!(d.has("✏ Rename Branch..."), "{:?}", d.visible_labels());
+            assert!(
+                d.has("\u{E3B4} Rename Branch..."),
+                "{:?}",
+                d.visible_labels()
+            );
             d.key(Key::Escape, Modifiers::NONE);
             assert!(d.has("Tag label v1.0"), "{:?}", d.visible_labels());
 
@@ -753,7 +757,7 @@ fn e2e_solo_mode_ends_when_the_branch_is_deleted() {
         let mut d = Driver::open(&repo);
         d.settle();
         d.context_click_label("Branch label topic");
-        d.click_label("🎯 Solo this Branch in Graph");
+        d.click_label("\u{E47C} Solo this Branch in Graph");
         d.run_until("solo mode on topic", solo_loaded);
 
         git(&repo, &["branch", "-q", "-D", "topic"]);
@@ -854,7 +858,7 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
 
             // 1. Open CreateTag modal from commit context menu
             d.context_click_label("second");
-            d.click_label("🏷 Create Tag Here...");
+            d.click_label("\u{E478} Create Tag Here...");
             match d.app.prompt_modal.as_mut() {
                 Some(PromptModal::CreateTag { name, message, .. }) => {
                     *name = "v1.2.0".into();
@@ -935,7 +939,7 @@ fn e2e_sidebar_checks_out_a_tag() {
             .min_by(|a, b| a.x.total_cmp(&b.x))
             .unwrap_or_else(|| panic!("no tag in the sidebar: {:?}", d.visible_labels()));
         d.click_with(pos, PointerButton::Secondary);
-        d.click_label("✓ Checkout Tag (detached)");
+        d.click_label("\u{E182} Checkout Tag (detached)");
         d.run_until("the tag checkout", |app| {
             app.local_jobs_pending == 0
                 && app
@@ -1531,7 +1535,7 @@ fn e2e_muted_branches_and_rerere_info() {
         );
 
         // 4. Unmute all elements via banner
-        d.click_label("👁 Show All (Unmute All)");
+        d.click_label("\u{E220} Show All (Unmute All)");
         d.run_until("all elements to be unmuted", |app| {
             !app.is_refreshing
                 && app.muted_branches.is_empty()
@@ -1740,7 +1744,7 @@ fn e2e_a_hidden_branch_renamed_stays_hidden() {
         });
 
         d.context_click_label("Local branch hidden");
-        d.click_label("✏ Rename Branch...");
+        d.click_label("\u{E3B4} Rename Branch...");
         d.type_text("renamed");
         d.click_label("Rename Branch");
         d.run_until("the rename", |app| {
@@ -1780,7 +1784,7 @@ fn e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("five lines");
-            d.click_label("+ Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here...");
             d.type_text("feature/carried");
             d.click_label("Create & Checkout");
             // The branch shows as soon as a refresh sees it, while the job still applies the
@@ -1969,7 +1973,7 @@ fn e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced() {
             let mut d = Driver::open(&repo);
             let open_dialog = |d: &mut Driver| {
                 d.context_click_label("side work");
-                d.click_label("🗑 Delete all local branches on this commit (2 branches)...");
+                d.click_label("\u{E4A6} Delete all local branches on this commit (2 branches)...");
                 assert!(
                     matches!(
                         d.app.prompt_modal,
@@ -2029,7 +2033,7 @@ fn e2e_deleting_all_tags_on_a_commit_asks_first() {
         let mut d = Driver::open(&repo);
         let open_dialog = |d: &mut Driver| {
             d.context_click_label("base");
-            d.click_label("🗑 Delete all tags on this commit (2 tags)...");
+            d.click_label("\u{E4A6} Delete all tags on this commit (2 tags)...");
             assert!(
                 matches!(
                     d.app.prompt_modal,

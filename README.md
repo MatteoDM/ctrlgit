@@ -59,11 +59,11 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 
 ### 📦 Comprehensive Stash Operations
 - **Dedicated Stash Context Menu**: Right-click any stash commit in the graph to:
-  - **📥 Apply Stash**: Applies changes to the working tree and keeps the stash in the list (`git stash apply`).
-  - **🍿 Pop Stash**: Applies changes and immediately drops the stash (`git stash pop`).
-  - **🌿 Branch from Stash...**: Opens a modal to create and checkout a new branch directly from the stash state (`git stash branch <name> <ref>`).
-  - **🗑 Drop Stash**: Discards the stash entry safely (`git stash drop`).
-  - **📄 View Stash Diff in Stage**: Loads the full patch into the inspector.
+  - **Apply Stash**: Applies changes to the working tree and keeps the stash in the list (`git stash apply`).
+  - **Pop Stash**: Applies changes and immediately drops the stash (`git stash pop`).
+  - **Branch from Stash...**: Opens a modal to create and checkout a new branch directly from the stash state (`git stash branch <name> <ref>`).
+  - **Drop Stash**: Discards the stash entry safely (`git stash drop`).
+  - **View Stash Diff in Stage**: Loads the full patch into the inspector.
 - **Working Copy & Commit Context Stashing**:
   - Quick Stash all changes (including untracked files).
   - Stash Staged changes only (`--staged`).

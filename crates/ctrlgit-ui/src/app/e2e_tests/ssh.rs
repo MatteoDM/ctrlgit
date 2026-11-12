@@ -46,7 +46,7 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
             assert!(d.has("No key chosen"));
             assert_eq!(d.toggled("System (ssh as configured)"), Some(true));
 
-            d.click_label("🔑 Generate New Key…");
+            d.click_label("\u{E2D6} Generate New Key…");
             let private = area.join(".ssh").join("ctrlgit_ed25519");
             let public = area.join(".ssh").join("ctrlgit_ed25519.pub");
             {
@@ -138,7 +138,7 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
             assert!(!d.has_text_starting_with("Asked once"));
 
             // A second key never takes the first one's name.
-            d.click_label("🔑 Generate New Key…");
+            d.click_label("\u{E2D6} Generate New Key…");
             assert_eq!(
                 PathBuf::from(&d.app.settings_state.ssh.generate.as_ref().unwrap().path),
                 area.join(".ssh").join("ctrlgit_ed25519_2")
@@ -150,7 +150,7 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
             assert!(d.app.settings_state.ssh.generate.is_none());
             scroll_settings(&mut d, -20);
 
-            d.click_label("📋 Copy Public Key");
+            d.click_label("\u{E1CA} Copy Public Key");
             assert!(d.has("Copied the public key"));
 
             d.click_label("Trust new hosts, refuse changed keys");
@@ -320,7 +320,7 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
 
             // No key yet: each account offers to make one, on the SSH page; the first server's.
             let mut generates: Vec<Pos2> = d
-                .widget_matches("🔑 Generate SSH Key…")
+                .widget_matches("\u{E2D6} Generate SSH Key…")
                 .iter()
                 .map(|w| w.center)
                 .collect();
@@ -357,7 +357,7 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
             d.click_label("Cloud & Forge Integrations");
             d.settle();
             assert!(
-                !d.widget_matches("🔑 Add SSH Key to GitHub Enterprise")
+                !d.widget_matches("\u{E2D6} Add SSH Key to GitHub Enterprise")
                     .is_empty(),
                 "{:?}",
                 d.visible_labels()
@@ -371,7 +371,7 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
             d.viewport = vec2(1440.0, 1800.0);
             d.settle();
             let mut adds: Vec<Pos2> = d
-                .widget_matches("🔑 Add SSH Key to GitHub Enterprise")
+                .widget_matches("\u{E2D6} Add SSH Key to GitHub Enterprise")
                 .iter()
                 .map(|w| w.center)
                 .collect();

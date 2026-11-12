@@ -898,7 +898,7 @@ fn e2e_settings_choose_a_merge_tool_preset() {
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         d.key(Key::Comma, Modifiers::CTRL);
-        d.click_label("🔍 Filter settings...");
+        d.click_label("\u{E30C} Filter settings...");
         d.type_text("merge tool");
         assert!(d.has("Merge Tool"), "{:?}", d.visible_labels());
         // The label gains a ✓ when the tool is installed, so match its start.
@@ -1655,7 +1655,7 @@ fn e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console() {
             assert!(
                 d.visible_labels()
                     .iter()
-                    .any(|label| label.starts_with("Git Console (") && !label.contains('⚠')),
+                    .any(|label| label.starts_with("Git Console (") && !label.contains('\u{E4E0}')),
                 "{:?}",
                 d.visible_labels()
             );

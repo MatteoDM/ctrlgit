@@ -364,7 +364,7 @@ pub fn render_operation_panel(
                     });
                     if conflicts.is_empty() {
                         ui.label(
-                            egui::RichText::new(format!("✓ All conflicts resolved. {finish_label} to finish."))
+                            egui::RichText::new(format!("\u{E182} All conflicts resolved. {finish_label} to finish."))
                                 .font(font_small())
                                 .color(success()),
                         );

@@ -25,8 +25,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   **Forget** (and *Forget Saved Credentials*) drop them from memory and from the keychain.
 
 ### Changed
-- File trees — the changes, a commit's files, Compare, the *Files* tab — list each folder's
-  subfolders before its files, as a file manager does, and *Previous / Next File* (`Alt+Up` /
+- Menus, buttons and messages show their icons from CtrlGit's own icon set, in the colour and
+  size of their text, instead of emoji, which each system drew in its own colours and sizes
+  (or not at all).
+- File lists — the changes, a commit's files, Compare and its stream of diffs, the conflicts,
+  the *Files* tab, as a tree or as paths — put each folder's subfolders before its files, as a
+  file manager does, then names in natural order, and *Previous / Next File* (`Alt+Up` /
   `Alt+Down`) steps through them in that order. A file and a folder of the same name (a file
   that became a folder) are both listed; before, the folder's files were left out.
 - GitLab lists its projects about twice as fast, in a fifth of the data: the Clone window

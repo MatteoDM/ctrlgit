@@ -790,7 +790,7 @@ impl CloneRepoModal {
             let can_clone =
                 !url.is_empty() && !self.folder_name_input.trim().is_empty() && problem.is_none();
 
-            let clone_btn = ui.add_enabled(can_clone, solid_button("⬇ Clone", Tone::Accent));
+            let clone_btn = ui.add_enabled(can_clone, solid_button("\u{E20C} Clone", Tone::Accent));
             if can_clone && (clone_btn.clicked() || enter_pressed || clone_now) {
                 action = Some(RepoManagementAction::Clone {
                     url,

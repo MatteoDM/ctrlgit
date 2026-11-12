@@ -1064,12 +1064,12 @@ pub fn render_inspector(
                         let is_medium = avail_w < 360.0;
 
                         let stage_all_label = if is_narrow || (has_multi_selection && is_medium) {
-                            "+ All"
+                            "\u{E3D4} All"
                         } else {
                             "Stage all"
                         };
                         let discard_all_label = if is_narrow || (has_multi_selection && is_medium) {
-                            "✕ All"
+                            "\u{E4F6} All"
                         } else if is_medium {
                             "Discard"
                         } else {
@@ -1153,7 +1153,7 @@ pub fn render_inspector(
 
                                     if has_multi_selection {
                                         let disc_label = if is_narrow {
-                                            format!("✕ ({})", unstaged_selected.len())
+                                            format!("\u{E4F6} ({})", unstaged_selected.len())
                                         } else {
                                             format!("Discard ({})", unstaged_selected.len())
                                         };
@@ -1965,7 +1965,7 @@ pub fn render_inspector(
                         if ui.checkbox(&mut state.amend, "Amend").changed() {
                             requested_action = Some(InspectorAction::AmendToggled(state.amend));
                         }
-                        if ui.button("✨ AI Generate")
+                        if ui.button("\u{E6A2} AI Generate")
                             .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Assistant")
                             .clicked()
                         {
@@ -2170,11 +2170,11 @@ pub fn render_lfs_menu(
     let lfs = lfs_local_state_cached(ui.ctx(), root);
     if lfs.installed || lfs.has_lfs_attributes {
         ui.menu_button("Git LFS...", |ui| {
-            if ui.button("🔒 Lock LFS File").clicked() {
+            if ui.button("\u{E308} Lock LFS File").clicked() {
                 *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
                 ui.close();
             }
-            if ui.button("🔓 Unlock LFS File").clicked() {
+            if ui.button("\u{E306} Unlock LFS File").clicked() {
                 *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
                 ui.close();
             }
@@ -2204,7 +2204,7 @@ pub fn render_lfs_menu(
                 }
             }
             ui.separator();
-            if ui.button("📋 Manage LFS Locks...").clicked() {
+            if ui.button("\u{E1CA} Manage LFS Locks...").clicked() {
                 *requested_action = Some(InspectorAction::OpenLfsLocksModal);
                 ui.close();
             }

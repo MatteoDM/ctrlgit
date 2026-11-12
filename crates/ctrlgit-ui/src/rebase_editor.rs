@@ -417,7 +417,7 @@ pub fn render_rebase_editor(
             if outlined_button(ui, "Reset", accent(), true).clicked() {
                 state.reset();
             }
-            if outlined_button(ui, "⚡ Autosquash", accent(), true)
+            if outlined_button(ui, "\u{E2DE} Autosquash", accent(), true)
                 .on_hover_text("Automatically arrange and mark fixup! and squash! commits")
                 .clicked()
             {

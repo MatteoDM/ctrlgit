@@ -715,8 +715,8 @@ fn e2e_ai_commit_assistant_config_and_actions() {
 
         // Verify Inspector button ✨ AI Generate
         assert!(
-            d.has("✨ AI Generate"),
-            "WIP commit box must show ✨ AI Generate button: {:?}",
+            d.has("\u{E6A2} AI Generate"),
+            "WIP commit box must show \u{E6A2} AI Generate button: {:?}",
             d.visible_labels()
         );
 

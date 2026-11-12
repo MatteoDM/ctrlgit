@@ -228,7 +228,7 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
             p.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
-                "✓",
+                "\u{E182}",
                 font_small(),
                 on_accent(),
             );

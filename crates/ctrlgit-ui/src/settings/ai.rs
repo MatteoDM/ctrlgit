@@ -174,9 +174,11 @@ pub(super) fn render_ai_assistant_section(
                     && let Some(var) = config.ai.provider.env_var_key()
                 {
                     ui.label(
-                        egui::RichText::new(format!("✓ Using detected {var} from environment"))
-                            .font(font_small())
-                            .color(success()),
+                        egui::RichText::new(format!(
+                            "\u{E182} Using detected {var} from environment"
+                        ))
+                        .font(font_small())
+                        .color(success()),
                     );
                 }
                 secrets_storage_status(ui);
@@ -200,7 +202,7 @@ pub(super) fn render_ai_assistant_section(
                     ui.spinner();
                     ui.label(egui::RichText::new("Connecting to provider...").font(font_small()).color(text_dim()));
                 } else {
-                    let test_btn = ui.button("⚡ Test Connection")
+                    let test_btn = ui.button("\u{E2DE} Test Connection")
                         .on_hover_text("Send a lightweight ping request to verify provider endpoint & authentication");
                     if test_btn.clicked() {
                         let (tx, rx) = crossbeam_channel::bounded(1);

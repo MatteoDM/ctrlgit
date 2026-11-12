@@ -107,7 +107,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                 // Close button
                 let close_btn = ui.add(
                     egui::Button::new(
-                        egui::RichText::new("✕")
+                        egui::RichText::new("\u{E4F6}")
                             .font(font_small())
                             .color(text_muted()),
                     )
@@ -513,7 +513,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                 mix(diff_code_bg(), warning(), 0.15),
                                                 warning(),
                                                 format!(
-                                                    "⚠ Stopped on conflicts (exit {})",
+                                                    "\u{E4E0} Stopped on conflicts (exit {})",
                                                     entry.exit_code.unwrap_or(1)
                                                 ),
                                             )
@@ -522,7 +522,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                 diff_add_code_bg(),
                                                 success(),
                                                 format!(
-                                                    "✔ Success (exit {})",
+                                                    "\u{E182} Success (exit {})",
                                                     entry.exit_code.unwrap_or(0)
                                                 ),
                                             )
@@ -531,7 +531,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                 diff_del_code_bg(),
                                                 danger(),
                                                 format!(
-                                                    "✘ Failed (exit {})",
+                                                    "\u{E4F6} Failed (exit {})",
                                                     entry.exit_code.unwrap_or(-1)
                                                 ),
                                             )

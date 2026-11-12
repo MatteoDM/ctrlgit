@@ -22,12 +22,12 @@ fn e2e_tabs_menu_and_settings_round_trip() {
         d.click_label_below_toolbar("Settings");
         assert_eq!(d.app.active_tab, AppTab::Settings);
         assert_eq!(
-            d.count_text("✕ Exit Settings (Esc)"),
+            d.count_text("\u{E4F6} Exit Settings (Esc)"),
             1,
             "settings must expose a single exit button"
         );
 
-        d.click_label("✕ Exit Settings (Esc)");
+        d.click_label("\u{E4F6} Exit Settings (Esc)");
         assert_eq!(d.app.active_tab, AppTab::Graph);
 
         d.key(Key::Comma, Modifiers::CTRL);
@@ -173,7 +173,7 @@ fn e2e_commits_show_their_author_avatar_and_settings_turn_it_off() {
             );
 
             d.key(Key::Comma, Modifiers::CTRL);
-            d.click_label("🔍 Filter settings...");
+            d.click_label("\u{E30C} Filter settings...");
             d.type_text("gravatar");
             d.click_label("Avatars in the graph");
             assert!(!d.app.config.graph_avatars);
@@ -346,12 +346,12 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
 
             // Verify clicking the Export / Import buttons requests the OS file dialogs
             let dialogs_before = crate::dialog::DIALOGS_REQUESTED.with(|c| c.get());
-            d.click_label("📤 Export…");
+            d.click_label("\u{EE52} Export…");
             assert_eq!(
                 crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
                 dialogs_before + 1
             );
-            d.click_label("📥 Import…");
+            d.click_label("\u{E010} Import…");
             assert_eq!(
                 crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
                 dialogs_before + 2
@@ -375,14 +375,14 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
             d.app.config.trusted_repositories = vec!["trusted-key".into()];
             d.app.config.recent_repos = vec![repo.to_string_lossy().into_owned()];
             let recent = d.app.config.recent_repos.clone();
-            d.click_label("↺ Reset Defaults");
+            d.click_label("\u{E038} Reset Defaults");
             d.settle();
             assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
             d.click_label("Cancel");
             d.settle();
             assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
             assert!(!d.app.settings_state.confirm_reset);
-            d.click_label("↺ Reset Defaults");
+            d.click_label("\u{E038} Reset Defaults");
             d.click_label("Reset preferences");
             d.settle();
             assert_eq!(d.app.config.recent_repos, recent);
@@ -604,7 +604,7 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                     d.context_click_label(&branch_row)
                 });
                 overlay(&mut d, "rename dialog", &|d| {
-                    d.click_label("✏ Rename Branch...")
+                    d.click_label("\u{E3B4} Rename Branch...")
                 });
                 d.click_label("Cancel");
                 d.settle();
@@ -613,7 +613,7 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                     d.context_click_label(&branch_row)
                 });
                 overlay(&mut d, "delete dialog", &|d| {
-                    d.click_label("🗑 Delete Branch");
+                    d.click_label("\u{E4A6} Delete Branch");
                     // `git branch -d` runs in the background and refuses; the dialog follows.
                     d.run_until("the delete dialog", |app| {
                         matches!(
@@ -786,7 +786,7 @@ fn e2e_the_file_list_view_is_a_setting_kept_after_a_restart() {
 
             // Settings changes it too, and the lists follow.
             restarted.key(Key::Comma, Modifiers::CTRL);
-            restarted.click_label("🔍 Filter settings...");
+            restarted.click_label("\u{E30C} Filter settings...");
             restarted.type_text("tree");
             restarted.settle();
             restarted.click_label("Tree");

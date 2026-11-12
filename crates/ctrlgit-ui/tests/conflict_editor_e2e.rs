@@ -696,7 +696,7 @@ fn conflict_editor_selects_side_and_stages_resolution_from_real_git_conflict() {
         .shapes
         .iter()
         .filter_map(|clipped| match &clipped.shape {
-            Shape::Text(text) if text.galley.job.text == "✓" => {
+            Shape::Text(text) if text.galley.job.text == "\u{E182}" => {
                 Some(text.pos + text.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -785,7 +785,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
     assert!(
         !text_centers(
             &frame,
-            "✎ This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
+            "\u{E3B4} This conflict was edited by hand: its A/B lines are locked so they do not overwrite your text."
         )
         .is_empty(),
         "the editor says that the edited conflict's A/B selections are locked"

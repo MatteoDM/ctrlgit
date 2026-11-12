@@ -774,7 +774,7 @@ fn remote_branch_menu(
     if ui
         .button(
             egui::RichText::new(format!(
-                "🗑 Delete remote branch '{}' from {}...",
+                "\u{E4A6} Delete remote branch '{}' from {}...",
                 rb.name,
                 rb.name.split('/').next().unwrap_or("its remote")
             ))
@@ -801,7 +801,10 @@ fn remote_branch_menu(
         );
         for t in tags {
             if ui
-                .button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger()))
+                .button(
+                    egui::RichText::new(format!("\u{E4A6} Delete tag '{}'", t.name))
+                        .color(danger()),
+                )
                 .clicked()
             {
                 action = Some(GraphAction::DeleteTag(t.name.clone()));
@@ -812,7 +815,7 @@ fn remote_branch_menu(
             let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
             if ui
                 .button(
-                    egui::RichText::new(format!("🗑 Delete all tags ({})...", tags.len()))
+                    egui::RichText::new(format!("\u{E4A6} Delete all tags ({})...", tags.len()))
                         .color(danger())
                         .strong(),
                 )
@@ -842,11 +845,11 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
         );
     });
     ui.separator();
-    if ui.button("+ Create Branch Here...").clicked() {
+    if ui.button("\u{E3D4} Create Branch Here...").clicked() {
         action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
         ui.close();
     }
-    if ui.button("🏷 Create Tag Here...").clicked() {
+    if ui.button("\u{E478} Create Tag Here...").clicked() {
         action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
         ui.close();
     }
@@ -877,7 +880,10 @@ fn delete_local_branches_items(
     );
     for name in &deletable {
         if ui
-            .button(egui::RichText::new(format!("🗑 Delete local branch '{name}'")).color(danger()))
+            .button(
+                egui::RichText::new(format!("\u{E4A6} Delete local branch '{name}'"))
+                    .color(danger()),
+            )
             .clicked()
         {
             action = Some(GraphAction::DeleteBranch(name.clone()));
@@ -888,7 +894,7 @@ fn delete_local_branches_items(
         && ui
             .button(
                 egui::RichText::new(format!(
-                    "🗑 Delete all local branches ({})...",
+                    "\u{E4A6} Delete all local branches ({})...",
                     deletable.len()
                 ))
                 .color(danger())
@@ -922,7 +928,7 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
     );
     item(
         ui,
-        format!("👁 Hide Tag '{}' in Graph (Mute)", t.name).into(),
+        format!("\u{E220} Hide Tag '{}' in Graph (Mute)", t.name).into(),
         GraphAction::ToggleMuteTag(t.name.clone()),
     );
     ui.separator();
@@ -933,38 +939,39 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
     );
     item(
         ui,
-        format!("🌿 Create branch from '{}'...", t.name).into(),
+        format!("\u{E278} Create branch from '{}'...", t.name).into(),
         GraphAction::CreateBranchPrompt(row.hash.clone()),
     );
     item(
         ui,
-        format!("⬆ Push tag '{}'", t.name).into(),
+        format!("\u{E4C0} Push tag '{}'", t.name).into(),
         GraphAction::PushTag(t.name.clone()),
     );
     item(
         ui,
-        "📋 View Tag Details...".into(),
+        "\u{E1CA} View Tag Details...".into(),
         GraphAction::ViewTagDetails(t.name.clone()),
     );
     item(
         ui,
-        "📦 Export Archive (.zip/.tar.gz)...".into(),
+        "\u{E00C} Export Archive (.zip/.tar.gz)...".into(),
         GraphAction::ExportArchive(t.name.clone()),
     );
     item(
         ui,
-        "📋 Copy tag name".into(),
+        "\u{E1CA} Copy tag name".into(),
         GraphAction::CopyTagName(t.name.clone()),
     );
     ui.separator();
     item(
         ui,
-        egui::RichText::new(format!("🗑 Delete tag '{}' (local)", t.name)).color(danger()),
+        egui::RichText::new(format!("\u{E4A6} Delete tag '{}' (local)", t.name)).color(danger()),
         GraphAction::DeleteTag(t.name.clone()),
     );
     item(
         ui,
-        egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger()),
+        egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name))
+            .color(danger()),
         GraphAction::DeleteRemoteTagPrompt(t.name.clone()),
     );
     if let Some(tags) = state
@@ -976,7 +983,7 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
         item(
             ui,
             egui::RichText::new(format!(
-                "🗑 Delete all tags on this commit ({} tags)...",
+                "\u{E4A6} Delete all tags on this commit ({} tags)...",
                 tags.len()
             ))
             .color(danger())
@@ -1001,7 +1008,7 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
         .unwrap_or_else(|| "origin".to_string());
     ui.set_min_width(240.0);
     ui.label(
-        egui::RichText::new(format!("☁ Remote tag: {}", t.name))
+        egui::RichText::new(format!("\u{E1AA} Remote tag: {}", t.name))
             .font(font_heading())
             .color(warning()),
     );
@@ -1012,7 +1019,10 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
     );
     ui.separator();
     if ui
-        .button(format!("⬇ Restore tag '{}' from {}", t.name, first_remote))
+        .button(format!(
+            "\u{E20C} Restore tag '{}' from {}",
+            t.name, first_remote
+        ))
         .clicked()
     {
         action = Some(GraphAction::FetchRemoteTag {
@@ -1021,7 +1031,7 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
         });
         ui.close();
     }
-    if ui.button("📋 Copy tag name").clicked() {
+    if ui.button("\u{E1CA} Copy tag name").clicked() {
         action = Some(GraphAction::CopyTagName(t.name.clone()));
         ui.close();
     }
@@ -1029,7 +1039,7 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
         ui.separator();
         if ui
             .button(
-                egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name))
+                egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name))
                     .color(danger()),
             )
             .clicked()
@@ -2312,16 +2322,16 @@ pub fn render_graph_canvas(
                     resp.context_menu(|ui| {
                         ui.set_min_width(230.0);
                         if repo.changes > 0 {
-                            if ui.button("📦 Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                            if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
                                 ui.close();
                             }
                             if !repo.working.staged.is_empty()
-                                && ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                     requested_action = Some(GraphAction::StashStaged);
                                     ui.close();
                                 }
-                            if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
+                            if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                 requested_action = Some(GraphAction::StashPrompt);
                                 ui.close();
                             }
@@ -2329,35 +2339,35 @@ pub fn render_graph_canvas(
 
                         if !repo.stashes.is_empty() {
                             ui.separator();
-                            if ui.button("🍿 Pop latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and remove it").clicked() {
+                            if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and remove it").clicked() {
                                 requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
                                 ui.close();
                             }
-                            if ui.button("📥 Apply latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and keep it").clicked() {
+                            if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and keep it").clicked() {
                                 requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
                                 ui.close();
                             }
-                            ui.menu_button(format!("📦 Stashes ({})", repo.stashes.len()), |ui| {
+                            ui.menu_button(format!("\u{E00C} Stashes ({})", repo.stashes.len()), |ui| {
                                 for s in &repo.stashes {
                                     ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
-                                        if ui.button("📥 Apply").on_hover_text("Apply stash to working tree and keep it").clicked() {
+                                        if ui.button("\u{E010} Apply").on_hover_text("Apply stash to working tree and keep it").clicked() {
                                             requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button("🍿 Pop").on_hover_text("Apply stash to working tree and remove it").clicked() {
+                                        if ui.button("\u{EE54} Pop").on_hover_text("Apply stash to working tree and remove it").clicked() {
                                             requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button("🌿 Branch from stash...").on_hover_text("Create new branch from this stash").clicked() {
+                                        if ui.button("\u{E278} Branch from stash...").on_hover_text("Create new branch from this stash").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button(egui::RichText::new("🗑 Drop").color(danger())).on_hover_text("Delete this stash").clicked() {
+                                        if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).on_hover_text("Delete this stash").clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                             ui.close();
                                         }
                                         ui.separator();
-                                        if ui.button("📄 View Diff in Stage").clicked() {
+                                        if ui.button("\u{E23A} View Diff in Stage").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
                                             ui.close();
                                         }
@@ -2368,18 +2378,18 @@ pub fn render_graph_canvas(
 
                         ui.separator();
                         if !repo.working.unstaged.is_empty()
-                            && ui.button("➕ Stage all changes").clicked() {
+                            && ui.button("\u{E3D4} Stage all changes").clicked() {
                                 requested_action = Some(GraphAction::StageAll);
                                 ui.close();
                             }
                         if !repo.working.staged.is_empty()
-                            && ui.button("➖ Unstage all changes").clicked() {
+                            && ui.button("\u{E32A} Unstage all changes").clicked() {
                                 requested_action = Some(GraphAction::UnstageAll);
                                 ui.close();
                             }
                         if repo.changes > 0 {
                             ui.separator();
-                            if ui.button(egui::RichText::new("🗑 Discard all changes...").color(danger())).clicked() {
+                            if ui.button(egui::RichText::new("\u{E4A6} Discard all changes...").color(danger())).clicked() {
                                 requested_action = Some(GraphAction::DiscardAll);
                                 ui.close();
                             }
@@ -2593,23 +2603,23 @@ pub fn render_graph_canvas(
                             ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                             ui.add_space(4.0);
 
-                            if ui.button(format!("👁 Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
+                            if ui.button(format!("\u{E220} Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
                                 requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
                                 ui.close();
                             }
-                            if ui.button(format!("📥 Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
+                            if ui.button(format!("\u{E010} Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
                                 requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                 ui.close();
                             }
-                            if ui.button(format!("🍿 Pop '{}' (apply & remove)", s.r#ref)).on_hover_text("Apply changes to working tree and remove from stash list").clicked() {
+                            if ui.button(format!("\u{EE54} Pop '{}' (apply & remove)", s.r#ref)).on_hover_text("Apply changes to working tree and remove from stash list").clicked() {
                                 requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
                                 ui.close();
                             }
-                            if ui.button(format!("🌿 Branch from '{}'...", s.r#ref)).on_hover_text("Create and checkout a new branch from this stash").clicked() {
+                            if ui.button(format!("\u{E278} Branch from '{}'...", s.r#ref)).on_hover_text("Create and checkout a new branch from this stash").clicked() {
                                 requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                 ui.close();
                             }
-                            if ui.button(egui::RichText::new(format!("🗑 Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
+                            if ui.button(egui::RichText::new(format!("\u{E4A6} Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
                                 requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                 ui.close();
                             }
@@ -2625,7 +2635,7 @@ pub fn render_graph_canvas(
 
                     if is_detached_here || local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() {
                         if is_detached_here {
-                            ui.label(egui::RichText::new("✓ Current: HEAD (detached)").font(font_body()).color(success()));
+                            ui.label(egui::RichText::new("\u{E182} Current: HEAD (detached)").font(font_body()).color(success()));
                         }
                         // 1. Local branches section
                         if let Some(branches) = local_branches {
@@ -2637,18 +2647,18 @@ pub fn render_graph_canvas(
 
                             for b in branches {
                                 if b.current {
-                                    ui.label(egui::RichText::new(format!("✓ Current branch: {}", b.name)).font(font_body()).color(success()));
+                                    ui.label(egui::RichText::new(format!("\u{E182} Current branch: {}", b.name)).font(font_body()).color(success()));
                                 } else {
                                     if ui.button(format!("Checkout branch '{}'", b.name)).clicked() {
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         ui.close();
                                     }
-                                    if ui.button(egui::RichText::new(format!("🗑 Delete branch '{}'", b.name)).color(danger())).clicked() {
+                                    if ui.button(egui::RichText::new(format!("\u{E4A6} Delete branch '{}'", b.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                         ui.close();
                                     }
                                 }
-                                if ui.button(format!("✏ Rename branch '{}'...", b.name)).clicked() {
+                                if ui.button(format!("\u{E3B4} Rename branch '{}'...", b.name)).clicked() {
                                     requested_action = Some(GraphAction::Branch(BranchAction::RenamePrompt(b.name.clone())));
                                     ui.close();
                                 }
@@ -2656,7 +2666,7 @@ pub fn render_graph_canvas(
 
                             if deletable_branches.len() > 1 {
                                 ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("🗑 Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(danger()).strong())
+                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(danger()).strong())
                                     .on_hover_text("Delete all non-checked-out local branches pointing to this commit")
                                     .clicked()
                                 {
@@ -2706,7 +2716,7 @@ pub fn render_graph_canvas(
                                 // only be moved there by a reset.
                                 if let Some(local) = crate::branch_menu::local_to_reset(repo, &rb.name)
                                     && ui
-                                        .button(egui::RichText::new(format!("↺ Reset Local '{}' to '{}'...", local.name, rb.name)).color(warning()))
+                                        .button(egui::RichText::new(format!("\u{E038} Reset Local '{}' to '{}'...", local.name, rb.name)).color(warning()))
                                         .on_hover_text("Move the local branch to the remote one, dropping commits only it has")
                                         .clicked()
                                 {
@@ -2714,7 +2724,7 @@ pub fn render_graph_canvas(
                                     ui.close();
                                 }
 
-                                if ui.button(egui::RichText::new(format!("🗑 Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
+                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
                                     .on_hover_text(format!("Delete remote branch '{}' on remote server (git push --delete)", rb.name))
                                     .clicked()
                                 {
@@ -2734,14 +2744,14 @@ pub fn render_graph_canvas(
                                     requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}'", t.name)).color(danger()))
+                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}'", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete local tag '{}'", t.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
                                     ui.close();
                                 }
-                                if ui.button(egui::RichText::new(format!("🗑 Delete tag '{}' from remote...", t.name)).color(danger()))
+                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete tag '{}' on the remote this branch pushes to (git push <remote> --delete)", t.name))
                                     .clicked()
                                 {
@@ -2753,7 +2763,7 @@ pub fn render_graph_canvas(
                             if tags.len() > 1 {
                                 let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
                                 ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("🗑 Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong())
+                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong())
                                     .on_hover_text("Delete all tags pointing to this commit")
                                     .clicked()
                                 {
@@ -2776,7 +2786,7 @@ pub fn render_graph_canvas(
                             head != row.hash && crate::branch_menu::is_ancestor(repo, head, &row.hash) != Some(false)
                         });
                         if can_fast_forward
-                            && ui.button(format!("⏩ Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
+                            && ui.button(format!("\u{E6A6} Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
                         {
                             requested_action = Some(GraphAction::FastForward(row.hash.clone()));
                             ui.close();
@@ -2789,7 +2799,7 @@ pub fn render_graph_canvas(
                                 });
                                 if short_name == current
                                     && ahead_of_branch
-                                    && ui.button(format!("⏩ Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
+                                    && ui.button(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
                                 {
                                     requested_action = Some(GraphAction::FastForward(rb.name.clone()));
                                     ui.close();
@@ -2799,9 +2809,9 @@ pub fn render_graph_canvas(
                     }
 
                     let view_diff_label = if stash_opt.is_some() {
-                        "📄 View Stash Diff in Stage"
+                        "\u{E23A} View Stash Diff in Stage"
                     } else {
-                        "📄 View Diff in Stage"
+                        "\u{E23A} View Diff in Stage"
                     };
                     if ui.button(view_diff_label).clicked() {
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
@@ -2832,7 +2842,7 @@ pub fn render_graph_canvas(
                     };
                     if selected_on_branch.len() > 1 && selected_on_branch.len() == selected_hashes.len() {
                         if ui
-                            .button(format!("✏ Edit messages of {} commits...", selected_on_branch.len()))
+                            .button(format!("\u{E3B4} Edit messages of {} commits...", selected_on_branch.len()))
                             .on_hover_text("Reword the selected commits together in the interactive rebase editor")
                             .clicked()
                         {
@@ -2841,7 +2851,7 @@ pub fn render_graph_canvas(
                         }
                     } else if on_branch
                         && ui
-                            .button("✏ Edit commit message...")
+                            .button("\u{E3B4} Edit commit message...")
                             .on_hover_text("Reword this commit; for an older one, the commits after it get new ids but keep their files")
                             .clicked()
                     {
@@ -2885,11 +2895,11 @@ pub fn render_graph_canvas(
                             ui.close();
                         }
                     }
-                    if ui.button("+ Create Branch Here...").clicked() {
+                    if ui.button("\u{E3D4} Create Branch Here...").clicked() {
                         requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("🏷 Create Tag Here...").clicked() {
+                    if ui.button("\u{E478} Create Tag Here...").clicked() {
                         requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
                         ui.close();
                     }
@@ -2948,7 +2958,7 @@ pub fn render_graph_canvas(
                     }
                     if selected_hashes.len() == 2 {
                         let list = oldest_first(&repo.rows, selected_hashes);
-                        if ui.button("⇄ Compare these two commits").clicked() {
+                        if ui.button("\u{E0A0} Compare these two commits").clicked() {
                             requested_action = Some(GraphAction::CompareCommits {
                                 from: list[0].clone(),
                                 to: list[1].clone(),
@@ -2960,7 +2970,7 @@ pub fn render_graph_canvas(
                         // Everything between this commit and the one checked out, in the Compare tab.
                         if repo.head.as_deref().is_some_and(|head| head != row.hash)
                             && ui
-                                .button("⇄ Compare with HEAD")
+                                .button("\u{E0A0} Compare with HEAD")
                                 .on_hover_text("The files changed from this commit to the one checked out")
                                 .clicked()
                         {
@@ -2968,7 +2978,7 @@ pub fn render_graph_canvas(
                             ui.close();
                         }
                         if ui
-                            .button("⇄ Compare with Working Tree")
+                            .button("\u{E0A0} Compare with Working Tree")
                             .on_hover_text("The files changed from this commit to the ones on disk, uncommitted changes included")
                             .clicked()
                         {
@@ -3031,18 +3041,18 @@ pub fn render_graph_canvas(
 
                     // Stashes section for working directory changes or popping existing stashes
                     if (repo.changes > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
-                        ui.menu_button("📦 Stashes...", |ui| {
+                        ui.menu_button("\u{E00C} Stashes...", |ui| {
                             if repo.changes > 0 {
-                                if ui.button("📦 Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                                if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                     requested_action = Some(GraphAction::StashChanges);
                                     ui.close();
                                 }
                                 if !repo.working.staged.is_empty()
-                                    && ui.button("📦 Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                    && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                         requested_action = Some(GraphAction::StashStaged);
                                         ui.close();
                                     }
-                                if ui.button("📦 Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
+                                if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                     requested_action = Some(GraphAction::StashPrompt);
                                     ui.close();
                                 }
@@ -3051,35 +3061,35 @@ pub fn render_graph_canvas(
                                 }
                             }
                             if !repo.stashes.is_empty() {
-                                if ui.button("🍿 Pop latest stash (stash@{0})").on_hover_text("Apply latest stash and remove it").clicked() {
+                                if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash and remove it").clicked() {
                                     requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
                                     ui.close();
                                 }
-                                if ui.button("📥 Apply latest stash (stash@{0})").on_hover_text("Apply latest stash and keep it").clicked() {
+                                if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash and keep it").clicked() {
                                     requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
                                     ui.close();
                                 }
                                 ui.separator();
                                 for s in &repo.stashes {
                                     ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
-                                        if ui.button("📥 Apply").clicked() {
+                                        if ui.button("\u{E010} Apply").clicked() {
                                             requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button("🍿 Pop").clicked() {
+                                        if ui.button("\u{EE54} Pop").clicked() {
                                             requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button("🌿 Branch from stash...").clicked() {
+                                        if ui.button("\u{E278} Branch from stash...").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                             ui.close();
                                         }
-                                        if ui.button(egui::RichText::new("🗑 Drop").color(danger())).clicked() {
+                                        if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                             ui.close();
                                         }
                                         ui.separator();
-                                        if ui.button("📄 View Diff in Stage").clicked() {
+                                        if ui.button("\u{E23A} View Diff in Stage").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
                                             ui.close();
                                         }
