@@ -363,7 +363,7 @@ impl Picks {
             ui.ctx().copy_text(self.ordered().join("\n"));
             ui.close();
         }
-        if ui.button("Clear Selection (Esc)").clicked() {
+        if ui.button("\u{E4F6} Clear Selection (Esc)").clicked() {
             self.clear();
             ui.close();
         }
@@ -1316,12 +1316,12 @@ pub fn render_sidebar(
                     let all_groups: Vec<String> =
                         config.repo_groups.iter().map(|g| g.name.clone()).collect();
                     resp.context_menu(|ui| {
-                        if ui.button("Open Repository").clicked() {
+                        if ui.button("\u{E256} Open Repository").clicked() {
                             requested_action = Some(SidebarAction::OpenRepo(path_owned.clone()));
                             state.show_repo_manager = false;
                             ui.close();
                         }
-                        ui.menu_button("Move to Category...", |ui| {
+                        ui.menu_button("\u{E25A} Move to Category...", |ui| {
                             for g_name in &all_groups {
                                 if *g_name != current_grp && ui.button(g_name).clicked() {
                                     repo_to_move = Some((path_owned.clone(), g_name.clone()));

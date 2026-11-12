@@ -105,7 +105,30 @@ impl CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
-        while let Ok((root, result)) = self.ai_commit_rx.try_recv() {
+        while let Ok((root, answer)) = self.ai_commit_rx.try_recv() {
+            let result = match answer {
+                AiCommitAnswer::Message(result) => result,
+                // Asked only where it was asked for, and over no other question.
+                AiCommitAnswer::Confirm(send) => {
+                    if root == self.repo_root {
+                        self.ai_generating = false;
+                        if self.prompt_modal.is_none() {
+                            let text = send.text().lines().map(str::to_string).collect();
+                            self.prompt_modal = Some(PromptModal::SendCommitToAi {
+                                root,
+                                send,
+                                text,
+                                show_text: false,
+                            });
+                        } else {
+                            self.set_status(
+                                "AI generation not started: another dialog is open. Nothing was sent.",
+                            );
+                        }
+                    }
+                    continue;
+                }
+            };
             if root != self.repo_root {
                 if let Ok((summary, description)) = result {
                     self.keep_generated_message(&root, summary, description);

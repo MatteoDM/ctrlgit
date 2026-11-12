@@ -12,6 +12,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **AI commit messages ask before sending what may be a secret.** When the changes give a literal
+  value to something named like a password, key or token (`password = "..."`), CtrlGit names
+  the files and asks before anything leaves the computer, and can show exactly what would be sent.
+  A file of credentials or a clearly recognisable secret is still refused outright; a model on
+  this computer is never asked.
+- Menu items that had no icon among items that do (Merge, Rebase, Checkout, Cherry-Pick, Revert,
+  Reset, Git Bisect, Create Worktree, Export, Copy, ...) now have one.
+
 ## [0.18.0] - 2026-11-12
 
 ### Added

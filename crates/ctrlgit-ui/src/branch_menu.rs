@@ -99,8 +99,12 @@ impl DropAction {
             DropAction::FastForward { branch, to } => {
                 format!("\u{E6A6} Fast-forward '{branch}' to '{to}'")
             }
-            DropAction::Merge { source, into } => format!("Merge '{source}' into '{into}'"),
-            DropAction::Rebase { branch, onto } => format!("Rebase '{branch}' onto '{onto}'"),
+            DropAction::Merge { source, into } => {
+                format!("\u{E280} Merge '{source}' into '{into}'")
+            }
+            DropAction::Rebase { branch, onto } => {
+                format!("\u{E026} Rebase '{branch}' onto '{onto}'")
+            }
             DropAction::Push {
                 local,
                 remote,
@@ -272,14 +276,14 @@ pub fn remote_branch_menu(
         if !contained {
             item(
                 ui,
-                format!("Merge '{name}' into '{current}'").into(),
+                format!("\u{E280} Merge '{name}' into '{current}'").into(),
                 "",
                 BranchAction::MergeIntoCurrent(name.to_string()),
             );
             if !behind {
                 item(
                     ui,
-                    format!("Rebase '{current}' onto '{name}'").into(),
+                    format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
                     "",
                     BranchAction::RebaseCurrentOnto(name.to_string()),
                 );
@@ -312,7 +316,7 @@ pub fn remote_branch_menu(
     );
     item(
         ui,
-        "Create Worktree...".into(),
+        "\u{E25E} Create Worktree...".into(),
         "",
         BranchAction::CreateWorktreePrompt(name.to_string()),
     );
@@ -948,7 +952,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
         if let Some(upstream) = &branch.upstream {
             item(
                 ui,
-                "Force Push branch...".into(),
+                "\u{E4E0} Force Push branch...".into(),
                 BranchAction::ForcePushPrompt(name.clone()),
             );
             if !upstream.gone {
@@ -981,13 +985,13 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             if merged != Some(true) {
                 item(
                     ui,
-                    format!("Merge '{name}' into '{current}'").into(),
+                    format!("\u{E280} Merge '{name}' into '{current}'").into(),
                     BranchAction::MergeIntoCurrent(name.clone()),
                 );
                 if current_behind != Some(true) {
                     item(
                         ui,
-                        format!("Rebase '{current}' onto '{name}'").into(),
+                        format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
                         BranchAction::RebaseCurrentOnto(name.clone()),
                     );
                 }
@@ -1021,7 +1025,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     );
     item(
         ui,
-        "Create Worktree...".into(),
+        "\u{E25E} Create Worktree...".into(),
         BranchAction::CreateWorktreePrompt(name.clone()),
     );
     if is_solo(repo, name) {

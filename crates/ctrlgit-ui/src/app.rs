@@ -151,6 +151,15 @@ pub type AiConflictsAnswer = (
     Result<Vec<ctrlgit_core::ai::AiResolution>, String>,
 );
 
+/// What the thread of a commit message gives back, for its repository.
+#[derive(Debug)]
+pub enum AiCommitAnswer {
+    /// The summary and the description, or why there are none.
+    Message(Result<(String, String), String>),
+    /// Prepared, and not sent: the changes may hold a password or a key, so the user is asked.
+    Confirm(Box<ctrlgit_core::ai::AiCommitSend>),
+}
+
 /// A file's history, or a diff from it, read in the background (`request` drops late ones).
 enum HistoryMessage {
     Start {
@@ -837,8 +846,8 @@ pub struct CtrlGitApp {
         Result<Vec<ctrlgit_core::PullRequestItem>, String>,
     )>,
     pub ai_generating: bool,
-    pub ai_commit_tx: crossbeam_channel::Sender<(String, Result<(String, String), String>)>,
-    pub ai_commit_rx: crossbeam_channel::Receiver<(String, Result<(String, String), String>)>,
+    pub ai_commit_tx: crossbeam_channel::Sender<(String, AiCommitAnswer)>,
+    pub ai_commit_rx: crossbeam_channel::Receiver<(String, AiCommitAnswer)>,
     /// The AI's answers about the conflicts of a file: the repository, the file and the answer.
     pub ai_conflicts_tx: crossbeam_channel::Sender<AiConflictsAnswer>,
     pub ai_conflicts_rx: crossbeam_channel::Receiver<AiConflictsAnswer>,
@@ -1301,10 +1310,44 @@ impl CtrlGitApp {
         let ai_config = self.config.ai.clone();
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            let res = ctrlgit_core::ai::generate_ai_commit_message_from_repo(
-                &root, &ai_config, recipient,
-            );
-            let _ = tx.send((root, res));
+            let answer =
+                match ctrlgit_core::ai::prepare_ai_commit_message(&root, &ai_config, recipient) {
+                    Ok(send) if !send.doubtful.is_empty() => {
+                        AiCommitAnswer::Confirm(Box::new(send))
+                    }
+                    Ok(send) => AiCommitAnswer::Message(ctrlgit_core::ai::send_ai_commit_message(
+                        &ai_config, &send,
+                    )),
+                    Err(error) => AiCommitAnswer::Message(Err(error)),
+                };
+            let _ = tx.send((root, answer));
+            repaint.request_repaint();
+        });
+    }
+
+    /// Sends the commit message's prompt the user agreed to, for the repository it was made in.
+    pub(crate) fn send_ai_commit_message(
+        &mut self,
+        root: String,
+        send: Box<ctrlgit_core::ai::AiCommitSend>,
+    ) {
+        if self.ai_generating {
+            self.set_status("AI commit generation already in progress...");
+            return;
+        }
+        self.ai_generating = true;
+        self.set_status(format!(
+            "\u{E6A2} Sending the changes to {} for a commit message...",
+            send.who
+        ));
+        let (tx, ai_config, repaint) = (
+            self.ai_commit_tx.clone(),
+            self.config.ai.clone(),
+            self.repaint.clone(),
+        );
+        std::thread::spawn(move || {
+            let answer = ctrlgit_core::ai::send_ai_commit_message(&ai_config, &send);
+            let _ = tx.send((root, AiCommitAnswer::Message(answer)));
             repaint.request_repaint();
         });
     }
@@ -3923,6 +3966,9 @@ impl eframe::App for CtrlGitApp {
                 self.refresh_after_git_action();
             }
             Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(send),
+            Some(DialogRun::SendCommitToAi { root, send }) => {
+                self.send_ai_commit_message(root, send)
+            }
             Some(DialogRun::TrustRepository { path, key }) => {
                 if !ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key) {
                     self.config.trusted_repositories.push(key);

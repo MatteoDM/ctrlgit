@@ -390,6 +390,76 @@ fn e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open() {
 }
 
 #[test]
+fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
+    run_isolated!(
+        "e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("settings.py"), "api_key = \"abcdefgh12345\"\n").unwrap();
+            git(&repo, &["add", "settings.py"]);
+            // An endpoint away from this computer, where nothing listens.
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::OpenAi;
+                app.config.ai.api_key = "key".into();
+                app.config.ai.endpoint = "http://127.0.0.1:9/v1".into();
+            });
+            d.settle();
+            let asked = |app: &CtrlGitApp| {
+                matches!(app.prompt_modal, Some(PromptModal::SendCommitToAi { .. }))
+            };
+
+            // Cancelled, nothing goes.
+            d.click_label("\u{E6A2} AI Generate");
+            d.run_until("the question", asked);
+            d.settle();
+            assert!(!d.app.ai_generating, "nothing is on its way");
+            assert!(
+                d.has_text_starting_with("The changes to 'settings.py' may hold a password"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Show exactly what is sent");
+            d.settle();
+            let Some(PromptModal::SendCommitToAi {
+                text, show_text, ..
+            }) = &d.app.prompt_modal
+            else {
+                panic!("still asked");
+            };
+            assert!(*show_text && text.iter().any(|line| line.contains("abcdefgh12345")));
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(
+                status_text(&d.app).contains("nothing was sent"),
+                "{}",
+                status_text(&d.app)
+            );
+
+            // Agreed to, it goes to the endpoint named.
+            d.click_label("\u{E6A2} AI Generate");
+            d.run_until("the question", asked);
+            d.settle();
+            d.click_label("Send to AI");
+            d.settle();
+            assert!(d.app.ai_generating);
+            assert!(
+                status_text(&d.app).contains("127.0.0.1:9"),
+                "{}",
+                status_text(&d.app)
+            );
+            d.run_until("the request to fail", |app| !app.ai_generating);
+            d.settle();
+            assert!(
+                status_text(&d.app).contains("AI generation failed"),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+#[test]
 fn e2e_a_commit_message_names_who_gets_the_diff() {
     run_isolated!("e2e_a_commit_message_names_who_gets_the_diff", |area| {
         let repo = fixture_repo(area);
@@ -548,7 +618,7 @@ fn e2e_rebase_editor_cherry_picks_selected_commits_dropping_one() {
                 .collect();
 
             d.context_click_label("topic two");
-            d.click_label("Cherry-Pick 2 commit(s)...");
+            d.click_label("\u{E830} Cherry-Pick 2 commit(s)...");
             d.target("Start Cherry-Pick").expect("the editor is shown");
             // The newest row is selected: drop it.
             d.key(Key::D, Modifiers::NONE);

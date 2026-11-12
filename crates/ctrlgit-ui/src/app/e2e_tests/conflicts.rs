@@ -1629,7 +1629,7 @@ fn e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("Local branch feat");
-            d.click_label("Merge 'feat' into 'main'");
+            d.click_label("\u{E280} Merge 'feat' into 'main'");
             d.run_until("the merge to stop on its conflict", |app| {
                 !app.git_action_running() && in_merge_with_conflicts(app)
             });

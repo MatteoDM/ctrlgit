@@ -114,6 +114,17 @@ fn started(log: &Path) -> Vec<String> {
     names
 }
 
+/// A commit message with nothing that may be a secret: prepared, then sent.
+fn generate(
+    repo: &str,
+    config: &AiConfig,
+    recipient: ai::AiRecipient,
+) -> Result<(String, String), String> {
+    let send = ai::prepare_ai_commit_message(repo, config, recipient)?;
+    assert!(send.doubtful.is_empty(), "{:?}", send.doubtful);
+    ai::send_ai_commit_message(config, &send)
+}
+
 fn clear(log: &Path) {
     std::fs::remove_dir_all(log).expect("clear the log");
     std::fs::create_dir(log).expect("make the log");
@@ -131,8 +142,7 @@ fn in_the_child() {
         recipient.describe(&config),
         "Claude Code CLI (Anthropic), model haiku"
     );
-    let message =
-        ai::generate_ai_commit_message_from_repo(repo, &config, recipient).expect("a message");
+    let message = generate(repo, &config, recipient).expect("a message");
     assert_eq!(
         message,
         ("feat: from claude".to_string(), "The reason.".to_string())
@@ -160,8 +170,7 @@ fn in_the_child() {
     clear(&log);
     let config = settings(AiProvider::OpenAi);
     let recipient = ai::ai_recipient(&config).expect("the first CLI of the provider");
-    let error = ai::generate_ai_commit_message_from_repo(repo, &config, recipient)
-        .expect_err("Codex fails");
+    let error = generate(repo, &config, recipient).expect_err("Codex fails");
     assert!(
         error.contains("Codex CLI (OpenAI)")
             && error.contains("not logged in")
@@ -179,8 +188,7 @@ fn in_the_child() {
     clear(&log);
     let config = settings(AiProvider::Antigravity);
     let recipient = ai::ai_recipient(&config).expect("its CLI");
-    let message =
-        ai::generate_ai_commit_message_from_repo(repo, &config, recipient).expect("a message");
+    let message = generate(repo, &config, recipient).expect("a message");
     assert_eq!(message.0, "feat: from agy");
     assert_eq!(started(&log), ["agy"]);
     let args = std::fs::read_to_string(log.join("agy.args")).expect("its arguments");
@@ -202,7 +210,7 @@ fn in_the_child() {
     clear(&log);
     let config = settings(AiProvider::Gemini);
     let recipient = ai::ai_recipient(&config).expect("the CLI of the provider");
-    assert!(ai::generate_ai_commit_message_from_repo(repo, &config, recipient).is_ok());
+    assert!(generate(repo, &config, recipient).is_ok());
     assert_eq!(started(&log), ["gemini"]);
 
     // A key goes to the endpoint, whatever is installed.
@@ -216,7 +224,7 @@ fn in_the_child() {
         "OpenAI (gpt-4o-mini) at 127.0.0.1:9"
     );
     assert!(
-        ai::generate_ai_commit_message_from_repo(repo, &config, recipient).is_err(),
+        generate(repo, &config, recipient).is_err(),
         "nothing listens there"
     );
     assert!(started(&log).is_empty());
@@ -228,8 +236,7 @@ fn in_the_child() {
     git(&root, &["add", "a.txt"]);
     let claude = settings(AiProvider::Claude);
     let recipient = ai::ai_recipient(&claude).expect("the CLI");
-    let error =
-        ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    let error = generate(repo, &claude, recipient).expect_err("refused");
     assert!(
         error.contains("nothing was sent") && !error.contains(&token),
         "{error}"
@@ -238,13 +245,36 @@ fn in_the_child() {
     std::fs::write(root.join("a.txt"), "first\n").expect("write");
     std::fs::write(root.join(".env"), "PORT=1\n").expect("write");
     git(&root, &["add", "a.txt", ".env"]);
-    let error =
-        ai::generate_ai_commit_message_from_repo(repo, &claude, recipient).expect_err("refused");
+    let error = generate(repo, &claude, recipient).expect_err("refused");
     assert!(
         error.contains("'.env'") && error.contains("nothing was sent"),
         "{error}"
     );
     assert!(started(&log).is_empty(), "nobody was started");
+
+    // What only may be a secret waits for the user, named by its file; once agreed to, exactly
+    // the prepared text goes.
+    git(&root, &["rm", "-q", "--cached", ".env"]);
+    std::fs::remove_file(root.join(".env")).expect("remove");
+    std::fs::write(root.join("settings.py"), "api_key = \"abcdefgh12345\"\n").expect("write");
+    git(&root, &["add", "settings.py"]);
+    let send = ai::prepare_ai_commit_message(repo, &claude, recipient).expect("prepared");
+    assert_eq!(send.doubtful, ["settings.py"]);
+    assert!(
+        started(&log).is_empty(),
+        "nobody was started before the user agreed"
+    );
+    assert!(
+        send.text().contains("abcdefgh12345"),
+        "the user sees what goes"
+    );
+    let message = ai::send_ai_commit_message(&claude, &send).expect("a message");
+    assert_eq!(message.0, "feat: from claude");
+    assert_eq!(started(&log), ["claude"]);
+    let stdin = std::fs::read_to_string(log.join("claude.stdin")).expect("what it read");
+    assert!(stdin.contains(&send.text()), "{stdin}");
+    git(&root, &["rm", "-q", "--cached", "settings.py"]);
+    std::fs::remove_file(root.join("settings.py")).expect("remove");
 
     // The test of the settings takes the same route and says so.
     clear(&log);

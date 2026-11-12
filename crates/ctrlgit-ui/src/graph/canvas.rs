@@ -2396,11 +2396,11 @@ pub fn render_graph_canvas(
                         }
                         ui.separator();
                         if repo.changes > 0
-                            && ui.button("Export Working Changes as Patch...").clicked() {
+                            && ui.button("\u{EE52} Export Working Changes as Patch...").clicked() {
                                 requested_action = Some(GraphAction::ExportWorkingPatch(false));
                                 ui.close();
                             }
-                        if ui.button("Apply Patch from File...").clicked() {
+                        if ui.button("\u{E010} Apply Patch from File...").clicked() {
                             requested_action = Some(GraphAction::ApplyPatch);
                             ui.close();
                         }
@@ -2649,7 +2649,7 @@ pub fn render_graph_canvas(
                                 if b.current {
                                     ui.label(egui::RichText::new(format!("\u{E182} Current branch: {}", b.name)).font(font_body()).color(success()));
                                 } else {
-                                    if ui.button(format!("Checkout branch '{}'", b.name)).clicked() {
+                                    if ui.button(format!("\u{E182} Checkout branch '{}'", b.name)).clicked() {
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         ui.close();
                                     }
@@ -2696,7 +2696,7 @@ pub fn render_graph_canvas(
                                     });
                                 if nothing_to_align {
                                 } else if local_exists {
-                                    if ui.button(format!("Checkout '{}' (align with '{}')", short_name, rb.name))
+                                    if ui.button(format!("\u{E182} Checkout '{}' (align with '{}')", short_name, rb.name))
                                         .on_hover_text("Checkout local branch and fast-forward to remote")
                                         .clicked()
                                     {
@@ -2704,7 +2704,7 @@ pub fn render_graph_canvas(
                                         ui.close();
                                     }
                                 } else {
-                                    if ui.button(format!("Checkout '{}' (create tracking branch '{}')", rb.name, short_name))
+                                    if ui.button(format!("\u{E182} Checkout '{}' (create tracking branch '{}')", rb.name, short_name))
                                         .on_hover_text("Create local tracking branch and checkout")
                                         .clicked()
                                     {
@@ -2737,7 +2737,7 @@ pub fn render_graph_canvas(
                         // 3. Tags section on this commit
                         if let Some(tags) = tags_on_commit {
                             for t in tags {
-                                if ui.button(format!("Checkout tag '{}'", t.name))
+                                if ui.button(format!("\u{E182} Checkout tag '{}'", t.name))
                                     .on_hover_text("Checkout tag commit (detached HEAD)")
                                     .clicked()
                                 {
@@ -2817,7 +2817,7 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
+                    if ui.button("\u{E182} Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         ui.close();
                     }
@@ -2912,16 +2912,16 @@ pub fn render_graph_canvas(
                     if let Some(ref current) = repo.branch
                         && !contained
                     {
-                        if ui.button(format!("Merge into '{}'", current)).clicked() {
+                        if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
                             requested_action = Some(GraphAction::Merge(row.hash.clone()));
                             ui.close();
                         }
-                        if ui.button(format!("Rebase '{}' onto this", current)).clicked() {
+                        if ui.button(format!("\u{E026} Rebase '{}' onto this", current)).clicked() {
                             requested_action = Some(GraphAction::Rebase(row.hash.clone()));
                             ui.close();
                         }
                     }
-                    ui.menu_button("Reset current branch to this...", |ui| {
+                    ui.menu_button("\u{E038} Reset current branch to this...", |ui| {
                         if ui.button("Soft (keep staged changes)").clicked() {
                             requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
                             ui.close();
@@ -2947,11 +2947,11 @@ pub fn render_graph_canvas(
                         .rows
                         .iter()
                         .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
-                    if ui.button(format!("Cherry-Pick {} commit(s)...", selection.len())).clicked() {
+                    if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
                         requested_action = Some(GraphAction::CherryPick(selection.clone()));
                         ui.close();
                     }
-                    let revert_label = format!("Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
+                    let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
                     if ui.button(revert_label).clicked() {
                         requested_action = Some(GraphAction::Revert(selection.clone()));
                         ui.close();
@@ -2990,7 +2990,7 @@ pub fn render_graph_canvas(
                         }
                     }
                     ui.separator();
-                    ui.menu_button("Git Bisect", |ui| {
+                    ui.menu_button("\u{EA64} Git Bisect", |ui| {
                         use ctrlgit_core::bisect::BisectVerdict;
                         if repo.bisect.is_none() {
                             // Find the commit that introduced a problem between a good and a bad one.
@@ -3100,20 +3100,20 @@ pub fn render_graph_canvas(
                         ui.separator();
                     }
                     ui.separator();
-                    if ui.button("Export Commit as Patch...").clicked() {
+                    if ui.button("\u{EE52} Export Commit as Patch...").clicked() {
                         requested_action = Some(GraphAction::ExportCommitPatch(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Export Commit as Archive...").clicked() {
+                    if ui.button("\u{E00C} Export Commit as Archive...").clicked() {
                         requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Copy Commit Hash (SHA)").clicked() {
+                    if ui.button("\u{E1CA} Copy Commit Hash (SHA)").clicked() {
                         requested_action = Some(GraphAction::CopySha(row.hash.clone()));
                         ui.close();
                     }
-                    if ui.button("Copy Commit Message").clicked() {
+                    if ui.button("\u{E1CA} Copy Commit Message").clicked() {
                         requested_action = Some(GraphAction::CopySubject(row.subject.clone()));
                         ui.close();
                     }

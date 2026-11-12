@@ -228,6 +228,15 @@ pub enum PromptModal {
         text: Vec<String>,
         show_text: bool,
     },
+    /// Send changes that may hold a password or a key to the AI for a commit message? `send` is
+    /// what goes, to whom, made in the repository at `root`.
+    SendCommitToAi {
+        root: String,
+        send: Box<ctrlgit_core::ai::AiCommitSend>,
+        /// Its lines, for the view of what goes, and whether that view is open.
+        text: Vec<String>,
+        show_text: bool,
+    },
     /// Save a file with answers of low confidence nobody reviewed?
     SaveLowConfidence {
         path: String,
@@ -312,6 +321,11 @@ pub(super) enum DialogRun {
     RestartConflicts(Option<Vec<String>>),
     /// Send what the user saw to the AI, about the file still open.
     ResolveWithAi(Box<ctrlgit_core::ai::AiConflictSend>),
+    /// Send what the user saw to the AI for a commit message of the repository at `root`.
+    SendCommitToAi {
+        root: String,
+        send: Box<ctrlgit_core::ai::AiCommitSend>,
+    },
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
     /// Trust the repository at `path` (under `key`) and open it.
@@ -640,6 +654,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
             PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
             PromptModal::ResolveWithAi { .. } => "Resolve with AI",
+            PromptModal::SendCommitToAi { .. } => "AI Commit Message",
             PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
             PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
             PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
@@ -999,6 +1014,61 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Send to AI", Tone::Warning)).clicked() {
                                     *run = Some(DialogRun::ResolveWithAi(send.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::SendCommitToAi { root, send, text, show_text } => {
+                        let files = match send.doubtful.as_slice() {
+                            [file] => format!("The changes to '{file}' may hold"),
+                            files => format!("The changes to {} files may hold", files.len()),
+                        };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{files} a password or a key: a value given to something named like one."
+                            ))
+                            .color(warning()),
+                        );
+                        if send.doubtful.len() > 1 {
+                            for file in send.doubtful.iter().take(8) {
+                                ui.label(egui::RichText::new(format!("• {file}")).font(font_small()).color(text_dim()));
+                            }
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Send them to {} for a commit message? They will leave this computer. Send them only if it is a placeholder, or may go there.",
+                                send.who
+                            ))
+                            .color(text_primary()),
+                        );
+                        if let Some(caution) = send.caution {
+                            ui.label(egui::RichText::new(caution).color(warning()));
+                        }
+                        ui.add_space(4.0);
+                        ui.toggle_value(show_text, "Show exactly what is sent");
+                        if *show_text {
+                            let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                            egui::ScrollArea::both()
+                                .id_salt("ai-commit-sent-text")
+                                .max_height(240.0)
+                                .auto_shrink([false, true])
+                                .show_rows(ui, row, text.len(), |ui, rows| {
+                                    for line in &text[rows] {
+                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_dim())).extend());
+                                    }
+                                });
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                status_update = Some("AI generation cancelled: nothing was sent.".to_string());
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Send to AI", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::SendCommitToAi { root: root.clone(), send: send.clone() });
                                     close = true;
                                 }
                             });

@@ -78,7 +78,7 @@ fn e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("base");
-            d.click_label("Reset current branch to this...");
+            d.click_label("\u{E038} Reset current branch to this...");
             d.click_label("Soft (keep staged changes)");
             d.run_until("the reset changes to show as staged", |app| {
                 app.repo_state
@@ -105,7 +105,7 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("base");
-        d.click_label("Reset current branch to this...");
+        d.click_label("\u{E038} Reset current branch to this...");
         d.click_label("Hard (discard all changes)");
         assert!(matches!(
             d.app.prompt_modal,
@@ -117,7 +117,7 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
         assert_eq!(head_hash(&repo), second);
 
         d.context_click_label("base");
-        d.click_label("Reset current branch to this...");
+        d.click_label("\u{E038} Reset current branch to this...");
         d.click_label("Hard (discard all changes)");
         d.click_label("Hard reset");
         d.run_until("the reset to finish", |app| {
@@ -189,12 +189,12 @@ fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
             );
 
             // Both rebase, merge, push and compare are offered
-            assert!(d.has("Rebase 'feature' onto 'origin/main'"));
-            assert!(d.has("Merge 'origin/main' into 'feature'"));
+            assert!(d.has("\u{E026} Rebase 'feature' onto 'origin/main'"));
+            assert!(d.has("\u{E280} Merge 'origin/main' into 'feature'"));
             assert!(d.has("\u{E4C0} Push 'feature' to 'origin/main'"));
 
             // Click Rebase
-            d.click_label("Rebase 'feature' onto 'origin/main'");
+            d.click_label("\u{E026} Rebase 'feature' onto 'origin/main'");
             d.run_until("rebase job to complete", |app| {
                 app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
             });
@@ -443,7 +443,7 @@ fn e2e_bisect_finds_the_commit_that_broke_it() {
 
         let mut d = Driver::open(&repo);
         d.context_click_label("step 1");
-        d.click_label("Git Bisect");
+        d.click_label("\u{EA64} Git Bisect");
         d.click_label("Start Bisect: It Worked Here");
         d.run_until("the first commit to test", |app| {
             app.bisect_view
@@ -523,7 +523,7 @@ fn e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one() {
                 .to_string();
             let mut d = Driver::open(&repo);
             d.context_click_label("second");
-            d.click_label("Git Bisect");
+            d.click_label("\u{EA64} Git Bisect");
             d.click_label("Start Bisect: It's Broken Here");
             d.run_until("the bisect to ask for a good commit", |app| {
                 app.bisect_view
@@ -754,7 +754,7 @@ fn e2e_a_plan_made_before_the_branch_changed_is_not_applied() {
             // An interactive cherry-pick goes where the editor says, or nowhere.
             d.app.selected_hashes = [head].into_iter().collect();
             d.context_click_label("second");
-            d.click_label("Cherry-Pick 1 commit(s)...");
+            d.click_label("\u{E830} Cherry-Pick 1 commit(s)...");
             d.target("Start Cherry-Pick")
                 .expect("the cherry-pick editor is shown");
             git(&repo, &["checkout", "-q", "-b", "elsewhere", "HEAD~2"]);
@@ -913,7 +913,7 @@ fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("Merge topic");
-        d.click_label("Revert 1 commit(s)...");
+        d.click_label("\u{E08A} Revert 1 commit(s)...");
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::ReplayMerge {

@@ -87,7 +87,7 @@ fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
 
             // An existing branch, checked out as itself in <repo>.worktrees/<branch>.
             d.context_click_label("Local branch topic");
-            d.click_label("Create Worktree...");
+            d.click_label("\u{E25E} Create Worktree...");
             assert!(
                 matches!(&d.app.prompt_modal, Some(PromptModal::AddWorktree(form)) if form.reference == "topic")
             );
@@ -106,7 +106,7 @@ fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
 
             // Checked out there now: refused before git runs, until a new branch is named.
             d.context_click_label("Local branch topic");
-            d.click_label("Create Worktree...");
+            d.click_label("\u{E25E} Create Worktree...");
             d.settle();
             assert!(
                 d.texts
@@ -250,7 +250,7 @@ fn e2e_sidebar_merges_a_branch_into_the_current_one() {
 
         let mut d = Driver::open(&repo);
         d.context_click_label("Local branch feat");
-        d.click_label("Merge 'feat' into 'main'");
+        d.click_label("\u{E280} Merge 'feat' into 'main'");
         // The graph lists every branch, so the feature commit is visible before the merge runs;
         // wait for HEAD itself to reach it instead.
         d.run_until("the merge to land on main", |app| {
@@ -471,7 +471,7 @@ fn e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward() {
                 (menu.source.as_str(), menu.target.as_str()),
                 ("topic", "main")
             );
-            assert!(d.has("Merge 'topic' into 'main'"));
+            assert!(d.has("\u{E280} Merge 'topic' into 'main'"));
             d.click_label("\u{E6A6} Fast-forward 'main' to 'topic'");
             d.run_until("main to be fast-forwarded", |app| {
                 app.branch_drop_menu.is_none()
@@ -508,8 +508,8 @@ fn e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches() {
                 !d.has("\u{E6A6} Fast-forward 'main' to 'topic'"),
                 "diverged branches cannot be fast-forwarded"
             );
-            assert!(d.has("Rebase 'main' onto 'topic'"));
-            d.click_label("Merge 'topic' into 'main'");
+            assert!(d.has("\u{E026} Rebase 'main' onto 'topic'"));
+            d.click_label("\u{E280} Merge 'topic' into 'main'");
             d.run_until("the merge to finish", |app| {
                 app.branch_drop_menu.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
             });
@@ -2153,7 +2153,7 @@ fn e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out() {
 
             d.drag_label_onto("Local branch topic", "Local branch other");
             assert!(d.app.branch_drop_menu.is_some(), "{:?}", d.visible_labels());
-            d.click_label("Merge 'topic' into 'other'");
+            d.click_label("\u{E280} Merge 'topic' into 'other'");
             d.run_until("the merge on other", |app| {
                 app.branch_drop_menu.is_none()
                     && app.local_jobs_pending == 0

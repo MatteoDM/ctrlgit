@@ -231,8 +231,8 @@ pub struct AiConfig {
 /// The KB that can be asked to go out for the conflicts of a file: from one request
 /// ([`CONFLICT_BATCH_BYTES`]) to some 25, one after the other.
 pub const AI_CONFLICT_KB_RANGE: std::ops::RangeInclusive<u32> = 20..=500;
-/// The KB of a diff that can be asked to go out for a commit message. It goes with no confirmation,
-/// and the summary of the files is whole anyway.
+/// The KB of a diff that can be asked to go out for a commit message. It goes with no confirmation
+/// unless it may hold a secret, and the summary of the files is whole anyway.
 pub const AI_COMMIT_DIFF_KB_RANGE: std::ops::RangeInclusive<u32> = 4..=100;
 /// The seconds of one request for conflicts: its answer can be [`CONFLICT_MOST_TOKENS`] long, which
 /// a model on this computer's processor can take many minutes to write. It can be cancelled.
@@ -786,7 +786,7 @@ pub fn test_ai_connection(config: &AiConfig) -> Result<String, String> {
 
 /// What in these changes must not leave this computer, in words that do not repeat it. As for
 /// conflicts, a file of credentials and a secret told apart by its form. A value that only may be
-/// a secret goes: with no confirmation to warn in, refusing tests' placeholders would be in the way.
+/// a secret is not refused, as tests' placeholders look the same: [`doubtful_files`] asks first.
 fn secret_in_changes(names: &str, diff: &str) -> Option<String> {
     let file = names.lines().find_map(|name| {
         secret_file_kind(name.trim()).map(|kind| format!("'{}' looks like {kind}", name.trim()))
@@ -799,6 +799,67 @@ fn secret_in_changes(names: &str, diff: &str) -> Option<String> {
     })
 }
 
+/// The files of `diff` whose changes may hold a password or a key ([`likely_secret`]), in the
+/// order of the diff: the user is asked before they go.
+fn doubtful_files(diff: &str) -> Vec<String> {
+    let Some(pattern) = likely_secret() else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = Vec::new();
+    for chunk in format!("\n{diff}").split("\ndiff --git ").skip(1) {
+        if !pattern.is_match(chunk) {
+            continue;
+        }
+        // `+++ b/<path>`, or `--- a/<path>` for a file deleted; with neither (a change of mode
+        // only), the header `a/<path> b/<path>`, whose halves are the same path.
+        let path = chunk
+            .lines()
+            .find_map(|line| line.strip_prefix("+++ b/"))
+            .or_else(|| chunk.lines().find_map(|line| line.strip_prefix("--- a/")))
+            .unwrap_or_else(|| {
+                let header = chunk.lines().next().unwrap_or("");
+                let half = header.len().saturating_sub(5) / 2;
+                match (
+                    header.get(..2),
+                    header.get(2..2 + half),
+                    header.get(2 + half..),
+                ) {
+                    (Some("a/"), Some(path), Some(rest)) if rest == format!(" b/{path}") => path,
+                    _ => header,
+                }
+            })
+            .trim()
+            .to_string();
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// A commit message about to be asked for, built once: when it may hold a secret the user is
+/// asked, and exactly this text goes to exactly this recipient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiCommitSend {
+    pub recipient: AiRecipient,
+    /// Who that is, in words.
+    pub who: String,
+    /// What the user has to know about the recipient.
+    pub caution: Option<&'static str>,
+    /// The files whose changes may hold a password or a key; empty when the recipient is a
+    /// model on this computer.
+    pub doubtful: Vec<String>,
+    system: String,
+    user: String,
+}
+
+impl AiCommitSend {
+    /// The text that goes, for the user to look at.
+    pub fn text(&self) -> String {
+        format!("{}\n\n{}", self.system, self.user)
+    }
+}
+
 /// The bytes of a diff that can go to `recipient`: on Windows Antigravity gets it on its command
 /// line ([`query_cli`]), with the prompt and the summary of the files around it.
 fn sendable_diff_bytes(limit: usize, recipient: AiRecipient, windows: bool) -> usize {
@@ -809,14 +870,16 @@ fn sendable_diff_bytes(limit: usize, recipient: AiRecipient, windows: bool) -> u
     }
 }
 
-/// Generates a commit message from staged changes (or working tree changes if nothing is staged
-/// yet) in `repo_root`. They go to `recipient` alone, the one [`ai_recipient`] named to the user.
-/// It blocks until the answer or the timeout: never call it from the UI thread.
-pub fn generate_ai_commit_message_from_repo(
+/// What a commit message is asked from: the staged changes (or the working tree's if nothing is
+/// staged yet) in `repo_root`, for `recipient` alone, the one [`ai_recipient`] named to the user.
+/// A file of credentials or a secret told apart by its form is refused here; what only may be a
+/// secret is in [`AiCommitSend::doubtful`], for the user to agree to. It runs git: never call it
+/// from the UI thread.
+pub fn prepare_ai_commit_message(
     repo_root: &str,
     config: &AiConfig,
     recipient: AiRecipient,
-) -> Result<(String, String), String> {
+) -> Result<AiCommitSend, String> {
     let repo_path = std::path::Path::new(repo_root);
     // 1. Get staged stat & patch first (using git_exec to ensure english messages and configured git binary)
     let mut stat_str =
@@ -851,13 +914,17 @@ pub fn generate_ai_commit_message_from_repo(
     }
 
     // All of it, past the cut too: a secret cut in half would no longer look like one.
-    if !config.stays_on_this_computer()
-        && let Some(found) = secret_in_changes(&names, &diff_str)
-    {
+    let local = recipient == AiRecipient::Endpoint && config.stays_on_this_computer();
+    if !local && let Some(found) = secret_in_changes(&names, &diff_str) {
         return Err(format!(
             "{found}: it stays on this computer, and nothing was sent. Unstage it, or use a model on this computer."
         ));
     }
+    let doubtful = if local {
+        Vec::new()
+    } else {
+        doubtful_files(&diff_str)
+    };
 
     let limit = sendable_diff_bytes(config.commit_diff_limit_bytes(), recipient, cfg!(windows));
     if diff_str.len() > limit {
@@ -871,11 +938,27 @@ pub fn generate_ai_commit_message_from_repo(
 
     let combined_diff = format!("File summary:\n{}\n\nPatch:\n{}", stat_str, diff_str);
     let (system, user) = build_commit_prompt(config.prompt_style, &combined_diff);
+    Ok(AiCommitSend {
+        recipient,
+        who: recipient.describe(config),
+        caution: recipient.caution(),
+        doubtful,
+        system,
+        user,
+    })
+}
+
+/// Asks for the commit message `send` was prepared for, and nobody else. It blocks until the
+/// answer or the timeout: never call it from the UI thread.
+pub fn send_ai_commit_message(
+    config: &AiConfig,
+    send: &AiCommitSend,
+) -> Result<(String, String), String> {
     let raw = ask_recipient(
         config,
-        recipient,
-        &system,
-        &user,
+        send.recipient,
+        &send.system,
+        &send.user,
         config.commit_timeout(),
         &AtomicBool::new(false),
     )?;
@@ -2988,6 +3071,21 @@ mod tests {
             None,
             "these go"
         );
+    }
+
+    #[test]
+    fn what_only_may_be_a_secret_is_named_by_its_file() {
+        let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let password = \"changeme1\";\n\
+                    diff --git a/my notes.txt b/my notes.txt\n--- a/my notes.txt\n+++ b/my notes.txt\n@@ -1 +1 @@\n+nothing here\n\
+                    diff --git a/old.cfg b/old.cfg\ndeleted file mode 100644\n--- a/old.cfg\n+++ /dev/null\n@@ -1 +0,0 @@\n-api_key: 'abcdefgh12'\n\
+                    diff --git a/src/a.rs b/src/a.rs\n+access_token = \"zzzzzzzz9\"\n";
+        assert_eq!(doubtful_files(diff), ["src/a.rs", "old.cfg"]);
+        assert!(
+            doubtful_files("diff --git a/t.rs b/t.rs\n+++ b/t.rs\n+let password = env(\"X\");\n")
+                .is_empty(),
+            "a value read from somewhere is no literal"
+        );
+        assert!(doubtful_files("").is_empty());
     }
 
     #[test]

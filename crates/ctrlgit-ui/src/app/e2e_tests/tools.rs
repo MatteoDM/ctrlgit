@@ -734,7 +734,10 @@ fn e2e_ai_commit_assistant_config_and_actions() {
             .ai_commit_tx
             .send((
                 d.app.repo_root.clone(),
-                Ok((mock_summary.to_string(), mock_desc.to_string())),
+                crate::app::AiCommitAnswer::Message(Ok((
+                    mock_summary.to_string(),
+                    mock_desc.to_string(),
+                ))),
             ))
             .unwrap();
         d.settle();
