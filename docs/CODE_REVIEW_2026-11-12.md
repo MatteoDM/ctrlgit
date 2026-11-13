@@ -23,23 +23,19 @@ dell'app, per questo la sicurezza viene per prima.
 | 4. Correttezza del core | fatta e corretta: 1 punto medio, 1 basso, tutti corretti |
 | 5. Layer UI | fatta e corretta: 2 punti medi, 1 basso, tutti corretti |
 | 6. Prestazioni | fatta e corretta: 1 punto medio, 1 basso (entrambi introdotti da correzioni di questa review), tutti corretti; benchmark invariati |
-| 7. Piattaforme | fatta e corretta: 1 punto medio, 2 bassi, tutti corretti; Linux in Docker e clippy macOS (sotto) |
+| 7. Piattaforme | fatta e corretta: 1 punto medio, 2 bassi, tutti corretti; clippy macOS; suite completa su Linux nativo a fine review |
 | 8. Test | fatta: 3 punti bassi (1 test instabile, 2 lacune), corretti; copertura 87,9% |
 | 9. Manutenibilità | fatta e corretta: 4 punti bassi, tutti corretti |
 
-## Richieste da fare a fine review
+## Richieste fatte a fine review
 
-- **Changes, tasto destro su una cartella** (Unstaged e Staged, vista ad albero): *Stage Folder*
-  e *Discard Changes in Folder* per le modifiche non in stage, *Unstage Folder* per quelle in
-  stage. Valgono per tutti i file sotto la cartella, sottocartelle comprese a qualunque
-  profondità, con un solo comando git per azione (a lotti, come lo stage di molti file), e Discard
-  con la conferma delle azioni distruttive. Richiesta dell'utente del 2026-11-13.
-- **File di testo aperti in Hex Diff** (es. `doxy.conf.template`). Richiesta dell'utente del
-  2026-11-13. Causa trovata: `hex_diff::is_binary_diff_text` considera binario un diff che
-  contiene `" differ\n"` in un punto qualsiasi, anche nel contenuto (serviva per la riga di git
-  `Binary files a/x and b/x differ`); ogni Doxyfile ha nei commenti "…whose names only differ"
-  a fine riga. Stesso rischio per `GIT binary patch` nel testo. Da controllare anche che il
-  toggle Hex (`hex_diff_override`) non resti attivo passando a un altro file.
+| Richiesta (2026-11-13) | Stato |
+| :--- | :--- |
+| Changes, vista ad albero, tasto destro su una cartella: *Stage Folder*, *Discard Changes in Folder...* (Unstaged), *Unstage Folder* (Staged), per tutti i file sotto la cartella, a lotti, Discard con conferma | **Fatta** (sezione in fondo) |
+| File di testo aperti in Hex Diff (`doxy.conf.template`) | **Corretta**: due cause, tutte e due riprodotte (sezione in fondo) |
+
+Restano aperti, da decidere: la causa del test instabile 8.1 (ora dice perché fallisce, se
+ricapita), la correzione 7.3 mai provata su un Windows 10 vero, e l'unione del branch in `main`.
 
 ## 0. Baseline automatica
 
