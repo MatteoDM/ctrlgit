@@ -858,13 +858,14 @@ impl CtrlGitApp {
                 ));
             }
             PaletteCommand::ToggleHexDiff => {
-                let current = self
+                let shown = self
                     .inspector_state
                     .diff_content
                     .as_ref()
                     .zip(self.inspector_state.selected_file.as_ref())
-                    .is_some_and(|(d, f)| self.is_hex_diff_active(d, &f.path));
-                self.hex_diff_override = Some(!current);
+                    .map(|(d, f)| (f.path.clone(), self.is_hex_diff_active(d, &f.path)));
+                let current = shown.as_ref().is_some_and(|(_, hex)| *hex);
+                self.hex_diff_override = shown.map(|(path, hex)| (path, !hex));
                 self.hex_diff_state.reset_cache();
                 self.set_status(format!(
                     "Hex diff viewer {}",

@@ -206,6 +206,9 @@ With lines selected:
 ### Discarding Whole Files
 In the **Unstaged** list, the ✕ on a row, *Discard Changes...* in its right-click menu and **Discard (N)** for a selection throw away the changes that are not staged: a tracked file goes back to its staged version (`git restore --worktree`), and an untracked file is deleted. What is staged stays staged, as in VS Code, GitKraken or Fork: staging part of a file, editing it again and discarding keeps the staged part. **Discard all** in the header still takes everything back to the last commit, staged changes included. Each asks for confirmation (*Settings → Confirmations*).
 
+### Whole Folders
+In the tree view (**Tree View** in the lists' header), right-click a folder of the **Unstaged** list for **Stage Folder** and **Discard Changes in Folder...**, or of the **Staged** list for **Unstage Folder**. They take every change under the folder, in its subfolders too at any depth, untracked files included, as the same action on a selection of those files would: one `git add` (or `git reset`) for all of them, split over a few only when thousands of paths would not fit on one command line. **Discard Changes in Folder...** asks first, saying how many files and naming the first ones, and keeps what is staged.
+
 **Committing.** Type a summary (and optionally a description) under the staged list and press **Commit** or `Ctrl+Enter` (from the message, or with no other text field or dialog taking the keys). The box empties when you commit; if git refuses the commit — a `commit-msg` or `pre-commit` hook, a missing identity, a signing failure — your message comes back, after anything typed meanwhile. Ticking **Amend** fills an empty box with the last commit's message, so amending to add a file keeps the message unless you change it; unticking it takes the message back out if you did not edit it. When the last commit is already on a remote branch, a warning says that amending it will need a force push. After a successful amend the box is unticked.
 
 ---
@@ -467,7 +470,7 @@ Inspect binary assets and image modifications with precision:
   - **Onion Skin**: Opacity slider to overlay new image directly on top of old image.
 - **Images in Files**: An image opened from **Files** shows alone, fitted to the view or at 1:1, with its dimensions and weight. Its **File History** button goes to the Image Diff Viewer, one commit at a time. An SVG can still be edited or blamed as text; a file in Git LFS is read from the local cache.
 - **Images in Compare**: Each changed image shows its before and after, small, with their dimensions and weight, above the text diff for an SVG. Click one to open the Image Diff Viewer in place of the list of diffs: the arrow keys step through the files, Esc goes back. An image past 64 megapixels or 64 MB says it is too large to preview, and still opens.
-- **Hex Diff Viewer**: Inspect non-image binary files with side-by-side 16-byte hex chunk diffing, byte modification highlights, and ASCII preview.
+- **Hex Diff Viewer**: Inspect non-image binary files with side-by-side 16-byte hex chunk diffing, byte modification highlights, and ASCII preview. A file opens there when git says it is binary (its *Binary files … differ*), when its extension is one of binary data (`.bin`, `.dat`, `.db`, archives, media, fonts, ...), or when it is a Git LFS pointer; any other file opens as text. **Hex** (and *View: Toggle Hex Diff Viewer* in the command palette) switches the file shown, and only that one: another file opens as what it is, and the choice holds when you come back to the file.
 
 
 ---

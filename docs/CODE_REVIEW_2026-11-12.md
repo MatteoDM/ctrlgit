@@ -846,3 +846,55 @@ aperto. Anche il commento di `SSH_DIR_ENV` parlava della home di prima.
 succede quando si chiede un altro repository), `on_thread`/`answer_or` nel modello di
 concorrenza, la sezione SSH (cartella home per modo, link, `DISPLAY`, `receive_ssh_answers`),
 il cancel del clone e `launch_env` per Windows.
+
+## Richieste di fine review
+
+Verifica (Windows): suite completa 1.217 test passati, 0 falliti; fmt e clippy (Windows e macOS)
+puliti. Linux: suite su `omarchy` (nativo), sotto.
+
+### File di testo aperti in Hex Diff (`doxy.conf.template`)
+
+Segnalato il 2026-11-13. Due cause, tutte e due riprodotte.
+
+**Dove**: `crates/ctrlgit-core/src/hex_diff.rs` (`is_binary_diff_text`, `is_lfs_pointer_diff`);
+`crates/ctrlgit-ui/src/app/diffs.rs` (`is_hex_diff_active`), `app/graph_tab.rs` e
+`app/actions.rs` (il toggle Hex).
+
+**Cosa succede**:
+
+- Un diff era "binario" se conteneva `" differ\n"` in un punto qualsiasi, anche nel testo del
+  file: la regola cercava la riga di git `Binary files a/x and b/x differ`. Ogni configurazione di
+  Doxygen ha nei commenti "…whose names only differ" a fine riga (verificato su
+  `embedded_boilerplate/doxy.conf`, riga 496). Lo stesso valeva per `GIT binary patch` e per un
+  testo che cita un puntatore Git LFS (un README).
+- La scelta del toggle Hex era una sola per tutta la diff, azzerata solo chiudendola o cambiando
+  repository: premuto su un file, restava valida per ogni file aperto dopo.
+
+**Correzione**: contano solo le righe di git (una riga del file nel diff inizia con `+`, `-` o
+spazio). Un diff è di un puntatore LFS solo se ogni riga del file è una riga di puntatore. La
+scelta Hex vale per il file su cui è stata fatta (`hex_diff_override: Option<(path, bool)>`):
+un altro file si apre per quello che è, e tornando al primo la scelta è ancora lì.
+
+**Test**: `app::e2e_tests::diffs::e2e_a_text_file_opens_as_text_and_hex_stays_with_the_file_it_was_chosen_for`
+(entrambe le metà falliscono senza la loro correzione), `hex_diff::tests` (Doxygen, README con un
+puntatore, le due forme di git).
+
+### Stage, unstage e discard di una cartella in Changes
+
+Richiesta del 2026-11-13.
+
+**Dove**: `crates/ctrlgit-ui/src/inspector/file_tree.rs` (`render_working_tree_node`, menu di una
+cartella).
+
+**Cosa fa**: nella vista ad albero, tasto destro su una cartella: *Stage Folder* e *Discard
+Changes in Folder...* nella lista Unstaged, *Unstage Folder* in Staged. I file sono quelli della
+lista sotto la cartella, a qualunque profondità (raccolti solo mentre il menu è aperto), e vanno
+alle azioni che già usa la selezione multipla: `StageFiles` → `ops::stage_files`, `UnstageFiles`
+→ `ops::unstage_files` (con il vecchio nome dei rinominati), `DiscardFiles` → la conferma
+distruttiva, che dice quanti file e nomina i primi cinque. Le operazioni del core dividono i
+percorsi con `command_line_batches`: un solo `git add` o `git reset` finché i percorsi stanno su
+una riga di comando. Il core non è cambiato.
+
+**Test**: `app::e2e_tests::changes::e2e_a_folder_stages_unstages_and_discards_everything_under_it`
+(tre livelli di cartelle e un file non tracciato; un solo `git add`; Annulla conserva i file,
+la conferma scarta solo quelli della cartella).

@@ -139,25 +139,50 @@ pub fn is_binary_content(bytes: &[u8]) -> bool {
     bytes[..check_len].contains(&0)
 }
 
-/// Checks if a diff output string indicates a binary file diff.
+/// Whether git's diff text says the file is binary: a line of its own `Binary files a/x and b/x
+/// differ`, or the `GIT binary patch` of `--binary`. Only git's own lines count: a line of the
+/// file is `+`, `-` or ` ` and then its text, so "…whose names only differ" in a Doxygen
+/// configuration is not one.
 pub fn is_binary_diff_text(diff: &str) -> bool {
-    diff.starts_with("Binary files")
-        || diff.contains("\nBinary files")
-        || diff.contains("GIT binary patch")
-        || diff.contains(" differ\n")
-        || diff.ends_with(" differ")
+    diff.lines().any(|line| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        line == "GIT binary patch"
+            || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+    })
 }
 
-/// Whether a diff only changes a Git LFS pointer (`oid sha256:` and `size` lines): the file
-/// itself is in LFS, and its two versions are compared as bytes, read from the LFS cache.
+/// Whether a diff only changes a Git LFS pointer: every line of the file it shows is a line of a
+/// pointer (`version https://git-lfs.github.com/spec/…`, `oid sha256:…`, `size …`, `ext-…`), with
+/// the version there and an `oid` added or removed. The file itself is in LFS, and its two
+/// versions are compared as bytes, read from the LFS cache. A text that only quotes a pointer (a
+/// README) has other lines and stays a text.
 pub fn is_lfs_pointer_diff(diff: &str) -> bool {
-    diff.lines().any(|line| {
-        line.starts_with("+version https://git-lfs.github.com/spec/")
-            || line.starts_with("-version https://git-lfs.github.com/spec/")
-            || line.starts_with(" version https://git-lfs.github.com/spec/")
-    }) && diff
-        .lines()
-        .any(|line| line.starts_with("+oid sha256:") || line.starts_with("-oid sha256:"))
+    let (mut version, mut oid_changed) = (false, false);
+    let mut in_hunk = false;
+    for line in diff.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.starts_with("@@") {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk || line.starts_with('\\') {
+            continue;
+        }
+        let (sign, text) = line.split_at(line.len().min(1));
+        if !matches!(sign, "+" | "-" | " ") {
+            // A header line, between the hunks of two files.
+            in_hunk = false;
+            continue;
+        }
+        if text.starts_with("version https://git-lfs.github.com/spec/") {
+            version = true;
+        } else if text.starts_with("oid sha256:") {
+            oid_changed |= sign != " ";
+        } else if !(text.starts_with("size ") || text.starts_with("ext-")) {
+            return false;
+        }
+    }
+    version && oid_changed
 }
 
 /// Formats a byte offset as an 8-digit hexadecimal string (e.g. `00000010:`).
@@ -514,6 +539,10 @@ mod tests {
         assert!(!is_lfs_pointer_diff(
             "@@ -1 +1 @@\n-oid sha256: in a note\n+something else\n"
         ));
+        // A README that quotes a pointer is a text.
+        assert!(!is_lfs_pointer_diff(
+            "@@ -1,2 +1,5 @@\n # Storage\n+A pointer looks like this:\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:bbbb\n+size 12\n"
+        ));
     }
 
     #[test]
@@ -587,5 +616,18 @@ mod tests {
 
         assert!(is_binary_diff_text("Binary files a and b differ\n"));
         assert!(!is_binary_diff_text("@@ -1,3 +1,3 @@\n"));
+        assert!(is_binary_diff_text(
+            "diff --git a/x b/x\nindex 1..2 100644\nBinary files a/x and b/x differ\r\n"
+        ));
+        assert!(is_binary_diff_text(
+            "diff --git a/x b/x\nindex 1..2 100644\nGIT binary patch\nliteral 5\n"
+        ));
+        // A Doxygen configuration: the file's own words, not git's.
+        assert!(!is_binary_diff_text(
+            "@@ -494,3 +494,3 @@\n # allowed. This is useful if you have classes or files whose names only differ\n-A = NO\n+A = YES\n"
+        ));
+        assert!(!is_binary_diff_text(
+            "@@ -1 +1 @@\n-Binary files a/x and b/x differ\n+GIT binary patch\n"
+        ));
     }
 }

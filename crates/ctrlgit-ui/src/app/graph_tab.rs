@@ -572,7 +572,7 @@ impl CtrlGitApp {
                                     self.set_diff_mode(mode);
                                 }
                                 if toolbar::hex_toggle(ui, is_hex, diff_shown) {
-                                    self.hex_diff_override = Some(!is_hex);
+                                    self.hex_diff_override = Some((file.path.clone(), !is_hex));
                                     self.hex_diff_state.reset_cache();
                                 }
                                 ui.separator();

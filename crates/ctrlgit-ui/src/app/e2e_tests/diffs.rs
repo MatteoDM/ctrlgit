@@ -2324,6 +2324,84 @@ fn e2e_visual_image_diffing_modes_and_interactions() {
     });
 }
 
+/// Text files open as text. A Doxygen configuration has "…whose names only differ" at the end of
+/// a line, which was taken for git's "Binary files a/x and b/x differ": it opened in Hex. And
+/// Hex chosen for one file is that file's: the next file opens as what it is.
+#[test]
+fn e2e_a_text_file_opens_as_text_and_hex_stays_with_the_file_it_was_chosen_for() {
+    run_isolated!(
+        "e2e_a_text_file_opens_as_text_and_hex_stays_with_the_file_it_was_chosen_for",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create repo");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            let doxygen = "# allowed. This is useful if you have classes or files whose names only differ\n# in case and if your file system supports case sensitive file names.\nCASE_SENSE_NAMES = NO\n";
+            fs::write(repo.join("doxy.conf.template"), doxygen).expect("write doxy");
+            fs::write(repo.join("notes.txt"), "one\n").expect("write notes");
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::write(
+                repo.join("doxy.conf.template"),
+                doxygen.replace("= NO", "= YES"),
+            )
+            .expect("modify doxy");
+            fs::write(repo.join("notes.txt"), "one\ntwo\n").expect("modify notes");
+
+            let mut d = Driver::open(&repo);
+            d.run_until("both changes are listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() == 2)
+            });
+            let open = |d: &mut Driver, path: &str| {
+                d.click_label(path);
+                d.run_until("its diff is loaded", |app| {
+                    app.inspector_state
+                        .selected_file
+                        .as_ref()
+                        .is_some_and(|f| f.path == path)
+                        && app
+                            .inspector_state
+                            .diff_content
+                            .as_ref()
+                            .is_some_and(|diff| diff.contains(path))
+                });
+                d.settle();
+            };
+            let hex_shown = |d: &Driver, path: &str| {
+                let diff = d
+                    .app
+                    .inspector_state
+                    .diff_content
+                    .clone()
+                    .unwrap_or_default();
+                d.app.is_hex_diff_active(&diff, path)
+            };
+
+            open(&mut d, "doxy.conf.template");
+            assert!(
+                !hex_shown(&d, "doxy.conf.template"),
+                "a Doxygen configuration is text"
+            );
+            assert!(d.has("Switch to Hex Diff"), "{:?}", d.visible_labels());
+
+            // Hex for this file...
+            d.click_label("Switch to Hex Diff");
+            d.settle();
+            assert!(hex_shown(&d, "doxy.conf.template"));
+            // ...not for the next one,
+            open(&mut d, "notes.txt");
+            assert!(!hex_shown(&d, "notes.txt"), "Hex was for the other file");
+            // and still for it when it is back.
+            open(&mut d, "doxy.conf.template");
+            assert!(hex_shown(&d, "doxy.conf.template"));
+        }
+    );
+}
+
 #[test]
 fn e2e_hex_and_binary_diff_viewer() {
     run_isolated!("e2e_hex_and_binary_diff_viewer", |area| {

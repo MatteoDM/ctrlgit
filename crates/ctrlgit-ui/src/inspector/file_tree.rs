@@ -945,6 +945,49 @@ pub fn render_working_tree_node(
                     }
                     let p = path.clone();
                     resp.context_menu(|ui| {
+                        // The changes under the folder, at any depth: made only while the menu
+                        // shows, a pass over the section's files.
+                        let under: Vec<String> = all_files
+                            .iter()
+                            .filter(|f| in_folder(&f.path, &p))
+                            .map(|f| f.path.clone())
+                            .collect();
+                        let count = under.len();
+                        let files = if count == 1 { "file" } else { "files" };
+                        if is_staged {
+                            if ui
+                                .button("Unstage Folder")
+                                .on_hover_text(format!(
+                                    "Unstage the {count} {files} under '{p}', in its subfolders too"
+                                ))
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::UnstageFiles(under));
+                                ui.close();
+                            }
+                        } else {
+                            if ui
+                                .button("Stage Folder")
+                                .on_hover_text(format!(
+                                    "Stage the {count} {files} under '{p}', in its subfolders too"
+                                ))
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::StageFiles(under.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button("Discard Changes in Folder...")
+                                .on_hover_text(format!(
+                                    "Discard the unstaged changes of the {count} {files} under '{p}'; asks first"
+                                ))
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::DiscardFiles(under));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
                         if ui.button("Open in Folder").clicked() {
                             action = Some(InspectorAction::RevealInFolder(p.clone()));
                             ui.close();

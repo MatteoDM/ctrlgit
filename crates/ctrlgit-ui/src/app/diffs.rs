@@ -240,8 +240,10 @@ impl CtrlGitApp {
         if is_image_path(path) {
             return false;
         }
-        if let Some(forced) = self.hex_diff_override {
-            return forced;
+        if let Some((chosen_for, forced)) = &self.hex_diff_override
+            && chosen_for == path
+        {
+            return *forced;
         }
         ctrlgit_core::is_binary_path(path) || self.diff_text_is_binary(diff)
     }

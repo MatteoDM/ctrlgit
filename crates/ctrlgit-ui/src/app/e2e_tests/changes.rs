@@ -1740,3 +1740,141 @@ fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
         },
     );
 }
+
+/// A folder of the tree stages, unstages or discards every change under it, in its subfolders
+/// too, with one `git add` for all of them; Discard asks first and says how many files.
+#[test]
+fn e2e_a_folder_stages_unstages_and_discards_everything_under_it() {
+    run_isolated!(
+        "e2e_a_folder_stages_unstages_and_discards_everything_under_it",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(repo.join("alpha/beta/gamma")).expect("create folders");
+            fs::create_dir_all(repo.join("other")).expect("create folder");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            let files = [
+                "alpha/a.txt",
+                "alpha/beta/b.txt",
+                "alpha/beta/gamma/c.txt",
+                "other/d.txt",
+            ];
+            for file in files {
+                fs::write(repo.join(file), "old\n").expect("write file");
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            for file in files {
+                fs::write(repo.join(file), "new\n").expect("edit file");
+            }
+            fs::write(repo.join("alpha/beta/new.txt"), "untracked\n").expect("write new");
+
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            let listed = |app: &CtrlGitApp, staged: bool| -> Vec<String> {
+                let mut paths: Vec<String> = app
+                    .repo_state
+                    .as_ref()
+                    .map(|r| {
+                        let list = if staged {
+                            &r.working.staged
+                        } else {
+                            &r.working.unstaged
+                        };
+                        list.iter().map(|f| f.path.clone()).collect()
+                    })
+                    .unwrap_or_default();
+                paths.sort();
+                paths
+            };
+            d.run_until("the five changes", |app| listed(app, false).len() == 5);
+            d.settle();
+
+            // Stage Folder: the four changes under alpha, at every depth, in one `git add`.
+            let before = last_git_command_id();
+            d.context_click_label("alpha");
+            d.click_label("Stage Folder");
+            d.run_until("alpha is staged", |app| listed(app, true).len() == 4);
+            assert_eq!(
+                listed(&d.app, true),
+                [
+                    "alpha/a.txt",
+                    "alpha/beta/b.txt",
+                    "alpha/beta/gamma/c.txt",
+                    "alpha/beta/new.txt"
+                ]
+            );
+            assert_eq!(listed(&d.app, false), ["other/d.txt"]);
+            let adds: Vec<String> = git_commands_since(&repo, before)
+                .into_iter()
+                .filter(|command| command.starts_with("git add"))
+                .collect();
+            assert_eq!(adds.len(), 1, "one git add for the folder: {adds:?}");
+            d.settle();
+
+            // Unstage Folder: all of it back.
+            d.context_click_label("alpha");
+            d.click_label("Unstage Folder");
+            d.run_until("alpha is unstaged", |app| listed(app, true).is_empty());
+            assert_eq!(listed(&d.app, false).len(), 5);
+            d.settle();
+
+            // Discard Changes in Folder asks first, naming how many files; Cancel keeps them.
+            d.context_click_label("beta");
+            d.click_label("Discard Changes in Folder...");
+            match &d.app.prompt_modal {
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::DiscardFiles(paths),
+                }) => {
+                    let mut paths = paths.clone();
+                    paths.sort();
+                    assert_eq!(
+                        paths,
+                        [
+                            "alpha/beta/b.txt",
+                            "alpha/beta/gamma/c.txt",
+                            "alpha/beta/new.txt"
+                        ]
+                    );
+                }
+                other => panic!("no confirmation: {:?}", other.is_some()),
+            }
+            d.settle();
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("unstaged changes in 3 file(s)")),
+                "the confirmation says how many: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                fs::read_to_string(repo.join("alpha/beta/b.txt")).expect("read"),
+                "new\n"
+            );
+            assert!(repo.join("alpha/beta/new.txt").exists());
+
+            // Confirmed: the changes under beta go, the others stay.
+            d.context_click_label("beta");
+            d.click_label("Discard Changes in Folder...");
+            d.click_label("Discard changes");
+            d.run_until("beta is discarded", |app| listed(app, false).len() == 2);
+            assert_eq!(listed(&d.app, false), ["alpha/a.txt", "other/d.txt"]);
+            for file in ["alpha/beta/b.txt", "alpha/beta/gamma/c.txt"] {
+                assert_eq!(fs::read_to_string(repo.join(file)).expect("read"), "old\n");
+            }
+            assert!(
+                !repo.join("alpha/beta/new.txt").exists(),
+                "untracked, deleted"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("alpha/a.txt")).expect("read"),
+                "new\n"
+            );
+        }
+    );
+}

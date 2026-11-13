@@ -12,6 +12,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Stage, unstage or discard a whole folder** in Changes: in the tree view, right-click a folder
+  for *Stage Folder* and *Discard Changes in Folder...* (Unstaged) or *Unstage Folder* (Staged).
+  Every change under it counts, in its subfolders too, with one git command for all of them;
+  the discard asks first and says how many files.
+
 ### Changed
 - **AI commit messages ask before sending what may be a secret.** When the changes give a literal
   value to something named like a password, key or token (`password = "..."`), CtrlGit names
@@ -86,6 +92,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Windows 10, *Local SSH agent*: a host met for the first time is asked about in CtrlGit's dialog.
   Windows 10's own ssh (8.1) asks only when `DISPLAY` is set, and failed with "Host key
   verification failed" instead.
+- **Text files no longer open in the Hex Diff viewer** because of their own words: a line ending
+  in " differ" (every Doxygen configuration has "…whose names only differ") was taken for git's
+  "Binary files … differ", and a text quoting a Git LFS pointer (a README) for a pointer. Only
+  git's own lines count now. And **Hex** chosen for a file stays with that file: the next file
+  opens as what it is, instead of in Hex until the diff was closed.
 - *Settings → SSH → Known Hosts*: removing a host from a `known_hosts` that is a link (to a
   dotfiles folder) changes the file it points to and keeps the link, instead of replacing the
   link with a file.

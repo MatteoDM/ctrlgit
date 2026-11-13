@@ -753,7 +753,8 @@ pub struct CtrlGitApp {
     pub diff_close_if_empty: Option<u64>,
     pub image_diff_state: ImageDiffState,
     pub hex_diff_state: HexDiffUiState,
-    pub hex_diff_override: Option<bool>,
+    /// The Hex toggle's choice and the file it was made for: another file opens as what it is.
+    pub hex_diff_override: Option<(String, bool)>,
     /// The diff text last checked for binary content, and the answer (`diff_text_is_binary`).
     binary_diff_seen: std::cell::RefCell<Option<(std::sync::Weak<str>, bool)>>,
     pub active_diff_source: Option<DiffSource>,
@@ -5074,7 +5075,7 @@ mod tests {
             "another text is read"
         );
         assert!(!app.is_hex_diff_active(&diff, "big.txt"));
-        app.hex_diff_override = Some(true);
+        app.hex_diff_override = Some(("big.txt".to_string(), true));
         assert!(
             app.is_hex_diff_active(&diff, "big.txt"),
             "the Hex toggle still wins"
