@@ -265,8 +265,87 @@ impl CtrlGitApp {
         true
     }
 
+    /// Whether the repository at `path` may open without looking at what it runs: trusted, or
+    /// found this session to run nothing of its own. `None` when it is no repository.
+    pub(super) fn trust_known(&self, path: &str) -> Option<(String, bool)> {
+        let key = ctrlgit_core::trust::trust_key(path)?;
+        let known = self.trust_checked.contains(&key)
+            || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key);
+        Some((key, known))
+    }
+
+    /// Looks, on a thread, at what the repository at `path` would run: a `git config` per
+    /// repository, submodule included, slow to start under an antivirus (440 ms with 20
+    /// submodules here), so never on the UI thread. What was open stays open meanwhile; the
+    /// answer opens it, or asks to trust it ([`Self::take_trust_check`]).
+    pub(super) fn start_trust_check(&mut self, path: String, key: String) {
+        if self
+            .trust_check
+            .as_ref()
+            .is_some_and(|(asked, ..)| *asked == path)
+        {
+            return;
+        }
+        if self.trust_check.take().is_some() {
+            self.reads_pending = self.reads_pending.saturating_sub(1);
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (root, repaint) = (path.clone(), self.repaint.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-trust-check".into())
+            .spawn(move || {
+                let _ = tx.send(ctrlgit_core::trust::commands_run_by(&root));
+                repaint.request_repaint();
+            });
+        // Not started, the channel is closed: the answer is "not read", and the user is asked.
+        drop(spawned);
+        self.reads_pending += 1;
+        self.trust_check = Some((path, key, rx));
+    }
+
+    /// The answer of [`Self::start_trust_check`], once there is one and no other dialog is open:
+    /// a repository that runs nothing of its own opens, another one asks to be trusted. A check
+    /// that ended without answering asks too: not read is not safe.
+    pub(super) fn take_trust_check(&mut self) {
+        if self.prompt_modal.is_some() {
+            return;
+        }
+        let Some((_, _, rx)) = &self.trust_check else {
+            return;
+        };
+        let Some(commands) = crate::worker::answer_or(rx, || {
+            vec![ctrlgit_core::trust::RepoCommand {
+                source: "settings".to_string(),
+                command: "(could not be read)".to_string(),
+            }]
+        }) else {
+            return;
+        };
+        let Some((path, key, _)) = self.trust_check.take() else {
+            return;
+        };
+        self.reads_pending = self.reads_pending.saturating_sub(1);
+        let at_startup = std::mem::take(&mut self.trust_at_startup);
+        if commands.is_empty() {
+            self.trust_checked.insert(key);
+            if at_startup && self.repo_root.is_empty() {
+                self.open_at_startup(path);
+            } else {
+                self.open_repository_now(path);
+            }
+        } else {
+            self.prompt_modal = Some(PromptModal::TrustRepository {
+                path,
+                key,
+                commands,
+            });
+        }
+    }
+
     /// The question to ask before opening the repository at `path`, when its own settings or
-    /// hooks run commands (`trust.rs`) and the user has not trusted it yet.
+    /// hooks run commands (`trust.rs`) and the user has not trusted it yet. Reads on the calling
+    /// thread: the app uses [`Self::start_trust_check`].
+    #[cfg(test)]
     pub(super) fn trust_needed(&mut self, path: &str) -> Option<PromptModal> {
         let key = ctrlgit_core::trust::trust_key(path)?;
         if self.trust_checked.contains(&key)
@@ -287,6 +366,17 @@ impl CtrlGitApp {
     }
 
     pub(super) fn open_repository_now(&mut self, path: String) {
+        // Another repository asked for since: the one still being looked at won't open later,
+        // unasked, when its answer comes.
+        if self
+            .trust_check
+            .as_ref()
+            .is_some_and(|(checked, ..)| *checked != path)
+        {
+            self.trust_check = None;
+            self.trust_at_startup = false;
+            self.reads_pending = self.reads_pending.saturating_sub(1);
+        }
         // A repository deleted or moved since it was listed: forget it and stay on the current
         // one, or, if that is gone too, open the first listed repository that still exists.
         if !std::path::Path::new(&path).join(".git").exists() {
@@ -323,9 +413,9 @@ impl CtrlGitApp {
         // Nothing of a repository that runs commands of its own is read before the user trusts
         // it: the current repository stays open meanwhile.
         if path != self.repo_root
-            && let Some(ask) = self.trust_needed(&path)
+            && let Some((key, false)) = self.trust_known(&path)
         {
-            self.prompt_modal = Some(ask);
+            self.start_trust_check(path, key);
             return;
         }
 

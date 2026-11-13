@@ -170,3 +170,21 @@ fn only_files_named_after_a_hook_count_as_hooks() {
     assert_eq!(sources(&repo), vec!["hook pre-commit".to_string()]);
     let _ = std::fs::remove_dir_all(repo.parent().expect("base"));
 }
+
+/// How long the trust check of a repository takes: a `git config` per repository and per
+/// checked-out submodule. `CTRLGIT_TRUST_REPO` names one (20 submodules: 440 ms on the Windows
+/// dev machine, which is why the app runs it on a thread).
+#[test]
+#[ignore]
+fn bench_trust_check() {
+    let root = std::env::var("CTRLGIT_TRUST_REPO").expect("CTRLGIT_TRUST_REPO");
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let found = commands_run_by(&root);
+        times.push(started.elapsed().as_millis());
+        assert!(found.is_empty());
+    }
+    times.sort();
+    println!("commands_run_by: median {} ms, all {:?}", times[2], times);
+}

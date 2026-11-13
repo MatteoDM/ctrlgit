@@ -817,6 +817,15 @@ pub struct CtrlGitApp {
     /// The repositories (by `trust::trust_key`) found this session to run no command of their
     /// own: not looked at again until CtrlGit restarts.
     trust_checked: HashSet<String>,
+    /// The repository whose commands are being looked at before it opens
+    /// ([`Self::start_trust_check`]): its path, its trust key and the answer to come.
+    trust_check: Option<(
+        String,
+        String,
+        crossbeam_channel::Receiver<Vec<ctrlgit_core::trust::RepoCommand>>,
+    )>,
+    /// The repository being looked at is the one CtrlGit started with: it opens as at startup.
+    trust_at_startup: bool,
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the conflict editor after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
@@ -1231,6 +1240,8 @@ impl CtrlGitApp {
             quit_when_idle: false,
             operation_messages: HashMap::new(),
             trust_checked: HashSet::new(),
+            trust_check: None,
+            trust_at_startup: false,
             last_auto_opened_conflict_key: None,
             conflict_sidebar_override: None,
             code_sidebar_override: None,
@@ -1280,20 +1291,49 @@ impl CtrlGitApp {
             reads_pending: 0,
         };
 
-        // A repository that runs commands of its own opens once the user trusts it.
+        // A repository that runs commands of its own opens once the user trusts it; one not
+        // known yet opens once its commands are looked at, on a thread.
         if !root_str.is_empty()
-            && let Some(ask) = app.trust_needed(&root_str)
+            && let Some((key, false)) = app.trust_known(&root_str)
         {
             app.repo_root.clear();
             app.open_repo_tabs.clear();
-            app.prompt_modal = Some(ask);
+            app.start_trust_check(root_str.clone(), key);
+            app.trust_at_startup = true;
         } else if !root_str.is_empty() {
-            app.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root_str);
-            app.inspector_state.gpg_sign_toggled = false;
-            app.restore_hidden_refs();
-            app.refresh_state();
+            app.open_at_startup(root_str);
         }
 
+        app
+    }
+
+    /// Opens the repository CtrlGit started with, as it starts: once its commands were looked
+    /// at when it was not known yet ([`Self::take_trust_check`]).
+    pub(super) fn open_at_startup(&mut self, root: String) {
+        self.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root);
+        self.inspector_state.gpg_sign_toggled = false;
+        if self.repo_root.is_empty() {
+            self.repo_root = root.clone();
+            self.open_repo_tabs = vec![root];
+        }
+        self.restore_hidden_refs();
+        self.refresh_state();
+    }
+
+    /// [`Self::from_context`], once the repository is open: what it runs is looked at on a
+    /// thread, which this waits for (tests and benchmarks that use the app at once).
+    #[cfg(test)]
+    pub(crate) fn started(
+        ctx: &egui::Context,
+        initial_repo: Option<PathBuf>,
+        config: CtrlGitConfig,
+    ) -> Self {
+        let mut app = Self::from_context(ctx, initial_repo, config);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.trust_check.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            app.take_trust_check();
+        }
         app
     }
 
@@ -4689,7 +4729,7 @@ mod tests {
         fs::write(repo_path.join("file.txt"), "changed\n").expect("modify");
 
         let ctx = egui::Context::default();
-        let mut app = CtrlGitApp::from_context(
+        let mut app = CtrlGitApp::started(
             &ctx,
             Some(repo_path.clone()),
             CtrlGitConfig {
@@ -4811,7 +4851,7 @@ mod tests {
         git_exec(&repo_path, &["commit", "-qm", "second commit"]).expect("commit staged file");
 
         let ctx = egui::Context::default();
-        let mut app = CtrlGitApp::from_context(
+        let mut app = CtrlGitApp::started(
             &ctx,
             Some(repo_path.clone()),
             CtrlGitConfig {
@@ -4984,8 +5024,7 @@ mod tests {
                 .as_nanos()
         )));
         fs::create_dir_all(&folder.0).expect("create an empty folder");
-        let mut app =
-            CtrlGitApp::from_context(ctx, Some(folder.0.clone()), CtrlGitConfig::default());
+        let mut app = CtrlGitApp::started(ctx, Some(folder.0.clone()), CtrlGitConfig::default());
         let mut frame = eframe::Frame::_new_kittest();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.is_refreshing {
@@ -5186,8 +5225,7 @@ mod tests {
             clone_default_folder: area.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let mut app =
-            CtrlGitApp::from_context(&egui::Context::default(), Some(repo.clone()), config);
+        let mut app = CtrlGitApp::started(&egui::Context::default(), Some(repo.clone()), config);
 
         assert_eq!(app.default_clone_dir(), Some(area.clone()));
         app.set_status("API status");

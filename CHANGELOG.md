@@ -53,6 +53,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with the changes only could be in another hunk than the change on screen: the whole file then
   opened hundreds of lines away from it, or on the first change instead of the one stepped to.
   Compare went to the first change of the file, and back to the changes only on the same offset.
+- Opening a repository no longer freezes the window while CtrlGit looks at what its settings and
+  hooks would run (a `git` process per repository and checked-out submodule: 440 ms with 20
+  submodules on Windows): it is looked at on a thread, and the repository that is open stays on
+  screen until the answer opens the new one or asks to trust it.
 - **Cancelling a clone stops everything git started for it** (`git-remote-https`, ssh,
   `index-pack`, git-lfs), not git alone: on Linux and macOS the cancel waited for them to end,
   and on Windows they kept the folder's files open while it was removed.

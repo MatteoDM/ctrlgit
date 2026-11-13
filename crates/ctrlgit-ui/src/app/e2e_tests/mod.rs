@@ -279,7 +279,7 @@ impl Driver {
     /// Opens the repository with `config`, as the app does at startup with the saved one.
     fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
         Self::open_with(repo, |app| {
-            *app = CtrlGitApp::from_context(&app.repaint, Some(repo.to_path_buf()), config);
+            *app = CtrlGitApp::started(&app.repaint, Some(repo.to_path_buf()), config);
         })
     }
 
@@ -288,8 +288,7 @@ impl Driver {
     fn open_with(repo: &Path, setup: impl FnOnce(&mut CtrlGitApp)) -> Self {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app =
-            CtrlGitApp::from_context(&ctx, Some(repo.to_path_buf()), CtrlGitConfig::default());
+        let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), CtrlGitConfig::default());
         setup(&mut app);
         let mut driver = Self {
             ctx,

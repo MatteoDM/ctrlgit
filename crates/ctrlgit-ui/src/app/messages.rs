@@ -105,6 +105,7 @@ impl CtrlGitApp {
         }
 
         self.maybe_start_auto_fetch(ctx);
+        self.take_trust_check();
         while let Ok((root, answer)) = self.ai_commit_rx.try_recv() {
             let result = match answer {
                 AiCommitAnswer::Message(result) => result,

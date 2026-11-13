@@ -281,6 +281,7 @@ machine, after the work that introduced this skill:
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
+| trust check of a repository with 20 submodules (`bench_trust_check`, Windows) | 441 ms, on a thread at open (`start_trust_check`): the window never waits for it |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |

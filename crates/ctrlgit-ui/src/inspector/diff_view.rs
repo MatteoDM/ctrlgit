@@ -1355,11 +1355,26 @@ impl DiffLayout {
             return Some(active);
         }
         let middle = offset + view_h / 2.0;
-        (0..self.blocks.len())
-            .filter_map(|block| {
-                let (top, bottom) = seen(block)?;
-                Some((block, ((top + bottom) / 2.0 - middle).abs()))
+        // The blocks go down the diff in order: the first one ending below the view's top is
+        // found by halves, and only those in view are looked at, as this runs every frame.
+        let (mut first, mut past) = (0, self.blocks.len());
+        while first < past {
+            let mid = first + (past - first) / 2;
+            if self
+                .block_span(mid)
+                .is_some_and(|(_, bottom)| bottom <= offset)
+            {
+                first = mid + 1;
+            } else {
+                past = mid;
+            }
+        }
+        (first..self.blocks.len())
+            .map_while(|block| {
+                let (top, bottom) = self.block_span(block)?;
+                (top < offset + view_h).then_some((block, top, bottom))
             })
+            .map(|(block, top, bottom)| (block, ((top + bottom) / 2.0 - middle).abs()))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(block, _)| block)
     }

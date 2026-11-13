@@ -22,10 +22,18 @@ dell'app, per questo la sicurezza viene per prima.
 | 3. Robustezza e panic | fatta e corretta: 1 punto medio, 1 basso, tutti corretti |
 | 4. Correttezza del core | fatta e corretta: 1 punto medio, 1 basso, tutti corretti |
 | 5. Layer UI | fatta e corretta: 2 punti medi, 1 basso, tutti corretti |
-| 6. Prestazioni | da fare |
+| 6. Prestazioni | fatta e corretta: 1 punto medio, 1 basso (entrambi introdotti da correzioni di questa review), tutti corretti; benchmark invariati |
 | 7. Piattaforme | da fare (ssh di sistema su Windows, ACL delle chiavi) |
 | 8. Test | da fare |
 | 9. Manutenibilità | da fare |
+
+## Richieste da fare a fine review
+
+- **Changes, tasto destro su una cartella** (Unstaged e Staged, vista ad albero): *Stage Folder*
+  e *Discard Changes in Folder* per le modifiche non in stage, *Unstage Folder* per quelle in
+  stage. Valgono per tutti i file sotto la cartella, sottocartelle comprese a qualunque
+  profondità, con un solo comando git per azione (a lotti, come lo stage di molti file), e Discard
+  con la conferma delle azioni distruttive. Richiesta dell'utente del 2026-11-13.
 
 ## 0. Baseline automatica
 
@@ -472,3 +480,86 @@ con la modifica in vista fra i file disegnati, in entrambe le direzioni.
 `app::e2e_tests::compare::e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`.
 Entrambi falliscono senza la correzione. `e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file`
 ora controlla che, col file intero, la modifica in vista resti in vista.
+
+## 6. Prestazioni
+
+Guardati, con la checklist della skill `performance`: il codice per frame arrivato dopo
+`6af7fe6` e quello cambiato da questa review (pagine *Settings → SSH* e *Integrations*, finestra
+Repository Management, dialogo della passphrase, centratura della diff), i processi git e gli
+accessi al disco che aggiunge, le cache e chi le libera. Poi i benchmark in release sui
+repository grandi (`scripts/bench_repos.py`), su `7d6e648` (prima della review) e sul codice
+attuale.
+
+### Riepilogo
+
+| # | Gravità | Stato | Punto | Esito |
+| :--- | :--- | :--- | :--- | :--- |
+| 6.1 | Medio | Riprodotto (misura) | Il controllo di fiducia blocca la finestra all'apertura: 440 ms con 20 submodule | **Corretto** |
+| 6.2 | Basso | Verificato sul codice | La centratura della diff guarda tutti i blocchi a ogni frame | **Corretto** |
+
+Tutti e due sono stati introdotti da correzioni di questa review (1.2 e 5.3) e sono stati trovati
+qui, prima di un rilascio.
+
+Il resto regge. Per frame si fanno solo lock e confronti di poche stringhe (`ssh::set_ssh`,
+`passphrase::set_storage`, gli account per le credenziali, `secrets::status`), e non si accede al
+disco né si avviano processi. Le liste nuove (spazi dei nomi, repository, template di
+`.gitignore`, `known_hosts`) disegnano solo le righe in vista (`show_rows`). Le righe del Clone
+si ricostruiscono solo quando cambiano lista o ricerca. La cache delle liste ha un limite in byte
+(16 MB) e si libera alla chiusura della finestra. Il controllo della cartella di destinazione si
+rifà solo quando cambiano cartella o nome. Le richieste ai servizi sono al massimo `MAX_PAGES`,
+ognuna con un suo cancel.
+
+### Benchmark (Windows 11, release, `7d6e648` → ora)
+
+| Misura | Prima | Ora |
+| :--- | :--- | :--- |
+| refresh completo / tick di refresh (5 000 modifiche) | 89.7 / 45.4 ms | 89.2 / 44.1 ms |
+| diff da 100k righe, unificata: idle / scroll | 0.66 / 1.00 ms | 0.66 / 1.00 ms |
+| diff da 100k righe, affiancata: idle / scroll | 0.75 / 1.09 ms | 0.74 / 1.09 ms |
+| Ctrl+F nella diff da 100k righe (mediana) | 5.79 ms | 5.70 ms |
+| grafo da 30 000 commit: idle / scroll / fino alla fine | 1.00 / 0.96 ms / 392 ms | 0.84 / 0.81 ms / 389 ms |
+| Compare, 5 000 file: scroll / salto fino alla diff / tutto il flusso | 0.46 / 5.89 / 0.84 ms | 0.47 / 6.00 / 0.86 ms |
+| memoria alla fine di `bench_workflows` / dopo Compare | 32.7 / 11.7 MB | 32.5 / 11.7 MB |
+
+Le differenze stanno nel rumore della misura (±5%): nessun percorso è peggiorato.
+
+### 6.1 Il controllo di fiducia blocca la finestra all'apertura
+
+**Dove**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`trust_needed`, chiamato da
+`open_repository_now` e all'avvio da `from_context`); `crates/ctrlgit-core/src/trust.rs`.
+
+**Cosa succede**: con la correzione 1.2 il controllo legge la config di ogni submodule estratta,
+con un `git config` ciascuna, ma girava ancora sul thread della UI. Con 20 submodule servono
+**441 ms** (mediana di 5, release, misurata con `tests/repo_trust.rs::bench_trust_check`), contro
+circa 50 ms di prima. Sotto un antivirus aziendale ogni processo costa da 100 ms a 1 s: secondi
+di finestra bloccata a ogni apertura di un repository non ancora visto nella sessione, e
+all'avvio.
+
+**Correzione**: `start_trust_check` fa il controllo su un thread. Il repository aperto resta sullo
+schermo (all'avvio, la finestra vuota) finché `take_trust_check`, letto a ogni frame, apre quello
+nuovo o chiede la fiducia. Un controllo finito senza risposta chiede la fiducia. Se si chiede di
+aprire un altro repository prima della risposta, il controllo in sospeso si scarta: la sua
+risposta, arrivata dopo, non apre e non chiede nulla. All'avvio la risposta apre il repository
+come faceva l'avvio (`open_at_startup`), non come un cambio di repository: con il cambio, la barra
+delle schede mancava nei primi frame (trovato da due test e2e che fallivano solo sotto carico). Il controllo conta fra le letture in corso
+(`reads_pending`), che i test aspettano; `CtrlGitApp::started` (solo nei test) crea l'app e aspetta
+la risposta. Il controllo è lo stesso di git, non una lettura in process: per la sicurezza deve
+restare esatto.
+
+**Test**: `app::e2e_tests::repos::e2e_a_repository_that_runs_commands_opens_only_once_trusted`
+(il controllo parte su un thread e il repository aperto resta),
+`e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted` (all'avvio, nulla del
+repository viene letto prima della risposta),
+`e2e_a_repository_left_before_it_was_looked_at_does_not_open_later`.
+
+### 6.2 La centratura della diff guarda tutti i blocchi a ogni frame
+
+**Dove**: `crates/ctrlgit-ui/src/inspector/diff_view.rs`, `DiffLayout::block_in_view`.
+
+**Cosa succede**: la correzione 5.3 calcola a ogni frame la modifica in vista più vicina al centro
+(`anchor_at`, per centrarla se la diff cambia), passando su tutti i blocchi della diff: O(blocchi)
+per frame, contro la regola "ogni frame costa ciò che è sullo schermo".
+
+**Correzione**: il primo blocco che finisce sotto la cima della vista si trova per bisezione (i
+blocchi sono in ordine), e si guardano solo i blocchi in vista. I benchmark sopra sono stati
+misurati con questa versione.

@@ -1902,6 +1902,8 @@ fn e2e_a_returning_repository_whose_cache_hid_other_refs_is_read_again() {
                 !app.is_refreshing && app.muted_branches.contains("hidden")
             });
             d.app.open_repository(other.to_string_lossy().into_owned());
+            // What it runs is looked at first, on a thread.
+            d.settle();
             d.run_until("the second repository", |app| !app.is_refreshing);
             // Unhidden meanwhile (another window, the file edited): the cached rows lack its commits.
             d.app.config.graph_hidden_refs.remove(&root);

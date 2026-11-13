@@ -26,6 +26,11 @@ fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
             let mut d = Driver::open(&other);
 
             d.app.open_repository(repo.display().to_string());
+            // Looked at on a thread (a git process per repository and submodule, slow under an
+            // antivirus), not on the UI thread: the open repository stays meanwhile.
+            assert!(d.app.trust_check.is_some(), "looked at on a thread");
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(d.app.repo_root, other.display().to_string());
             d.settle();
             assert!(
                 matches!(&d.app.prompt_modal, Some(PromptModal::TrustRepository { commands, .. })
@@ -95,9 +100,18 @@ fn e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted() {
                 fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("executable");
             }
             let ctx = egui::Context::default();
-            let app = CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+            let mut app =
+                CtrlGitApp::from_context(&ctx, Some(repo.clone()), CtrlGitConfig::default());
             assert!(app.repo_root.is_empty(), "not opened: {}", app.repo_root);
             assert!(app.open_repo_tabs.is_empty());
+            // What it runs is looked at on a thread, not before the window shows.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while app.prompt_modal.is_none() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+                app.take_trust_check();
+            }
+            assert!(app.repo_root.is_empty(), "still not opened");
+            assert!(!area.join("hook-ran").exists(), "nothing of it was read");
             assert!(matches!(
                 &app.prompt_modal,
                 Some(PromptModal::TrustRepository { commands, .. })
@@ -204,6 +218,8 @@ fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
             d.app.config.remove_repo(&current);
             fs::remove_dir_all(&current).unwrap();
             d.app.open_repository(gone.clone());
+            // What the fallback runs is looked at first, on a thread.
+            d.settle();
             assert_eq!(
                 d.app.repo_root, other,
                 "falls back to a repository that exists"
@@ -226,7 +242,17 @@ fn e2e_startup_reopens_the_last_opened_repository() {
             .into_owned();
         let mut d = Driver::open(&repo);
         d.app.open_repository(other.clone());
-        let start = |config| CtrlGitApp::from_context(&egui::Context::default(), None, config);
+        d.settle();
+        // Started, once what the repository runs has been looked at (on a thread).
+        let start = |config| {
+            let mut app = CtrlGitApp::from_context(&egui::Context::default(), None, config);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while app.trust_check.is_some() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+                app.take_trust_check();
+            }
+            app
+        };
 
         // Started without a path, the app opens the repository saved on the last switch.
         let saved = ctrlgit_core::config::load_config();
@@ -516,6 +542,7 @@ fn e2e_each_repository_keeps_its_own_searches_drafts_and_comparison() {
             d.app.active_tab = AppTab::Compare;
 
             d.app.open_repository(other.to_string_lossy().into_owned());
+            d.settle();
             d.run_until("the second repository to load", |app| {
                 !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
             });
@@ -638,6 +665,7 @@ fn e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back() {
                 .len();
 
             d.app.open_repository(other.to_string_lossy().into_owned());
+            d.settle();
             d.run_until("the second repository to load", |app| {
                 !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 1)
             });
@@ -706,6 +734,35 @@ fn e2e_a_local_job_waits_for_the_write_running_in_its_repository() {
             holder.join().unwrap();
             d.run_until("the job to run", |app| app.local_jobs_pending == 0);
             assert!(is_staged(&repo, "dir/b.txt"));
+        },
+    );
+}
+
+/// A repository asked for while another is still being looked at: the first one's answer, come
+/// later, opens nothing and asks nothing.
+#[test]
+fn e2e_a_repository_left_before_it_was_looked_at_does_not_open_later() {
+    run_isolated!(
+        "e2e_a_repository_left_before_it_was_looked_at_does_not_open_later",
+        |area| {
+            let repo = fixture_repo(area);
+            let risky = area.join("risky");
+            fs::create_dir_all(&risky).expect("risky repository");
+            git(&risky, &["init", "-q", "-b", "main"]);
+            git(&risky, &["config", "core.fsmonitor", "touch never"]);
+            let mut d = Driver::open(&repo);
+            let first = d.app.repo_root.clone();
+
+            d.app.open_repository(risky.display().to_string());
+            assert!(d.app.trust_check.is_some(), "being looked at");
+            // Back to the open one before the answer.
+            d.app.open_repository(first.clone());
+            assert!(d.app.trust_check.is_none(), "the question is dropped");
+            d.settle();
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "nothing is asked");
+            assert_eq!(d.app.repo_root, first);
+            assert_eq!(d.app.reads_pending, 0);
         },
     );
 }
