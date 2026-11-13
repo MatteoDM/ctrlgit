@@ -7,7 +7,7 @@
 //! frame Settings is open, whatever its category.
 
 use super::*;
-use crate::worker::{LOST, answer_or};
+use crate::worker::{LOST, answer_or, on_thread};
 use crossbeam_channel::{Receiver, Sender};
 use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
 use ctrlgit_core::hosting::{HostingKind, SshKeyUpload};
@@ -198,27 +198,6 @@ pub(super) fn public_key_path(config: &CtrlGitConfig) -> String {
     } else {
         String::new()
     }
-}
-
-/// Spawns `work` on a thread named `name`, its answer sent to the returned channel.
-fn on_thread<T: Send + 'static>(
-    ctx: &egui::Context,
-    name: &str,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Receiver<T> {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn(move || {
-            let _ = tx.send(work());
-            ctx.request_repaint();
-        });
-    if spawned.is_err() {
-        // A channel nobody sends to: the page shows it as still running, as rare as it is.
-        log::warn!("could not start the {name} thread");
-    }
-    rx
 }
 
 /// Every frame Settings is open: takes what the threads of the page answered, and reads the

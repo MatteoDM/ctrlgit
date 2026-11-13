@@ -14,6 +14,28 @@ pub(crate) fn answer_or<T>(rx: &Receiver<T>, lost: impl FnOnce() -> T) -> Option
     }
 }
 
+/// Runs `work` on a thread named `name`, its one answer sent to the returned channel (read it
+/// with [`answer_or`]) and the window repainted. A thread that can't start leaves the channel
+/// closed, which [`answer_or`] reads at once as an answer lost.
+pub(crate) fn on_thread<T: Send + 'static>(
+    ctx: &egui::Context,
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    if let Err(error) = spawned {
+        log::warn!("could not start the {name} thread: {error}");
+    }
+    rx
+}
+
 /// What [`answer_or`] says when the thread gave no answer.
 pub(crate) const LOST: &str =
     "CtrlGit hit an internal error and this stopped; details are in ctrlgit_crash.log";

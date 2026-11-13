@@ -342,29 +342,6 @@ impl CtrlGitApp {
         }
     }
 
-    /// The question to ask before opening the repository at `path`, when its own settings or
-    /// hooks run commands (`trust.rs`) and the user has not trusted it yet. Reads on the calling
-    /// thread: the app uses [`Self::start_trust_check`].
-    #[cfg(test)]
-    pub(super) fn trust_needed(&mut self, path: &str) -> Option<PromptModal> {
-        let key = ctrlgit_core::trust::trust_key(path)?;
-        if self.trust_checked.contains(&key)
-            || ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key)
-        {
-            return None;
-        }
-        let commands = ctrlgit_core::trust::commands_run_by(path);
-        if commands.is_empty() {
-            self.trust_checked.insert(key);
-            return None;
-        }
-        Some(PromptModal::TrustRepository {
-            path: path.to_string(),
-            key,
-            commands,
-        })
-    }
-
     pub(super) fn open_repository_now(&mut self, path: String) {
         // Another repository asked for since: the one still being looked at won't open later,
         // unasked, when its answer comes.

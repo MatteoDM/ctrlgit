@@ -61,8 +61,11 @@ fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
                 app.repo_root == repo.display().to_string() && app.repo_state.is_some()
             });
             assert_eq!(d.app.config.trusted_repositories.len(), 1);
-            assert!(
-                d.app.trust_needed(&repo.display().to_string()).is_none(),
+            assert_eq!(
+                d.app
+                    .trust_known(&repo.display().to_string())
+                    .map(|(_, known)| known),
+                Some(true),
                 "trusted once, not asked again"
             );
 
@@ -72,8 +75,11 @@ fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
             assert!(d.has("Trusted Repositories"), "{:?}", d.visible_labels());
             d.click_label("Forget");
             assert!(d.app.config.trusted_repositories.is_empty());
-            assert!(
-                d.app.trust_needed(&repo.display().to_string()).is_some(),
+            assert_eq!(
+                d.app
+                    .trust_known(&repo.display().to_string())
+                    .map(|(_, known)| known),
+                Some(false),
                 "asked again"
             );
         },

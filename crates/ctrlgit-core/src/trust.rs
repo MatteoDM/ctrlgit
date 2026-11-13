@@ -96,7 +96,7 @@ fn collect_commands(top: &Path, dir: &Path, depth: usize, found: &mut Vec<RepoCo
             .iter()
             .rev()
             .find(|e| e.key.eq_ignore_ascii_case("init.templatedir"))
-            .map(|e| expand_home(&e.value).join("hooks"))
+            .map(|e| crate::ssh::expand_home(&e.value).join("hooks"))
             .or_else(|| {
                 std::env::var_os("GIT_TEMPLATE_DIR").map(|d| PathBuf::from(d).join("hooks"))
             });
@@ -449,16 +449,6 @@ fn is_lfs_guard(line: &str) -> bool {
         return false;
     };
     !text.contains(['"', '$', '`'])
-}
-
-/// `value` with a leading `~/` in git's home folder, as git reads it.
-fn expand_home(value: &str) -> PathBuf {
-    match value.strip_prefix("~/") {
-        Some(rest) => crate::ssh::home_dir()
-            .map(|home| home.join(rest))
-            .unwrap_or_else(|| PathBuf::from(value)),
-        None => PathBuf::from(value),
-    }
 }
 
 /// `path` canonical, without Windows' `\\?\` prefix.

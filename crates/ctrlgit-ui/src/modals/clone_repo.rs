@@ -110,25 +110,9 @@ impl CloneRepoModal {
     }
 }
 
-/// `~` and `~/…` as the home folder, as a shell would read them.
+/// `~` and `~/…` in git's home folder, as git reads them: the folder typed, trimmed.
 pub(super) fn expand_home(path: &str) -> PathBuf {
-    let trimmed = path.trim();
-    let home = || {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-    };
-    if trimmed == "~" {
-        if let Some(home) = home() {
-            return home;
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = home()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
+    ctrlgit_core::ssh::expand_home(path.trim())
 }
 
 impl CloneRepoModal {

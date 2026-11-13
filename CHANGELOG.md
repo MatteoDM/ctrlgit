@@ -80,7 +80,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its global config, and its ssh `known_hosts`, there. CtrlGit read the profile instead: its own
   reads could see another global config than git, and *Settings → SSH → Known Hosts* listed (and
   removed hosts from) a file ssh never read. With `HOME` set, *Known Hosts* and a `~` in a key's
-  path now follow it too. In *Local SSH agent* mode, Windows' own ssh reads the profile, and so
+  path now follow it too, as does a `~` in the folder of the Clone and Init tabs (where `~\` now
+  works too). In *Local SSH agent* mode, Windows' own ssh reads the profile, and so
   does the list.
 - Windows 10, *Local SSH agent*: a host met for the first time is asked about in CtrlGit's dialog.
   Windows 10's own ssh (8.1) asks only when `DISPLAY` is set, and failed with "Host key

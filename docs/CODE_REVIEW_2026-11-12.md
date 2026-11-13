@@ -25,7 +25,7 @@ dell'app, per questo la sicurezza viene per prima.
 | 6. Prestazioni | fatta e corretta: 1 punto medio, 1 basso (entrambi introdotti da correzioni di questa review), tutti corretti; benchmark invariati |
 | 7. Piattaforme | fatta e corretta: 1 punto medio, 2 bassi, tutti corretti; Linux in Docker e clippy macOS (sotto) |
 | 8. Test | fatta: 3 punti bassi (1 test instabile, 2 lacune), corretti; copertura 87,9% |
-| 9. Manutenibilità | da fare |
+| 9. Manutenibilità | fatta e corretta: 4 punti bassi, tutti corretti |
 
 ## Richieste da fare a fine review
 
@@ -762,3 +762,87 @@ un nome che sembra un'opzione (`--mirror`), un URL vuoto: la creazione deve ferm
 creare la cartella. Erano provati solo dalla finestra, per alcuni casi.
 
 **Test**: `ops::init::tests::a_plan_git_would_refuse_makes_nothing`. Il codice era giusto.
+
+## 9. Manutenibilità
+
+Guardati: le dimensioni dei file dopo `6af7fe6`, le funzioni pubbliche dei moduli nuovi senza
+uso (o usate solo dai test), le parti ripetute del codice nuovo, e `ARCHITECTURE.md` confrontato
+con il codice, comprese le correzioni di questa review.
+
+### Riepilogo
+
+| # | Gravità | Stato | Punto | Esito |
+| :--- | :--- | :--- | :--- | :--- |
+| 9.1 | Basso | Verificato sul codice | Lo stesso "thread con una risposta" scritto sette volte, e la copia di `settings/ssh.rs` con un commento ormai falso | **Corretto** |
+| 9.2 | Basso | Verificato sul codice | `trust_needed`, usato solo dai test, ripeteva la decisione di fiducia invece di usare quella dell'app | **Corretto** |
+| 9.3 | Basso | Verificato sul codice | Tre funzioni diverse espandevano `~`, con tre idee diverse della cartella home | **Corretto** |
+| 9.4 | Basso | Verificato sul codice | `ARCHITECTURE.md` non descriveva il controllo di fiducia e non era allineato a diverse correzioni | **Corretto** |
+
+Il resto regge:
+
+- Nessun file nuovo è esploso: i più grandi sono `modals/hosting_browser.rs` (1.481 righe),
+  `settings/ssh.rs` (1.309), `modals/init_repo.rs` (1.215) e i test dell'hosting (1.221);
+  `templates/index.rs` (1.582) è generato da `scripts/update_templates.py`. `app.rs` è cresciuto
+  di 273 righe e `config.rs` di 534, per le impostazioni nuove.
+- Nei moduli nuovi del core nessuna funzione pubblica è senza uso. Una sola è usata solo dai
+  test, `gcm::CredentialManager::use_helper`, ed è dichiarata come aggancio per i test
+  (`#[doc(hidden)]`).
+
+Verifica: suite completa su Windows 1.215 test passati, 0 falliti; fmt e clippy (Windows e macOS)
+puliti.
+
+### 9.1 Lo stesso "thread con una risposta" scritto sette volte
+
+**Dove**: `crates/ctrlgit-ui/src/settings/integrations.rs` (verifica di GCM, sign-in, *Test
+Connection*), `modals/init_repo.rs` (i valori di git), `settings/ssh.rs` (`on_thread`).
+
+**Cosa succede**: canale da una risposta, thread con un nome, `send`, `request_repaint`: ripetuto
+a mano in ogni punto, mentre `settings/ssh.rs` aveva già un helper, privato. Il suo commento
+diceva che, se il thread non parte, la pagina resta "in corso": dalla correzione 3.1 non è più
+vero (`answer_or` lo legge come risposta persa).
+
+**Correzione**: `worker::on_thread`, accanto a `answer_or`, usato da SSH, Integrations e Init.
+Restano scritti a mano i thread che inviano solo a certe condizioni (gli spazi dei nomi dell'Init,
+scartati se annullati; la creazione, con il suo avanzamento) e quelli di `app.rs`, che usano
+`run_caught`.
+
+### 9.2 `trust_needed` ripeteva la decisione di fiducia per i test
+
+**Dove**: `crates/ctrlgit-ui/src/app/repo_tabs.rs`.
+
+**Cosa succede**: dopo la correzione 6.1 l'app decide con `trust_known` e il controllo su un
+thread; `trust_needed`, rimasto solo per un test, rifaceva la stessa decisione a modo suo. Il
+test controllava quindi una copia, non il codice dell'app.
+
+**Correzione**: tolto; `e2e_a_repository_that_runs_commands_opens_only_once_trusted` usa
+`trust_known`.
+
+### 9.3 Tre funzioni diverse espandevano `~`
+
+**Dove**: `crates/ctrlgit-core/src/ssh/mod.rs` (`expand_home`), `trust.rs` (`expand_home`),
+`crates/ctrlgit-ui/src/modals/clone_repo.rs` (`expand_home`).
+
+**Cosa succede**: la prima usava la home di git e leggeva anche `~\` come Git for Windows; la
+seconda, fino alla fase 7, il profilo e solo `~/`; la terza `HOME` o `USERPROFILE`, senza `~\`.
+Lo stesso `~` poteva quindi indicare cartelle diverse a seconda del punto.
+
+**Correzione**: una sola, `ssh::expand_home` (con `~` da solo uguale alla home, senza separatore
+in fondo); la cartella della finestra Clone e Init la usa sul testo senza spazi.
+
+**Test**: `ssh::tests::a_key_in_the_home_folder_is_found_from_a_tilde` (ora anche `~`).
+
+### 9.4 `ARCHITECTURE.md` non era allineato al codice
+
+**Dove**: `docs/ARCHITECTURE.md`.
+
+**Cosa succede**: il controllo di fiducia (`trust.rs`), arrivato con la v0.18, compariva solo
+nell'albero dei file, e dalla fase 6 gira su un thread (`start_trust_check`, `take_trust_check`).
+`worker::answer_or` non era nel modello di concorrenza. La sezione SSH diceva che il cancel del
+clone fermava solo git, che `known_hosts` era sempre `~/.ssh` del profilo, che l'ssh di Windows
+legge `SSH_ASKPASS_REQUIRE`, e che le risposte di *Settings → SSH* si leggono solo con Settings
+aperto. Anche il commento di `SSH_DIR_ENV` parlava della home di prima.
+
+**Correzione**: una voce sul controllo di fiducia (cosa conta, le submodule, il thread, cosa
+succede quando si chiede un altro repository), `on_thread`/`answer_or` nel modello di
+concorrenza, la sezione SSH (cartella home per modo, link, `DISPLAY`, `receive_ssh_answers`),
+il cancel del clone e `launch_env` per Windows.

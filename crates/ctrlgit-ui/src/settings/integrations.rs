@@ -3,7 +3,7 @@
 //! Data Center, Azure DevOps Server) and how pull requests are listed.
 
 use super::*;
-use crate::worker::{LOST, answer_or};
+use crate::worker::{LOST, answer_or, on_thread};
 use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
 use ctrlgit_core::hosting::{HostingKind, gcm};
 
@@ -519,20 +519,12 @@ fn ask_whether_gcm_is_installed(ctx: &egui::Context, state: &mut SettingsState, 
     if state.gcm.installed_rx.is_some() || (state.gcm.installed.is_some() && !again) {
         return;
     }
-    let (tx, rx) = crossbeam_channel::bounded(1);
     state.gcm.installed = None;
-    state.gcm.installed_rx = Some(rx);
-    let ctx = ctx.clone();
-    std::thread::Builder::new()
-        .name("ctrlgit-gcm-check".into())
-        .spawn(move || {
-            let answer = gcm::shared()
-                .installed(again)
-                .map_err(|error| error.to_string());
-            let _ = tx.send(answer);
-            ctx.request_repaint();
-        })
-        .ok();
+    state.gcm.installed_rx = Some(on_thread(ctx, "ctrlgit-gcm-check", move || {
+        gcm::shared()
+            .installed(again)
+            .map_err(|error| error.to_string())
+    }));
 }
 
 /// Starts the sign-in of `account` on `kind`: Git Credential Manager may open its window and
@@ -543,27 +535,16 @@ fn start_sign_in(
     account: &ForgeAccountConfig,
     kind: HostingKind,
 ) {
-    let (tx, rx) = crossbeam_channel::bounded(1);
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    state.gcm.answer = None;
-    state.gcm.sign_in = Some(GcmSignIn {
-        kind,
-        cancel: cancel.clone(),
-        rx,
+    let (account, stop) = (account.clone(), cancel.clone());
+    let rx = on_thread(ctx, "ctrlgit-gcm-sign-in", move || {
+        gcm::shared()
+            .sign_in(kind, &account, &stop)
+            .map(|user| user.connected_sentence(kind))
+            .map_err(|error| error.message)
     });
-    let account = account.clone();
-    let ctx = ctx.clone();
-    std::thread::Builder::new()
-        .name("ctrlgit-gcm-sign-in".into())
-        .spawn(move || {
-            let answer = gcm::shared()
-                .sign_in(kind, &account, &cancel)
-                .map(|user| user.connected_sentence(kind))
-                .map_err(|error| error.message);
-            let _ = tx.send(answer);
-            ctx.request_repaint();
-        })
-        .ok();
+    state.gcm.answer = None;
+    state.gcm.sign_in = Some(GcmSignIn { kind, cancel, rx });
 }
 
 /// The answers of the threads above: GCM's check, and a sign-in, which switches its account to
@@ -657,22 +638,16 @@ fn test_row(
                 )
                 .on_hover_text("Ask the service who the token belongs to");
             if test_btn.clicked() {
-                let (tx, rx) = crossbeam_channel::bounded(1);
                 state.forge_test_loading = true;
                 state.forge_test_status = None;
                 state.forge_test_target = Some(target);
-                state.forge_test_rx = Some(rx);
                 let account = account.clone();
-                let ctx = ui.ctx().clone();
-                std::thread::Builder::new()
-                    .name("ctrlgit-forge-test".into())
-                    .spawn(move || {
-                        let answer =
-                            ctrlgit_core::hosting::test_account(kind, &account, &account.token);
-                        let _ = tx.send((target, answer));
-                        ctx.request_repaint();
-                    })
-                    .ok();
+                state.forge_test_rx = Some(on_thread(ui.ctx(), "ctrlgit-forge-test", move || {
+                    (
+                        target,
+                        ctrlgit_core::hosting::test_account(kind, &account, &account.token),
+                    )
+                }));
             }
             if has_token
                 && !signed_in_with_gcm

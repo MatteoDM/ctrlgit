@@ -14,7 +14,7 @@ use super::hosting_browser::{Service, account_of, is_connected};
 use crate::buttons::*;
 use crate::icons::*;
 use crate::theme::*;
-use crate::worker::{LOST, answer_or};
+use crate::worker::{LOST, answer_or, on_thread};
 use crossbeam_channel::{Receiver, bounded};
 use ctrlgit_core::config::{CtrlGitConfig, ForgeAccountConfig};
 use ctrlgit_core::hosting::{self, HostingKind, Listing, Namespace, NewRemoteRepository};
@@ -184,16 +184,9 @@ impl InitForm {
             return;
         }
         self.defaults_asked = true;
-        let (tx, rx) = bounded(1);
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("ctrlgit-init-defaults".into())
-            .spawn(move || {
-                let _ = tx.send(Some(new_repository_defaults()));
-                ctx.request_repaint();
-            })
-            .ok();
-        self.defaults_rx = Some(rx);
+        self.defaults_rx = Some(on_thread(ctx, "ctrlgit-init-defaults", || {
+            Some(new_repository_defaults())
+        }));
     }
 
     /// Takes what the threads answered.

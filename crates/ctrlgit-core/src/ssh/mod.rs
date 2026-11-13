@@ -224,13 +224,16 @@ pub fn settings_of(mode: &str, private_key_path: &str, host_key_checking: &str) 
     }
 }
 
-/// `path` with a leading `~` (`~/.ssh/id_ed25519`) replaced by the home folder.
+/// `path` with a leading `~` (`~`, `~/.ssh/id_ed25519`, and `~\…` as Git for Windows reads it)
+/// in git's home folder ([`home_dir`]), as git expands a path of its config: the one place
+/// CtrlGit reads a `~` (key paths, `init.templateDir`, the folder of a clone or a new repository).
 pub fn expand_home(path: &str) -> PathBuf {
     let rest = path
         .strip_prefix("~/")
         .or_else(|| path.strip_prefix("~\\"))
         .or_else(|| (path == "~").then_some(""));
     match (rest, home_dir()) {
+        (Some(""), Some(home)) => home,
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     }
@@ -318,9 +321,8 @@ pub(crate) fn ssh_home() -> Option<PathBuf> {
 }
 
 /// Environment variable naming the folder CtrlGit lists `known_hosts` from and makes keys in, in
-/// place of `~/.ssh`. Tests set it: on Windows the home folder comes from the system, not from
-/// `HOME`, so that alone would let a test write in the user's real `.ssh`. ssh itself still
-/// reads `~/.ssh`.
+/// place of `~/.ssh`. Tests set it, so that none writes in the user's real `.ssh` (the local agent
+/// mode on Windows reads the profile whatever `HOME` says). ssh itself still reads `~/.ssh`.
 pub const SSH_DIR_ENV: &str = "CTRLGIT_SSH_DIR";
 
 /// `~/.ssh` of the ssh git runs ([`ssh_home`]), or the folder of [`SSH_DIR_ENV`].
@@ -427,6 +429,7 @@ mod tests {
             home.join(".ssh/id_ed25519")
         );
         assert_eq!(expand_home("/abs/key"), PathBuf::from("/abs/key"));
+        assert_eq!(expand_home("~"), home);
         assert_eq!(settings_of("ctrlgitKey", "  ", "ask").private_key, None);
     }
 
