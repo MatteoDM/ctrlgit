@@ -850,7 +850,10 @@ il cancel del clone e `launch_env` per Windows.
 ## Richieste di fine review
 
 Verifica (Windows): suite completa 1.217 test passati, 0 falliti; fmt e clippy (Windows e macOS)
-puliti. Linux: suite su `omarchy` (nativo), sotto.
+puliti. Linux nativo (`omarchy`, Arch, Rust 1.99.1, git 2.56) sul commit `69f5fdd`: fmt e clippy
+`-D warnings` puliti, **1.236 test passati, 0 falliti**, 12 ignorati di proposito (portachiavi,
+rete, benchmark). I fallimenti casuali di indice, conflitti e status del container `rust:1-trixie`
+qui non ci sono: erano del container.
 
 ### File di testo aperti in Hex Diff (`doxy.conf.template`)
 
