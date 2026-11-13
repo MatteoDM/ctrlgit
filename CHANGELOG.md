@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-13
+
 ### Added
 - **Stage, unstage or discard a whole folder** in Changes: in the tree view, right-click a folder
   for *Stage Folder* and *Discard Changes in Folder...* (Unstaged) or *Unstage Folder* (Staged).
@@ -97,6 +99,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   "Binary files … differ", and a text quoting a Git LFS pointer (a README) for a pointer. Only
   git's own lines count now. And **Hex** chosen for a file stays with that file: the next file
   opens as what it is, instead of in Hex until the diff was closed.
+- Applying or popping a stash, continuing a rebase, or a merge that stops on conflicts no longer
+  holds the window while CtrlGit asks git what is left in conflict: it is read with the action,
+  off the window's thread. Resolving a file opens the next conflict from the list already read,
+  so a large repository on a slow disk no longer pauses between files.
 - *Settings → SSH → Known Hosts*: removing a host from a `known_hosts` that is a link (to a
   dotfiles folder) changes the file it points to and keeps the link, instead of replacing the
   link with a file.
@@ -1712,7 +1718,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.15.1...v0.16.0
