@@ -12,10 +12,26 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Syntax colours in the conflict merge tool.** A, B and the Output are coloured by the file's
+  language, as the diff and the editor are. The colours are found on the syntax thread, so a long
+  file shows plain for a moment and nothing waits for them.
+
 ### Changed
+- **The edit mode starts where the caret was.** Opening a file for editing from its diff or its
+  view puts the caret on the same line and column clicked there, scrolled into view, with the
+  keyboard on it: typing goes there straight away. In a diff's File mode `Alt+↑`/`Alt+↓` still
+  go to the previous/next changed file while you type, as in Compare.
+- **Each Settings category opens at its top**, not where the one shown before was scrolled to.
 - **A file opened from the Files tab keeps the file tree beside it.** The left sidebar stays to
   browse on and the inspector on the right steps aside instead; `Ctrl+B` shows it for that file
   without changing the setting. A file or diff opened any other way still hides the sidebar.
+
+### Fixed
+- Opening the editor by clicking *Edit File* left the keyboard elsewhere: the click that opened
+  it took the focus away again on the same frame. *Edit* from the Files tree or a file list also
+  no longer jumps to the line of the last diff shown, which was another file's, and neither does
+  the File mode of the next diff opened.
 
 ## [0.19.0] - 2026-11-13
 

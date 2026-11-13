@@ -225,6 +225,45 @@ fn e2e_the_interface_font_size_is_set_apart_from_the_code() {
     );
 }
 
+/// Each page of Settings opens at its top, not where the page shown before was scrolled to;
+/// so does a page come back to.
+#[test]
+fn e2e_a_settings_page_opens_at_its_top() {
+    run_isolated!("e2e_a_settings_page_opens_at_its_top", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        let theme_shown = |d: &Driver| {
+            d.texts
+                .iter()
+                .any(|hit| hit.text == "Theme" && hit.clip.contains(hit.center))
+        };
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("Appearance");
+        d.settle();
+        assert!(theme_shown(&d), "the page's first card");
+
+        let body = pos2(d.viewport.x * 0.7, d.viewport.y * 0.6);
+        d.step(vec![Event::PointerMoved(body)]);
+        for _ in 0..10 {
+            d.step(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+        }
+        d.settle();
+        assert!(!theme_shown(&d), "scrolled down");
+
+        d.click_label("General");
+        d.settle();
+        d.click_label("Appearance");
+        d.settle();
+        assert!(theme_shown(&d), "back at the top");
+    });
+}
+
 #[test]
 fn e2e_settings_pick_a_theme_and_customize_its_colors() {
     run_isolated!(

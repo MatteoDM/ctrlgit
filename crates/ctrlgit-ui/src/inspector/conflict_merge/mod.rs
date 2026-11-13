@@ -1,6 +1,7 @@
 //! The three-way conflict editor: both sides of each conflict, picked line by line, and the
 //! output they make, which can also be typed in. One module per part.
 
+use super::code_editor::SyntaxColours;
 use super::code_view::{
     CodeDocument, CodeViewState, FindAction, MarkKind, MatchKey, MatchList, RULER_W, RulerContent,
     RulerMark, RulerView, find_all, find_bar, find_match_bg, find_query_id, overview_ruler,
@@ -146,6 +147,8 @@ pub struct ConflictEditorState {
     /// share and the length of the longest of their lines.
     conflict_pieces: Vec<usize>,
     rows: Arc<[AlignedRow]>,
+    /// A's and B's lines as one text each, for their syntax colours.
+    pane_texts: [PaneText; 2],
     /// Per conflict, its rows in the panes, the row of its ticks included.
     conflict_rows: Vec<Range<usize>>,
     longest_line: usize,

@@ -37,7 +37,7 @@ use crate::icons::*;
 use crate::inspector::blame_view::{
     BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame,
 };
-use crate::inspector::code_editor::{CodeEditor, EditorAction, render_code_editor};
+use crate::inspector::code_editor::{CodeEditor, EditTarget, EditorAction, render_code_editor};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
 use crate::inspector::conflict_merge::{
     ConflictEditorState, ConflictMergeAction, Side, render_conflict_merge,
@@ -3076,6 +3076,20 @@ impl CtrlGitApp {
     }
 
     pub fn open_file_in_editor(&mut self, path: String) {
+        // Where the caret was in the view on screen, if it shows this file: the diff (the line
+        // and column clicked) or the file's own view. Another file's caret means nothing here.
+        let target = if self
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .is_some_and(|file| file.path == path)
+        {
+            self.diff_edit_target()
+        } else if self.editor_file_path.as_deref() == Some(path.as_str()) {
+            EditTarget::of_view(&self.editor_view)
+        } else {
+            None
+        };
         self.open_editor_file(path.clone());
         if is_raster_image_path(&path) {
             return;
@@ -3083,24 +3097,11 @@ impl CtrlGitApp {
         self.editor_edit_mode = true;
         self.editor_blame_active = false;
         self.editor_history_active = false;
-        let target_line = self
-            .inspector_state
-            .diff_selection
-            .target_file_line()
-            .or_else(|| {
-                self.editor_view
-                    .selection
-                    .map(|s| s.caret.line as usize + 1)
-            });
         if let Some(editor) = self.editors.get_mut(&path) {
             editor.reload_if_clean(&self.repo_root);
-            if let Some(line) = target_line {
-                editor.pending_scroll_line = Some(line);
-            }
+            editor.go_to(target);
         } else if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
-            if let Some(line) = target_line {
-                editor.pending_scroll_line = Some(line);
-            }
+            editor.go_to(target);
             self.editors.insert(path, editor);
         }
     }

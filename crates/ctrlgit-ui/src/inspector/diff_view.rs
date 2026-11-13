@@ -51,6 +51,9 @@ pub struct DiffSelectionState {
     anchor: Option<ScrollAnchor>,
     /// The line in the new file corresponding to the active selection/caret or top visible line.
     pub active_file_line: Option<usize>,
+    /// Where the caret was placed on `active_file_line`, when that line is in the new file:
+    /// the edit mode puts its caret on the same column.
+    active_file_caret: Option<TextPos>,
 }
 
 /// Side by side, where the ends of a selection are when the pointer left them on a row with no
@@ -94,6 +97,9 @@ impl DiffSelectionState {
         self.change_step = None;
         self.initial_focus = false;
         self.anchor = None;
+        // The line clicked was in the other diff, maybe of another file.
+        self.active_file_line = None;
+        self.active_file_caret = None;
     }
 
     /// Drops the selection (and the caret) of the diff on screen, which stays where it is
@@ -130,6 +136,18 @@ impl DiffSelectionState {
     pub fn target_file_line(&self) -> Option<usize> {
         self.active_file_line
             .or_else(|| self.top_line().map(|l| l as usize))
+    }
+
+    /// Where the edit mode puts its caret: [`Self::target_file_line`], on the column of the
+    /// caret clicked there while it is still where it was clicked.
+    pub fn edit_target(&self) -> Option<crate::inspector::code_editor::EditTarget> {
+        let line = self.target_file_line()?;
+        // Set only with `active_file_line`, which is then the line.
+        let column = self
+            .active_file_caret
+            .filter(|at| self.view.selection.is_some_and(|s| s.caret == *at))
+            .map(|at| at.col);
+        Some(crate::inspector::code_editor::EditTarget { line, column })
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -2006,8 +2024,10 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                             caret: hit.gap,
                         });
                         let span = layout.span(hit.at.line);
+                        state.active_file_caret = None;
                         if span.kind != LineKind::Del && span.new_num > 0 {
                             state.active_file_line = Some(span.new_num as usize);
+                            state.active_file_caret = Some(hit.at);
                         } else if span.old_num > 0 {
                             state.active_file_line = Some(span.old_num as usize);
                         }

@@ -32,7 +32,14 @@ impl CtrlGitApp {
                 editor.step_conflict(forward);
             }
         }
-        if !typing {
+        // A changed file being edited (a diff's File mode) opens with the keyboard in it:
+        // Alt+↑/↓ still step through the changed files there, as in Compare. Its arrows and
+        // other keys stay the text's.
+        let in_code_editor = self.active_tab == AppTab::Graph
+            && self.diff_file_mode
+            && self.inspector_state.selected_file.is_some()
+            && self.editors.values().any(|editor| editor.has_focus(&ctx));
+        if !typing || in_code_editor {
             let alt_up = ui.input(|i| {
                 i.modifiers.alt
                     && !i.modifiers.command
@@ -68,7 +75,9 @@ impl CtrlGitApp {
                 } else if plain_up {
                     self.step_settings_category(false);
                 }
-            } else if lists_have_keys && self.active_tab == AppTab::Graph {
+            } else if (lists_have_keys || (in_code_editor && nothing_on_top))
+                && self.active_tab == AppTab::Graph
+            {
                 let diff_open =
                     self.inspector_state.selected_file.is_some() || self.editor_file_path.is_some();
                 let has_text_caret = self.inspector_state.diff_selection.view.selection.is_some()
@@ -86,6 +95,7 @@ impl CtrlGitApp {
                 } else if alt_up {
                     self.step_inspector_file(false);
                 } else if (plain_down || plain_up)
+                    && !typing
                     && !has_text_caret
                     && !self.diff_history_active
                     && !self.editor_history_active
@@ -100,7 +110,9 @@ impl CtrlGitApp {
                 }
             }
 
-            if ui.input(|i| {
+            if typing {
+                // Ctrl+Tab, Ctrl+W, Ctrl+T: not from a text, as before.
+            } else if ui.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && !i.modifiers.shift
                     && i.key_pressed(egui::Key::Tab)

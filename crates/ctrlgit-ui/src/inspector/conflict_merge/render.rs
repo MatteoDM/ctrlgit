@@ -667,6 +667,15 @@ fn render_pane(
                 if let Some(x) = spec.apply_x {
                     scroll = scroll.horizontal_scroll_offset(x);
                 }
+                // The side's syntax colours, found on the syntax thread: plain until then.
+                let pane = &state.pane_texts[side_slot(spec.side)];
+                let colours = crate::syntax::highlights(
+                    ui.ctx(),
+                    egui::Id::unique(("merge-pane-syntax", side_slot(spec.side))),
+                    &pane.text,
+                    &state.path,
+                    || crate::syntax::document_lines(&pane.text),
+                );
                 let output = scroll.show_rows(ui, spec.row_height, rows.len(), |ui, range| {
                     ui.set_min_width(spec.content_width);
                     for index in range {
@@ -684,7 +693,15 @@ fn render_pane(
                                 Some(conflict) if row.header => {
                                     block_header_cell(ui, state, spec, conflict, events)
                                 }
-                                _ => pane_cell(ui, state, spec, index, row.conflict, line, events),
+                                _ => pane_cell(
+                                    ui,
+                                    state,
+                                    spec,
+                                    (index, row.conflict),
+                                    line,
+                                    colours.as_deref(),
+                                    events,
+                                ),
                             },
                         );
                     }
@@ -939,9 +956,9 @@ fn pane_cell(
     ui: &mut Ui,
     state: &ConflictEditorState,
     spec: &PaneSpec<'_>,
-    row: usize,
-    conflict: Option<usize>,
+    (row, conflict): (usize, Option<usize>),
     line: Option<&PaneLine>,
+    colours: Option<&crate::syntax::Highlights>,
     events: &mut PaneEvents,
 ) {
     // Every column has an exact width, so the default gap would shift text sideways.
@@ -1019,7 +1036,19 @@ fn pane_cell(
             (false, true) => text_muted(),
             (false, false) => text_primary(),
         };
-        ui.add(egui::Label::new(egui::RichText::new(text).monospace().color(color)).extend());
+        let tokens = state.pane_texts[side_slot(spec.side)]
+            .line_of_row
+            .get(row)
+            .copied()
+            .flatten()
+            .zip(colours)
+            .and_then(|(line, found)| found.lines.get(line as usize))
+            .map_or(&[][..], |tokens| &tokens[..]);
+        // A line both sides have alike sits dimmed, its colours too.
+        let strength = if line.shared && !selected { 0.55 } else { 1.0 };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let job = crate::syntax::line_job(text, tokens, font, color, strength);
+        ui.add(egui::Label::new(job).extend());
     }
 
     if let Some(conflict) = conflict {
@@ -1163,16 +1192,20 @@ fn render_output_editor(
                 vec2(gutter_width, line_count as f32 * line_height),
                 egui::Sense::hover(),
             );
-            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-                let job = egui::text::LayoutJob::simple(
-                    text.as_str().to_owned(),
-                    font.clone(),
-                    text_primary(),
-                    f32::INFINITY,
-                );
-                ui.fonts_mut(|fonts| fonts.layout_job(job))
-            };
+            // In the file's syntax colours, as the code editor: found on the syntax thread, and
+            // an earlier text's kept for the lines an edit did not change until they arrive. One
+            // slot for every file, as the editor's id: only the file on screen is kept.
             let text_id = output_text_id();
+            let syntax_id = text_id.with("syntax");
+            let mut syntax: SyntaxColours = ui
+                .data(|d| d.get_temp(syntax_id))
+                .unwrap_or_else(|| SyntaxColours::new(""));
+            syntax.update(ui.ctx(), syntax_id, &state.path, &state.proposal);
+            ui.data_mut(|d| d.insert_temp(syntax_id, syntax.clone()));
+            let memo_id = text_id.with("galley");
+            let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                syntax.layout(ui, memo_id, text.as_str(), f32::INFINITY, &font)
+            };
             take_completion_keys(ui, state, text_id);
             if std::mem::take(&mut state.fresh_output) {
                 ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));

@@ -85,6 +85,7 @@ impl ConflictEditorState {
             fresh_output: true,
             conflict_pieces: Vec::new(),
             rows: Arc::from(Vec::new()),
+            pane_texts: [PaneText::empty(), PaneText::empty()],
             conflict_rows: Vec::new(),
             longest_line: 0,
             blocks: Vec::new(),
@@ -128,6 +129,10 @@ impl ConflictEditorState {
                 None => {}
             }
         }
+        state.pane_texts = [
+            pane_text(&rows, Side::Current),
+            pane_text(&rows, Side::Incoming),
+        ];
         state.rows = Arc::from(rows);
         state.rebuild_proposal();
         state.opened_proposal.clone_from(&state.proposal);

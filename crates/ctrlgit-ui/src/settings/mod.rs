@@ -327,6 +327,9 @@ pub struct SettingsState {
     /// Height of the sidebar's footer (version, folder, export, import, reset) in the last
     /// frame: the categories scroll above it, and it stays in view in a short window.
     sidebar_footer_height: f32,
+    /// The page the body was last drawn for (a category, or the filter's results): another one
+    /// starts at the top rather than where the last one was scrolled.
+    body_shown_for: Option<(SettingsCategory, bool)>,
     /// *Clear All Recent Repositories* was pressed and waits for its confirmation.
     pub confirm_clear_repositories: bool,
     pub git_name_input: String,
@@ -396,6 +399,7 @@ impl Default for SettingsState {
             feedback_message: None,
             confirm_reset: false,
             sidebar_footer_height: 90.0,
+            body_shown_for: None,
             confirm_clear_repositories: false,
             git_name_input: String::new(),
             git_email_input: String::new(),
@@ -909,103 +913,94 @@ pub fn render_settings_content(
         ui.separator();
         ui.add_space(4.0);
 
-        // Content Body inside vertical scroll area
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        // Content Body inside vertical scroll area: another page starts at its top.
+        let page = (state.active_category, !state.search_query.trim().is_empty());
+        let mut body = egui::ScrollArea::vertical()
+            .id_salt("settings-body")
+            .auto_shrink([false, false]);
+        if state.body_shown_for.replace(page) != Some(page) {
+            body = body.vertical_scroll_offset(0.0);
+        }
+        body.show(ui, |ui| {
+            ui.add_space(6.0);
+
+            let is_filtering = !state.search_query.trim().is_empty();
+            let filter_str = state.search_query.trim().to_lowercase();
+
+            if is_filtering {
+                // Global filtered view across all settings
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Showing search results for '{}'",
+                        state.search_query
+                    ))
+                    .font(font_body())
+                    .color(info()),
+                );
                 ui.add_space(6.0);
 
-                let is_filtering = !state.search_query.trim().is_empty();
-                let filter_str = state.search_query.trim().to_lowercase();
-
-                if is_filtering {
-                    // Global filtered view across all settings
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Showing search results for '{}'",
-                            state.search_query
-                        ))
-                        .font(font_body())
-                        .color(info()),
-                    );
-                    ui.add_space(6.0);
-
-                    changed |= render_general_section(ui, config, state, Some(&filter_str));
-                    changed |= render_appearance_section(ui, config, Some(&filter_str));
-                    changed |= render_git_identity_section(
-                        ui,
-                        config,
-                        state,
-                        repo_root,
-                        Some(&filter_str),
-                    );
-                    changed |= render_integrations_section(ui, config, state, Some(&filter_str));
-                    changed |= render_ssh_section(ui, config, state, Some(&filter_str));
-                    changed |= render_graph_view_section(ui, config, Some(&filter_str));
-                    changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
-                    changed |=
-                        render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
-                    changed |= render_diff_blame_section(ui, config, Some(&filter_str));
-                    changed |=
-                        render_editor_section(ui, config, state, repo_root, Some(&filter_str));
-                    changed |= render_confirmations_section(ui, config, Some(&filter_str));
-                    changed |= render_ai_assistant_section(
-                        ui,
-                        config,
-                        state,
-                        repo_root,
-                        Some(&filter_str),
-                    );
-                    render_shortcuts_section(ui, Some(&filter_str));
-                } else {
-                    // Category-specific view
-                    match state.active_category {
-                        SettingsCategory::General => {
-                            changed |= render_general_section(ui, config, state, None);
-                        }
-                        SettingsCategory::Appearance => {
-                            changed |= render_appearance_section(ui, config, None);
-                        }
-                        SettingsCategory::GitIdentity => {
-                            changed |=
-                                render_git_identity_section(ui, config, state, repo_root, None);
-                        }
-                        SettingsCategory::Integrations => {
-                            changed |= render_integrations_section(ui, config, state, None);
-                        }
-                        SettingsCategory::Ssh => {
-                            changed |= render_ssh_section(ui, config, state, None);
-                        }
-                        SettingsCategory::GraphView => {
-                            changed |= render_graph_view_section(ui, config, None);
-                        }
-                        SettingsCategory::SubmodulesWorktrees => {
-                            changed |= render_submodules_worktrees_section(ui, config, None);
-                        }
-                        SettingsCategory::GitLfs => {
-                            changed |= render_git_lfs_section(ui, config, state, repo_root, None);
-                        }
-                        SettingsCategory::DiffBlame => {
-                            changed |= render_diff_blame_section(ui, config, None);
-                        }
-                        SettingsCategory::Editor => {
-                            changed |= render_editor_section(ui, config, state, repo_root, None);
-                        }
-                        SettingsCategory::Confirmations => {
-                            changed |= render_confirmations_section(ui, config, None);
-                        }
-                        SettingsCategory::AiAssistant => {
-                            changed |=
-                                render_ai_assistant_section(ui, config, state, repo_root, None);
-                        }
-                        SettingsCategory::Shortcuts => {
-                            render_shortcuts_section(ui, None);
-                        }
+                changed |= render_general_section(ui, config, state, Some(&filter_str));
+                changed |= render_appearance_section(ui, config, Some(&filter_str));
+                changed |=
+                    render_git_identity_section(ui, config, state, repo_root, Some(&filter_str));
+                changed |= render_integrations_section(ui, config, state, Some(&filter_str));
+                changed |= render_ssh_section(ui, config, state, Some(&filter_str));
+                changed |= render_graph_view_section(ui, config, Some(&filter_str));
+                changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
+                changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
+                changed |= render_diff_blame_section(ui, config, Some(&filter_str));
+                changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
+                changed |= render_confirmations_section(ui, config, Some(&filter_str));
+                changed |=
+                    render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
+                render_shortcuts_section(ui, Some(&filter_str));
+            } else {
+                // Category-specific view
+                match state.active_category {
+                    SettingsCategory::General => {
+                        changed |= render_general_section(ui, config, state, None);
+                    }
+                    SettingsCategory::Appearance => {
+                        changed |= render_appearance_section(ui, config, None);
+                    }
+                    SettingsCategory::GitIdentity => {
+                        changed |= render_git_identity_section(ui, config, state, repo_root, None);
+                    }
+                    SettingsCategory::Integrations => {
+                        changed |= render_integrations_section(ui, config, state, None);
+                    }
+                    SettingsCategory::Ssh => {
+                        changed |= render_ssh_section(ui, config, state, None);
+                    }
+                    SettingsCategory::GraphView => {
+                        changed |= render_graph_view_section(ui, config, None);
+                    }
+                    SettingsCategory::SubmodulesWorktrees => {
+                        changed |= render_submodules_worktrees_section(ui, config, None);
+                    }
+                    SettingsCategory::GitLfs => {
+                        changed |= render_git_lfs_section(ui, config, state, repo_root, None);
+                    }
+                    SettingsCategory::DiffBlame => {
+                        changed |= render_diff_blame_section(ui, config, None);
+                    }
+                    SettingsCategory::Editor => {
+                        changed |= render_editor_section(ui, config, state, repo_root, None);
+                    }
+                    SettingsCategory::Confirmations => {
+                        changed |= render_confirmations_section(ui, config, None);
+                    }
+                    SettingsCategory::AiAssistant => {
+                        changed |= render_ai_assistant_section(ui, config, state, repo_root, None);
+                    }
+                    SettingsCategory::Shortcuts => {
+                        render_shortcuts_section(ui, None);
                     }
                 }
+            }
 
-                ui.add_space(30.0);
-            });
+            ui.add_space(30.0);
+        });
     });
 
     if changed {

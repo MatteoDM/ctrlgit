@@ -334,6 +334,21 @@ fn shorter_side_gets_empty_rows_so_blocks_start_at_the_same_row() {
     assert_eq!(rows[3].conflict, None);
 }
 
+/// Each side is highlighted as the file it is: its lines in order, the rows it has none on
+/// (a tick's row, the shorter side's empty rows) left out.
+#[test]
+fn each_side_is_one_text_for_its_syntax_colours() {
+    let state = ConflictEditorState::new(
+        "file.rs".into(),
+        versions("<<<<<<< ours\na\nb\n=======\nc\n>>>>>>> theirs\nend\n"),
+    );
+    let [current, incoming] = &state.pane_texts;
+    assert_eq!(&*current.text, "a\nb\nend\n");
+    assert_eq!(current.line_of_row, vec![None, Some(0), Some(1), Some(2)]);
+    assert_eq!(&*incoming.text, "c\nend\n");
+    assert_eq!(incoming.line_of_row, vec![None, Some(0), None, Some(1)]);
+}
+
 #[test]
 fn empty_side_shows_a_placeholder_on_the_block_start_row() {
     let state = ConflictEditorState::new(

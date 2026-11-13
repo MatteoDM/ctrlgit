@@ -621,13 +621,10 @@ impl CtrlGitApp {
                                     self.diff_blame_active = false;
                                     self.diff_history_active = false;
                                     if self.diff_file_mode && is_working_tree {
-                                        let target_line = self.inspector_state.diff_selection.target_file_line()
-                                            .or_else(|| self.diff_file_view.selection.map(|s| s.caret.line as usize + 1));
+                                        let target = self.diff_edit_target();
                                         if let Some(editor) = self.editors.get_mut(&file.path) {
                                             editor.reload_if_clean(&self.repo_root);
-                                            if let Some(line) = target_line {
-                                                editor.pending_scroll_line = Some(line);
-                                            }
+                                            editor.go_to(target);
                                         }
                                     }
                                 }
@@ -1079,12 +1076,10 @@ impl CtrlGitApp {
                     if self.editor_edit_mode {
                         self.editor_blame_active = false;
                         self.editor_history_active = false;
-                        let target_line = self.editor_view.selection.map(|s| s.caret.line as usize + 1);
+                        let target = EditTarget::of_view(&self.editor_view);
                         if let Some(editor) = self.editors.get_mut(file_path) {
                             editor.reload_if_clean(&self.repo_root);
-                            if let Some(line) = target_line {
-                                editor.pending_scroll_line = Some(line);
-                            }
+                            editor.go_to(target);
                         }
                     } else {
                         self.load_editor_file(file_path);

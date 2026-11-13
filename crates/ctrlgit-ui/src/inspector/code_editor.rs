@@ -33,11 +33,133 @@ pub struct CodeEditor {
     /// What Tab inserts: a tab, or the tab size in spaces, as the file is indented.
     indent: String,
     completion: Option<Completion>,
-    /// The text last sent to be highlighted, and the colours found for an earlier text.
+    syntax: SyntaxColours,
+    id: Id,
+    /// The line ([`CodeEditor::go_to`]) the caret goes to on the next frame.
+    pending_scroll_line: Option<usize>,
+    /// The caret's column on `pending_scroll_line`, as the read-only views count it (a byte
+    /// of the line with its tabs expanded); `None` puts it at the start of the line.
+    pending_column: Option<usize>,
+    /// The caret was placed: the keyboard goes to the editor on the next frame with no click.
+    pending_focus: bool,
+}
+
+/// Where the caret goes when a file is opened for editing: a line (from 1) and, when a caret
+/// was placed on it in the view left, its column there (a byte of the line, tabs expanded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditTarget {
+    pub line: usize,
+    pub column: Option<usize>,
+}
+
+impl EditTarget {
+    /// The caret of a read-only view of the file, line and column.
+    pub fn of_view(view: &crate::inspector::code_view::CodeViewState) -> Option<Self> {
+        view.selection.map(|s| EditTarget {
+            line: s.caret.line as usize + 1,
+            column: Some(s.caret.col),
+        })
+    }
+
+    /// The start of `line`.
+    pub fn line(line: usize) -> Self {
+        EditTarget { line, column: None }
+    }
+}
+
+/// The character where the caret goes for `target` in `text`: its column on its line, kept
+/// within the line.
+pub fn char_offset_of_target(text: &str, target: EditTarget) -> usize {
+    let start = char_offset_of_line(text, target.line);
+    let Some(column) = target.column else {
+        return start;
+    };
+    let line = text
+        .split('\n')
+        .nth(target.line.saturating_sub(1))
+        .unwrap_or("");
+    let mut at = crate::inspector::code_view::raw_offset(line, column).min(line.len());
+    while !line.is_char_boundary(at) {
+        at -= 1;
+    }
+    start + line[..at].chars().count()
+}
+
+/// The colours of a text being edited: the text last sent to be highlighted, and the colours
+/// found for an earlier text, kept until the current one's arrive.
+#[derive(Clone)]
+pub(crate) struct SyntaxColours {
     snapshot: Arc<str>,
     colours: Option<(Arc<str>, Arc<Highlights>)>,
-    id: Id,
-    pub pending_scroll_line: Option<usize>,
+}
+
+impl SyntaxColours {
+    pub(crate) fn new(text: &str) -> Self {
+        SyntaxColours {
+            snapshot: Arc::from(text),
+            colours: None,
+        }
+    }
+
+    /// Asks for the colours of `text` (the file `path`, in the view `id`), on the syntax
+    /// thread, and takes them once they are there.
+    pub(crate) fn update(&mut self, ctx: &egui::Context, id: Id, path: &str, text: &str) {
+        if *self.snapshot != *text {
+            self.snapshot = Arc::from(text);
+        }
+        let snapshot = self.snapshot.clone();
+        if let Some(found) = syntax::highlights(ctx, id, &snapshot, path, || {
+            syntax::document_lines(&snapshot)
+                .into_iter()
+                .map(|line| SyntaxLine { keep: true, ..line })
+                .collect()
+        }) {
+            // The first lines' colours, while the rest are being found, don't take the place
+            // of an earlier text's colours of every line.
+            if found.complete
+                || self
+                    .colours
+                    .as_ref()
+                    .is_none_or(|(earlier, _)| Arc::ptr_eq(earlier, &snapshot))
+            {
+                self.colours = Some((snapshot.clone(), found));
+            }
+        }
+    }
+
+    /// `text` laid out in its colours where they are known. egui lays a text box out on every
+    /// frame: the same text, colours and width give back the last galley (kept under
+    /// `memo_id`), without building the coloured text again.
+    pub(crate) fn layout(
+        &self,
+        ui: &Ui,
+        memo_id: Id,
+        text: &str,
+        width: f32,
+        font: &egui::FontId,
+    ) -> Arc<egui::Galley> {
+        let colours_key = self
+            .colours
+            .as_ref()
+            .map_or(0, |(_, found)| Arc::as_ptr(found) as usize);
+        let memo: Option<GalleyMemo> = ui.data(|d| d.get_temp(memo_id));
+        if let Some(memo) = memo.filter(|m| {
+            m.colours == colours_key && m.width == width && m.font == *font && *m.text == *text
+        }) {
+            return memo.galley;
+        }
+        let galley =
+            ui.fonts_mut(|f| f.layout_job(layout_job(text, self.colours.as_ref(), width, font)));
+        let memo = GalleyMemo {
+            text: Arc::from(text),
+            colours: colours_key,
+            width,
+            font: font.clone(),
+            galley: galley.clone(),
+        };
+        ui.data_mut(|d| d.insert_temp(memo_id, memo));
+        galley
+    }
 }
 
 /// Computes the zero-based character index for the beginning of a 1-based line.
@@ -105,14 +227,28 @@ impl CodeEditor {
         Self {
             path: path.to_string(),
             saved: text.clone(),
-            snapshot: Arc::from(text.as_str()),
+            syntax: SyntaxColours::new(&text),
             text,
             crlf,
             indent,
             completion: None,
-            colours: None,
             id: Id::unique(("code_editor", path.to_string())),
             pending_scroll_line: None,
+            pending_column: None,
+            pending_focus: false,
+        }
+    }
+
+    /// Whether the keyboard is in this editor's text.
+    pub fn has_focus(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.has_focus(self.id.with("text")))
+    }
+
+    /// Puts the caret at `target` on the next frame, and scrolls to it; nothing for `None`.
+    pub fn go_to(&mut self, target: Option<EditTarget>) {
+        if let Some(target) = target {
+            self.pending_scroll_line = Some(target.line);
+            self.pending_column = target.column;
         }
     }
 
@@ -182,8 +318,9 @@ fn layout_job(
     text: &str,
     colours: Option<&(Arc<str>, Arc<Highlights>)>,
     wrap_width: f32,
+    font: &egui::FontId,
 ) -> LayoutJob {
-    let plain = TextFormat::simple(font_editor(), text_primary());
+    let plain = TextFormat::simple(font.clone(), text_primary());
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
     let Some((earlier, found)) = colours else {
@@ -205,7 +342,7 @@ fn layout_job(
             job.append(
                 &line[from..to],
                 0.0,
-                TextFormat::simple(font_editor(), color),
+                TextFormat::simple(font.clone(), color),
             );
             at = to;
         }
@@ -354,6 +491,7 @@ struct GalleyMemo {
     text: Arc<str>,
     colours: usize,
     width: f32,
+    font: egui::FontId,
     galley: Arc<egui::Galley>,
 }
 
@@ -424,34 +562,12 @@ pub fn render_code_editor(
         }
     }
 
-    // The colours of the last text highlighted, kept until the current one's arrive.
-    if *editor.snapshot != *editor.text {
-        editor.snapshot = Arc::from(editor.text.as_str());
-    }
-    let snapshot = editor.snapshot.clone();
-    if let Some(found) = syntax::highlights(
+    editor.syntax.update(
         ui.ctx(),
         editor.id.with("syntax"),
-        &snapshot,
         &editor.path,
-        || {
-            syntax::document_lines(&snapshot)
-                .into_iter()
-                .map(|line| SyntaxLine { keep: true, ..line })
-                .collect()
-        },
-    ) {
-        // The first lines' colours, while the rest are being found, don't take the place of an
-        // earlier text's colours of every line.
-        if found.complete
-            || editor
-                .colours
-                .as_ref()
-                .is_none_or(|(earlier, _)| Arc::ptr_eq(earlier, &snapshot))
-        {
-            editor.colours = Some((snapshot.clone(), found));
-        }
-    }
+        &editor.text,
+    );
 
     let line_count = editor.text.split('\n').count().max(1);
     let gutter_w = (line_count.to_string().len().max(3) as f32) * char_width(ui) + 22.0;
@@ -474,7 +590,27 @@ pub fn render_code_editor(
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         area = area.vertical_scroll_offset(scroll_y);
 
-        let at = char_offset_of_line(&editor.text, target_line);
+        let column = editor.pending_column.take();
+        let at = char_offset_of_target(
+            &editor.text,
+            EditTarget {
+                line: target_line,
+                column,
+            },
+        );
+        if column.is_some() && !wrap {
+            // The caret's column in view too, on a long line: in characters as drawn.
+            let line_start = char_offset_of_line(&editor.text, target_line);
+            let before: String = editor
+                .text
+                .chars()
+                .skip(line_start)
+                .take(at - line_start)
+                .collect();
+            let drawn = crate::theme::expand_tabs(&before).chars().count();
+            let x = gutter_w + 8.0 + drawn as f32 * char_width(ui);
+            area = area.horizontal_scroll_offset((x - available.width() * 0.6).max(0.0));
+        }
         let mut state = egui::text_edit::TextEditState::default();
         if let Some(existing) = egui::text_edit::TextEditState::load(ui.ctx(), edit_id) {
             state = existing;
@@ -483,7 +619,17 @@ pub fn render_code_editor(
             .cursor
             .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
         state.store(ui.ctx(), edit_id);
-        ui.memory_mut(|m| m.request_focus(edit_id));
+        editor.pending_focus = true;
+    }
+    // The keyboard goes to the caret just placed. Not on the frame of a click (the one on Edit
+    // that opened the editor): egui gives the focus up again when the click is elsewhere.
+    if editor.pending_focus {
+        if ui.input(|i| i.pointer.any_click() || i.pointer.any_down()) {
+            ui.ctx().request_repaint();
+        } else {
+            editor.pending_focus = false;
+            ui.memory_mut(|m| m.request_focus(edit_id));
+        }
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(available), |ui| {
         ui.painter().rect_filled(available, 0.0, diff_code_bg());
@@ -491,32 +637,12 @@ pub fn render_code_editor(
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let (gutter, _) = ui.allocate_exact_size(vec2(gutter_w, 0.0), Sense::hover());
-                let colours = editor.colours.clone();
+                let syntax = &editor.syntax;
                 let memo_id = editor.id.with("galley");
-                // egui lays the text out on every frame: the same text, colours and width give
-                // the same galley, without building the coloured text again.
+                let font = font_editor();
                 let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                     let width = if wrap { wrap_width } else { f32::INFINITY };
-                    let colours_key = colours
-                        .as_ref()
-                        .map_or(0, |(_, found)| Arc::as_ptr(found) as usize);
-                    let memo: Option<GalleyMemo> = ui.data(|d| d.get_temp(memo_id));
-                    if let Some(memo) = memo.filter(|m| {
-                        m.colours == colours_key && m.width == width && *m.text == *buffer.as_str()
-                    }) {
-                        return memo.galley;
-                    }
-                    let galley = ui.fonts_mut(|f| {
-                        f.layout_job(layout_job(buffer.as_str(), colours.as_ref(), width))
-                    });
-                    let memo = GalleyMemo {
-                        text: Arc::from(buffer.as_str()),
-                        colours: colours_key,
-                        width,
-                        galley: galley.clone(),
-                    };
-                    ui.data_mut(|d| d.insert_temp(memo_id, memo));
-                    galley
+                    syntax.layout(ui, memo_id, buffer.as_str(), width, &font)
                 };
                 let width = if wrap {
                     ui.available_width()
@@ -674,6 +800,32 @@ mod tests {
         assert_eq!(editor.indent, "\t");
         assert_eq!(editor.contents(), "one\r\n\ttwo\r\n");
         assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn the_caret_goes_to_the_column_clicked_in_the_view() {
+        let text = "first\n\tlet è = 1;\nlast";
+        let at = |line, column| char_offset_of_target(text, EditTarget { line, column });
+        assert_eq!(at(1, None), 0);
+        assert_eq!(at(2, None), 6, "the start of the line");
+        assert_eq!(at(1, Some(3)), 3);
+        // The view counts the tab as the spaces it is drawn as, and bytes: the editor chars.
+        let tab = editor_tab_size();
+        assert_eq!(at(2, Some(tab)), 7, "just past the tab");
+        assert_eq!(at(2, Some(tab + 4)), 11, "before `è`");
+        assert_eq!(at(2, Some(tab + 4 + 2)), 12, "after `è`, two bytes");
+        assert_eq!(
+            at(2, Some(tab + 5)),
+            12,
+            "inside `è`: past it, never inside"
+        );
+        assert_eq!(
+            at(2, Some(500)),
+            17,
+            "past the end: at the end of that line"
+        );
+        assert_eq!(at(3, Some(2)), 20);
+        assert_eq!(at(9, Some(2)), text.chars().count(), "no such line");
     }
 
     #[test]

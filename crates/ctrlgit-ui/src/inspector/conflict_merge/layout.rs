@@ -25,6 +25,51 @@ pub(super) struct AlignedRow {
     pub(super) incoming: Option<PaneLine>,
 }
 
+/// One side's lines as one text, for their syntax colours: the file as that side has it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PaneText {
+    pub(super) text: Arc<str>,
+    /// Per row of the panes, its line in `text`, when it has one on this side.
+    pub(super) line_of_row: Vec<Option<u32>>,
+}
+
+impl PaneText {
+    pub(super) fn empty() -> Self {
+        PaneText {
+            text: Arc::from(""),
+            line_of_row: Vec::new(),
+        }
+    }
+}
+
+/// The lines `side` shows in `rows`, one after the other.
+pub(super) fn pane_text(rows: &[AlignedRow], side: Side) -> PaneText {
+    let mut text = String::new();
+    let mut line_of_row = Vec::with_capacity(rows.len());
+    let mut count = 0;
+    for row in rows {
+        let line = match side {
+            Side::Current => row.current.as_ref(),
+            Side::Incoming => row.incoming.as_ref(),
+        };
+        match line.filter(|line| !line.placeholder && !row.header) {
+            Some(line) => {
+                text.push_str(&line.text);
+                if !line.text.ends_with('\n') {
+                    text.push('\n');
+                }
+                line_of_row.push(Some(count));
+                count += 1;
+            }
+            None => line_of_row.push(None),
+        }
+    }
+    PaneText {
+        text: Arc::from(text),
+        line_of_row,
+    }
+}
+
 /// One row of a conflict: a line of each side, by its position in that side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BlockRow {

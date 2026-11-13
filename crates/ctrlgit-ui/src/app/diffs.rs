@@ -14,13 +14,7 @@ impl CtrlGitApp {
         if !self.editors.contains_key(file_path) {
             match CodeEditor::open(&self.repo_root, file_path) {
                 Ok(mut editor) => {
-                    let target_line = self
-                        .editor_view
-                        .selection
-                        .map(|s| s.caret.line as usize + 1);
-                    if let Some(line) = target_line {
-                        editor.pending_scroll_line = Some(line);
-                    }
+                    editor.go_to(EditTarget::of_view(&self.editor_view));
                     self.editors.insert(file_path.to_string(), editor);
                 }
                 Err(error) => {
@@ -42,6 +36,21 @@ impl CtrlGitApp {
         if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
             self.save_editor_file(file_path);
         }
+    }
+
+    /// Where the edit mode of the diff on screen puts its caret: on the line and column clicked
+    /// in the diff, or else where the caret is in a commit's file shown whole (*Show the File as
+    /// Committed*). A working-tree file has no such view: what `diff_file_view` holds then is
+    /// from another file.
+    pub(super) fn diff_edit_target(&self) -> Option<EditTarget> {
+        self.inspector_state
+            .diff_selection
+            .edit_target()
+            .or_else(|| {
+                (!self.inspector_state.is_working_tree)
+                    .then(|| EditTarget::of_view(&self.diff_file_view))
+                    .flatten()
+            })
     }
 
     pub fn save_editor_file(&mut self, file_path: &str) {
@@ -105,18 +114,7 @@ impl CtrlGitApp {
             if !self.editors.contains_key(&file.path) {
                 match CodeEditor::open(&self.repo_root, &file.path) {
                     Ok(mut editor) => {
-                        let target_line = self
-                            .inspector_state
-                            .diff_selection
-                            .target_file_line()
-                            .or_else(|| {
-                                self.diff_file_view
-                                    .selection
-                                    .map(|s| s.caret.line as usize + 1)
-                            });
-                        if let Some(line) = target_line {
-                            editor.pending_scroll_line = Some(line);
-                        }
+                        editor.go_to(self.diff_edit_target());
                         self.editors.insert(file.path.clone(), editor);
                     }
                     Err(_) if file.status.contains('D') => {

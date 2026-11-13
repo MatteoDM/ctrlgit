@@ -1758,6 +1758,94 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
     );
 }
 
+/// The edit mode puts its caret where the caret was in the view left, on the same column: what
+/// is typed next goes there, from the diff and from the file's own view alike.
+#[test]
+fn e2e_the_edit_mode_starts_at_the_caret_of_the_view() {
+    run_isolated!(
+        "e2e_the_edit_mode_starts_at_the_caret_of_the_view",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+            let mut d = Driver::open(&repo);
+
+            // From the diff: a click inside `bumblebee`, after its fourth letter.
+            d.click_label("b.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("bumblebee"))
+            });
+            d.settle();
+            let hit = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == "bumblebee")
+                .cloned()
+                .expect("the added line");
+            let char_width = hit.rect.width() / 9.0;
+            d.click(pos2(
+                hit.rect.left() + char_width * 4.2,
+                hit.rect.center().y,
+            ));
+            d.settle();
+            d.click_label("Edit File (Ctrl+S saves)");
+            d.settle();
+            assert!(
+                d.ctx.egui_wants_keyboard_input(),
+                "the editor has the keyboard"
+            );
+            d.type_text("X");
+            assert_eq!(d.app.editors["dir/b.txt"].text, "bee changed\nbumbXlebee\n");
+            // The arrows are the text's, but Alt+↓ still goes to the next changed file.
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("dir/b.txt")
+            );
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("write");
+            d.app.refresh_state();
+            d.run_until("a.txt among the changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "a.txt"))
+            });
+            assert!(
+                d.app.editors["dir/b.txt"].has_focus(&d.ctx),
+                "still typing in the file"
+            );
+            d.key(Key::ArrowDown, Modifiers::ALT);
+            assert_ne!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|f| f.path.as_str()),
+                Some("dir/b.txt"),
+                "another file"
+            );
+
+            // From the file's view: its caret on the second line, third column.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.app.open_editor_file("a.txt".into());
+            d.settle_until_still();
+            d.app.editor_view.selection = Some(crate::inspector::code_view::TextSelection::caret(
+                0,
+                crate::inspector::code_view::TextPos::new(1, 2),
+            ));
+            d.click_label("Edit File (Ctrl+S saves)");
+            d.settle();
+            d.type_text("Y");
+            assert_eq!(d.app.editors["a.txt"].text, "one\ntwYo\nthree\n");
+        }
+    );
+}
+
 #[test]
 fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
     run_isolated!(

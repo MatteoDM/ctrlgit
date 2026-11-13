@@ -1143,14 +1143,13 @@ impl CtrlGitApp {
         match self.editors.get_mut(&path) {
             Some(editor) => {
                 editor.reload_if_clean(&self.repo_root);
-                if first_change.is_some() && self.compare_editing.as_deref() != Some(path.as_str())
-                {
-                    editor.pending_scroll_line = first_change;
+                if self.compare_editing.as_deref() != Some(path.as_str()) {
+                    editor.go_to(first_change.map(EditTarget::line));
                 }
             }
             None => {
                 if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
-                    editor.pending_scroll_line = first_change;
+                    editor.go_to(first_change.map(EditTarget::line));
                     self.editors.insert(path.clone(), editor);
                 }
             }

@@ -1039,6 +1039,39 @@ pub fn document_lines(text: &str) -> Vec<SyntaxLine> {
     lines
 }
 
+/// One line in its syntax colours: `tokens` are byte ranges of `text` (as [`highlights`] gives
+/// them for the line), drawn in their kind's colour at `strength` (1 in full, less to dim them
+/// with a dimmed line), the rest in `color`.
+pub fn line_job(
+    text: &str,
+    tokens: &[(u32, u32, Token)],
+    font: egui::FontId,
+    color: Color32,
+    strength: f32,
+) -> egui::text::LayoutJob {
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    for &(from, to, token) in tokens {
+        let (from, to) = (from as usize, (to as usize).min(text.len()));
+        let Some(token_color) = token.color() else {
+            continue;
+        };
+        if from < at || from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+            continue;
+        }
+        job.append(&text[at..from], 0.0, format(color));
+        job.append(
+            &text[from..to],
+            0.0,
+            format(token_color.gamma_multiply(strength)),
+        );
+        at = to;
+    }
+    job.append(&text[at..], 0.0, format(color));
+    job
+}
+
 /// The highlighted parts of a line as byte ranges of its text with tabs expanded (as drawn),
 /// with their colours.
 pub fn colored_ranges(raw: &str, tokens: &[(u32, u32, Token)]) -> Vec<(Range<usize>, Color32)> {
