@@ -917,6 +917,37 @@ fn test_clone_repository_and_name_extraction() {
     assert!(clone_repository("https://example.com/repo.git", "", false).is_err());
 }
 
+/// A clone never goes into a folder that has something in it, nor over a file: git would
+/// refuse too, after a connection (and a sign-in) for nothing.
+#[test]
+fn a_clone_refuses_a_folder_with_files_and_a_file() {
+    let base = std::env::temp_dir().join(format!(
+        "ctrlgit_clone_refuses_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let full = base.join("full");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("keep.txt"), "mine").unwrap();
+    let file = base.join("a_file");
+    std::fs::write(&file, "mine").unwrap();
+    let url = "https://example.invalid/repo.git";
+
+    let error = clone_repository(url, full.to_str().unwrap(), false).unwrap_err();
+    assert!(error.to_string().contains("not empty"), "{error}");
+    let error = clone_repository(url, file.to_str().unwrap(), false).unwrap_err();
+    assert!(error.to_string().contains("is a file"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(full.join("keep.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[test]
 fn test_tag_lifecycle() {
     let tmp = std::env::temp_dir().join(format!(

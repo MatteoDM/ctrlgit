@@ -24,7 +24,7 @@ dell'app, per questo la sicurezza viene per prima.
 | 5. Layer UI | fatta e corretta: 2 punti medi, 1 basso, tutti corretti |
 | 6. Prestazioni | fatta e corretta: 1 punto medio, 1 basso (entrambi introdotti da correzioni di questa review), tutti corretti; benchmark invariati |
 | 7. Piattaforme | fatta e corretta: 1 punto medio, 2 bassi, tutti corretti; Linux in Docker e clippy macOS (sotto) |
-| 8. Test | da fare |
+| 8. Test | fatta: 3 punti bassi (1 test instabile, 2 lacune), corretti; copertura 87,9% |
 | 9. Manutenibilità | da fare |
 
 ## Richieste da fare a fine review
@@ -678,3 +678,87 @@ Su Windows 11 (9.5) e con l'ssh di Git for Windows non succede.
 
 **Test**: `askpass::tests::ssh_is_told_to_ask_ctrlgit_in_the_ways_every_version_reads`. Non
 provato con un Windows 10 vero.
+
+## 8. Test
+
+Strumenti: `cargo llvm-cov` 0.9.1 su tutto il workspace (Windows), `cargo nextest` 0.9.151 con
+tre giri completi della suite (un processo per test, in parallelo), più ripetizioni mirate
+(`--stress-count`) del test instabile.
+
+### Censimento
+
+- **1.215 test** (1.213 alla fine della fase 7), 12 ignorati. Un giro con nextest: 300–310 s.
+- **Copertura**: **87,9% delle righe** del workspace (12.657 scoperte su 104.958; 85,8% alla
+  review precedente). Il codice nuovo è quasi tutto sopra il 90%:
+
+| Copertura | Righe scoperte | File |
+| ---: | ---: | :--- |
+| 79,4% | 44 | `ctrlgit-core/src/ops/clone.rs` (prima dei test di 8.2) |
+| 80,2% | 138 | `ctrlgit-core/src/askpass.rs` |
+| 82,8% | 40 | `ctrlgit-core/src/ops/init.rs` (prima dei test di 8.3) |
+| 88,1% | 65 | `ctrlgit-ui/src/app/repo_tabs.rs` |
+| 88,9% | 93 | `ctrlgit-ui/src/settings/integrations.rs` |
+| 89,8% | 100 | `ctrlgit-ui/src/modals/init_repo.rs` |
+| 89,9% | 109 | `ctrlgit-ui/src/settings/ssh.rs` |
+| 92,4% | 33 | `ctrlgit-core/src/trust.rs` |
+| 94,2–100% | | `hosting/*` (GCM 94,3%), `secrets.rs` 97,7%, `ssh/*` 91–99%, `account_credentials.rs` 97,5% |
+
+  Le righe di `askpass.rs` che restano scoperte (`run_as_askpass`, `run_as_credential_helper`)
+  girano nel processo che git avvia: `apps/ctrlgit/tests/askpass.rs` le esegue con il binario vero,
+  ma la copertura dei processi figli non entra nel conto. Restano davvero senza test
+  `forget_credentials` (*Forget Saved Credentials*: un test toccherebbe il portachiavi vero) e il
+  ramo del controllo di fiducia per una submodule il cui thread va in panic.
+- **I più lenti**, sotto carico, sono gli stessi della review precedente e confrontano le letture
+  in process con git: `pages_give_the_rows_of_a_full_read_in_process_and_with_git` (300 s, la
+  durata della suite), `whole_conflicts_agree_with_git_on_random_merges` (195 s),
+  `conflict_reads_match_git_test` (92 s), `ambiguous_edits_align_like_git` (74 s),
+  `a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place` (71 s),
+  `e2e_a_commit_deep_in_the_history_is_brought_into_view` (66 s). Nessun test nuovo fra questi.
+- **Instabili**: uno in tre giri (8.1). Le attese a tempo fisso dei test e2e nuovi servono solo
+  a controllare che qualcosa *non* succeda, quindi non dipendono dal carico.
+
+Verifica finale: suite completa su Windows 1.215 test passati, 0 falliti; fmt e clippy (Windows e
+macOS) puliti.
+
+### Riepilogo
+
+| # | Gravità | Stato | Punto | Esito |
+| :--- | :--- | :--- | :--- | :--- |
+| 8.1 | Basso | Riprodotto una volta (nextest, 1 giro su 3); non riprodotto in 87 ripetizioni | `turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git` fallisce sotto carico senza dire perché | **Corretto in parte**: ora dice perché |
+| 8.2 | Basso | Verificato sul codice | Il cancel di un clone in una cartella vuota già esistente, e il rifiuto di una cartella piena o di un file, non erano provati | **Corretto** (test) |
+| 8.3 | Basso | Verificato sul codice | I controlli che fermano la creazione di un repository prima di fare qualcosa non erano provati | **Corretto** (test) |
+
+### 8.1 Un test delle letture in process fallisce sotto carico senza dire perché
+
+**Dove**: `crates/ctrlgit-core/tests/inproc_setting.rs`; `crates/ctrlgit-core/src/repo.rs`,
+`read_or_git`.
+
+**Cosa succede**: in un giro completo su tre, con le letture in process attive, la lista dei ref
+è passata a `git for-each-ref`. È il ripiego previsto quando la lettura in process dà errore,
+ma il motivo va solo in `log::debug!`, che nei test nessuno raccoglie. Da solo (15 volte) e con
+sei copie in parallelo (72 volte) il test passa sempre. Per il prodotto non è un errore: si
+legge con git, più lentamente.
+
+**Correzione**: il test raccoglie i messaggi di ripiego ("fell back to git: …") e li mette nel
+messaggio del controllo che fallisce. La causa resta da trovare la prossima volta che capita.
+
+### 8.2 Il cancel di un clone in una cartella vuota già esistente non era provato
+
+**Dove**: `crates/ctrlgit-core/src/ops/clone.rs`, `clone_repository_with_progress`.
+
+**Cosa succede**: un clone annullato deve togliere la cartella se l'ha creata lui, e solo
+svuotarla se l'utente ne aveva scelta una vuota. Il secondo ramo non era eseguito da nessun test,
+come il rifiuto di una cartella con dei file o di un file.
+
+**Test**: `tests/clone_cancel.rs` (ora anche con una cartella vuota scelta, che resta e resta
+vuota), `ops::tests::a_clone_refuses_a_folder_with_files_and_a_file`. Il codice era giusto.
+
+### 8.3 I controlli che fermano la creazione di un repository non erano provati
+
+**Dove**: `crates/ctrlgit-core/src/ops/init.rs`, `initialize_repository` e `check_new_repository`.
+
+**Cosa succede**: un branch che git rifiuterebbe (vuoto, `a..b`, `-b`), un remote senza nome o con
+un nome che sembra un'opzione (`--mirror`), un URL vuoto: la creazione deve fermarsi prima di
+creare la cartella. Erano provati solo dalla finestra, per alcuni casi.
+
+**Test**: `ops::init::tests::a_plan_git_would_refuse_makes_nothing`. Il codice era giusto.

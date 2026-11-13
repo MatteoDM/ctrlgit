@@ -36,6 +36,39 @@ fn git(dir: &PathBuf, args: &[&str]) -> String {
 /// The settings are global to the process: the tests take turns.
 static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Why in-process reads fell back to git (`read_or_git` says it at debug level): what a failing
+/// check prints, since the fallback was seen once under the load of the whole suite and could
+/// not be made again.
+static FALLBACKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct FallbackLog;
+
+impl log::Log for FallbackLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        let message = record.args().to_string();
+        if message.contains("fell back") {
+            FALLBACKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(message);
+        }
+    }
+    fn flush(&self) {}
+}
+
+/// The fallbacks seen so far, for a failing check's message.
+fn fallbacks() -> Vec<String> {
+    static LOGGER: FallbackLog = FallbackLog;
+    // Set once per binary: later calls are refused, harmlessly.
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
+    FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Whether a `git` command whose line contains every one of `words` ran since the log was
 /// last cleared.
 fn ran(words: &[&str]) -> bool {
@@ -182,6 +215,7 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     fs::write(dir.join("untracked.txt"), "new\n").unwrap();
     let root = dir.to_str().unwrap();
 
+    fallbacks();
     let reads = |in_process: bool| {
         inproc::set_enabled(in_process);
         clear_git_command_log();
@@ -210,7 +244,8 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     ] {
         assert!(
             !ran(words),
-            "{words:?} ran in process: {:?}",
+            "{words:?} ran in process ({:?}): {:?}",
+            fallbacks(),
             get_git_command_log()
         );
     }

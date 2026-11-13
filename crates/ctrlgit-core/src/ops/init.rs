@@ -348,4 +348,49 @@ mod tests {
         );
         assert_eq!(parse_new_repository_defaults("", "").branch, "main");
     }
+
+    /// A branch or a remote git would refuse stops the creation before anything is made: no
+    /// folder, no `git init`, nothing created on a service.
+    #[test]
+    fn a_plan_git_would_refuse_makes_nothing() {
+        let parent = std::env::temp_dir().join(format!(
+            "ctrlgit_init_refused_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&parent).unwrap();
+        let folder = parent.join("new");
+        let plan = |branch: &str, remote: Option<(&str, &str)>| NewRepository {
+            folder: folder.clone(),
+            branch: branch.to_string(),
+            files: Vec::new(),
+            commit_message: None,
+            remote: remote.map(|(name, url)| NewRemote {
+                name: name.to_string(),
+                url: url.to_string(),
+                push: false,
+            }),
+        };
+        let refused = |plan: NewRepository| {
+            let failure = initialize_repository(&plan, |_| {}).unwrap_err();
+            assert!(!failure.created, "{failure:?}");
+            assert!(!folder.exists(), "no folder for {failure:?}");
+            failure.message
+        };
+
+        assert!(refused(plan("", None)).contains("first branch"));
+        assert!(refused(plan("a..b", None)).contains("not a valid branch name"));
+        assert!(refused(plan("-b", None)).contains("branch name"));
+        let origin = Some(("origin", "https://example.invalid/r.git"));
+        assert!(refused(plan("main", Some(("  ", "https://x.invalid")))).contains("remote's name"));
+        assert!(
+            refused(plan("main", Some(("--mirror", "https://x.invalid")))).contains("remote name")
+        );
+        assert!(refused(plan("main", Some(("origin", " ")))).contains("remote's URL"));
+        assert!(check_new_repository(&plan("main", origin)).is_ok());
+        let _ = std::fs::remove_dir_all(parent);
+    }
 }
