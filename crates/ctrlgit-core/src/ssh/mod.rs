@@ -157,6 +157,9 @@ struct Applied {
     command: Option<String>,
     /// The key of the CtrlGit key mode, when that is the mode.
     ctrlgit_key: Option<PathBuf>,
+    /// Whether git runs the system's `OpenSSH\ssh.exe` (the local agent mode on Windows), which
+    /// reads the profile's `.ssh`, not the one of git's home.
+    windows_ssh: bool,
 }
 
 static APPLIED: RwLock<Option<Applied>> = RwLock::new(None);
@@ -187,6 +190,7 @@ pub fn set_ssh(mode: &str, private_key_path: &str, host_key_checking: &str) {
     let ctrlgit_key = (settings.mode == SshMode::CtrlGitKey)
         .then_some(settings.private_key)
         .flatten();
+    let windows_ssh = windows_ssh.is_some();
     *APPLIED
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Applied {
@@ -197,6 +201,7 @@ pub fn set_ssh(mode: &str, private_key_path: &str, host_key_checking: &str) {
         ),
         command,
         ctrlgit_key,
+        windows_ssh,
     });
 }
 
@@ -274,10 +279,42 @@ fn windows_openssh() -> Option<PathBuf> {
     None
 }
 
-/// The user's home folder (`%USERPROFILE%` on Windows), whose `.ssh` both Git for Windows' ssh
-/// and the system's read.
+/// Git's home folder: `HOME`, as git and the ssh it runs read it, or the user's profile when
+/// `HOME` is not set. On Windows `main` sets `HOME` to Git for Windows' home when that is not the
+/// profile (`launch_env::use_git_s_home_folder`).
 pub fn home_dir() -> Option<PathBuf> {
+    home_of(false, std::env::var_os("HOME"), profile_dir())
+}
+
+/// The user's profile (`%USERPROFILE%` on Windows), whatever `HOME` says.
+fn profile_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
+/// The home folder of the ssh git runs: the profile for the system's ssh on Windows, which does
+/// not read `HOME`; `home` (`HOME`) for every other ssh, the profile without one.
+fn home_of(
+    windows_ssh: bool,
+    home: Option<std::ffi::OsString>,
+    profile: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if windows_ssh {
+        return profile;
+    }
+    home.filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or(profile)
+}
+
+/// The home folder of the ssh git runs in the mode set now ([`home_of`]): where its `~` and its
+/// `.ssh` are.
+pub(crate) fn ssh_home() -> Option<PathBuf> {
+    let windows_ssh = APPLIED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|applied| applied.windows_ssh);
+    home_of(windows_ssh, std::env::var_os("HOME"), profile_dir())
 }
 
 /// Environment variable naming the folder CtrlGit lists `known_hosts` from and makes keys in, in
@@ -286,12 +323,12 @@ pub fn home_dir() -> Option<PathBuf> {
 /// reads `~/.ssh`.
 pub const SSH_DIR_ENV: &str = "CTRLGIT_SSH_DIR";
 
-/// `~/.ssh`, or the folder of [`SSH_DIR_ENV`].
+/// `~/.ssh` of the ssh git runs ([`ssh_home`]), or the folder of [`SSH_DIR_ENV`].
 pub fn ssh_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(SSH_DIR_ENV).filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    home_dir().map(|home| home.join(".ssh"))
+    ssh_home().map(|home| home.join(".ssh"))
 }
 
 /// Where *Generate* puts a new key: `~/.ssh/ctrlgit_ed25519`, which never replaces the
@@ -313,7 +350,8 @@ pub fn free_private_key_path() -> Option<PathBuf> {
         .find(|path| !taken(path))
 }
 
-/// The `known_hosts` both Git for Windows' ssh and the system's read: `~/.ssh/known_hosts`.
+/// The `known_hosts` the ssh git runs reads: `~/.ssh/known_hosts` of [`ssh_dir`]. It changes
+/// with the mode on Windows when git's home is not the profile.
 pub fn known_hosts_path() -> Option<PathBuf> {
     ssh_dir().map(|dir| dir.join("known_hosts"))
 }
@@ -390,5 +428,24 @@ mod tests {
         );
         assert_eq!(expand_home("/abs/key"), PathBuf::from("/abs/key"));
         assert_eq!(settings_of("ctrlgitKey", "  ", "ask").private_key, None);
+    }
+
+    #[test]
+    fn the_home_of_ssh_is_git_s_home_but_for_the_system_s_ssh_on_windows() {
+        let profile = Some(PathBuf::from(r"C:\Users\me"));
+        let share = Some(std::ffi::OsString::from(r"H:\"));
+        // Git's ssh (System and CtrlGit key modes) reads git's HOME, here a network share.
+        assert_eq!(
+            home_of(false, share.clone(), profile.clone()),
+            Some(PathBuf::from(r"H:\"))
+        );
+        // The system's ssh on Windows (local agent mode) reads the profile.
+        assert_eq!(home_of(true, share, profile.clone()), profile);
+        // No HOME, or an empty one: the profile.
+        assert_eq!(home_of(false, None, profile.clone()), profile);
+        assert_eq!(
+            home_of(false, Some(std::ffi::OsString::new()), profile.clone()),
+            profile
+        );
     }
 }

@@ -98,8 +98,13 @@ pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
         return Some(p);
     }
     let var = |key: &str| std::env::var_os(key).map(PathBuf::from);
-    // Windows has no HOME, unless a Unix-like shell set it: the home is USERPROFILE there.
-    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    // On Windows the installers write to the profile (USERPROFILE), whatever HOME says: CtrlGit
+    // sets HOME to git's home, which may be a network share (launch_env::git_home_to_set).
+    let home = if cfg!(windows) {
+        var("USERPROFILE").or_else(|| var("HOME"))
+    } else {
+        var("HOME")
+    };
     cli_candidates(
         name,
         cfg!(windows),

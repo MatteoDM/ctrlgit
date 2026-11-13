@@ -208,9 +208,16 @@ pub fn remove_host(path: &Path, host: &str) -> Result<usize, String> {
 }
 
 /// Writes `contents` to a new file next to `path` and renames it over `path`, keeping its
-/// permissions: a reader sees the old file or the new one, never half of it.
+/// permissions: a reader sees the old file or the new one, never half of it. A `known_hosts`
+/// that is a link (to a dotfiles folder) stays one: the file it points to is the one replaced.
 fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let target = if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let path = target.as_path();
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
@@ -356,5 +363,38 @@ mod tests {
         );
         assert_eq!(remove_host(&path, "git.corp").unwrap(), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_known_hosts_that_is_a_link_stays_a_link() {
+        let target = file(
+            "link",
+            &format!("git.corp {ED25519}\ngitlab.com {ED25519}\n"),
+        );
+        let dir = target.parent().unwrap().to_path_buf();
+        let link = dir.join("known_hosts_link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+            // Links need Developer Mode or an administrator on Windows.
+            eprintln!("no link could be made ({error}): skipped");
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        assert_eq!(remove_host(&link, "git.corp").unwrap(), 1);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link is still a link"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            format!("gitlab.com {ED25519}\n"),
+            "the file it points to has the change"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

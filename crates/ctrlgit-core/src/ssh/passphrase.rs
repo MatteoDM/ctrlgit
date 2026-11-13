@@ -361,7 +361,7 @@ fn key_file(prompt_key: &str) -> Option<PathBuf> {
             .filter(|key| normal(&key.to_string_lossy()).starts_with(&normal(asked)));
     }
     if let Some(rest) = asked.strip_prefix("~/") {
-        return super::home_dir().map(|home| home.join(rest));
+        return super::ssh_home().map(|home| home.join(rest));
     }
     #[cfg(windows)]
     if let [b'/', drive, b'/', ..] = asked.as_bytes()

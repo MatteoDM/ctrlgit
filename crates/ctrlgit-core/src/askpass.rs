@@ -768,11 +768,24 @@ pub(crate) fn let_git_ask(cmd: &mut Command) {
         return;
     };
     cmd.env("GIT_ASKPASS", program)
-        .env("SSH_ASKPASS", program)
-        .env("SSH_ASKPASS_REQUIRE", "force")
         .env(SOCKET_ENV, &active.endpoint.address)
         .env(TOKEN_ENV, &active.endpoint.token);
+    let_ssh_ask(cmd, program);
     use_session_credentials(cmd, active);
+}
+
+/// Makes ssh ask `program` (CtrlGit) its questions, even with a terminal at hand
+/// (`SSH_ASKPASS_REQUIRE=force`, OpenSSH 8.4 and later). Windows' own ssh before 8.4 (8.1 is the
+/// one Windows 10 installs, run by the local agent mode) knows only the old rule: askpass only
+/// when `DISPLAY` is set, which Windows never sets. Without it ssh asks nobody, and a host not
+/// yet known fails ("Host key verification failed") instead of being asked about.
+fn let_ssh_ask(cmd: &mut Command, program: &std::path::Path) {
+    cmd.env("SSH_ASKPASS", program)
+        .env("SSH_ASKPASS_REQUIRE", "force");
+    #[cfg(windows)]
+    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+        cmd.env("DISPLAY", ":0");
+    }
 }
 
 /// Makes CtrlGit the last credential helper of the git started by `cmd` (and of the git it
@@ -833,10 +846,9 @@ pub(crate) fn forbid_prompts(cmd: &mut Command) -> bool {
         if let Some(program) = active.program.as_ref()
             && crate::ssh::passphrase::ready()
         {
-            cmd.env("SSH_ASKPASS", program)
-                .env("SSH_ASKPASS_REQUIRE", "force")
-                .env(SOCKET_ENV, &active.endpoint.address)
+            cmd.env(SOCKET_ENV, &active.endpoint.address)
                 .env(TOKEN_ENV, &active.passphrase_token);
+            let_ssh_ask(cmd, program);
             kept_passphrase = true;
         }
     }
@@ -912,6 +924,24 @@ fn connect(address: &str) -> std::io::Result<Stream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_is_told_to_ask_ctrlgit_in_the_ways_every_version_reads() {
+        let mut cmd = Command::new("git");
+        let_ssh_ask(&mut cmd, std::path::Path::new("ctrlgit"));
+        let env = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        };
+        assert_eq!(env("SSH_ASKPASS").as_deref(), Some("ctrlgit"));
+        assert_eq!(env("SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
+        // Windows 10's own ssh (8.1) asks askpass only with a DISPLAY.
+        #[cfg(windows)]
+        if std::env::var_os("DISPLAY").is_none() {
+            assert_eq!(env("DISPLAY").as_deref(), Some(":0"));
+        }
+    }
 
     #[test]
     fn questions_are_read_from_what_git_and_ssh_ask() {

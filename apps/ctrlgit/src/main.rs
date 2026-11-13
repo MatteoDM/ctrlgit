@@ -39,6 +39,10 @@ fn main() -> eframe::Result {
     // completed before any thread starts (ctrlgit_core::launch_env).
     #[cfg(target_os = "macos")]
     ctrlgit_core::launch_env::complete_for_an_app_opened_from_the_dock();
+    // Git for Windows' home may be a network share, not the profile: CtrlGit reads the same one
+    // (ctrlgit_core::launch_env::git_home_to_set).
+    #[cfg(windows)]
+    ctrlgit_core::launch_env::use_git_s_home_folder();
 
     std::panic::set_hook(Box::new(|info| {
         let backtrace = std::backtrace::Backtrace::capture();

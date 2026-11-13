@@ -14,7 +14,7 @@ use ctrlgit_core::hosting::{HostingKind, SshKeyUpload};
 use ctrlgit_core::ssh::keys::KeyInfo;
 use ctrlgit_core::ssh::known_hosts::KnownHost;
 use ctrlgit_core::ssh::{HostKeyChecking, SshMode};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The form of *Generate New Key*.
 #[derive(Default)]
@@ -52,6 +52,9 @@ pub struct SshPageState {
     pub add_after_generate: Option<ForgeTestTarget>,
     pub known_hosts: Option<Result<Vec<KnownHost>, String>>,
     known_hosts_rx: Option<Receiver<Result<Vec<KnownHost>, String>>>,
+    /// The `known_hosts` the list is of: another file (the mode changed which ssh git runs, on
+    /// Windows) is read again.
+    known_hosts_of: Option<PathBuf>,
     /// The host whose *Remove* waits for its confirmation.
     pub remove_confirm: Option<String>,
     /// A host typed to be removed (a hashed line names none).
@@ -97,6 +100,7 @@ impl Default for SshPageState {
             add_after_generate: None,
             known_hosts: None,
             known_hosts_rx: None,
+            known_hosts_of: None,
             remove_confirm: None,
             remove_input: String::new(),
             removing: None,
@@ -1078,6 +1082,7 @@ fn accounts_card(ui: &mut Ui, config: &CtrlGitConfig, state: &mut SettingsState)
 fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
     let ssh = &mut state.ssh;
     let path = ctrlgit_core::ssh::known_hosts_path();
+    ssh.list_known_hosts_of(path.as_deref());
     if ssh.known_hosts.is_none() && ssh.known_hosts_rx.is_none() {
         let path = path.clone();
         ssh.known_hosts_rx = Some(on_thread(
@@ -1219,9 +1224,36 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
     }
 }
 
+impl SshPageState {
+    /// Makes the list of `known_hosts` the one of `path`: when it is another file, what was read
+    /// (or is being read) of the previous one is dropped, and so is a removal waiting for its
+    /// confirmation.
+    fn list_known_hosts_of(&mut self, path: Option<&Path>) {
+        if self.known_hosts_of.as_deref() != path {
+            self.known_hosts_of = path.map(Path::to_path_buf);
+            self.known_hosts = None;
+            self.known_hosts_rx = None;
+            self.remove_confirm = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_known_hosts_listed_are_read_again_when_ssh_reads_another_file() {
+        let mut ssh = SshPageState::default();
+        ssh.list_known_hosts_of(Some(Path::new("/profile/.ssh/known_hosts")));
+        ssh.known_hosts = Some(Ok(Vec::new()));
+        ssh.remove_confirm = Some("github.com".into());
+        ssh.list_known_hosts_of(Some(Path::new("/profile/.ssh/known_hosts")));
+        assert!(ssh.known_hosts.is_some(), "the same file is not read again");
+        ssh.list_known_hosts_of(Some(Path::new("/share/.ssh/known_hosts")));
+        assert!(ssh.known_hosts.is_none());
+        assert_eq!(ssh.remove_confirm, None);
+    }
 
     fn key(fingerprint: &str) -> KeyInfo {
         KeyInfo {

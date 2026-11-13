@@ -23,7 +23,7 @@ dell'app, per questo la sicurezza viene per prima.
 | 4. Correttezza del core | fatta e corretta: 1 punto medio, 1 basso, tutti corretti |
 | 5. Layer UI | fatta e corretta: 2 punti medi, 1 basso, tutti corretti |
 | 6. Prestazioni | fatta e corretta: 1 punto medio, 1 basso (entrambi introdotti da correzioni di questa review), tutti corretti; benchmark invariati |
-| 7. Piattaforme | da fare (ssh di sistema su Windows, ACL delle chiavi) |
+| 7. Piattaforme | fatta e corretta: 1 punto medio, 2 bassi, tutti corretti; Linux in Docker e clippy macOS (sotto) |
 | 8. Test | da fare |
 | 9. Manutenibilità | da fare |
 
@@ -34,6 +34,12 @@ dell'app, per questo la sicurezza viene per prima.
   stage. Valgono per tutti i file sotto la cartella, sottocartelle comprese a qualunque
   profondità, con un solo comando git per azione (a lotti, come lo stage di molti file), e Discard
   con la conferma delle azioni distruttive. Richiesta dell'utente del 2026-11-13.
+- **File di testo aperti in Hex Diff** (es. `doxy.conf.template`). Richiesta dell'utente del
+  2026-11-13. Causa trovata: `hex_diff::is_binary_diff_text` considera binario un diff che
+  contiene `" differ\n"` in un punto qualsiasi, anche nel contenuto (serviva per la riga di git
+  `Binary files a/x and b/x differ`); ogni Doxyfile ha nei commenti "…whose names only differ"
+  a fine riga. Stesso rischio per `GIT binary patch` nel testo. Da controllare anche che il
+  toggle Hex (`hex_diff_override`) non resti attivo passando a un altro file.
 
 ## 0. Baseline automatica
 
@@ -563,3 +569,112 @@ per frame, contro la regola "ogni frame costa ciò che è sullo schermo".
 **Correzione**: il primo blocco che finisce sotto la cima della vista si trova per bisezione (i
 blocchi sono in ordine), e si guardano solo i blocchi in vista. I benchmark sopra sono stati
 misurati con questa versione.
+
+## 7. Piattaforme
+
+Guardati: i blocchi `cfg(windows)`, `cfg(unix)` e `cfg(target_os = "macos")` arrivati dopo
+`6af7fe6` o cambiati da questa review: l'ssh di sistema (`System32\OpenSSH`) del modo *Local SSH
+agent*, l'ACL delle chiavi generate (`ssh/keys.rs`), `known_hosts`, askpass (socket, variabili per
+ssh e git), il percorso delle chiavi nelle domande di ssh (`ssh/passphrase.rs`), lo stop
+dell'albero di processi su Unix (`git/exec.rs`, clone). Le cartelle "home" usate dal codice nuovo
+sono state confrontate con quelle che usano git e ssh.
+
+### Riepilogo
+
+| # | Gravità | Stato | Punto | Esito |
+| :--- | :--- | :--- | :--- | :--- |
+| 7.1 | Medio | Riprodotto (git 2.56 per Windows) | Su Windows CtrlGit non usa la cartella home di git | **Corretto** |
+| 7.2 | Basso | Riprodotto (test) | Togliere un host da un `known_hosts` che è un link sostituisce il link con un file | **Corretto** |
+| 7.3 | Basso | Verificato sul codice (sorgente di OpenSSH per Windows 8.1) | Windows 10, *Local SSH agent*: un host nuovo non viene mai chiesto | **Corretto** |
+
+Il resto regge:
+
+- La chiave privata generata ha su Windows un'ACL con il solo utente, impostata alla creazione
+  (`CreateFileW` con il descrittore), e su Unix `0600` in una `.ssh` `0700`.
+  `tests/ssh_keys_interop.rs` la fa leggere a tutti gli `ssh-keygen` trovati, compreso quello di
+  sistema di Windows, che rifiuta una chiave leggibile da altri.
+- `GIT_SSH_COMMAND` e l'helper delle credenziali scrivono i percorsi fra apici con `/`, come li
+  vuole la `sh` di Git for Windows; le domande di ssh con `/c/Users/…` (ssh di Git for Windows),
+  `C:\Users\me/.ssh/…` (ssh di Windows) e `C:/…` si riconoscono come lo stesso file, senza
+  distinzione di maiuscole.
+- askpass ascolta su Unix in una cartella nuova `0700`, su Windows su una porta di loopback che
+  risponde solo a chi ha il token.
+- Su Unix lo stop manda `SIGTERM` al gruppo (git toglie i suoi lock), poi `SIGKILL` dopo 2
+  secondi; senza prompt git gira in una sessione sua (`setsid`), con i prompt in un gruppo suo.
+- macOS: clippy `--target aarch64-apple-darwin` pulito per `ctrlgit-core` e `ctrlgit-ui`; i
+  confronti dei percorsi del controllo di fiducia sono senza maiuscole come su Windows.
+
+### Verifica su Linux e macOS
+
+- Linux, Docker `rust:1-trixie`, con le correzioni: `cargo fmt --check` e clippy `-D warnings`
+  puliti; 8 test falliti su circa 1.200, tutti della famiglia nota del container (status,
+  indice, conflitti, `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`, e il
+  binario `conflict_editor_e2e`), che fallisce a caso lì anche su `main`. Nessuno di ssh,
+  askpass, fiducia o `known_hosts`; i test nuovi passano, compreso quello del link.
+- Windows: suite completa 1.213 test passati, 0 falliti; fmt e clippy puliti.
+- macOS: clippy `--target aarch64-apple-darwin -D warnings` pulito per `ctrlgit-core` e
+  `ctrlgit-ui`. I test non si possono eseguire da qui.
+
+### 7.1 Su Windows CtrlGit non usa la cartella home di git
+
+**Dove**: `crates/ctrlgit-core/src/ssh/mod.rs` (`home_dir`, `ssh_dir`, `known_hosts_path`),
+`trust.rs` (`expand_home`), `git/inproc.rs` (la config globale letta da gix);
+`apps/ctrlgit/src/main.rs`.
+
+**Cosa succede**: Windows non imposta `HOME`. Git for Windows allora prende
+`%HOMEDRIVE%%HOMEPATH%` se la cartella esiste, altrimenti `%USERPROFILE%`, e passa quella `HOME`
+a tutto ciò che avvia: il suo ssh (`known_hosts`, `~`), gli hook. Riprodotto con git 2.56: senza
+`HOME`, con `HOMEDRIVE`/`HOMEPATH` su un'altra cartella, l'ssh avviato da git vede quella. Sulle
+macchine di un dominio `HOMEDRIVE` è spesso una share di rete (`H:\`). CtrlGit invece:
+
+- *Settings → SSH → Known Hosts* elencava `%USERPROFILE%\.ssh\known_hosts` (con
+  `BaseDirs`, che ignora anche una `HOME` impostata): **Remove** toglieva l'host da un file che
+  l'ssh di git non legge, e "la chiave dell'host è cambiata" restava;
+- gix legge la config globale da `HOME`, altrimenti dal profilo: le letture in process potevano
+  vedere un'altra `~/.gitconfig` di git (nome, `core.autocrlf`, alias);
+- un `~` nel percorso della chiave e in `init.templateDir` (controllo di fiducia) era il profilo.
+
+Nel modo *Local SSH agent*, invece, git avvia l'ssh di Windows, che legge sempre il profilo.
+
+**Correzione**: all'avvio, su Windows, se `HOME` non c'è e la home di git non è il profilo,
+CtrlGit imposta `HOME` a quella di git (`launch_env::git_home_to_set`, prima di ogni thread come
+già per `PATH` su macOS): gix, CtrlGit e i processi avviati vedono la stessa. Le cartelle SSH
+seguono l'ssh del modo (`ssh::home_of`): `HOME` per quello di git, il profilo per quello di
+Windows; la lista *Known Hosts* si rilegge se il file cambia. La ricerca delle CLI (Claude Code,
+Cargo, Scoop) resta sul profilo, dove gli installer le mettono.
+
+**Test**: `launch_env::tests::git_s_home_is_the_home_drive_and_path_when_home_is_unset_and_that_folder_exists`,
+`launch_env::tests::git_for_windows_reads_its_global_config_in_the_home_named` (Windows: la
+config globale che git legge è nella cartella indicata),
+`ssh::tests::the_home_of_ssh_is_git_s_home_but_for_the_system_s_ssh_on_windows`,
+`settings::ssh::tests::the_known_hosts_listed_are_read_again_when_ssh_reads_another_file`.
+
+### 7.2 Togliere un host da un `known_hosts` che è un link sostituisce il link con un file
+
+**Dove**: `crates/ctrlgit-core/src/ssh/known_hosts.rs`, `replace_file`.
+
+**Cosa succede**: il file nuovo veniva scritto accanto a `~/.ssh/known_hosts` e rinominato sopra.
+Con `known_hosts` link a una cartella di dotfiles, il link diventava un file normale: la
+cartella dei dotfiles non cambiava e da lì in poi i due file divergevano.
+
+**Correzione**: se `known_hosts` è un link, si sostituisce il file a cui punta.
+
+**Test**: `ssh::known_hosts::tests::a_known_hosts_that_is_a_link_stays_a_link` (fallisce senza la
+correzione; su Windows serve la modalità sviluppatore per creare il link, altrimenti si salta).
+
+### 7.3 Windows 10, *Local SSH agent*: un host nuovo non viene mai chiesto
+
+**Dove**: `crates/ctrlgit-core/src/askpass.rs`, `let_git_ask` e `forbid_prompts`.
+
+**Cosa succede**: CtrlGit dice a ssh di chiedere a lui con `SSH_ASKPASS` e
+`SSH_ASKPASS_REQUIRE=force`. `SSH_ASKPASS_REQUIRE` esiste da OpenSSH 8.4. L'ssh di Windows 10 è la
+8.1, che usa askpass solo se `DISPLAY` è impostata (`read_passphrase` in `readpass.c` di
+PowerShell/openssh-portable v8.1.0.0); Windows non la imposta mai. Nel modo *Local SSH agent*, con
+*Ask*, un host mai visto falliva con "Host key verification failed" invece di aprire il dialogo.
+Su Windows 11 (9.5) e con l'ssh di Git for Windows non succede.
+
+**Correzione**: su Windows, quando ssh deve chiedere a CtrlGit e `DISPLAY` non c'è, si dà
+`DISPLAY=:0`. Non cambia altro: ssh la usa solo per l'inoltro di X11, che git non chiede.
+
+**Test**: `askpass::tests::ssh_is_told_to_ask_ctrlgit_in_the_ways_every_version_reads`. Non
+provato con un Windows 10 vero.

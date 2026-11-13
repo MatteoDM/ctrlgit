@@ -451,10 +451,11 @@ fn is_lfs_guard(line: &str) -> bool {
     !text.contains(['"', '$', '`'])
 }
 
+/// `value` with a leading `~/` in git's home folder, as git reads it.
 fn expand_home(value: &str) -> PathBuf {
     match value.strip_prefix("~/") {
-        Some(rest) => directories::BaseDirs::new()
-            .map(|d| d.home_dir().join(rest))
+        Some(rest) => crate::ssh::home_dir()
+            .map(|home| home.join(rest))
             .unwrap_or_else(|| PathBuf::from(value)),
         None => PathBuf::from(value),
     }

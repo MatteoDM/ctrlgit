@@ -67,6 +67,50 @@ pub fn missing_lang(var: impl Fn(&str) -> Option<OsString>) -> Option<&'static s
     (!named).then_some("en_US.UTF-8")
 }
 
+/// The `HOME` to set on Windows so that CtrlGit reads the home folder git reads, `None` when
+/// nothing needs to change. Git for Windows, when `HOME` is not set (Windows does not set it),
+/// takes `%HOMEDRIVE%%HOMEPATH%` if that folder exists and `%USERPROFILE%` otherwise, and gives
+/// that `HOME` to everything it starts (its ssh, hooks). On a machine of a domain the first is
+/// often a network share (`H:\`): git's global config, its ssh's `known_hosts` and its `~` are
+/// there, while CtrlGit's in-process reads (gix) and its SSH settings would look in the profile.
+/// Only a home other than the profile is returned: with the same folder nothing changes.
+pub fn git_home_to_set(
+    var: impl Fn(&str) -> Option<OsString>,
+    is_dir: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // Git counts a `HOME` that is set, even empty, as set.
+    if var("HOME").is_some() {
+        return None;
+    }
+    let drive = var("HOMEDRIVE").filter(|value| !value.is_empty())?;
+    let path = var("HOMEPATH").filter(|value| !value.is_empty())?;
+    let mut home = drive;
+    home.push(path);
+    let home = PathBuf::from(home);
+    if !is_dir(&home) {
+        return None;
+    }
+    let normal = |path: &Path| {
+        path.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    let profile = var("USERPROFILE").map(PathBuf::from);
+    (profile.as_deref().map(normal) != Some(normal(&home))).then_some(home)
+}
+
+/// Sets `HOME` to git's home folder when it is not the profile ([`git_home_to_set`]). Called
+/// first thing in `main`, before any thread starts.
+#[cfg(windows)]
+pub fn use_git_s_home_folder() {
+    if let Some(home) = git_home_to_set(|name| std::env::var_os(name), Path::is_dir) {
+        // SAFETY: called by `main` before it starts any thread; nothing reads the environment
+        // at the same time.
+        unsafe { std::env::set_var("HOME", home) };
+    }
+}
+
 /// Completes the environment of an app opened from the Dock ([`shell_folders`] at the end of
 /// `PATH`, [`missing_lang`]). Called first thing in `main`, before any thread starts.
 #[cfg(target_os = "macos")]
@@ -191,5 +235,79 @@ mod tests {
         assert_eq!(missing_lang(env(&[("LANG", "it_IT.UTF-8")])), None);
         assert_eq!(missing_lang(env(&[("LC_CTYPE", "UTF-8")])), None);
         assert_eq!(missing_lang(env(&[("LC_ALL", "C")])), None);
+    }
+
+    #[test]
+    fn git_s_home_is_the_home_drive_and_path_when_home_is_unset_and_that_folder_exists() {
+        let vars = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        let exists = |_: &Path| true;
+        let share = &[
+            ("HOMEDRIVE", "H:"),
+            ("HOMEPATH", "\\"),
+            ("USERPROFILE", r"C:\Users\me"),
+        ];
+        assert_eq!(
+            git_home_to_set(vars(share), exists),
+            Some(PathBuf::from("H:\\"))
+        );
+        // The share is not there (offline): git takes the profile, as CtrlGit already does.
+        assert_eq!(git_home_to_set(vars(share), |_: &Path| false), None);
+        // `HOME` set, even empty, is git's home.
+        let home = &[("HOME", ""), ("HOMEDRIVE", "H:"), ("HOMEPATH", "\\")];
+        assert_eq!(git_home_to_set(vars(home), exists), None);
+        // The same folder as the profile: nothing to change.
+        let same = &[
+            ("HOMEDRIVE", "C:"),
+            ("HOMEPATH", r"\Users\Me"),
+            ("USERPROFILE", r"c:\users\me\"),
+        ];
+        assert_eq!(git_home_to_set(vars(same), exists), None);
+    }
+
+    /// The home folder [`git_home_to_set`] names is the one Git for Windows reads its global
+    /// config from.
+    #[cfg(windows)]
+    #[test]
+    fn git_for_windows_reads_its_global_config_in_the_home_named() {
+        let root = scratch("git-home");
+        let (share, profile) = (root.join("share"), root.join("profile"));
+        for (dir, name) in [(&share, "share"), (&profile, "profile")] {
+            std::fs::create_dir_all(dir).expect("folder");
+            std::fs::write(dir.join(".gitconfig"), format!("[user]\n\tname = {name}\n"))
+                .expect("config");
+        }
+        let text = share.to_string_lossy().into_owned();
+        let (drive, path) = text.split_at(2);
+        let env = [
+            ("HOMEDRIVE", drive.to_string()),
+            ("HOMEPATH", path.to_string()),
+            ("USERPROFILE", profile.to_string_lossy().into_owned()),
+        ];
+        let home = git_home_to_set(
+            |name| {
+                env.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            },
+            Path::is_dir,
+        );
+        assert_eq!(home, Some(share.clone()));
+        let output = std::process::Command::new("git")
+            .args(["config", "--global", "user.name"])
+            .env_remove("HOME")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .expect("git");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "share");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

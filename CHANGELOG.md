@@ -75,6 +75,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of running forever: the Repository Management window could not be closed then.
 - Clone window, GitLab: a group whose name starts like another's (`acme-labs` beside `acme`)
   no longer comes between that group and its subgroups, which were then drawn under it.
+- **Windows: CtrlGit uses git's home folder.** Without `HOME`, Git for Windows takes
+  `%HOMEDRIVE%%HOMEPATH%` — on many company machines a network share such as `H:\` — and reads
+  its global config, and its ssh `known_hosts`, there. CtrlGit read the profile instead: its own
+  reads could see another global config than git, and *Settings → SSH → Known Hosts* listed (and
+  removed hosts from) a file ssh never read. With `HOME` set, *Known Hosts* and a `~` in a key's
+  path now follow it too. In *Local SSH agent* mode, Windows' own ssh reads the profile, and so
+  does the list.
+- Windows 10, *Local SSH agent*: a host met for the first time is asked about in CtrlGit's dialog.
+  Windows 10's own ssh (8.1) asks only when `DISPLAY` is set, and failed with "Host key
+  verification failed" instead.
+- *Settings → SSH → Known Hosts*: removing a host from a `known_hosts` that is a link (to a
+  dotfiles folder) changes the file it points to and keeps the link, instead of replacing the
+  link with a file.
 
 ## [0.18.0] - 2026-11-12
 
