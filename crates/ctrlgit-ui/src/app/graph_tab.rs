@@ -29,10 +29,11 @@ impl CtrlGitApp {
     /// The inspector on the right (the commit's details or the working changes), and what is done
     /// with the actions it returns: stage, unstage, discard, commit, ...
     fn render_inspector_panel(&mut self, ui: &mut egui::Ui) {
-        if !self.config.show_inspector {
+        let visible = self.is_inspector_visible();
+        if !visible {
             self.inspector_hovered = false;
         }
-        if self.config.show_inspector {
+        if visible {
             let insp_width = self.config.inspector_width.clamp(200.0, 750.0);
             let insp_response = egui::Panel::right("inspector_panel")
                 .frame(chrome_frame(ui.style()))

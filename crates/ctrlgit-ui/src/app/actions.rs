@@ -461,9 +461,11 @@ impl CtrlGitApp {
             }
             SidebarAction::OpenFile(path) => {
                 self.open_editor_file(path);
+                self.editor_from_files = true;
             }
             SidebarAction::EditFile(path) => {
                 self.open_file_in_editor(path);
+                self.editor_from_files = true;
             }
             SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
             SidebarAction::FilterGraphByPath(path) => {
@@ -787,10 +789,7 @@ impl CtrlGitApp {
             PaletteCommand::ToggleSidebar => {
                 self.toggle_sidebar();
             }
-            PaletteCommand::ToggleInspector => {
-                self.config.show_inspector = !self.config.show_inspector;
-                let _ = ctrlgit_core::config::save_config(&self.config);
-            }
+            PaletteCommand::ToggleInspector => self.toggle_inspector(),
             PaletteCommand::ToggleConsole => {
                 self.console_state.is_open = !self.console_state.is_open;
                 if self.console_state.is_open {

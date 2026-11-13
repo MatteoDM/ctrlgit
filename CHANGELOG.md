@@ -12,6 +12,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **A file opened from the Files tab keeps the file tree beside it.** The left sidebar stays to
+  browse on and the inspector on the right steps aside instead; `Ctrl+B` shows it for that file
+  without changing the setting. A file or diff opened any other way still hides the sidebar.
+
 ## [0.19.0] - 2026-11-13
 
 ### Added

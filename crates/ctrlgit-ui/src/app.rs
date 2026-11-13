@@ -838,6 +838,11 @@ pub struct CtrlGitApp {
     /// a right-click on a file opens it and its menu together, and the layout moving under
     /// the menu would close it.
     code_view_settled: bool,
+    /// The open file was picked in the sidebar's Files tab: the file tree stays beside it and
+    /// the inspector steps aside instead ([`Self::files_view_open`]).
+    editor_from_files: bool,
+    /// The inspector shown or hidden by hand while a file picked in the Files tab is open.
+    files_inspector_override: Option<bool>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
@@ -1247,6 +1252,8 @@ impl CtrlGitApp {
             conflict_sidebar_override: None,
             code_sidebar_override: None,
             code_view_settled: false,
+            editor_from_files: false,
+            files_inspector_override: None,
             redo_available: false,
             applied_theme: None,
             applied_accounts: None,
@@ -2537,6 +2544,11 @@ impl CtrlGitApp {
                 .conflict_sidebar_override
                 .unwrap_or(!self.config.conflicts_hide_sidebar);
         }
+        if self.files_view_open() {
+            return self
+                .code_sidebar_override
+                .unwrap_or(self.config.show_sidebar);
+        }
         if self.code_view_open() && self.code_view_settled {
             return self
                 .code_sidebar_override
@@ -2557,6 +2569,35 @@ impl CtrlGitApp {
                         || self.editor_file_path.is_some())
             }
             _ => false,
+        }
+    }
+
+    /// Whether a file picked in the sidebar's Files tab fills the centre: the file tree stays to
+    /// browse on, and the inspector (the changes of a commit or of the working tree) steps aside.
+    fn files_view_open(&self) -> bool {
+        self.editor_from_files
+            && self.active_tab == AppTab::Graph
+            && self.rebase_editor.is_none()
+            && self.inspector_state.conflict_editor.is_none()
+            && self.inspector_state.selected_file.is_none()
+            && self.editor_file_path.is_some()
+    }
+
+    /// Whether the inspector on the right should be shown in the current view.
+    pub fn is_inspector_visible(&self) -> bool {
+        if self.files_view_open() {
+            return self.files_inspector_override.unwrap_or(false);
+        }
+        self.config.show_inspector
+    }
+
+    fn toggle_inspector(&mut self) {
+        if self.files_view_open() {
+            let visible = self.is_inspector_visible();
+            self.files_inspector_override = Some(!visible);
+        } else {
+            self.config.show_inspector = !self.config.show_inspector;
+            let _ = ctrlgit_core::config::save_config(&self.config);
         }
     }
 
@@ -3023,6 +3064,7 @@ impl CtrlGitApp {
         self.diff_blame_active = false;
         self.diff_blame_result = None;
         self.editor_edit_mode = false;
+        self.editor_from_files = false;
         self.editor_file_path = Some(path.clone());
         self.editor_view = CodeViewState::default();
         self.load_editor_file(&path);
@@ -3686,6 +3728,9 @@ impl eframe::App for CtrlGitApp {
         }
         if !self.code_view_open() {
             self.code_sidebar_override = None;
+        }
+        if !self.files_view_open() {
+            self.files_inspector_override = None;
         }
         self.code_view_settled =
             self.code_view_open() && (self.code_view_settled || !egui::Popup::is_any_open(&ctx));

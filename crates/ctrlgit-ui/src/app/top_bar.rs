@@ -393,7 +393,7 @@ impl CtrlGitApp {
                     top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         if self.active_tab != AppTab::Settings {
-                            let is_insp = self.config.show_inspector;
+                            let is_insp = self.is_inspector_visible();
                             let insp_tt = if is_insp {
                                 "Hide Inspector Panel (Ctrl+B)"
                             } else {
@@ -408,8 +408,7 @@ impl CtrlGitApp {
                             )
                             .clicked()
                             {
-                                self.config.show_inspector = !self.config.show_inspector;
-                                let _ = ctrlgit_core::config::save_config(&self.config);
+                                self.toggle_inspector();
                             }
 
                             let is_sb = self.is_sidebar_visible();

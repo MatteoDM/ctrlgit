@@ -284,8 +284,7 @@ impl CtrlGitApp {
         } else if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::B))
         {
-            self.config.show_inspector = !self.config.show_inspector;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.toggle_inspector();
         }
         if ui
             .input(|i| (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::Comma))

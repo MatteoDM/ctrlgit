@@ -1197,6 +1197,69 @@ fn e2e_files_folder_menu_expands_and_collapses_it() {
     });
 }
 
+/// A file opened from the Files tree keeps the tree beside it to browse on, and the inspector
+/// on the right steps aside instead; a file opened any other way hides the sidebar as before.
+#[test]
+fn e2e_a_file_from_the_files_tree_keeps_the_tree_and_hides_the_inspector() {
+    run_isolated!(
+        "e2e_a_file_from_the_files_tree_keeps_the_tree_and_hides_the_inspector",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Files");
+            d.run_until("the repository files", |app| {
+                app.sidebar_state.expanded_folders.contains("dir")
+            });
+            d.settle();
+            // The inspector may list the file too: the sidebar's is the leftmost.
+            let file = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text == "a.txt" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center)
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("a.txt in the Files tree");
+            d.click(file);
+            d.run_until("a.txt open", |app| {
+                app.editor_file_path.as_deref() == Some("a.txt")
+            });
+            d.settle();
+            assert!(d.app.is_sidebar_visible(), "the Files tree stays");
+            assert!(!d.app.is_inspector_visible(), "the inspector steps aside");
+            assert!(d.app.config.show_inspector, "its setting is untouched");
+
+            // Shown by hand, it comes back; the setting is still untouched.
+            d.key(Key::B, Modifiers::COMMAND);
+            d.settle();
+            assert!(d.app.is_inspector_visible());
+            assert!(d.app.config.show_inspector);
+            d.key(Key::B, Modifiers::COMMAND);
+            d.settle();
+            assert!(!d.app.is_inspector_visible());
+
+            // Shown by hand, then the file closed: both panels are back as set, and the next
+            // file from the tree hides the inspector again (the hand override was for that file).
+            d.key(Key::B, Modifiers::COMMAND);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.editor_file_path.is_none());
+            assert!(d.app.is_inspector_visible() && d.app.is_sidebar_visible());
+            d.click(file);
+            d.run_until("a.txt open again", |app| {
+                app.editor_file_path.as_deref() == Some("a.txt")
+            });
+            d.settle();
+            assert!(!d.app.is_inspector_visible() && d.app.is_sidebar_visible());
+
+            // Opened another way (Go to File), the file hides the sidebar as a diff does.
+            d.app.open_editor_file("a.txt".into());
+            d.settle();
+            assert!(d.app.is_inspector_visible());
+            assert!(!d.app.is_sidebar_visible());
+        }
+    );
+}
+
 #[test]
 fn e2e_the_file_of_a_commit_is_shown_as_committed() {
     run_isolated!("e2e_the_file_of_a_commit_is_shown_as_committed", |area| {
