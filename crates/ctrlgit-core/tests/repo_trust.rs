@@ -111,6 +111,48 @@ fn worktrees_share_the_trust_of_their_repository() {
     assert!(!is_trusted(&[], &main_key));
 }
 
+/// git runs in a checked-out submodule while CtrlGit only reads (a submodule moved off its
+/// recorded commit is read with `git status` inside it), with the submodule's own settings and
+/// hooks: they are asked for trust as the repository's own are.
+#[test]
+fn the_settings_and_hooks_of_submodules_count_too() {
+    let lib = repo("submodule_lib");
+    let repo = repo("submodule_top");
+    git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    git(&repo, &["commit", "-q", "-m", "add lib"]);
+    assert_eq!(sources(&repo), Vec::<String>::new(), "nothing yet");
+
+    let sub = repo.join("lib");
+    git(&sub, &["config", "core.fsmonitor", "touch /tmp/never"]);
+    write_hook(
+        &repo.join(".git/modules/lib/hooks/post-index-change"),
+        "#!/bin/sh\ntouch /tmp/never\n",
+    );
+    let found = sources(&repo);
+    assert!(
+        found.contains(&"submodule lib: core.fsmonitor".to_string()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"submodule lib: hook post-index-change".to_string()),
+        "{found:?}"
+    );
+    for dir in [&lib, &repo] {
+        let _ = std::fs::remove_dir_all(dir.parent().expect("base"));
+    }
+}
+
 /// git runs only the files named after a hook; every other file of the folder counted (on
 /// Windows always, there being no executable bit), and asked for trust for nothing
 /// (docs/CODE_REVIEW_2026-11.md, 7.9).

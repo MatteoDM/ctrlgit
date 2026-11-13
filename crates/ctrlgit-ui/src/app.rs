@@ -3911,6 +3911,14 @@ impl eframe::App for CtrlGitApp {
             self.close_repo_tab(idx);
         }
 
+        if self.active_tab != AppTab::Settings {
+            crate::settings::receive_ssh_answers(
+                ui.ctx(),
+                &mut self.config,
+                &mut self.settings_state,
+            );
+        }
+
         // Main Center Content based on Active Tab
         match self.active_tab {
             AppTab::Settings => {
@@ -4120,25 +4128,33 @@ impl eframe::App for CtrlGitApp {
             let target = target_path.to_string_lossy().to_string();
             let repaint = ctx.clone();
 
-            std::thread::Builder::new()
+            // A clone that never answered would leave the window "cloning", and it can't be closed
+            // then: a panic is an error, and so is a thread that could not start.
+            let spawned = std::thread::Builder::new()
                 .name("ctrlgit-bg-clone".into())
                 .spawn(move || {
-                    let res = ctrlgit_core::clone_repository_with_progress(
-                        &url,
-                        &target,
-                        recurse,
-                        &cancel,
-                        |line| {
-                            if let Ok(mut last) = progress.lock() {
-                                *last = line.to_string();
-                            }
-                        },
-                    )
-                    .map_err(|e| e.to_string());
+                    let res = repo_work::run_caught(|| {
+                        ctrlgit_core::clone_repository_with_progress(
+                            &url,
+                            &target,
+                            recurse,
+                            &cancel,
+                            |line| {
+                                if let Ok(mut last) = progress.lock() {
+                                    *last = line.to_string();
+                                }
+                            },
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+                    .and_then(|res| res);
                     let _ = tx.send((res, target));
                     repaint.request_repaint();
-                })
-                .ok();
+                });
+            if let Err(error) = spawned {
+                self.clone_repo_modal
+                    .finish_error(Some(format!("Could not start the clone: {error}")));
+            }
         }
         if self.clone_repo_modal.request_system_picker {
             self.clone_repo_modal.request_system_picker = false;
@@ -5329,6 +5345,7 @@ mod refresh;
 mod repo_tabs;
 mod repo_view;
 mod repo_work;
+pub(crate) use repo_work::run_caught;
 mod shortcuts;
 mod status_bar;
 mod tabs;

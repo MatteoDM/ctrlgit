@@ -132,3 +132,42 @@ fn test_editor_setting_filter_and_defaults() {
     assert_eq!(config.editor_command, "code");
     assert!(!config.auto_open_in_editor);
 }
+
+/// A server removed while an answer for another is on its way: the answer follows its server,
+/// not the index, and a key being made for the removed one is added to no other.
+#[test]
+fn what_waits_for_a_server_follows_it_when_one_before_it_is_removed() {
+    use ctrlgit_core::hosting::HostingKind;
+    let cloud = ForgeTestTarget::Cloud(HostingKind::GitHub);
+    assert_eq!(cloud.after_server_removed(0), Some(cloud));
+    assert_eq!(
+        ForgeTestTarget::Server(0).after_server_removed(1),
+        Some(ForgeTestTarget::Server(0))
+    );
+    assert_eq!(ForgeTestTarget::Server(1).after_server_removed(1), None);
+    assert_eq!(
+        ForgeTestTarget::Server(2).after_server_removed(1),
+        Some(ForgeTestTarget::Server(1))
+    );
+
+    let mut ssh = SshPageState::default();
+    ssh.add_after_generate = Some(ForgeTestTarget::Server(1));
+    let said = |target| ssh::UploadAnswer {
+        target,
+        fingerprint: "SHA256:x".into(),
+        answer: Ok("Added the key".into()),
+    };
+    ssh.upload_answers = vec![
+        said(ForgeTestTarget::Server(1)),
+        said(ForgeTestTarget::Server(2)),
+        said(cloud),
+    ];
+    ssh.server_removed(1);
+    assert_eq!(ssh.add_after_generate, None);
+    let targets: Vec<_> = ssh.upload_answers.iter().map(|a| a.target).collect();
+    assert_eq!(targets, [ForgeTestTarget::Server(1), cloud]);
+
+    ssh.add_after_generate = Some(ForgeTestTarget::Server(3));
+    ssh.server_removed(0);
+    assert_eq!(ssh.add_after_generate, Some(ForgeTestTarget::Server(2)));
+}

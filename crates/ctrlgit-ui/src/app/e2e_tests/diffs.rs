@@ -1569,6 +1569,92 @@ fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
     });
 }
 
+/// Show Full File on the change stepped to: it comes to the middle of the whole file. With the
+/// changes only all three hunks fit in the view, scrolled to the top: the line kept at the top
+/// was the first hunk's, so the first change was brought to the middle instead, and from Show
+/// Changes Only the view kept a line far from any change.
+#[test]
+fn e2e_the_whole_file_opens_on_the_change_that_was_in_view() {
+    run_isolated!(
+        "e2e_the_whole_file_opens_on_the_change_that_was_in_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let original: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
+            fs::write(repo.join("big.txt"), &original).expect("write");
+            git(&repo, &["add", "big.txt"]);
+            git(&repo, &["commit", "-qm", "big file"]);
+            let changed_lines = [300u32, 500, 700];
+            let changed: String = (1..=1000u32)
+                .map(|i| {
+                    if changed_lines.contains(&i) {
+                        format!("line {i} changed\n")
+                    } else {
+                        format!("line {i}\n")
+                    }
+                })
+                .collect();
+            fs::write(repo.join("big.txt"), changed).expect("write");
+            let mut d = Driver::open(&repo);
+            d.click_label("big.txt");
+            d.run_until("the changes only", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("changed") && !t.contains(" line 1\n"))
+            });
+            d.settle();
+            let in_middle = |d: &Driver, line: u32| {
+                let top = d
+                    .app
+                    .inspector_state
+                    .diff_selection
+                    .top_line()
+                    .expect("a line at the top");
+                // Half a view (some 15 to 30 lines) above it, not at the top nor out of view.
+                assert!(
+                    top + 5 < line && line < top + 30,
+                    "line {line} in the middle of the view from line {top}"
+                );
+            };
+            for (step, line) in changed_lines.into_iter().enumerate().skip(1) {
+                d.click_label("Next Change (F7)");
+                d.settle();
+                assert_eq!(
+                    d.app.inspector_state.diff_selection.active_change,
+                    Some(step)
+                );
+                d.click_label("Show Full File");
+                d.run_until("the whole file", |app| {
+                    app.inspector_state
+                        .diff_content
+                        .as_deref()
+                        .is_some_and(|t| t.contains(" line 1\n"))
+                });
+                d.settle();
+                assert_eq!(
+                    d.app.inspector_state.diff_selection.active_change,
+                    Some(step),
+                    "the change stepped to stays the one in view"
+                );
+                in_middle(&d, line);
+                // And back: the changes only open on it too.
+                d.click_label("Show Changes Only");
+                d.run_until("the changes only again", |app| {
+                    app.inspector_state
+                        .diff_content
+                        .as_deref()
+                        .is_some_and(|t| !t.contains(" line 1\n"))
+                });
+                d.settle();
+                assert_eq!(
+                    d.app.inspector_state.diff_selection.active_change,
+                    Some(step)
+                );
+            }
+        }
+    );
+}
+
 #[test]
 fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
     run_isolated!(
@@ -1638,6 +1724,8 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
             check(&mut d, "turning word wrap on");
             d.viewport = vec2(1100.0, 900.0);
             check(&mut d, "a narrower window with word wrap");
+            // The whole file is another diff: the change in view comes to its middle (the line at
+            // the top of the changes only may be far from it in the whole file).
             d.click_label("Show Full File");
             d.run_until("the whole file", |app| {
                 app.inspector_state
@@ -1645,7 +1733,24 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
                     .as_deref()
                     .is_some_and(|t| t.contains(" line 1 "))
             });
-            check(&mut d, "showing the whole file");
+            d.settle();
+            let selection = &d.app.inspector_state.diff_selection;
+            let block = selection.active_change.expect("the change in view");
+            // Changed lines: 6, 46, 86, ... (`i % 40 == 5`).
+            let changed_line = 6 + 40 * block as u32;
+            let top = selection.top_line().expect("a line at the top");
+            assert!(
+                top <= changed_line && changed_line < top + 30,
+                "line {changed_line} in view from line {top}"
+            );
+            let check = |d: &mut Driver, what: &str| {
+                d.settle();
+                assert_eq!(
+                    d.app.inspector_state.diff_selection.top_line(),
+                    Some(top),
+                    "after {what}"
+                );
+            };
             d.key(Key::Z, Modifiers::ALT);
             check(&mut d, "turning word wrap off");
             d.viewport = VIEWPORT;

@@ -827,7 +827,8 @@ fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent
             r#"[{"id":12,"full_path":"acme/platform","full_name":"Acme / Platform"},
                 {"id":3,"full_path":"zeta","full_name":"Zeta"},
                 {"id":7,"full_path":"acme","full_name":"Acme"},
-                {"id":13,"full_path":"acme/platform/tools","full_name":"Acme / Platform / Tools"}]"#,
+                {"id":13,"full_path":"acme/platform/tools","full_name":"Acme / Platform / Tools"},
+                {"id":20,"full_path":"acme-labs","full_name":"Acme Labs"}]"#,
         ),
         answer(200, projects),
         answer(200, projects),
@@ -856,6 +857,8 @@ fn gitlab_lists_the_groups_a_member_belongs_to_with_subgroups_under_their_parent
                 "Acme / Platform / Tools".into(),
                 2
             ),
+            // After `acme` and its subgroups, though `-` sorts before `/` as text.
+            (NamespaceKind::Group, "20".into(), "Acme Labs".into(), 0),
             (NamespaceKind::Group, "3".into(), "Zeta".into(), 0),
         ]
     );

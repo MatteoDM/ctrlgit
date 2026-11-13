@@ -771,10 +771,9 @@ impl CtrlGitApp {
         }
         self.diff_collapse_unchanged = collapse;
         set_collapse_unchanged(collapse);
+        // Taken from what is on screen, before the diffs go.
+        self.compare_keep_change_in_view(!collapse);
         self.clear_compare_diffs();
-        if !collapse {
-            self.compare_show_first_change_of_top_file();
-        }
         self.reload_open_diff();
         // The whole file or only the changes: the line at the top of the view stays there
         // when the new diff arrives (`DiffSelectionState`'s anchor).

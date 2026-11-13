@@ -390,6 +390,11 @@ impl Default for HostingBrowser {
     }
 }
 
+/// The answer of a read run by [`crate::app::run_caught`]: its panic is its error.
+fn flat<T>(read: Result<Result<T, String>, String>) -> Result<T, String> {
+    read.and_then(|answer| answer)
+}
+
 impl HostingBrowser {
     /// The URL the repository picked is cloned from, with the protocol chosen; empty when it has
     /// none of that kind.
@@ -520,18 +525,20 @@ impl HostingBrowser {
         self.in_flight
             .insert(key.clone(), (request, Arc::clone(&cancel)));
         let (tx, generation, interactive) = (self.tx.clone(), self.generation, self.click > 0);
+        let (asked, lists_namespaces) = (key.clone(), namespace.is_none());
         let (key, namespace, account, ctx) = (
             key.clone(),
             namespace.cloned(),
             account.clone(),
             ctx.clone(),
         );
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("ctrlgit-hosting-list".into())
             .spawn(move || {
                 let manager = gcm::shared();
+                // A panic is an answer too: the listing would otherwise load forever.
                 let loaded = match &namespace {
-                    None => Loaded::Namespaces(
+                    None => Loaded::Namespaces(flat(crate::app::run_caught(|| {
                         manager
                             .call(
                                 kind,
@@ -541,16 +548,16 @@ impl HostingBrowser {
                                 hosting::list_namespaces,
                             )
                             .map(Arc::new)
-                            .map_err(|e| e.message),
-                    ),
-                    Some(namespace) => Loaded::Repositories(
+                            .map_err(|e| e.message)
+                    }))),
+                    Some(namespace) => Loaded::Repositories(flat(crate::app::run_caught(|| {
                         manager
                             .call(kind, &account, interactive, &cancel, |api| {
                                 hosting::list_repositories(api, namespace)
                             })
                             .map(Arc::new)
-                            .map_err(|e| e.message),
-                    ),
+                            .map_err(|e| e.message)
+                    }))),
                 };
                 let _ = tx.send(Answer {
                     generation,
@@ -559,8 +566,18 @@ impl HostingBrowser {
                     loaded,
                 });
                 ctx.request_repaint();
-            })
-            .ok();
+            });
+        if let Err(error) = spawned {
+            // Never started: it can't be loading, and the error is what is shown.
+            let failed = format!("Could not start the request: {error}");
+            self.in_flight.remove(&asked);
+            let loaded = if lists_namespaces {
+                Loaded::Namespaces(Err(failed))
+            } else {
+                Loaded::Repositories(Err(failed))
+            };
+            self.cache.insert(asked, loaded, &self.shown);
+        }
     }
 
     /// Stops the listings of `account` that are not `keep`: the namespace left is not wanted.

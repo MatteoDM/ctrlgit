@@ -142,23 +142,36 @@ pub(crate) fn classify(prompt: &str, hint: Option<&str>) -> PromptKind {
     if lower.contains("type 'yes'") {
         return PromptKind::Confirm;
     }
+    // ssh: "git@host's password: ". Before the passphrase: the user name comes from the remote's
+    // URL, and one that says "passphrase" must not make this a key's question.
+    if let Some(account) = text.strip_suffix("'s password:") {
+        return PromptKind::Password {
+            account: account.to_string(),
+        };
+    }
     // ssh: "Enter passphrase for key '/home/me/.ssh/id_ed25519': ", "Enter PIN for ED25519-SK
     // key …: "; ssh-keygen: "Enter passphrase: ".
     if lower.contains("passphrase") || lower.starts_with("enter pin") {
         return PromptKind::Passphrase {
-            key: quoted(text).unwrap_or_default(),
-        };
-    }
-    // ssh: "git@host's password: ".
-    if let Some(account) = text.strip_suffix("'s password:") {
-        return PromptKind::Password {
-            account: account.to_string(),
+            key: passphrase_key(text).unwrap_or_default(),
         };
     }
     // Shown in clear only what is clearly not a secret.
     PromptKind::Other {
         secret: !lower.contains("username") && !lower.contains("user name"),
     }
+}
+
+/// The key ssh names in its own question for a key's passphrase, which is exactly
+/// `Enter passphrase for key '<path>': ` and nothing else. A kept passphrase is answered to that
+/// question alone: any other text that mentions a passphrase may come from a server (a
+/// keyboard-interactive prompt, which ssh 8.4 and later start with `(user@host) `) or from a
+/// remote's URL, and must not be given a key's passphrase.
+fn passphrase_key(text: &str) -> Option<String> {
+    let key = text
+        .strip_prefix("Enter passphrase for key '")?
+        .strip_suffix("':")?;
+    (!key.is_empty() && !key.contains('\'') && !key.contains('\n')).then(|| key.to_string())
 }
 
 /// The text between the first pair of quotes (`'` or `"`) in `text`.
@@ -946,6 +959,44 @@ mod tests {
             classify("git@example.com's password: ", None),
             PromptKind::Password {
                 account: "git@example.com".into()
+            }
+        );
+    }
+
+    #[test]
+    fn only_ssh_s_own_question_names_a_key_whose_passphrase_may_be_given() {
+        // A user name taken from a remote's URL (a submodule's, a pasted one): a password for the
+        // server, never a key's question.
+        assert_eq!(
+            classify(
+                "Enter passphrase for key '~/.ssh/id_ed25519'@evil.example's password: ",
+                None
+            ),
+            PromptKind::Password {
+                account: "Enter passphrase for key '~/.ssh/id_ed25519'@evil.example".into()
+            }
+        );
+        // A server's keyboard-interactive prompt, as ssh 8.4 and later show it, or one that only
+        // mentions a key: shown, with no key a kept passphrase could answer.
+        for prompt in [
+            "(git@evil.example) Enter passphrase for key '~/.ssh/id_ed25519': ",
+            "Your passphrase for key '~/.ssh/id_ed25519', please: ",
+            "Enter passphrase for key '~/.ssh/id_ed25519': and more: ",
+            "Enter passphrase for key '': ",
+        ] {
+            assert_eq!(
+                classify(prompt, None),
+                PromptKind::Passphrase { key: String::new() },
+                "{prompt}"
+            );
+        }
+        assert_eq!(
+            classify(
+                "Enter passphrase for key 'C:/Users/me/.ssh/ctrlgit_ed25519': ",
+                None
+            ),
+            PromptKind::Passphrase {
+                key: "C:/Users/me/.ssh/ctrlgit_ed25519".into()
             }
         );
         let host_key = "The authenticity of host 'github.com (140.82.121.4)' can't be established.\n\

@@ -392,9 +392,10 @@ pub(super) struct Stream {
     pub(super) active_change: Option<(usize, usize)>,
     /// A file a step went to before it was drawn, and the step's direction.
     pending_change: Option<(usize, bool)>,
-    /// A file brought into view while the whole files are shown: once it is drawn, its first
-    /// change comes to the middle of the view instead of the file's first line.
-    pending_first_change: Option<usize>,
+    /// A change to bring to the middle of the view once its file is drawn: the first of a file
+    /// brought into view while the whole files are shown (instead of the file's first line), or
+    /// the one that was in view before the diffs changed (the whole files or the changes only).
+    pending_first_change: Option<(usize, usize)>,
 }
 
 /// Where a step through the stream's changes lands.
@@ -448,6 +449,35 @@ impl Stream {
         let (top, bottom) = *self.blocks(file).get(block)?;
         let body = self.tops.get(file)? + HEADER_H + self.preview(file).height();
         Some((body + top, body + bottom))
+    }
+
+    /// The change to keep in view when the diffs are read again another way (the whole files or
+    /// the changes only): the one stepped to while it is in view, else the one nearest the middle
+    /// of the view, among the files not `collapsed`.
+    fn change_in_view(&self, collapsed: impl Fn(usize) -> bool) -> Option<(usize, usize)> {
+        let (from, to) = (self.offset + HEADER_H, self.offset + self.view_height);
+        let seen = |file: usize, block: usize| {
+            (!collapsed(file))
+                .then(|| self.change_span(file, block))
+                .flatten()
+                .filter(|&(top, bottom)| bottom > from && top < to)
+        };
+        if let Some((file, block)) = self.active_change
+            && seen(file, block).is_some()
+        {
+            return Some((file, block));
+        }
+        let middle = (from + to) / 2.0;
+        self.shown
+            .clone()
+            .filter(|&file| file < self.tops.len().saturating_sub(1))
+            .flat_map(|file| (0..self.blocks(file).len()).map(move |block| (file, block)))
+            .filter_map(|(file, block)| {
+                let (top, bottom) = seen(file, block)?;
+                Some(((file, block), ((top + bottom) / 2.0 - middle).abs()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(change, _)| change)
     }
 
     /// Scrolls to a change and makes it the one stepped to: in the middle of the view, as in
@@ -795,7 +825,26 @@ impl CtrlGitApp {
             && file < self.compare_files.len()
         {
             self.compare_stream.pending_change = None;
-            self.compare_stream.pending_first_change = Some(file);
+            self.compare_stream.pending_first_change = Some((file, 0));
+        }
+    }
+
+    /// The diffs are read again another way (the whole files or the changes only): the change
+    /// in view comes back to the middle once its file is drawn again. The offset alone would not
+    /// do: the lines above a change are not the same, and it would show another part of a file.
+    /// With no change in view, the whole files open on the first change of the file at the top.
+    pub(super) fn compare_keep_change_in_view(&mut self, whole_files: bool) {
+        let (files, collapsed) = (&self.compare_files, &self.compare_collapsed_files);
+        let in_view = self.compare_stream.change_in_view(|idx| {
+            !collapsed.is_empty() && files.get(idx).is_some_and(|f| collapsed.contains(&f.path))
+        });
+        match in_view {
+            Some(change) => {
+                self.compare_stream.pending_change = None;
+                self.compare_stream.pending_first_change = Some(change);
+            }
+            None if whole_files => self.compare_show_first_change_of_top_file(),
+            None => {}
         }
     }
 
@@ -880,7 +929,7 @@ impl CtrlGitApp {
             self.compare_stream.jump = Some(idx);
             self.compare_stream.pending_change = None;
             self.compare_stream.pending_first_change =
-                (!self.config.flow_diff_collapse_unchanged).then_some(idx);
+                (!self.config.flow_diff_collapse_unchanged).then_some((idx, 0));
         }
         // In the edit mode the file stepped or clicked to is the one edited.
         if self.compare_editing.is_some() {
@@ -995,10 +1044,10 @@ impl CtrlGitApp {
         }
     }
 
-    /// Brings the first change of the file jumped to in the whole-file view to the middle,
-    /// once the file is drawn and its changes are known. A file with none stays at its top.
+    /// Brings the change waiting for its file (`pending_first_change`) to the middle, once the
+    /// file is drawn and its changes are known. A file with none stays at its top.
     fn finish_first_change(&mut self) {
-        let Some(file) = self.compare_stream.pending_first_change else {
+        let Some((file, block)) = self.compare_stream.pending_first_change else {
             return;
         };
         let Some(path) = self.compare_files.get(file).map(|f| f.path.clone()) else {
@@ -1011,8 +1060,10 @@ impl CtrlGitApp {
             && self.compare_stream.measured[file].is_some()
         {
             self.compare_stream.pending_first_change = None;
-            if !self.compare_stream.blocks(file).is_empty() {
-                self.compare_stream.go_to_change(file, 0);
+            let blocks = self.compare_stream.blocks(file).len();
+            if blocks > 0 {
+                self.compare_stream
+                    .go_to_change(file, block.min(blocks - 1));
             }
         }
     }
@@ -1138,7 +1189,7 @@ impl CtrlGitApp {
                             files.iter().map(|f| Preview::of(&f.path)).collect();
                         // The whole files: the first change, not the first file's first line.
                         if !self.config.flow_diff_collapse_unchanged && !files.is_empty() {
-                            self.compare_stream.pending_first_change = Some(0);
+                            self.compare_stream.pending_first_change = Some((0, 0));
                         }
                         self.compare_selected_file = files.first().cloned();
                         self.compare_files = files;

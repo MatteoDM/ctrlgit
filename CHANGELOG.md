@@ -21,6 +21,57 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - Menu items that had no icon among items that do (Merge, Rebase, Checkout, Cherry-Pick, Revert,
   Reset, Git Bisect, Create Worktree, Export, Copy, ...) now have one.
 
+### Security
+- **A remembered SSH key passphrase is given only to ssh's own question for that key.** A
+  question that merely mentioned a passphrase and a key — a server's keyboard-interactive prompt
+  (with ssh older than 8.4, which shows it as the server wrote it), or a password prompt whose
+  user name came from a remote's URL — was answered with the passphrase, without a dialog, and
+  even by the background fetch.
+- **Opening a repository asks for trust when its submodules would run commands too**: the
+  settings and hooks of every checked-out submodule are looked at, as the repository's own are
+  (git runs inside a submodule moved off its recorded commit on every refresh). Also counted now:
+  Git LFS extensions and transfer agents (`lfs.extension.*.clean`/`smudge`,
+  `lfs.customtransfer.*.path`), `gpg.ssh.defaultKeyCommand` and `mergetool`/`difftool`
+  `.path`; and a Git LFS hook is recognised only exactly as Git LFS writes it, so a command
+  added to one is no longer let through.
+- *Settings → SSH* → removing a host from `known_hosts` keeps its `@revoked` and
+  `@cert-authority` lines, as `ssh-keygen -R` does: a revoked key is not trusted again.
+- A question about a passphrase that is not ssh's own (a server's prompt, shown by ssh 8.4 and
+  later as `(git@host) …`) is shown in the dialog word for word, so you see who asks before
+  typing anything; it used to read only "SSH needs the passphrase of a key".
+- *Settings → SSH* → *Generate New Key*: the passphrase is dropped from the fields' undo history
+  once the key is made or the form cancelled, as the passphrase dialog already did.
+- The token of an account on a self-hosted server goes to git only for that server's port too:
+  another service on the same machine (a Bitbucket Data Center on `git.corp:7990` beside a
+  GitLab on `git.corp`) gets its own token, never the other's.
+- The Git Console shows a URL with a password in it (`https://me:token@host/repo`, pasted in
+  Clone) as `https://me:***@host/repo`.
+
+### Fixed
+- **Show Full File (and Show Changes Only) brings the change you were looking at to the middle
+  of the view**, in the diff and in Compare. The diff kept the line at the top of the view, which
+  with the changes only could be in another hunk than the change on screen: the whole file then
+  opened hundreds of lines away from it, or on the first change instead of the one stepped to.
+  Compare went to the first change of the file, and back to the changes only on the same offset.
+- **Cancelling a clone stops everything git started for it** (`git-remote-https`, ssh,
+  `index-pack`, git-lfs), not git alone: on Linux and macOS the cancel waited for them to end,
+  and on Windows they kept the folder's files open while it was removed.
+- Two listings of an account signed in with Git Credential Manager started together (the
+  Clone and Init tabs) open one sign-in in the browser, not two.
+- A key generated, added to an account, or a host removed in *Settings → SSH* just before
+  leaving Settings is set up when it is done, not only when Settings opens again (or never, if
+  CtrlGit closed first).
+- Removing a self-hosted server while a *Test Connection* or an *Add SSH Key* of another one was
+  running no longer gives its answer — an Azure DevOps Server's API version, or the key
+  generated to be added — to the server that took its place in the list.
+- A server answering with a web page whose text has letters such as the Turkish `İ` no longer
+  makes the request fail without an answer (its title was cut at the wrong place).
+- A clone, a repository creation, a listing of the Clone window, a sign-in, a *Test
+  Connection* or a key generated in *Settings → SSH* that stops on an internal error now says so,
+  instead of running forever: the Repository Management window could not be closed then.
+- Clone window, GitLab: a group whose name starts like another's (`acme-labs` beside `acme`)
+  no longer comes between that group and its subgroups, which were then drawn under it.
+
 ## [0.18.0] - 2026-11-12
 
 ### Added

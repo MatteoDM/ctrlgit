@@ -77,6 +77,12 @@ struct ScrollAnchor {
     into: f32,
     row_h: f32,
     at_top: bool,
+    /// How many lines the diff had: another count is another diff of the file (the whole file
+    /// or the changes only, whitespace shown or not), not only another layout of the same one.
+    lines: usize,
+    /// The change block in view nearest its middle, by the numbers of its first line (which
+    /// stay the same in another diff of the file): what another diff brings to the middle.
+    focus: Option<(LineKind, u32, u32)>,
 }
 
 impl DiffSelectionState {
@@ -1310,8 +1316,10 @@ impl DiffLayout {
         out
     }
 
-    /// What keeps the view on the line at `offset` when the layout changes.
-    fn anchor_at(&self, offset: f32) -> Option<ScrollAnchor> {
+    /// What keeps the view on the line at `offset` when the layout changes, and on the change
+    /// block in the `view_h` points in view when the diff changes: `active` (the change stepped
+    /// to, or opened on) while it is in view, else the one nearest the view's middle.
+    fn anchor_at(&self, offset: f32, view_h: f32, active: Option<usize>) -> Option<ScrollAnchor> {
         let first = self.rows.partition_point(|r| r.top + r.height <= offset);
         let row = self.rows.get(first)?;
         let line = if row.left != NO_LINE {
@@ -1328,6 +1336,56 @@ impl DiffLayout {
             into: offset - row.top,
             row_h: row.height,
             at_top: offset <= 0.5,
+            lines: self.parsed.lines.len(),
+            focus: self.block_in_view(offset, view_h, active).map(|block| {
+                let first = self.block_first_line(block);
+                (first.kind, first.old_num, first.new_num)
+            }),
+        })
+    }
+
+    /// The change block seen in the `view_h` points from `offset`: `active` when it is, else the
+    /// one whose middle is nearest the view's middle.
+    fn block_in_view(&self, offset: f32, view_h: f32, active: Option<usize>) -> Option<usize> {
+        let seen = |block: usize| {
+            self.block_span(block)
+                .filter(|&(top, bottom)| bottom > offset && top < offset + view_h)
+        };
+        if let Some(active) = active.filter(|&block| seen(block).is_some()) {
+            return Some(active);
+        }
+        let middle = offset + view_h / 2.0;
+        (0..self.blocks.len())
+            .filter_map(|block| {
+                let (top, bottom) = seen(block)?;
+                Some((block, ((top + bottom) / 2.0 - middle).abs()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(block, _)| block)
+    }
+
+    /// The first line of change block `block`: its first removed line, or its first added one.
+    fn block_first_line(&self, block: usize) -> LineSpan {
+        let (removed, added) = &self.blocks[block];
+        let first = if removed.is_empty() {
+            added.start
+        } else {
+            removed.start
+        };
+        self.span(first)
+    }
+
+    /// The change block of this diff that `anchor` saw nearest the middle of the view in
+    /// another diff of the file: the one starting at the same line.
+    fn focused_block(&self, anchor: &ScrollAnchor) -> Option<usize> {
+        let (kind, old_num, new_num) = anchor.focus?;
+        (0..self.blocks.len()).find(|&block| {
+            let first = self.block_first_line(block);
+            first.kind == kind
+                && match kind {
+                    LineKind::Del => first.old_num == old_num,
+                    _ => first.new_num == new_num,
+                }
         })
     }
 
@@ -2753,8 +2811,19 @@ fn render_scrolled_diff(
         })
     };
     let relaid = state.anchor.filter(|anchor| anchor.serial != layout.serial);
+    // Another diff of the file (the whole file or the changes only, whitespace shown or not):
+    // the change that was in view comes to the middle. The line at the top would not do: with
+    // the changes only, several hunks share the view, and the line at its top may be hundreds
+    // of lines from that change in the whole file.
+    let refocused = relaid
+        .filter(|anchor| anchor.lines != layout.parsed.lines.len())
+        .and_then(|anchor| layout.focused_block(&anchor));
     if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
+    } else if let Some(block) = refocused {
+        state.initial_focus = true;
+        state.active_change = Some(block);
+        area = area.vertical_scroll_offset(focus_offset(block, scroll_rect.height()));
     } else if let Some(block) = relaid.and_then(|anchor| layout.hunk_start_block(&anchor)) {
         // The changes only, shown from their first hunk, became the whole file, where that
         // hunk is far down: its change comes to the middle rather than the file's first line.
@@ -2797,7 +2866,7 @@ fn render_scrolled_diff(
         .inner;
     let offset = output.state.clamped_offset().y;
     let view_h = output.inner_rect.height();
-    state.anchor = layout.anchor_at(offset);
+    state.anchor = layout.anchor_at(offset, view_h, state.active_change);
 
     // Keep the caret in view after the keyboard or the search moved it, step between change
     // blocks from the header arrows (wrapping around), and scroll while a selection is dragged
@@ -4078,7 +4147,7 @@ mod tests {
         };
         let flat = DiffLayout::build(&changes, key(false, (0, 0)), 22.0);
         let (top, _) = flat.line_span(249).unwrap();
-        let anchor = flat.anchor_at(top + 11.0).unwrap();
+        let anchor = flat.anchor_at(top + 11.0, 600.0, None).unwrap();
         assert_eq!(anchor.new_num, 250);
         for (text, key) in [
             (&changes, key(false, (40, 40))),
@@ -4087,7 +4156,7 @@ mod tests {
         ] {
             let other = DiffLayout::build(text, key, 22.0);
             let offset = other.offset_of(&anchor).unwrap();
-            let back = other.anchor_at(offset).unwrap();
+            let back = other.anchor_at(offset, 600.0, None).unwrap();
             assert_eq!(back.new_num, 250, "{key:?}");
             // Half way into the row it was, whatever the row's height now.
             let (row_top, row_bottom) = other

@@ -3,6 +3,7 @@
 //! Data Center, Azure DevOps Server) and how pull requests are listed.
 
 use super::*;
+use crate::worker::{LOST, answer_or};
 use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
 use ctrlgit_core::hosting::{HostingKind, gcm};
 
@@ -58,8 +59,14 @@ pub(super) fn render_integrations_section(
     }
 
     // The answer of a Test Connection; an Azure DevOps Server's API version is kept.
+    let tested = state.forge_test_target;
     if let Some(rx) = &state.forge_test_rx
-        && let Ok((target, answer)) = rx.try_recv()
+        && let Some((target, answer)) = answer_or(rx, || {
+            (
+                tested.unwrap_or(ForgeTestTarget::Server(usize::MAX)),
+                Err(LOST.to_string()),
+            )
+        })
     {
         if let (ForgeTestTarget::Server(index), Ok((_, Some(version)))) = (target, &answer)
             && let Some(server) = config.integrations.custom_hosts.get_mut(index)
@@ -563,7 +570,7 @@ fn start_sign_in(
 /// Git Credential Manager when it worked.
 pub(crate) fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsState) -> bool {
     if let Some(rx) = &state.gcm.installed_rx
-        && let Ok(answer) = rx.try_recv()
+        && let Some(answer) = answer_or(rx, || Err(LOST.to_string()))
     {
         state.gcm.installed = Some(answer);
         state.gcm.installed_rx = None;
@@ -571,7 +578,7 @@ pub(crate) fn receive_sign_in(config: &mut CtrlGitConfig, state: &mut SettingsSt
     let Some(job) = &state.gcm.sign_in else {
         return false;
     };
-    let Ok(answer) = job.rx.try_recv() else {
+    let Some(answer) = answer_or(&job.rx, || Err(LOST.to_string())) else {
         return false;
     };
     let kind = job.kind;
@@ -775,9 +782,13 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
     }
     if let Some(index) = remove {
         config.integrations.custom_hosts.remove(index);
-        // The indices after it moved: an answer still to come would land on another server.
+        // The indices after it moved: an answer still to come would land on another server (a
+        // Test Connection would give it the API version of the one tested). It is dropped.
         state.forge_test_target = None;
         state.forge_test_status = None;
+        state.forge_test_rx = None;
+        state.forge_test_loading = false;
+        state.ssh.server_removed(index);
         changed = true;
     }
 

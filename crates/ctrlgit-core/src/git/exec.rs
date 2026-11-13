@@ -105,6 +105,32 @@ fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bo
     }
 }
 
+/// `arg` with the password of a URL in it hidden: `https://me:token@host/repo` is shown as
+/// `https://me:***@host/repo`, as the console is often on screen. Anything else as it is.
+fn without_url_password(arg: &str) -> std::borrow::Cow<'_, str> {
+    let Some(scheme_end) = arg.find("://") else {
+        return arg.into();
+    };
+    let start = scheme_end + 3;
+    let authority_end = arg[start..]
+        .find(['/', '?', '#'])
+        .map_or(arg.len(), |at| start + at);
+    let authority = &arg[start..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return arg.into();
+    };
+    let Some(colon) = authority[..at].find(':') else {
+        return arg.into();
+    };
+    format!(
+        "{}{}***{}",
+        &arg[..start],
+        &authority[..=colon],
+        &arg[start + at..]
+    )
+    .into()
+}
+
 pub fn log_git_command(
     repo_path: &Path,
     args: &[&str],
@@ -135,11 +161,13 @@ pub fn log_git_command(
         logged_stdout = logged_stdout.replace('\0', "\n");
     }
 
+    let shown: Vec<std::borrow::Cow<'_, str>> =
+        args.iter().map(|arg| without_url_password(arg)).collect();
     let entry = GitCommandLogEntry {
         id,
         timestamp_str,
         repo_path: repo_path.display().to_string(),
-        command: format!("git {}", args.join(" ")),
+        command: format!("git {}", shown.join(" ")),
         duration_ms,
         success,
         exit_code,
@@ -302,7 +330,7 @@ pub(crate) fn run_stoppable_in(
 /// What reaches everything a started process starts, when it has to be stopped: on Unix its
 /// process group, which needs nothing kept here; on Windows the job object it was put in.
 #[derive(Default)]
-struct ProcessTree {
+pub(crate) struct ProcessTree {
     #[cfg(windows)]
     job: Option<Job>,
     scope: StopScope,
@@ -310,7 +338,7 @@ struct ProcessTree {
 
 impl ProcessTree {
     #[cfg_attr(not(windows), allow(unused_variables))]
-    fn of(child: &std::process::Child, scope: StopScope) -> Self {
+    pub(crate) fn of(child: &std::process::Child, scope: StopScope) -> Self {
         Self {
             #[cfg(windows)]
             job: Job::holding(child),
@@ -556,7 +584,7 @@ impl Drop for Job {
 /// leaves running on purpose ([`GIT_DAEMONS`]), then `taskkill /T` for what started before the
 /// process joined it.
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
+pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
     #[cfg(unix)]
     if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
         // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
@@ -1652,6 +1680,50 @@ mod tests {
             .find(|entry| entry.command.contains(marker))
             .expect("logged");
         assert_eq!(entry.stdout, "M\nnotes.txt\nA\nsrc/login.rs\n");
+    }
+
+    #[test]
+    fn a_password_in_a_url_is_not_shown_in_the_console() {
+        for (arg, shown) in [
+            (
+                "https://me:ghp_secret@github.com/acme/app.git",
+                "https://me:***@github.com/acme/app.git",
+            ),
+            (
+                "http://me:p@ss:word@tfs.corp:8080/tfs?x=a@b",
+                "http://me:***@tfs.corp:8080/tfs?x=a@b",
+            ),
+            (
+                "https://me@github.com/acme/app",
+                "https://me@github.com/acme/app",
+            ),
+            (
+                "ssh://git@host:2222/acme/app",
+                "ssh://git@host:2222/acme/app",
+            ),
+            ("https://host/a:b@c", "https://host/a:b@c"),
+            ("git@github.com:acme/app.git", "git@github.com:acme/app.git"),
+            ("--progress", "--progress"),
+        ] {
+            assert_eq!(without_url_password(arg), shown, "{arg}");
+        }
+        let marker = "url-password-test";
+        log_git_command(
+            Path::new("/tmp"),
+            &["clone", "--", "https://me:tok3n@h.example/r", marker],
+            1,
+            true,
+            Some(0),
+            "",
+            "",
+        );
+        let logs = get_git_command_log();
+        let entry = logs
+            .iter()
+            .rev()
+            .find(|entry| entry.command.contains(marker))
+            .expect("logged");
+        assert!(!entry.command.contains("tok3n"), "{}", entry.command);
     }
 
     #[test]

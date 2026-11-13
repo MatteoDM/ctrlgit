@@ -169,11 +169,11 @@ pub fn knows(path: &Path, host: &str) -> Result<bool, String> {
     Ok(text
         .lines()
         .filter_map(parse_line)
-        .any(|line| names(line.patterns, &name)))
+        .any(|line| line.marker.is_none() && names(line.patterns, &name)))
 }
 
-/// Removes the lines of `host` (as [`lookup_name_of`] reads it) from `path`, as
-/// `ssh-keygen -R` does, and says how many went. Everything else stays byte for byte; the file
+/// Removes the key lines of `host` (as [`lookup_name_of`] reads it) from `path`, as
+/// `ssh-keygen -R` does, and says how many went; `@revoked` and `@cert-authority` lines stay. Everything else stays byte for byte; the file
 /// is replaced in one step (a new file renamed over it), and left untouched when nothing goes.
 pub fn remove_host(path: &Path, host: &str) -> Result<usize, String> {
     let name = lookup_name_of(host);
@@ -189,7 +189,11 @@ pub fn remove_host(path: &Path, host: &str) -> Result<usize, String> {
     let mut removed = 0;
     for line in bytes.split_inclusive(|&b| b == b'\n') {
         let text = String::from_utf8_lossy(line);
-        if parse_line(&text).is_some_and(|line| names(line.patterns, &name)) {
+        // A revoked key (`@revoked`) or a certificate authority (`@cert-authority`) stays, as
+        // `ssh-keygen -R` keeps them: removing the host must not trust a revoked key again.
+        if parse_line(&text)
+            .is_some_and(|line| line.marker.is_none() && names(line.patterns, &name))
+        {
             removed += 1;
         } else {
             kept.extend_from_slice(line);
@@ -332,6 +336,25 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             format!("git.corp {ED25519}\n")
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_revoked_key_and_a_certificate_authority_stay_when_their_host_goes() {
+        let text = format!(
+            "git.corp {ED25519}\n@revoked git.corp {ECDSA}\n@cert-authority git.corp {ED25519}\n"
+        );
+        let path = file("markers", &text);
+        assert_eq!(remove_host(&path, "git.corp").unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("@revoked git.corp {ECDSA}\n@cert-authority git.corp {ED25519}\n")
+        );
+        assert!(
+            !knows(&path, "git.corp").unwrap(),
+            "a revoked key is no known key"
+        );
+        assert_eq!(remove_host(&path, "git.corp").unwrap(), 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

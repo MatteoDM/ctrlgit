@@ -34,6 +34,81 @@ const GITHUB_KEY: &str =
 const GITLAB_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf";
 
+/// Settings left while the key is being made: it is still set up and saved then, not when
+/// Settings opens again (or never, when CtrlGit closes first).
+#[test]
+fn e2e_a_key_made_while_settings_is_left_is_still_used() {
+    run_isolated!(
+        "e2e_a_key_made_while_settings_is_left_is_still_used",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            open_ssh_page(&mut d);
+            d.click_label("\u{E2D6} Generate New Key…");
+            let private = area.join(".ssh").join("ctrlgit_ed25519");
+            {
+                let form = d
+                    .app
+                    .settings_state
+                    .ssh
+                    .generate
+                    .as_mut()
+                    .expect("the form");
+                form.passphrase = "a long pass phrase".to_string();
+                form.confirm = "a long pass phrase".to_string();
+            }
+            let viewport = d.viewport;
+            d.viewport = vec2(viewport.x, 1800.0);
+            d.settle();
+            // What egui keeps of the passphrase fields: their undo history holds what they held,
+            // as after the user typed it.
+            let secret = "a long pass phrase";
+            let kept = |d: &Driver| {
+                crate::settings::PASSPHRASE_FIELDS.iter().any(|label| {
+                    d.ctx.data(|data| {
+                        data.get_temp::<egui::text_edit::TextEditState>(
+                            crate::settings::passphrase_field_id(label),
+                        )
+                        .is_some_and(|state| {
+                            // Every state the undo history goes back to.
+                            let mut undoer = state.undoer();
+                            let mut at = (egui::text::CCursorRange::default(), String::new());
+                            while let Some(before) = undoer.undo(&at) {
+                                if before.1.contains(secret) {
+                                    return true;
+                                }
+                                at = before.clone();
+                            }
+                            false
+                        })
+                    })
+                })
+            };
+            for label in crate::settings::PASSPHRASE_FIELDS {
+                let mut undoer = egui::util::undoer::Undoer::default();
+                undoer.add_undo(&(egui::text::CCursorRange::default(), secret.to_string()));
+                let mut state = egui::text_edit::TextEditState::default();
+                state.set_undoer(undoer);
+                d.ctx.data_mut(|data| {
+                    data.insert_temp(crate::settings::passphrase_field_id(label), state)
+                });
+            }
+            assert!(kept(&d));
+            d.click_label("Generate");
+            assert!(d.app.settings_state.ssh.generating(), "being made");
+            assert!(!kept(&d), "the copies of the passphrase are dropped");
+            d.app.active_tab = AppTab::Graph;
+            d.run_until("the key to be set up", |app| {
+                !app.settings_state.ssh.generating()
+            });
+            assert_eq!(d.app.active_tab, AppTab::Graph, "Settings stayed closed");
+            assert_eq!(d.app.config.ssh_mode, "ctrlgitKey");
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.ssh_mode, "ctrlgitKey");
+            assert_eq!(saved.ssh_private_key_path, private.to_string_lossy());
+        }
+    );
+}
+
 #[test]
 fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
     run_isolated!(

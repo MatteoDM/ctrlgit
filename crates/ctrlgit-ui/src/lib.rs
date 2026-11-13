@@ -20,6 +20,7 @@ pub mod terminal;
 pub mod theme;
 pub mod theme_picker;
 pub mod toolbar;
+mod worker;
 
 pub use app::CtrlGitApp;
 pub use console::*;

@@ -136,9 +136,17 @@ pub fn clone_repository_with_progress(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    // A group of its own: a cancel stops what git started too (`git-remote-https`, ssh,
+    // `index-pack`, git-lfs), which otherwise keeps the folder's files open and writes on.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::GitError(format!("Failed to start git process: {e}")))?;
+    let tree = crate::git::exec::ProcessTree::of(&child, crate::git::exec::StopScope::Everything);
 
     // git rewrites its progress line with '\r': each rewrite is a line of its own here.
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
@@ -187,7 +195,7 @@ pub fn clone_repository_with_progress(
         }
         if cancel.load(Ordering::Relaxed) && !cancelled {
             cancelled = true;
-            let _ = child.kill();
+            crate::git::exec::stop_process_tree(&mut child, &tree);
         }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),

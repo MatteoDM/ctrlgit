@@ -395,10 +395,22 @@ impl IntegrationsConfig {
         &self,
         host: &str,
     ) -> Option<(crate::hosting::HostingKind, &ForgeAccountConfig)> {
+        self.token_accounts_for_host(host).into_iter().next()
+    }
+
+    /// Every account [`Self::token_account_for_host`] could answer with for `host`, the one it
+    /// answers with first: servers are told apart by their name only here (a remote's host may
+    /// carry its SSH port), so two services on one machine both match, and git's credentials
+    /// choose by the port ([`crate::account_credentials`]).
+    pub fn token_accounts_for_host(
+        &self,
+        host: &str,
+    ) -> Vec<(crate::hosting::HostingKind, &ForgeAccountConfig)> {
         use crate::hosting::HostingKind as K;
+        let mut found = Vec::new();
         let name = forge_host_name(host);
         if name.is_empty() {
-            return None;
+            return found;
         }
         let configured = |account: &ForgeAccountConfig, default: &str| {
             let host = forge_host_name(&account.host);
@@ -417,10 +429,10 @@ impl IntegrationsConfig {
         };
 
         if name == configured(&self.github, "github.com") && has_token(&self.github) {
-            return Some((K::GitHub, &self.github));
+            found.push((K::GitHub, &self.github));
         }
         if name == configured(&self.gitlab, "gitlab.com") && has_token(&self.gitlab) {
-            return Some((K::GitLab, &self.gitlab));
+            found.push((K::GitLab, &self.gitlab));
         }
         let azure = configured(&self.azure_devops, "dev.azure.com");
         let azure_cloud = azure == "dev.azure.com"
@@ -428,22 +440,24 @@ impl IntegrationsConfig {
                 || name == "visualstudio.com"
                 || name.ends_with(".visualstudio.com"));
         if (name == azure || azure_cloud) && has_token(&self.azure_devops) {
-            return Some((K::AzureDevOps, &self.azure_devops));
+            found.push((K::AzureDevOps, &self.azure_devops));
         }
         let bitbucket = configured(&self.bitbucket, "bitbucket.org");
         if (name == bitbucket || (bitbucket == "bitbucket.org" && name == "api.bitbucket.org"))
             && has_token(&self.bitbucket)
         {
-            return Some((K::Bitbucket, &self.bitbucket));
+            found.push((K::Bitbucket, &self.bitbucket));
         }
-        self.custom_hosts
-            .iter()
-            .filter(|custom| forge_host_name(&custom.host) == name)
-            .find(|custom| has_token(custom))
-            .map(|custom| {
-                let kind = custom.kind.unwrap_or_else(|| K::guess_server(&custom.host));
-                (kind, custom)
-            })
+        found.extend(
+            self.custom_hosts
+                .iter()
+                .filter(|custom| forge_host_name(&custom.host) == name && has_token(custom))
+                .map(|custom| {
+                    let kind = custom.kind.unwrap_or_else(|| K::guess_server(&custom.host));
+                    (kind, custom)
+                }),
+        );
+        found
     }
 }
 

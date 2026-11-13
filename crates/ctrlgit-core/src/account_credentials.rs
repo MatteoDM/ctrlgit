@@ -87,18 +87,43 @@ pub(crate) fn around_typed(
 fn credential_for(asked: &Asked) -> Option<(String, String)> {
     let (protocol, host) = (asked.protocol?, asked.host?);
     let accounts = ACCOUNTS.read().unwrap_or_else(PoisonError::into_inner);
-    let (kind, account) = accounts.as_ref()?.token_account_for_host(host)?;
-    let configured = if account.host.trim().is_empty() {
-        kind.default_host()
-    } else {
-        account.host.trim()
-    };
-    let (scheme, ..) = normalize_forge_endpoint(configured, kind.default_host());
-    if !protocol.eq_ignore_ascii_case(&scheme) {
-        return None;
-    }
+    // The first account of that server reached with this protocol and port: a token never goes
+    // in clear text to a server reached over HTTPS, nor to another service on the same machine
+    // (a Bitbucket Data Center on `git.corp:7990` beside a GitLab on `git.corp`).
+    let (kind, account) = accounts
+        .as_ref()?
+        .token_accounts_for_host(host)
+        .into_iter()
+        .find(|(kind, account)| {
+            let configured = if account.host.trim().is_empty() {
+                kind.default_host()
+            } else {
+                account.host.trim()
+            };
+            let (scheme, host_port, ..) = normalize_forge_endpoint(configured, kind.default_host());
+            protocol.eq_ignore_ascii_case(&scheme)
+                && port_of(&host_port, &scheme) == port_of(host, protocol)
+        })?;
     let username = crate::hosting::git_username(kind, asked.username)?;
     Some((username, account.token.trim().to_string()))
+}
+
+/// The port of `host_port` (`git.corp:7990`, `[::1]:8443`, `me@git.corp`), or the one `scheme`
+/// uses by default (443 for `https`, 80 for `http`) when it names none.
+fn port_of(host_port: &str, scheme: &str) -> Option<u16> {
+    let host_port = host_port
+        .rsplit_once('@')
+        .map_or(host_port, |(_, rest)| rest);
+    let written = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once("]:").map(|(_, port)| port),
+        None => host_port.rsplit_once(':').map(|(_, port)| port),
+    };
+    match written {
+        Some(port) => port.parse().ok(),
+        None if scheme.eq_ignore_ascii_case("https") => Some(443),
+        None if scheme.eq_ignore_ascii_case("http") => Some(80),
+        None => None,
+    }
 }
 
 /// The answer to git's `get`: `username=…\npassword=…\n`, or `None` when no account answers or
@@ -310,6 +335,49 @@ mod tests {
         for host in ["github.com", "gitlab.com", "bitbucket.org"] {
             assert_eq!(get(&asked("https", host, None)), None, "{host}");
         }
+        reset_for_tests();
+    }
+
+    #[test]
+    fn two_services_on_one_machine_each_get_their_own_token() {
+        let _turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_for_tests();
+        let mut config = IntegrationsConfig::default();
+        for (host, kind, token) in [
+            (
+                "https://git.corp.example",
+                HostingKind::GitLabSelfManaged,
+                "glpat-corp",
+            ),
+            (
+                "https://git.corp.example:7990",
+                HostingKind::BitbucketDataCenter,
+                "bbdc-token",
+            ),
+        ] {
+            config.custom_hosts.push(ForgeAccountConfig {
+                host: host.into(),
+                kind: Some(kind),
+                token: token.into(),
+                ..ForgeAccountConfig::default()
+            });
+        }
+        set_accounts(&config);
+        let get = |host, username| get(&asked("https", host, username));
+        assert_eq!(
+            get("git.corp.example", None).as_deref(),
+            Some("username=oauth2\npassword=glpat-corp\n")
+        );
+        assert_eq!(
+            get("git.corp.example:7990", Some("ada")).as_deref(),
+            Some("username=ada\npassword=bbdc-token\n")
+        );
+        // The default port written out is the same server; another port is none of them.
+        assert_eq!(
+            get("git.corp.example:443", None).as_deref(),
+            Some("username=oauth2\npassword=glpat-corp\n")
+        );
+        assert_eq!(get("git.corp.example:8443", Some("ada")), None);
         reset_for_tests();
     }
 

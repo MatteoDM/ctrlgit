@@ -7,6 +7,7 @@
 //! frame Settings is open, whatever its category.
 
 use super::*;
+use crate::worker::{LOST, answer_or};
 use crossbeam_channel::{Receiver, Sender};
 use ctrlgit_core::config::{AccountAuth, ForgeAccountConfig};
 use ctrlgit_core::hosting::{HostingKind, SshKeyUpload};
@@ -123,6 +124,35 @@ impl SshPageState {
         self.generating.is_some()
     }
 
+    /// The server at `removed` left Settings: what waits or was said for the servers by their
+    /// index follows them, and what was for that one goes — a key being made for it is not
+    /// added to the server that took its place.
+    pub fn server_removed(&mut self, removed: usize) {
+        self.add_after_generate = self
+            .add_after_generate
+            .and_then(|target| target.after_server_removed(removed));
+        if let Some((target, rx)) = self.upload.take() {
+            self.upload = target
+                .after_server_removed(removed)
+                .map(|target| (target, rx));
+        }
+        self.upload_answers = std::mem::take(&mut self.upload_answers)
+            .into_iter()
+            .filter_map(|answered| {
+                answered
+                    .target
+                    .after_server_removed(removed)
+                    .map(|target| UploadAnswer { target, ..answered })
+            })
+            .collect();
+    }
+
+    /// Whether a thread of the page that changes the settings or the user's files has yet to
+    /// answer: a key being made, added to an account, a host being removed.
+    pub fn awaiting(&self) -> bool {
+        self.generating.is_some() || self.upload.is_some() || self.removing.is_some()
+    }
+
     pub fn uploading(&self) -> Option<ForgeTestTarget> {
         self.upload.as_ref().map(|(target, _)| *target)
     }
@@ -222,8 +252,14 @@ pub(super) fn tick(
         ssh.inputs_from = Some(from);
     }
 
+    // A check that ended without answering is an answer about the key of the settings now: it
+    // is not started again and again.
+    let paths_asked = (
+        config.ssh_private_key_path.trim().to_string(),
+        public_key_path(config),
+    );
     if let Some(rx) = &ssh.key_check_rx
-        && let Ok(check) = rx.try_recv()
+        && let Some(check) = answer_or(rx, || (paths_asked.clone(), Err(LOST.to_string())))
     {
         ssh.key_check = Some(check);
         ssh.key_check_rx = None;
@@ -262,7 +298,7 @@ pub(super) fn tick(
     }
 
     if let Some(rx) = &ssh.generating
-        && let Ok(made) = rx.try_recv()
+        && let Some(made) = answer_or(rx, || Err(LOST.to_string()))
     {
         ssh.generating = None;
         let after = ssh.add_after_generate.take();
@@ -289,13 +325,13 @@ pub(super) fn tick(
     }
 
     if let Some(rx) = &ssh.known_hosts_rx
-        && let Ok(hosts) = rx.try_recv()
+        && let Some(hosts) = answer_or(rx, || Err(LOST.to_string()))
     {
         ssh.known_hosts = Some(hosts);
         ssh.known_hosts_rx = None;
     }
     if let Some(rx) = &ssh.removing
-        && let Ok(removed) = rx.try_recv()
+        && let Some(removed) = answer_or(rx, || Err(LOST.to_string()))
     {
         ssh.removing = None;
         ssh.hosts_message = Some(removed);
@@ -304,7 +340,8 @@ pub(super) fn tick(
     }
 
     if let Some((target, rx)) = &ssh.upload
-        && let Ok((fingerprint, public_line, answer)) = rx.try_recv()
+        && let Some((fingerprint, public_line, answer)) =
+            answer_or(rx, || (String::new(), String::new(), Err(LOST.to_string())))
     {
         let target = *target;
         ssh.upload = None;
@@ -354,6 +391,14 @@ fn account_of(
             })
         }
     }
+}
+
+/// The labels of the two passphrase fields of *Generate New Key*.
+pub(crate) const PASSPHRASE_FIELDS: [&str; 2] = ["Passphrase", "Again"];
+
+/// The id of the passphrase field labelled `label`, to drop what egui keeps of it.
+pub(crate) fn passphrase_field_id(label: &str) -> egui::Id {
+    egui::Id::unique(("ssh-generate-passphrase", label))
 }
 
 /// The name the services show the key by: "CtrlGit on <computer>".
@@ -899,12 +944,14 @@ fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
                     vec2(110.0, 20.0),
                     egui::Label::new(egui::RichText::new(label).font(font_small())),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .password(password)
-                        .hint_text(hint)
-                        .desired_width((ui.available_width() - 8.0).clamp(160.0, 640.0)),
-                );
+                let mut edit = egui::TextEdit::singleline(text)
+                    .password(password)
+                    .hint_text(hint)
+                    .desired_width((ui.available_width() - 8.0).clamp(160.0, 640.0));
+                if password {
+                    edit = edit.id(passphrase_field_id(label));
+                }
+                ui.add(edit);
             });
         };
         ui.add_enabled_ui(!generating, |ui| {
@@ -949,7 +996,16 @@ fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
             }
         });
     });
+    if start || cancel {
+        // egui keeps what a field held, for its undo: copies of the passphrase.
+        ui.ctx().data_mut(|data| {
+            for label in PASSPHRASE_FIELDS {
+                data.remove::<egui::text_edit::TextEditState>(passphrase_field_id(label));
+            }
+        });
+    }
     if cancel {
+        // Its `Drop` overwrites the passphrases.
         ssh.generate = None;
         ssh.add_after_generate = None;
         return;

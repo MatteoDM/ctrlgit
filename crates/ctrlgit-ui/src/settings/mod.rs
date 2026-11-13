@@ -37,6 +37,8 @@ pub(crate) use lfs::*;
 use shortcuts::*;
 pub use ssh::SshPageState;
 use ssh::*;
+#[cfg(test)]
+pub(crate) use ssh::{PASSPHRASE_FIELDS, passphrase_field_id};
 use widgets::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +265,20 @@ pub enum ForgeTestTarget {
     Cloud(ctrlgit_core::hosting::HostingKind),
     /// A self-hosted server, by its index in `custom_hosts`.
     Server(usize),
+}
+
+impl ForgeTestTarget {
+    /// The same account once the server at `removed` is gone from `custom_hosts`: the servers
+    /// after it move up one; `None` for the server removed.
+    pub(crate) fn after_server_removed(self, removed: usize) -> Option<Self> {
+        match self {
+            ForgeTestTarget::Server(index) if index == removed => None,
+            ForgeTestTarget::Server(index) if index > removed => {
+                Some(ForgeTestTarget::Server(index - 1))
+            }
+            other => Some(other),
+        }
+    }
 }
 
 /// What a *Test Connection* answered: the sentence, and an Azure DevOps Server's API version.
@@ -757,6 +773,24 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
 }
 
 /// Renders the central settings content area. Returns true if exit was requested.
+/// What the SSH page's threads answered while Settings is not shown: a key generated, added to
+/// an account or a host removed just before Settings was left is still set up (and saved) then,
+/// not when Settings opens again — or never, when CtrlGit closes first. Nothing to do, and nothing
+/// read, when no answer is awaited.
+pub fn receive_ssh_answers(
+    ctx: &egui::Context,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) {
+    if !state.ssh.awaiting() {
+        return;
+    }
+    if ssh::tick(ctx, config, state) {
+        let _ = save_config(config);
+        state.last_saved_time = Some(Instant::now());
+    }
+}
+
 pub fn render_settings_content(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,

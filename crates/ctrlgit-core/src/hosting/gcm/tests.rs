@@ -154,6 +154,75 @@ fn the_token_comes_from_gcm_and_is_approved_once_after_the_service_accepts_it() 
     assert!(account.token.is_empty());
 }
 
+/// Two listings started together (the namespaces and the Init tab's, say) open one sign-in, not
+/// two: the second waits and takes the token the first got.
+#[test]
+fn requests_started_together_ask_gcm_once() {
+    let gcm = FakeGcm::new();
+    gcm.mark("slow");
+    let server = Server::answering(vec![github_user("octocat"), github_user("octocat")]);
+    let manager = Arc::new(gcm.manager(Some(&server)));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let manager = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                manager
+                    .call(
+                        HostingKind::GitHub,
+                        &signed_in(),
+                        true,
+                        &no_cancel(),
+                        whoami,
+                    )
+                    .map(|user| user.login)
+            })
+        })
+        .collect();
+    // Both are waiting for the sign-in: it ends.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    gcm.mark("stop");
+    for thread in threads {
+        assert_eq!(thread.join().expect("no panic").as_deref(), Ok("octocat"));
+    }
+    // Asked once; told once or twice that it worked (`store`), which changes nothing.
+    let calls = gcm.calls();
+    assert_eq!(
+        calls.iter().filter(|call| *call == "get").count(),
+        1,
+        "{calls:?}"
+    );
+}
+
+/// The turn of a request waiting for another's sign-in ends with its cancel.
+#[test]
+fn a_request_waiting_for_a_sign_in_can_be_cancelled() {
+    let gcm = FakeGcm::new();
+    gcm.mark("slow");
+    let server = Server::answering(vec![github_user("octocat")]);
+    let manager = Arc::new(gcm.manager(Some(&server)));
+    let first = {
+        let manager = Arc::clone(&manager);
+        std::thread::spawn(move || {
+            manager.call(
+                HostingKind::GitHub,
+                &signed_in(),
+                true,
+                &no_cancel(),
+                whoami,
+            )
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let cancel = Arc::new(AtomicBool::new(true));
+    let second = manager.call(HostingKind::GitHub, &signed_in(), true, &cancel, whoami);
+    assert_eq!(
+        second.expect_err("cancelled").message,
+        GcmError::Cancelled.to_string()
+    );
+    gcm.mark("stop");
+    assert!(first.join().expect("no panic").is_ok());
+}
+
 #[test]
 fn a_refused_token_is_rejected_and_asked_for_again_once() {
     let gcm = FakeGcm::new();

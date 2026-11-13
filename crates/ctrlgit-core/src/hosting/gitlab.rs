@@ -36,7 +36,9 @@ fn page(
 pub(super) fn namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingError> {
     // 10: Guest, the lowest role; without it gitlab.com lists every public group.
     let groups = read_pages(|n| page(api, "groups?min_access_level=10&all_available=false", n))?;
-    let mut found: Vec<(String, Namespace)> = groups
+    // By the parts of the path, not by the path as text: `-` and `.` come before `/`, which put
+    // `acme-labs` between `acme` and `acme/tools`, then drawn as a subgroup of `acme-labs`.
+    let mut found: Vec<(Vec<String>, Namespace)> = groups
         .items
         .iter()
         .filter_map(|group| {
@@ -46,7 +48,7 @@ pub(super) fn namespaces(api: &HostingApi) -> Result<Listing<Namespace>, Hosting
                 .into_iter()
                 .find(|n| !n.is_empty())?;
             Some((
-                path.to_lowercase(),
+                path.to_lowercase().split('/').map(str::to_string).collect(),
                 Namespace {
                     kind: NamespaceKind::Group,
                     id,

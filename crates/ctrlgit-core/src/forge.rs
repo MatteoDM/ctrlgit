@@ -657,7 +657,9 @@ pub fn is_html_response(body: &[u8]) -> bool {
 
 pub fn extract_html_title(body: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(body);
-    let lower = s.to_lowercase();
+    // ASCII only: the same bytes at the same places, so its positions cut `s`. A full lowercase
+    // changes the length of some letters (`İ` → `i̇`), and a page in Turkish made this panic.
+    let lower = s.to_ascii_lowercase();
     if let Some(start) = lower.find("<title")
         && let Some(tag_end) = lower[start..].find('>')
     {
@@ -2567,6 +2569,12 @@ mod pure_tests {
             Some("Sign In")
         );
         assert_eq!(extract_html_title(b"<title>  </title>"), None);
+        // Letters whose lowercase is longer than they are, before and in the title.
+        assert_eq!(
+            extract_html_title("<html><head><meta name=\"İİİ\"><title>GİRİŞ</title>".as_bytes())
+                .as_deref(),
+            Some("GİRİŞ")
+        );
         assert_eq!(extract_html_title(b"<title>never closed"), None);
         assert_eq!(extract_html_title(b"<p>no title</p>"), None);
     }

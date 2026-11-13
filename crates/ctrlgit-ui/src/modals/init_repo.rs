@@ -14,6 +14,7 @@ use super::hosting_browser::{Service, account_of, is_connected};
 use crate::buttons::*;
 use crate::icons::*;
 use crate::theme::*;
+use crate::worker::{LOST, answer_or};
 use crossbeam_channel::{Receiver, bounded};
 use ctrlgit_core::config::{CtrlGitConfig, ForgeAccountConfig};
 use ctrlgit_core::hosting::{self, HostingKind, Listing, Namespace, NewRemoteRepository};
@@ -70,7 +71,7 @@ pub struct InitForm {
     pub branch: String,
     /// The branch was typed: git's default doesn't replace it when it arrives.
     branch_edited: bool,
-    defaults_rx: Option<Receiver<NewRepositoryDefaults>>,
+    defaults_rx: Option<Receiver<Option<NewRepositoryDefaults>>>,
     defaults_asked: bool,
     /// The `.gitignore` templates chosen, in the order chosen.
     pub gitignores: Vec<&'static str>,
@@ -188,7 +189,7 @@ impl InitForm {
         std::thread::Builder::new()
             .name("ctrlgit-init-defaults".into())
             .spawn(move || {
-                let _ = tx.send(new_repository_defaults());
+                let _ = tx.send(Some(new_repository_defaults()));
                 ctx.request_repaint();
             })
             .ok();
@@ -198,19 +199,22 @@ impl InitForm {
     /// Takes what the threads answered.
     fn receive(&mut self) -> Option<InitDone> {
         if let Some(rx) = &self.defaults_rx
-            && let Ok(defaults) = rx.try_recv()
+            && let Some(defaults) = answer_or(rx, || None)
         {
             self.defaults_rx = None;
-            if !self.branch_edited {
-                self.branch = defaults.branch;
+            // None: the thread ended without them; the form keeps its own.
+            if let Some(defaults) = defaults {
+                if !self.branch_edited {
+                    self.branch = defaults.branch;
+                }
+                if !self.holder_edited && self.license_holder.is_empty() {
+                    self.license_holder = defaults.user_name;
+                }
+                self.user_email = defaults.user_email;
             }
-            if !self.holder_edited && self.license_holder.is_empty() {
-                self.license_holder = defaults.user_name;
-            }
-            self.user_email = defaults.user_email;
         }
         if let Some(load) = &self.loading
-            && let Ok(answer) = load.rx.try_recv()
+            && let Some(answer) = answer_or(&load.rx, || Err(LOST.to_string()))
         {
             self.loading = None;
             let answer = answer.map(Arc::new);
@@ -223,7 +227,14 @@ impl InitForm {
             self.namespaces = Some(answer);
         }
         let job = self.job.as_ref()?;
-        let answer = job.rx.try_recv().ok()?;
+        // A creation that ended without answering ends here too: the window could not be closed
+        // while it "runs". Whether the repository was made is unknown: the folder is not opened.
+        let answer = answer_or(&job.rx, || {
+            Err(InitFailure {
+                created: false,
+                message: LOST.to_string(),
+            })
+        })?;
         let folder = job.folder.to_string_lossy().to_string();
         self.job = None;
         self.problem_checked = None;
@@ -1123,6 +1134,26 @@ fn section(ui: &mut Ui, title: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A creation whose thread ended without answering (a panic) no longer keeps the window
+    /// "running", which could not be closed then.
+    #[test]
+    fn a_creation_that_ends_without_answering_frees_the_window() {
+        let mut form = InitForm::default();
+        let (tx, rx) = bounded(1);
+        form.job = Some(Job {
+            rx,
+            progress: Arc::new(Mutex::new(String::new())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            folder: PathBuf::from("never-made"),
+        });
+        assert_eq!(form.receive(), None);
+        assert!(form.running(), "still working");
+        drop(tx);
+        assert_eq!(form.receive(), None, "nothing to open");
+        assert!(!form.running());
+        assert_eq!(form.error.as_deref(), Some(crate::worker::LOST));
+    }
 
     #[test]
     fn the_search_finds_templates_and_the_files_follow_the_choices() {

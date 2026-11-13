@@ -1357,3 +1357,71 @@ fn e2e_compare_shows_the_changes_of_whole_files_in_the_middle() {
         },
     );
 }
+
+/// Show Full File, and back, on the change stepped to: it stays the one in the middle. The whole
+/// files opened on the file's first change, and the changes only on the same offset, another
+/// part of the stream.
+#[test]
+fn e2e_compare_keeps_the_change_stepped_to_through_the_whole_file() {
+    run_isolated!(
+        "e2e_compare_keeps_the_change_stepped_to_through_the_whole_file",
+        |area| {
+            let repo = fixture_repo(area);
+            let original: String = (1..=600).map(|i| format!("gamma line {i}\n")).collect();
+            fs::write(repo.join("gamma.txt"), &original).expect("write gamma");
+            git(&repo, &["add", "gamma.txt"]);
+            git(&repo, &["commit", "-qm", "long file"]);
+            let edited = original
+                .replace("gamma line 100\n", "gamma line 100 edited\n")
+                .replace("gamma line 300\n", "gamma line 300 edited\n")
+                .replace("gamma line 500\n", "gamma line 500 edited\n");
+            fs::write(repo.join("gamma.txt"), edited).expect("edit gamma");
+            git(&repo, &["commit", "-qm", "three edits", "--", "gamma.txt"]);
+            let mut d = Driver::open(&repo);
+            open_compare(&mut d);
+            d.click_label("gamma.txt");
+            for _ in 0..5 {
+                d.settle();
+            }
+            let file = d.app.compare_index["gamma.txt"];
+            let step_to = |d: &mut Driver, block: usize| {
+                for _ in 0..10 {
+                    if d.app.compare_stream.active_change == Some((file, block)) {
+                        return;
+                    }
+                    d.click_label("Next Change (F7)");
+                    d.settle();
+                }
+                panic!(
+                    "never reached change {block}: {:?}",
+                    d.app.compare_stream.active_change
+                );
+            };
+            step_to(&mut d, 1);
+            let in_middle = |d: &Driver, what: &str| {
+                let place = place_in_view(d, "gamma line 300 edited")
+                    .unwrap_or_else(|| panic!("the change stepped to is in view {what}"));
+                assert!(
+                    (0.3..=0.7).contains(&place),
+                    "in the middle of the view {what}: {place}"
+                );
+            };
+            in_middle(&d, "before");
+
+            d.click_label("Show Full File");
+            for _ in 0..5 {
+                d.settle();
+            }
+            assert!(!d.app.config.flow_diff_collapse_unchanged);
+            assert_eq!(d.app.compare_stream.active_change, Some((file, 1)));
+            in_middle(&d, "with the whole file");
+
+            d.click_label("Show Changes Only");
+            for _ in 0..5 {
+                d.settle();
+            }
+            assert_eq!(d.app.compare_stream.active_change, Some((file, 1)));
+            in_middle(&d, "with the changes only again");
+        },
+    );
+}

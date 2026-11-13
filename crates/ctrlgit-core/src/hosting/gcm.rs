@@ -18,7 +18,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How long a sign-in in the browser may take: the user may have to find a password, or a
@@ -184,6 +184,8 @@ pub struct CredentialManager {
     quiet_misses: Mutex<HashMap<String, Instant>>,
     /// GCM's version, or why it is not there; asked once.
     installed: Mutex<Option<Result<String, GcmError>>>,
+    /// Held while GCM is asked for a token ([`Self::asking`]).
+    asking: Mutex<()>,
 }
 
 static SHARED: LazyLock<CredentialManager> =
@@ -201,6 +203,7 @@ impl CredentialManager {
             session: Mutex::new(HashMap::new()),
             quiet_misses: Mutex::new(HashMap::new()),
             installed: Mutex::new(None),
+            asking: Mutex::new(()),
         }
     }
 
@@ -378,9 +381,24 @@ impl CredentialManager {
             let (token, approved) = match known {
                 Some(known) => known,
                 None => {
-                    let token = self.fill(&query, interactive, cancel)?;
-                    self.remember(&key, token.clone());
-                    (token, false)
+                    // One question to GCM at a time: two listings started together would
+                    // otherwise open two sign-ins in the browser. The one that waited takes the
+                    // token the first one got.
+                    let _turn = self.asking(cancel)?;
+                    let known = self
+                        .session
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&key)
+                        .map(|entry| (entry.token.clone(), entry.approved));
+                    match known {
+                        Some(known) => known,
+                        None => {
+                            let token = self.fill(&query, interactive, cancel)?;
+                            self.remember(&key, token.clone());
+                            (token, false)
+                        }
+                    }
                 }
             };
             let api = self
@@ -423,6 +441,22 @@ impl CredentialManager {
             }
         }
         unreachable!("the second attempt returns")
+    }
+
+    /// The turn to ask GCM for a token, once the question before is answered; `Cancelled` when
+    /// `cancel` is set meanwhile.
+    fn asking(&self, cancel: &AtomicBool) -> Result<MutexGuard<'_, ()>, GcmError> {
+        loop {
+            match self.asking.try_lock() {
+                Ok(turn) => return Ok(turn),
+                Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(GcmError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn remember(&self, key: &str, token: Token) {
@@ -489,6 +523,10 @@ impl CredentialManager {
         if missed_lately {
             return None;
         }
+        // A sign-in in the browser under way: not waited for, the next read asks again.
+        let Ok(_turn) = self.asking.try_lock() else {
+            return None;
+        };
         match self.fill(&query, false, &AtomicBool::new(false)) {
             Ok(token) => {
                 let password = token.password.clone();

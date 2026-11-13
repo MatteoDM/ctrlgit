@@ -268,8 +268,16 @@ fn question(kind: &PromptKind, prompt: &str) -> (String, String) {
     match kind {
         PromptKind::Username { url } => ("Git needs your user name for".into(), url.clone()),
         PromptKind::Password { account } => ("Git needs the password for".into(), account.clone()),
+        // ssh-keygen's own question names nothing; anything else that names no key ssh asks
+        // about may come from a server (`(git@host) …`, a keyboard-interactive prompt): shown as
+        // it was asked, so the user sees who asks before typing a passphrase.
         PromptKind::Passphrase { key } if key.is_empty() => {
-            ("SSH needs the passphrase of a key.".into(), String::new())
+            let asked = prompt.trim();
+            if asked.is_empty() || asked.eq_ignore_ascii_case("Enter passphrase:") {
+                ("SSH needs the passphrase of a key.".into(), String::new())
+            } else {
+                ("SSH asks:".into(), asked.to_string())
+            }
         }
         PromptKind::Passphrase { key } => {
             ("SSH needs the passphrase of the key".into(), key.clone())
@@ -284,5 +292,41 @@ fn hint(kind: &PromptKind) -> &'static str {
         PromptKind::Password { .. } => "Password or token",
         PromptKind::Passphrase { .. } => "Passphrase",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A question about a passphrase that names no key ssh asks about is shown as it was asked:
+    /// the user sees a server's `(git@host)` before typing anything.
+    #[test]
+    fn a_passphrase_question_not_from_ssh_is_shown_as_asked() {
+        let nameless = PromptKind::Passphrase { key: String::new() };
+        let server = "(git@evil.example) Enter passphrase for key '~/.ssh/id_ed25519': ";
+        assert_eq!(
+            question(&nameless, server),
+            ("SSH asks:".to_string(), server.trim().to_string())
+        );
+        // ssh-keygen's own question.
+        assert_eq!(
+            question(&nameless, "Enter passphrase: "),
+            (
+                "SSH needs the passphrase of a key.".to_string(),
+                String::new()
+            )
+        );
+        let named = PromptKind::Passphrase {
+            key: "/home/me/.ssh/id_ed25519".into(),
+        };
+        assert_eq!(
+            question(
+                &named,
+                "Enter passphrase for key '/home/me/.ssh/id_ed25519': "
+            )
+            .1,
+            "/home/me/.ssh/id_ed25519"
+        );
     }
 }
