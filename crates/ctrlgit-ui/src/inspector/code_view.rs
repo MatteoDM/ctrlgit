@@ -537,7 +537,7 @@ pub fn slide_bar(
     };
     ui.painter().rect_filled(
         thumb,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         mix(diff_code_bg(), text_muted(), t),
     );
     *scroll_x != before
@@ -1609,7 +1609,7 @@ fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tooltip: &str) 
             } else {
                 Stroke::NONE
             })
-            .corner_radius(CornerRadius::same(3))
+            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
             .min_size(vec2(22.0, 20.0)),
     )
     .on_hover_text(tooltip)

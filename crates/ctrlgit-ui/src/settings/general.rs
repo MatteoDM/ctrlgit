@@ -293,7 +293,9 @@ pub(super) fn render_general_section(
                         let edit = egui::TextEdit::singleline(&mut state.clone_folder_input)
                             .hint_text("/home/user/Work")
                             .desired_width(240.0);
-                        if ui.add(edit).changed() {
+                        let field = ui.add(edit);
+                        crate::icons::name_field(ui, &field, "Default clone folder");
+                        if field.changed() {
                             config.clone_default_folder = state.clone_folder_input.clone();
                             changed = true;
                         }
@@ -392,7 +394,7 @@ pub(super) fn render_general_section(
                     ui.add_space(4.0);
                     if let Some(ref path) = detected {
                         let (icon_rect, _) =
-                            ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                         paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());
                         ui.label(
                             egui::RichText::new(format!("Detected on system: {}", path))
@@ -401,7 +403,7 @@ pub(super) fn render_general_section(
                         );
                     } else {
                         let (icon_rect, _) =
-                            ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                         paint_codicon(ui.painter(), icon_rect, Codicon::Warning, warning());
                         ui.label(
                             egui::RichText::new("Executable not detected in system PATH")
@@ -490,7 +492,7 @@ pub(super) fn render_general_section(
                     for (idx, repo_path) in config.recent_repos.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let (icon_rect, _) =
-                                ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::Folder, text_muted());
                             ui.label(
                                 egui::RichText::new(repo_path)
@@ -696,6 +698,7 @@ pub(super) fn render_git_executable_row(
                 })
                 .desired_width((ui.available_width() - 90.0).clamp(160.0, 480.0));
             let response = ui.add(edit);
+            crate::icons::name_field(ui, &response, "Git executable");
             // Used once confirmed (Enter, or the field left), not at every key: git commands
             // in the background would run a half-typed path.
             if !response.has_focus() && state.git_executable_input != config.git_executable_path {
@@ -844,7 +847,8 @@ fn render_merge_tool_card(
                 .and_then(|(_, resolved)| resolved.clone());
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                 match &resolved {
                     Some(resolved) => {
                         paint_codicon(ui.painter(), icon_rect, Codicon::Check, success());

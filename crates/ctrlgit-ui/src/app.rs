@@ -56,8 +56,8 @@ use crate::inspector::image_diff::{
 use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
 use crate::modals::{
     AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
-    PaletteCommand, PaletteMode, PreferencesModalState, RepoManagementAction, render_add_worktree,
-    render_preferences_modal,
+    PaletteCommand, PaletteContext, PaletteMode, PickItem, PickKind, PreferencesModalState,
+    RepoManagementAction, render_add_worktree, render_preferences_modal,
 };
 use crate::rebase_editor::{
     RebaseEditorAction, RebaseEditorKind, RebaseEditorState, render_rebase_editor,
@@ -132,6 +132,8 @@ pub enum JobFollowUp {
     Commit {
         summary: String,
         description: String,
+        /// Push once the commit is made (Commit and Push).
+        push: bool,
     },
     /// Open this repository: a submodule cloned so that it could be opened.
     OpenRepository { path: String },
@@ -779,6 +781,11 @@ pub struct CtrlGitApp {
     pub open_first_file_on_detail: bool,
     /// Wakes the window when a background read finishes, instead of waiting for the next poll.
     pub repaint: egui::Context,
+    /// The branch whose pull request waits for the branch it goes into (the palette's second
+    /// step, from a branch's menu or the palette).
+    pull_request_head: Option<String>,
+    /// The git CtrlGit runs: missing or too old, the graph says so in a banner.
+    git_check: git_check::GitCheck,
     /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
     askpass: Option<ctrlgit_core::askpass::AskpassServer>,
     /// The question on screen.
@@ -1229,6 +1236,8 @@ impl CtrlGitApp {
             commit_detail_loading: None,
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
+            pull_request_head: None,
+            git_check: git_check::GitCheck::default(),
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
             window_focused: true,
@@ -1298,6 +1307,7 @@ impl CtrlGitApp {
             read_answers_rx,
             reads_pending: 0,
         };
+        app.inspector_state.push_after_commit = app.config.commit_push_after;
 
         // A repository that runs commands of its own opens once the user trusts it; one not
         // known yet opens once its commands are looked at, on a thread.
@@ -1964,12 +1974,12 @@ impl CtrlGitApp {
                     .map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
 
                 let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", has_repo, compact)
-                    .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
+                    .on_hover_text(crate::keys::Shortcut::Undo.hint("Undo the last commit, reset or checkout"));
                 if undo_button.clicked() {
                     self.run_undo();
                 }
                 let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
-                    .on_hover_text("Redo what the last Undo reverted (Ctrl+Y)");
+                    .on_hover_text(crate::keys::Shortcut::Redo.hint("Redo what the last Undo reverted"));
                 if redo_button.clicked() {
                     self.run_redo();
                 }
@@ -2015,7 +2025,7 @@ impl CtrlGitApp {
                 }
                 let (arrow_rect, arrow) = ui.allocate_exact_size(vec2(14.0, if compact { 30.0 } else { 40.0 }), Sense::click());
                 if arrow.hovered() {
-                    ui.painter().rect_filled(arrow_rect, CornerRadius::same(3), ui.visuals().widgets.hovered.bg_fill);
+                    ui.painter().rect_filled(arrow_rect, CornerRadius::same(crate::theme::RADIUS_ROW), ui.visuals().widgets.hovered.bg_fill);
                 }
                 paint_codicon(
                     ui.painter(),
@@ -2238,7 +2248,7 @@ impl CtrlGitApp {
                     self.render_graph_search(ui);
                 } else {
                     let search_button = toolbar_button(ui, Codicon::Search, "Search", has_repo, compact)
-                        .on_hover_text("Find commits by message, author or hash (Ctrl+F)");
+                        .on_hover_text(crate::keys::Shortcut::Find.hint("Find commits by message, author or hash"));
                     if search_button.clicked() {
                         self.graph_search_open = true;
                         self.graph_search_focus = true;
@@ -2820,6 +2830,41 @@ impl CtrlGitApp {
         }
     }
 
+    /// Writes the signing settings typed on the Settings page with `git config`, in the
+    /// repository's queue; the page says what git answered.
+    fn apply_signing(&mut self, scope: crate::settings::IdentityScope) {
+        let settings = ctrlgit_core::ops::SigningSettings {
+            format: self.settings_state.signing_format_input.clone(),
+            key: self.settings_state.signing_key_input.trim().to_string(),
+            sign_commits: self.settings_state.sign_commits_input,
+        };
+        let global = scope == crate::settings::IdentityScope::Global;
+        let label = if global {
+            "Setting the global commit signing"
+        } else {
+            "Setting the repository's commit signing"
+        };
+        let queued =
+            self.queue_local_job(label, Some(JobFollowUp::IdentitySettings), move |root| {
+                let dir = if root.is_empty() {
+                    std::env::temp_dir().to_string_lossy().into_owned()
+                } else {
+                    root.to_string()
+                };
+                ctrlgit_core::ops::set_signing_settings(&dir, global, &settings)
+                    .map_err(|e| format!("Could not set the commit signing: {e}"))?;
+                Ok(if global {
+                    "Updated the global commit signing".to_string()
+                } else {
+                    "Updated the repository's commit signing".to_string()
+                })
+            });
+        if !queued {
+            self.settings_state
+                .identity_applied(&Err(format!("Could not start {label}")));
+        }
+    }
+
     /// Writes the name and email typed on the Settings page with `git config`, in the
     /// repository's queue; the page says what git answered. `--global` also works with no
     /// repository open, from the temporary folder.
@@ -2991,7 +3036,15 @@ impl CtrlGitApp {
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
-            JobFollowUp::Commit { .. } => {
+            JobFollowUp::Commit {
+                push: then_push, ..
+            } => {
+                if then_push {
+                    // As the toolbar's Push: a refusal offers Pull first, never a force.
+                    self.run_git_action_async("Push", |root| {
+                        push(&root, None).map_err(|e| e.to_string())
+                    });
+                }
                 self.inspector_state.commit_error = None;
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
                 self.inspector_state.amend = false;
@@ -3933,7 +3986,7 @@ impl eframe::App for CtrlGitApp {
                     )
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                            let (icon_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
                             ui.label(
                                 egui::RichText::new(format!("\u{E220} Elements hidden in graph: {hidden_summary}"))
@@ -3995,6 +4048,10 @@ impl eframe::App for CtrlGitApp {
                         if self.sidebar_state.selected_hashes != self.selected_hashes {
                             self.sidebar_state.selected_hashes = self.selected_hashes.clone();
                         }
+                        self.sidebar_state.keys_free = self.prompt_modal.is_none()
+                            && !self.command_palette.is_open
+                            && !self.clone_repo_modal.is_open
+                            && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) =
                             render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
                         {
@@ -4230,6 +4287,10 @@ impl eframe::App for CtrlGitApp {
 
         render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
 
+        if self.command_palette.is_open {
+            let context = self.palette_context();
+            self.command_palette.set_context(context);
+        }
         if let Some(palette_action) = self.command_palette.render(&ctx) {
             match palette_action {
                 PaletteAction::OpenFile(path) => {
@@ -4237,6 +4298,9 @@ impl eframe::App for CtrlGitApp {
                 }
                 PaletteAction::ExecuteCommand(cmd) => {
                     self.execute_palette_command(cmd);
+                }
+                PaletteAction::Picked(kind, value) => {
+                    self.handle_palette_pick(&ctx, kind, value);
                 }
             }
         }
@@ -4349,6 +4413,16 @@ impl eframe::App for CtrlGitApp {
         }
         if let Some(scope) = self.settings_state.request_identity_apply.take() {
             self.apply_identity(scope);
+        }
+        if let Some(scope) = self.settings_state.request_signing_apply.take() {
+            self.apply_signing(scope);
+        }
+        if self.settings_state.request_signing_key_picker {
+            self.settings_state.request_signing_key_picker = false;
+            let (tx, rx) = unbounded();
+            let start = std::env::home_dir().map(|home| home.join(".ssh"));
+            spawn_safe_file_dialog(tx, start, "Select SSH Public Key");
+            self.settings_state.signing_key_pick = Some(rx);
         }
         if self.settings_state.request_forget_credentials {
             self.settings_state.request_forget_credentials = false;
@@ -5521,6 +5595,7 @@ mod click_reads;
 mod compare_view;
 mod conflicts;
 mod diffs;
+mod git_check;
 mod graph_search;
 mod graph_tab;
 mod latest;

@@ -498,15 +498,20 @@ pub fn remote_v_output(root: &str) -> InprocResult<String> {
     Ok(out)
 }
 
-/// `git config --get-regexp ^user\.(name|email)$`, reduced to the values in effect.
+/// `git config --get-regexp` of [`crate::git::parse::IDENTITY_CONFIG_PATTERN`] (the identity and
+/// how commits are signed), reduced to the values in effect.
 pub fn identity_output(root: &str) -> InprocResult<String> {
     let repo = open(root)?;
     let config = repo.config_snapshot();
     let mut out = String::new();
-    for key in ["user.name", "user.email"] {
+    for key in ["user.name", "user.email", "user.signingkey", "gpg.format"] {
         if let Some(value) = config.string(key) {
             out.push_str(&format!("{key} {value}\n"));
         }
+    }
+    // A value git would refuse as a boolean: git answers, and says what it reads.
+    if let Some(sign) = config.try_boolean("commit.gpgsign").map_err(err)? {
+        out.push_str(&format!("commit.gpgsign {sign}\n"));
     }
     Ok(out)
 }

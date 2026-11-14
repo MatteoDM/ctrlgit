@@ -156,6 +156,11 @@ Other conventions:
   (`app/shortcuts.rs`) and to `SHORTCUTS` in `settings/shortcuts.rs` (the in-app cheat sheet), then
   update the shortcut table in `README.md`.
 
+Then the bar of the `feature-completeness` skill, which every user-facing action meets: a
+`PaletteCommand` with when it can run (`unavailable`) and the same code path as the button,
+shortcut names from `crate::keys`, its setup in Settings, its prerequisites said before it
+fails, and a menu entry where its object is.
+
 ## 4. UI test
 
 Add a headless end-to-end test in the topic's file of `crates/ctrlgit-ui/src/app/e2e_tests/` that clicks the real

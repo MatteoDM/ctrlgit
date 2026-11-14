@@ -1392,7 +1392,7 @@ impl CtrlGitApp {
                                 )
                                 .fill(bg_tertiary())
                                 .stroke(Stroke::new(1.0, border()))
-                                .corner_radius(CornerRadius::same(3)),
+                                .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
                             );
                             if swap_btn.on_hover_text("Swap From and To").clicked() {
                                 std::mem::swap(&mut self.compare_base, &mut self.compare_target);
@@ -2475,7 +2475,7 @@ fn file_header(
             .rect_filled(h_rect, CornerRadius::ZERO, bg_primary());
         CornerRadius::ZERO
     } else {
-        CornerRadius::same(3)
+        CornerRadius::same(crate::theme::RADIUS_ROW)
     };
     ui.painter().rect_filled(h_rect, radius, bg_color);
     ui.painter().rect_stroke(
@@ -2540,7 +2540,7 @@ fn file_header(
     ] {
         if resp.hovered() {
             ui.painter()
-                .rect_filled(r, CornerRadius::same(3), bg_hover());
+                .rect_filled(r, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         paint_codicon(
@@ -2610,8 +2610,11 @@ fn paint_folder_row(
     let (row_rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW_H), Sense::click());
     if resp.hovered() {
-        ui.painter()
-            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            bg_hover(),
+        );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let left = row_rect.left() + depth as f32 * 14.0;
@@ -2631,7 +2634,10 @@ fn paint_folder_row(
     );
     paint_codicon(
         ui.painter(),
-        Rect::from_center_size(pos2(left + 24.0, row_rect.center().y), vec2(14.0, 14.0)),
+        Rect::from_center_size(
+            pos2(left + 24.0, row_rect.center().y),
+            crate::theme::icon_size(),
+        ),
         if open {
             Codicon::FolderOpen
         } else {
@@ -2667,8 +2673,11 @@ fn paint_file_row(
     if selected {
         paint_azzurrino_selection(ui.painter(), row_rect);
     } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            bg_hover(),
+        );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let left = row_rect.left() + depth as f32 * 14.0;
@@ -2683,8 +2692,11 @@ fn paint_file_row(
     crate::inspector::file_tree::paint_file_icon(
         ui.painter(),
         Rect::from_min_size(
-            pos2(left + 24.0, row_rect.center().y - 7.0),
-            vec2(14.0, 14.0),
+            pos2(
+                left + 24.0,
+                row_rect.center().y - crate::theme::icon_px() / 2.0,
+            ),
+            crate::theme::icon_size(),
         ),
         name,
     );

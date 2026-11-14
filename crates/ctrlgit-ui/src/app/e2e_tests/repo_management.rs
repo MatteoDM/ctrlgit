@@ -719,3 +719,38 @@ fn e2e_init_creates_the_repository_on_an_account_and_pushes_to_it() {
         }
     );
 }
+
+/// The title bar spans the whole window: the content was laid out wider than the size given
+/// to the window, which grew past its title bar, leaving a step right of the ✕.
+#[test]
+fn e2e_repository_management_title_bar_spans_the_window() {
+    run_isolated!(
+        "e2e_repository_management_title_bar_spans_the_window",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.open_clone_dialog();
+            let id = egui::Id::unique("repository-management");
+            let mut widths = Vec::new();
+            for tab in [
+                crate::modals::RepoTab::Clone,
+                crate::modals::RepoTab::Open,
+                crate::modals::RepoTab::Init,
+            ] {
+                d.app.clone_repo_modal.tab = tab;
+                d.settle();
+                let window = d.ctx.memory(|m| m.area_rect(id)).expect("the window");
+                let close = d.widget_matches("Close window")[0].center;
+                assert!(
+                    window.right() - close.x < 32.0,
+                    "{tab:?}: the close button at {} stops {} short of the edge {}",
+                    close.x,
+                    window.right() - close.x,
+                    window.right()
+                );
+                widths.push(window.width().round());
+            }
+            assert!(widths.windows(2).all(|w| w[0] == w[1]), "{widths:?}");
+        }
+    );
+}

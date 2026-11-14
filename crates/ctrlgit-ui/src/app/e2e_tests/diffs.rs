@@ -1790,7 +1790,7 @@ fn e2e_the_edit_mode_starts_at_the_caret_of_the_view() {
                 hit.rect.center().y,
             ));
             d.settle();
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             d.settle();
             assert!(
                 d.ctx.egui_wants_keyboard_input(),
@@ -1838,7 +1838,7 @@ fn e2e_the_edit_mode_starts_at_the_caret_of_the_view() {
                 0,
                 crate::inspector::code_view::TextPos::new(1, 2),
             ));
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             d.settle();
             d.type_text("Y");
             assert_eq!(d.app.editors["a.txt"].text, "one\ntwYo\nthree\n");
@@ -1863,7 +1863,7 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
                     .as_deref()
                     .is_some_and(|t| t.contains("bumblebee"))
             });
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             d.settle();
             assert!(d.app.diff_file_mode);
             // The editor draws the file as one text.
@@ -2612,16 +2612,17 @@ fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             open_unstaged_diff(&mut d, "dir/b.txt", "+");
+            let find = crate::keys::Shortcut::Find.hint("Find");
             let controls = [
                 "Unified Diff",
                 "Next Change (F7)",
                 "Show Full File",
-                "Find (Ctrl+F)",
+                find.as_str(),
             ];
             let x_of = |d: &Driver| controls.map(|label| d.widget_matches(label)[0].center.x);
             let before = x_of(&d);
 
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             d.settle();
             assert!(d.app.diff_file_mode);
             assert!(d.has("Editing"), "{:?}", d.visible_labels());
@@ -2631,7 +2632,7 @@ fn e2e_the_diff_controls_stay_in_place_and_rest_while_the_file_is_shown() {
             let step = d.app.inspector_state.diff_selection.active_change;
             d.click_label("Unified Diff");
             d.click_label("Next Change (F7)");
-            d.click_label("Find (Ctrl+F)");
+            d.click_label(&crate::keys::Shortcut::Find.hint("Find"));
             d.key(Key::F7, Modifiers::NONE);
             assert_eq!(d.app.inspector_state.diff_mode, mode);
             assert_eq!(d.app.inspector_state.diff_selection.change_step, None);

@@ -196,7 +196,7 @@ fn e2e_changes_commit_staged_file() {
                 .is_some_and(|r| !r.working.staged.is_empty())
         });
 
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Update dir/b.txt from E2E");
         d.click_label("Commit changes to 1 file");
         d.run_until("the commit to be created", |app| {
@@ -228,13 +228,13 @@ fn e2e_commit_box_controls_signoff_and_gpg_toggles() {
 
         // Verify the checkboxes exist in the Commit Box
         assert!(d.has("Sign-off"));
-        assert!(d.has("GPG Sign"));
+        assert!(d.has("Sign"));
 
         // Enable sign-off
         d.app.inspector_state.signoff = true;
         d.settle();
 
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("feat: signed off commit");
         d.click_label("Commit changes to 1 file");
         d.run_until("the commit to be created", |app| {
@@ -280,7 +280,7 @@ fn e2e_a_refused_commit_keeps_its_message() {
                 .as_ref()
                 .is_some_and(|r| !r.working.staged.is_empty())
         });
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Update b");
         d.click_label("Commit changes to 1 file");
         d.run_until("the commit to be refused", |app| {
@@ -563,7 +563,7 @@ fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
                     .as_ref()
                     .is_some_and(|r| !r.working.staged.is_empty())
             });
-            d.click_label("Summary (Ctrl+Enter to commit)");
+            d.click_label(&crate::inspector::commit_message_hint());
             d.type_text("half written");
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
             d.context_click_label("base");
@@ -956,7 +956,7 @@ fn e2e_committing_everything_selects_the_new_commit() {
                 .as_ref()
                 .is_some_and(|r| !r.working.staged.is_empty())
         });
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Everything");
         d.click_label("Commit changes to 1 file");
         let before = d.app.repo_state.as_ref().and_then(|r| r.head.clone());
@@ -1702,33 +1702,36 @@ fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
     run_isolated!(
         "e2e_the_file_bars_show_the_same_actions_in_the_same_order",
         |area| {
-            const ORDER: &[&str] = &[
-                "Previous File (Alt+Up)",
-                "Next File (Alt+Down)",
-                "Reveal in File Manager (Open in Folder)",
-                "Filter Graph by this File",
-                "File History",
-                "Edit File (Ctrl+S saves)",
-                "Toggle Git Blame",
-                "Find (Ctrl+F)",
-                "Show Leading/Trailing Whitespace Differences",
-                "Show Full File",
-                "Word Wrap (Alt+Z)",
-                "Previous Change (Shift+F7)",
-                "Next Change (F7)",
-                "Unified Diff",
-                "Side-by-Side Diff",
+            use crate::keys::Shortcut;
+            let order: Vec<String> = vec![
+                Shortcut::PreviousFile.hint("Previous File"),
+                Shortcut::NextFile.hint("Next File"),
+                "Reveal in File Manager (Open in Folder)".to_string(),
+                "Filter Graph by this File".to_string(),
+                "File History".to_string(),
+                crate::toolbar::edit_file_label(),
+                "Toggle Git Blame".to_string(),
+                Shortcut::Find.hint("Find"),
+                "Show Leading/Trailing Whitespace Differences".to_string(),
+                "Show Full File".to_string(),
+                Shortcut::WordWrap.hint("Word Wrap"),
+                "Previous Change (Shift+F7)".to_string(),
+                "Next Change (F7)".to_string(),
+                "Unified Diff".to_string(),
+                "Side-by-Side Diff".to_string(),
             ];
+            let order: Vec<&str> = order.iter().map(String::as_str).collect();
+            let find = Shortcut::Find.hint("Find");
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
 
             open_unstaged_diff(&mut d, "dir/b.txt", "+");
-            assert_eq!(on_screen_order(&d, ORDER), ORDER, "the diff has them all");
+            assert_eq!(on_screen_order(&d, &order), order, "the diff has them all");
             d.key(Key::Escape, Modifiers::NONE);
 
             d.app.open_editor_file("a.txt".into());
             d.settle();
-            let file: Vec<&str> = ORDER
+            let file: Vec<&str> = order
                 .iter()
                 .copied()
                 .filter(|label| {
@@ -1738,20 +1741,20 @@ fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
                         && !label.contains("Whitespace")
                 })
                 .collect();
-            assert_eq!(on_screen_order(&d, ORDER), file, "the file view");
+            assert_eq!(on_screen_order(&d, &order), file, "the file view");
             d.app.editor_file_path = None;
             d.app.editor_file_content = None;
             d.settle();
 
             open_compare(&mut d);
-            let compare: Vec<&str> = ORDER
+            let compare: Vec<&str> = order
                 .iter()
                 .copied()
                 .filter(|label| {
-                    !["File History", "Toggle Git Blame", "Find (Ctrl+F)"].contains(label)
+                    !["File History", "Toggle Git Blame", find.as_str()].contains(label)
                 })
                 .collect();
-            assert_eq!(on_screen_order(&d, ORDER), compare, "Compare");
+            assert_eq!(on_screen_order(&d, &order), compare, "Compare");
         },
     );
 }
@@ -1969,7 +1972,7 @@ fn e2e_the_commit_button_says_which_step_is_missing() {
 
         // A message alone does not make a commit: the button still asks for files, and
         // Ctrl+Enter says so instead of doing nothing.
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("A message before anything is staged");
         assert!(d.has("Stage files to commit"), "{:?}", d.visible_labels());
         d.key(Key::Enter, Modifiers::CTRL);
@@ -2151,7 +2154,7 @@ fn e2e_space_in_the_commit_message_is_a_space() {
         d.run_until("the diff of a.txt", |app| {
             app.inspector_state.diff_content.is_some()
         });
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Two");
         d.key(Key::Space, Modifiers::NONE);
         d.type_text(" words");
@@ -2322,7 +2325,7 @@ fn e2e_a_refused_commit_is_told_beside_the_button() {
                 .as_ref()
                 .is_some_and(|r| !r.working.staged.is_empty())
         });
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Update b");
         d.click_label("Commit changes to 1 file");
         d.run_until("the commit to be refused", |app| {

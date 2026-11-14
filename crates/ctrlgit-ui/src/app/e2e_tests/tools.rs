@@ -598,13 +598,44 @@ fn e2e_command_palette_and_quick_file_open() {
         );
         assert_eq!(d.app.command_palette.mode, PaletteMode::Commands);
         assert!(
-            d.has("Git: Fetch All Remotes"),
+            d.has("Git: Stage All Changes"),
             "Should list commands: {:?}",
             d.visible_labels()
         );
+        // The fixture has no remote: with nothing typed, what can't run is not listed...
+        assert!(!d.has("Git: Fetch All Remotes"));
+        // ...a search finds it, dimmed with the reason, and choosing it only says why.
+        d.type_text("fetch all");
+        d.settle();
+        assert!(d.has("Git: Fetch All Remotes"), "{:?}", d.visible_labels());
+        assert!(d.has("This repository has no remote"));
+        let fetch = d
+            .app
+            .command_palette
+            .matching_commands
+            .iter()
+            .position(|row| row.command == PaletteCommand::Fetch)
+            .expect("Fetch is found");
+        let first_dimmed = d
+            .app
+            .command_palette
+            .matching_commands
+            .iter()
+            .position(|row| row.unavailable.is_some());
+        assert_eq!(first_dimmed, Some(fetch), "what can run comes first");
+        d.app.command_palette.selected_index = fetch;
+        d.key(Key::Enter, Modifiers::NONE);
+        assert!(
+            d.app.command_palette.is_open,
+            "a command that can't run keeps the palette"
+        );
+        assert_eq!(
+            d.app.command_palette.notice,
+            Some("This repository has no remote")
+        );
 
         // Filter for terminal
-        d.type_text("terminal");
+        d.app.command_palette.query = "> toggle terminal".into();
         d.settle();
 
         // Press Enter to toggle terminal drawer

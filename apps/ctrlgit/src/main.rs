@@ -82,10 +82,29 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
 
-    let native_options = eframe::NativeOptions {
+    let mut native_options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    // egui asks the GPU for textures up to 8192 pixels a side, whatever it can do: a window
+    // taller or wider than that (a 4K screen at 2x spanning two monitors, a script that sizes
+    // it) made `Surface::configure` panic. The surface may be as large as the GPU allows.
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
+        &mut native_options.wgpu_options.wgpu_setup
+    {
+        setup.device_descriptor = std::sync::Arc::new(|adapter| {
+            let base = if adapter.get_info().backend == eframe::wgpu::Backend::Gl {
+                eframe::wgpu::Limits::downlevel_webgl2_defaults()
+            } else {
+                eframe::wgpu::Limits::default()
+            };
+            eframe::wgpu::DeviceDescriptor {
+                label: Some("ctrlgit wgpu device"),
+                required_limits: surface_limits(base, &adapter.limits()),
+                ..Default::default()
+            }
+        });
+    }
 
     eframe::run_native(
         "CtrlGit",
@@ -94,9 +113,41 @@ fn main() -> eframe::Result {
     )
 }
 
+/// The limits asked of the GPU: egui's, with textures as large as the adapter allows (at
+/// least the 8192 egui asks, which every desktop GPU has), so the window's surface fits a
+/// window of any size the GPU can draw.
+fn surface_limits(
+    base: eframe::wgpu::Limits,
+    adapter: &eframe::wgpu::Limits,
+) -> eframe::wgpu::Limits {
+    eframe::wgpu::Limits {
+        max_texture_dimension_2d: adapter.max_texture_dimension_2d.max(8192),
+        ..base
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_surface_may_be_as_large_as_the_gpu_draws() {
+        let adapter = eframe::wgpu::Limits {
+            max_texture_dimension_2d: 16384,
+            ..Default::default()
+        };
+        let limits = surface_limits(eframe::wgpu::Limits::default(), &adapter);
+        assert_eq!(limits.max_texture_dimension_2d, 16384);
+        let small = eframe::wgpu::Limits {
+            max_texture_dimension_2d: 4096,
+            ..Default::default()
+        };
+        assert_eq!(
+            surface_limits(eframe::wgpu::Limits::default(), &small).max_texture_dimension_2d,
+            8192,
+            "never less than egui asked"
+        );
+    }
 
     #[test]
     fn embedded_application_icon_decodes() {

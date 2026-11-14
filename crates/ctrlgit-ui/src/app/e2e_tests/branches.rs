@@ -2321,3 +2321,55 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
         },
     );
 }
+
+/// A click on a branch of the sidebar gives it the arrow keys: each row reached is selected
+/// as a click would, Enter checks the branch out, and Esc gives the keys back to the graph.
+#[test]
+fn e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out() {
+    run_isolated!(
+        "e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out",
+        |area| {
+            let repo = fixture_repo(area);
+            let feature = commit_on_branch(&repo, "feature", "f.txt");
+            let other = commit_on_branch(&repo, "other", "o.txt");
+            let main = head_hash(&repo);
+            let mut d = Driver::open(&repo);
+            let selected = |d: &Driver| d.app.selected_hashes.iter().cloned().collect::<Vec<_>>();
+
+            d.click_label("Local branch feature");
+            d.settle();
+            assert_eq!(selected(&d), std::slice::from_ref(&feature));
+            assert!(d.app.sidebar_state.keys.active, "the sidebar has the keys");
+
+            // feature, main, other: ↓ goes to main, ↓ to other, ↑ back to main.
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                selected(&d),
+                std::slice::from_ref(&main),
+                "↓ selects the next branch"
+            );
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.settle();
+            assert_eq!(selected(&d), std::slice::from_ref(&other));
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                selected(&d),
+                std::slice::from_ref(&main),
+                "↑ selects the previous one"
+            );
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.settle();
+
+            // Enter checks out the branch with the cursor, as a double-click does.
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the checkout of other", current_branch_is("other"));
+
+            // Esc gives the keys back: ↓ moves the graph's selection, not the sidebar's.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.app.sidebar_state.keys.active);
+        },
+    );
+}

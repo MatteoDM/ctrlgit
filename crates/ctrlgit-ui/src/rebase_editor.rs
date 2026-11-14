@@ -246,7 +246,7 @@ fn action_color(action: RebaseAction) -> Color32 {
 fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.linear_multiply(0.25))
-        .corner_radius(CornerRadius::same(3))
+        .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
         .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| {
             ui.label(RichText::new(text).font(font_body()).color(text_bright()));
@@ -512,7 +512,7 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
     let response = ui.scope_builder(row_ui, |ui| {
         egui::Frame::new()
             .fill(fill)
-            .corner_radius(CornerRadius::same(3))
+            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());

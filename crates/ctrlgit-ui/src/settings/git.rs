@@ -2,6 +2,114 @@
 
 use super::*;
 
+/// *Commit Signing*: how git signs commits (`gpg.format`, `user.signingKey`,
+/// `commit.gpgSign`), written with *Apply* to the repository or for every repository.
+fn render_commit_signing_card(
+    ui: &mut Ui,
+    config: &CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+) {
+    card_frame(
+        ui,
+        "Commit Signing",
+        "Sign commits with a GPG, SSH or X.509 key, so services show them as verified",
+        |ui| {
+            setting_label(ui, "Format", "What git signs with (gpg.format)");
+            ui.horizontal(|ui| {
+                for (value, label) in [
+                    ("openpgp", "GPG (OpenPGP)"),
+                    ("ssh", "SSH"),
+                    ("x509", "X.509 (S/MIME)"),
+                ] {
+                    if ui
+                        .radio(state.signing_format_input == value, label)
+                        .clicked()
+                    {
+                        state.signing_format_input = value.to_string();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let (key_hint, key_desc) = match state.signing_format_input.as_str() {
+                "ssh" => (
+                    "~/.ssh/id_ed25519.pub",
+                    "A public key file, or the key itself as key::ssh-ed25519 AAAA… (user.signingKey)",
+                ),
+                "x509" => (
+                    "certificate id",
+                    "The certificate's id, as gpgsm --list-secret-keys shows it (user.signingKey)",
+                ),
+                _ => (
+                    "empty: the key of your email",
+                    "A key id or fingerprint, as gpg --list-secret-keys shows it; empty, git uses the key matching your email (user.signingKey)",
+                ),
+            };
+            setting_label(ui, "Signing key", key_desc);
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut state.signing_key_input)
+                        .hint_text(key_hint)
+                        .desired_width(360.0),
+                );
+                crate::icons::name_field(ui, &field, "Signing key");
+                if state.signing_format_input == "ssh" {
+                    if ui
+                        .button("Browse…")
+                        .on_hover_text("Choose a public key file (.pub)")
+                        .clicked()
+                    {
+                        state.request_signing_key_picker = true;
+                    }
+                    let own_key = config.ssh_public_key_path.trim();
+                    if !own_key.is_empty()
+                        && ui
+                            .button("Use CtrlGit's SSH Key")
+                            .on_hover_text(format!(
+                                "The key of Settings → SSH: {own_key}. Add it to your account as a signing key too"
+                            ))
+                            .clicked()
+                    {
+                        state.signing_key_input = own_key.to_string();
+                    }
+                }
+            });
+            if state.signing_format_input == "ssh" && state.signing_key_input.trim().is_empty() {
+                setting_status(
+                    ui,
+                    false,
+                    "SSH signing needs a key: git refuses to sign without one",
+                );
+            }
+            ui.add_space(6.0);
+            setting_toggle_row(
+                ui,
+                "Sign every commit",
+                "commit.gpgSign. Off: a commit is signed only when Sign is ticked beside the commit button",
+                &mut state.sign_commits_input,
+            );
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if !repo_root.is_empty()
+                    && ui
+                        .button("Apply Signing to Current Repository")
+                        .on_hover_text("Writes gpg.format, user.signingKey and commit.gpgSign in this repository's .git/config")
+                        .clicked()
+                {
+                    state.request_signing_apply = Some(IdentityScope::Repository);
+                }
+                if ui
+                    .button("Apply Signing Globally (--global)")
+                    .on_hover_text("Writes gpg.format, user.signingKey and commit.gpgSign in your global git configuration")
+                    .clicked()
+                {
+                    state.request_signing_apply = Some(IdentityScope::Global);
+                }
+            });
+        },
+    );
+}
+
 pub(super) fn render_git_identity_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -33,9 +141,10 @@ pub(super) fn render_git_identity_section(
                             .strong()
                             .color(text_primary()),
                     );
-                    ui.add(
+                    let named_field = ui.add(
                         egui::TextEdit::singleline(&mut state.git_name_input).desired_width(260.0),
                     );
+                    crate::icons::name_field(ui, &named_field, "Author Name");
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -44,9 +153,10 @@ pub(super) fn render_git_identity_section(
                             .strong()
                             .color(text_primary()),
                     );
-                    ui.add(
+                    let named_field = ui.add(
                         egui::TextEdit::singleline(&mut state.git_email_input).desired_width(260.0),
                     );
+                    crate::icons::name_field(ui, &named_field, "Author Email");
                 });
                 ui.add_space(8.0);
 
@@ -71,6 +181,23 @@ pub(super) fn render_git_identity_section(
                 });
             },
         );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "signing",
+            "sign",
+            "signature",
+            "gpg",
+            "ssh",
+            "x509",
+            "signingkey",
+            "gpgsign",
+            "verified",
+        ],
+    ) {
+        render_commit_signing_card(ui, config, state, repo_root);
     }
 
     if matches_filter(

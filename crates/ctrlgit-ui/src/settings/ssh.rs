@@ -703,6 +703,7 @@ fn path_row(
                     .desired_width((ui.available_width() - 90.0).clamp(160.0, 760.0)),
             )
             .on_hover_text(value.as_str());
+        crate::icons::name_field(ui, &response, title);
         // Only what the user typed, once the field is left: a path set meanwhile by Browse… or
         // Generate (which refills the field next frame) is not written over.
         if response.lost_focus() && input.trim() != value.trim() {
@@ -934,7 +935,8 @@ fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
                 if password {
                     edit = edit.id(passphrase_field_id(label));
                 }
-                ui.add(edit);
+                let field = ui.add(edit);
+                crate::icons::name_field(ui, &field, label);
             });
         };
         ui.add_enabled_ui(!generating, |ui| {
@@ -1174,12 +1176,14 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut ssh.remove_input)
-                .hint_text("host or [host]:port")
-                .desired_width(220.0),
-        )
-        .on_hover_text("Also a host whose line is hashed, which the list can't name");
+        let named_field = ui
+            .add(
+                egui::TextEdit::singleline(&mut ssh.remove_input)
+                    .hint_text("host or [host]:port")
+                    .desired_width(220.0),
+            )
+            .on_hover_text("Also a host whose line is hashed, which the list can't name");
+        crate::icons::name_field(ui, &named_field, "Host to forget");
         if ui
             .add_enabled(
                 !ssh.remove_input.trim().is_empty() && ssh.removing.is_none(),

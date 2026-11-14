@@ -95,6 +95,18 @@ removed (`ops::without_conflicts_comment`, with `core.commentChar`). Tests:
 `messages_typed_in_the_app_keep_their_lines_starting_with_hash`,
 `lines_starting_with_hash_stay_in_the_messages_written_in_the_app`.
 
+**Commit and Push.** The push after a commit (*Push* beside the commit button, *Commit Staged
+Changes and Push*) runs only once the commit succeeded, through the same "Push" path, so a
+refusal offers Pull first; an amend of a pushed commit is never pushed this way (it needs a
+force push). Tests: `e2e_commit_and_push_pushes_once_the_commit_is_made`,
+`e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit`.
+
+**Signing.** *Sign* in the commit box follows `commit.gpgSign` until ticked by hand, and only
+then passes `-S` / `--no-gpg-sign`. Settings write `gpg.format`, `user.signingKey` and
+`commit.gpgSign` (`ops::set_signing_settings`), refusing an unknown format and SSH without a
+key before writing anything. Tests: `tests/commit_signing.rs`,
+`e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box`.
+
 **Merge commits.** `git revert` and `git cherry-pick` of a merge need `-m <parent>`: the UI asks
 which parent's side to keep (`PromptModal::ReplayMerge`, default 1) and calls
 `ops::revert_with_mainline` / `ops::cherry_pick_with_mainline`; without a parent a merge is refused

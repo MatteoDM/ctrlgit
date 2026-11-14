@@ -1275,7 +1275,7 @@ fn e2e_the_find_button_opens_the_search_of_the_view() {
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         open_unstaged_diff(&mut d, "dir/b.txt", "+");
-        d.click_label("Find (Ctrl+F)");
+        d.click_label(&crate::keys::Shortcut::Find.hint("Find"));
         d.settle();
         assert!(d.app.inspector_state.diff_selection.view.find.open);
         d.key(Key::Escape, Modifiers::NONE);
@@ -1283,7 +1283,7 @@ fn e2e_the_find_button_opens_the_search_of_the_view() {
 
         d.app.open_editor_file("a.txt".into());
         d.settle();
-        d.click_label("Find (Ctrl+F)");
+        d.click_label(&crate::keys::Shortcut::Find.hint("Find"));
         d.settle();
         assert!(d.app.editor_view.find.open);
     });
@@ -1387,6 +1387,43 @@ fn e2e_the_reflog_list_follows_an_arrow_key_held_down() {
                 place_in_view(&d, &selected).is_some(),
                 "the selected entry is in view"
             );
+        },
+    );
+}
+
+/// Shift+↓/↑ stretch the selection along the history as Shift+click does, and Enter opens the
+/// selected commit's first file as a double-click does.
+#[test]
+fn e2e_shift_arrows_select_a_range_and_enter_opens_the_commit() {
+    run_isolated!(
+        "e2e_shift_arrows_select_a_range_and_enter_opens_the_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+
+            d.click_label("second");
+            d.settle();
+            assert_eq!(d.app.selected_hashes.len(), 1);
+            d.key(Key::ArrowDown, Modifiers::SHIFT);
+            d.settle();
+            assert!(
+                d.app.selected_hashes.contains(&head) && d.app.selected_hashes.contains(&base),
+                "{:?}",
+                d.app.selected_hashes
+            );
+            d.key(Key::ArrowUp, Modifiers::SHIFT);
+            d.settle();
+            assert_eq!(d.app.selected_hashes.iter().collect::<Vec<_>>(), [&head]);
+
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the commit's first file to open", |app| {
+                app.inspector_state.selected_file.is_some()
+                    && app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+            });
         },
     );
 }

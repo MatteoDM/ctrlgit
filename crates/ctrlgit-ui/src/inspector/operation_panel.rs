@@ -77,13 +77,18 @@ pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
 
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
-    let (row, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+    let (row, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), crate::theme::list_row_h()),
+        Sense::click(),
+    );
     if selected {
         paint_azzurrino_selection(ui.painter(), row);
     } else if response.hovered() {
-        ui.painter()
-            .rect_filled(row, CornerRadius::same(2), bg_hover());
+        ui.painter().rect_filled(
+            row,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            bg_hover(),
+        );
     }
     let badge_rect = Rect::from_min_size(
         pos2(row.left() + 3.0, row.center().y - 8.0),
@@ -176,7 +181,7 @@ pub fn render_operation_panel(
     });
     if rerere.enabled || rerere.cache_count > 0 || !rerere.active_files.is_empty() {
         ui.horizontal(|ui| {
-            let (ic, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            let (ic, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
             paint_codicon(ui.painter(), ic, Codicon::GitMerge, accent());
             ui.label(
                 egui::RichText::new(format!("rerere: active ({} cached)", rerere.cache_count))
@@ -213,7 +218,7 @@ pub fn render_operation_panel(
                     egui::Frame::new()
                         .fill(badge_color.gamma_multiply(0.16))
                         .stroke(egui::Stroke::new(1.0, badge_color.gamma_multiply(0.55)))
-                        .corner_radius(CornerRadius::same(3))
+                        .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                         .inner_margin(egui::Margin::symmetric(6, 2))
                         .show(ui, |ui| {
                             ui.label(
@@ -227,14 +232,14 @@ pub fn render_operation_panel(
                         let avail = ui.available_width().max(24.0);
                         let (bar_rect, _) = ui.allocate_exact_size(vec2(avail, 6.0), Sense::hover());
                         ui.painter()
-                            .rect_filled(bar_rect, CornerRadius::same(3), bg_hover());
+                            .rect_filled(bar_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         let frac = (current as f32 / total as f32).clamp(0.0, 1.0);
                         let fill_rect = Rect::from_min_size(
                             bar_rect.min,
                             vec2(bar_rect.width() * frac, bar_rect.height()),
                         );
                         ui.painter()
-                            .rect_filled(fill_rect, CornerRadius::same(3), badge_color);
+                            .rect_filled(fill_rect, CornerRadius::same(crate::theme::RADIUS_ROW), badge_color);
                     }
                 });
                 ui.add_space(4.0);
@@ -261,6 +266,7 @@ pub fn render_operation_panel(
                 &mut state.operation_summary,
                 &mut state.operation_description,
                 if kind == "merge" { "Merge commit summary" } else { "Commit summary" },
+                false,
             );
             ui.add_space(6.0);
             // A replayed commit can be dropped: the only way on when resolving left it empty.

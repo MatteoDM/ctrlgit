@@ -1168,6 +1168,27 @@ il file di identità che nomina dice quale comando git ha eseguito), `tests/ssh_
 (la chiave generata letta da `ssh-keygen -y` di Git for Windows e di Windows, che controlla anche
 l'ACL del file).
 
+### 33. Commit and Push, e la firma dei commit
+
+Canonico: VS Code (*Commit & Push*) e Fork (casella *Push*) fanno il push solo dopo un commit
+riuscito, con lo stesso push del pulsante. In CtrlGit la casella *Push* accanto al commit e
+*Git: Commit Staged Changes and Push* accodano il push dopo il commit (`JobFollowUp::Commit`
+con `push`), con l'etichetta "Push": un rifiuto apre *Push Rejected*, che offre prima Pull. Un
+*Amend* di un commit già pubblicato non fa il push: servirebbe un force push, mai automatico, e
+il Pull offerto per primo riporterebbe dentro il commit vecchio; la barra di stato lo dice.
+Test: `e2e_commit_and_push_pushes_once_the_commit_is_made`,
+`e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit`.
+
+Firma: git firma con `commit.gpgSign` o `-S`, nel formato `gpg.format` e con
+`user.signingKey` (per GPG, se manca, la chiave dell'email; per SSH è obbligatoria). La
+casella *Sign* del commit segue `commit.gpgSign` finché non la si tocca, e passa `-S` /
+`--no-gpg-sign` solo se toccata; *Settings → Commit Signing* scrive le tre chiavi nel repository
+o in `--global` (`ops::set_signing_settings`) e rifiuta prima di scrivere un formato sconosciuto
+o SSH senza chiave. La lettura in-process di `commit.gpgSign` legge i booleani come git (una
+chiave senza valore è vera) e lascia a git un valore che git rifiuterebbe. Test:
+`tests/commit_signing.rs`, `refresh_reads_match_git_test` (`tests/inproc_vs_cli.rs`),
+`e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box`.
+
 ---
 
 ## Verificato e corretto

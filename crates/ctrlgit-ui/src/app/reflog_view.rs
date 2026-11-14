@@ -234,7 +234,7 @@ impl CtrlGitApp {
                                 if ref_resp.hovered() {
                                     ui.painter().rect_filled(
                                         ref_rect,
-                                        CornerRadius::same(3),
+                                        CornerRadius::same(crate::theme::RADIUS_ROW),
                                         bg_hover(),
                                     );
                                 }
@@ -264,8 +264,10 @@ impl CtrlGitApp {
 
             // Column Header Band
             let header_bg = bg_secondary();
-            let (h_rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::hover());
+            let (h_rect, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), crate::theme::list_row_h()),
+                Sense::hover(),
+            );
             ui.painter()
                 .rect_filled(h_rect, CornerRadius::ZERO, header_bg);
 
@@ -465,11 +467,17 @@ impl CtrlGitApp {
                         let is_hovered = resp.hovered();
 
                         if is_selected {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::same(3), bg_active());
+                            ui.painter().rect_filled(
+                                row_rect,
+                                CornerRadius::same(crate::theme::RADIUS_ROW),
+                                bg_active(),
+                            );
                         } else if is_hovered {
-                            ui.painter()
-                                .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                            ui.painter().rect_filled(
+                                row_rect,
+                                CornerRadius::same(crate::theme::RADIUS_ROW),
+                                bg_hover(),
+                            );
                         }
 
                         let sel_start = row_rect.left() + 6.0;
@@ -487,7 +495,7 @@ impl CtrlGitApp {
                         );
                         ui.painter().rect_filled(
                             sel_rect,
-                            CornerRadius::same(3),
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
                             Color32::from_rgba_unmultiplied(120, 100, 200, 30),
                         );
                         let sel_clip = ui
@@ -537,8 +545,11 @@ impl CtrlGitApp {
                                 text_muted(),
                             )
                         };
-                        ui.painter()
-                            .rect_filled(act_rect, CornerRadius::same(3), bg_color);
+                        ui.painter().rect_filled(
+                            act_rect,
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                            bg_color,
+                        );
                         let act_clip = ui
                             .painter()
                             .with_clip_rect(act_rect.intersect(ui.clip_rect()));

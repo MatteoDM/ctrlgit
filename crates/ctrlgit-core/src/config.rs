@@ -525,6 +525,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.confirm.clearStashes", default = "default_true")]
     pub confirm_clear_stashes: bool,
 
+    /// Push after each commit: *Push* beside the commit button.
+    #[serde(rename = "ctrlgit.commit.pushAfterCommit", default = "default_false")]
+    pub commit_push_after: bool,
+
     #[serde(rename = "ctrlgit.pull.autostash", default = "default_true")]
     pub pull_autostash: bool,
 
@@ -1405,6 +1409,7 @@ impl Default for AppConfig {
             confirm_hard_reset: default_true(),
             confirm_drop_stash: default_true(),
             confirm_clear_stashes: default_true(),
+            commit_push_after: default_false(),
             pull_autostash: default_true(),
             checkout_autostash: default_true(),
             pull_mode: default_pull_mode(),
@@ -2422,6 +2427,14 @@ mod tests {
         );
         assert!(!config.lfs_auto_prune);
         assert_eq!(config.lfs_prune_older_than_days, 30);
+    }
+
+    #[test]
+    fn older_config_files_commit_without_pushing() {
+        let (config, _) = parse_config(r#"{"ctrlgit.fetch.autoPrune": false}"#);
+        assert!(!config.commit_push_after);
+        let (config, _) = parse_config(r#"{"ctrlgit.commit.pushAfterCommit": true}"#);
+        assert!(config.commit_push_after);
     }
 
     #[test]

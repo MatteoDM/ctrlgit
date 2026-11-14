@@ -293,7 +293,10 @@ impl CloneRepoModal {
             .id(egui::Id::unique("repository-management"))
             .collapsible(false)
             .resizable(false)
-            .fixed_size(vec2(width, height))
+            // egui's fixed size holds the content and its margin: content of exactly `width`
+            // used to push the window wider than its title bar, which then stopped short of
+            // the right edge.
+            .fixed_size(vec2(width + margin, height + margin))
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0));
         // While cloning only "Cancel clone" ends it: the title bar has no ✕ to hide it by.
         if !busy {
@@ -537,6 +540,7 @@ impl CloneRepoModal {
                 .hint_text("https://github.com/owner/repository.git")
                 .desired_width(f32::INFINITY),
         );
+        crate::icons::name_field(ui, &url_edit, "Repository URL (HTTPS or SSH)");
         if self.focus_url {
             url_edit.request_focus();
             self.focus_url = false;
@@ -623,7 +627,7 @@ impl CloneRepoModal {
                     ),
                 );
                 let browse_w = ui_px(96.0);
-                ui.add(
+                let named_field = ui.add(
                     egui::TextEdit::singleline(&mut self.parent_dir_input)
                         .hint_text("~/Work")
                         .desired_width(
@@ -631,6 +635,7 @@ impl CloneRepoModal {
                                 .max(80.0),
                         ),
                 );
+                crate::icons::name_field(ui, &named_field, "Clone into");
                 if ui
                     .add_sized(
                         vec2(browse_w, ui.spacing().interact_size.y),
@@ -651,17 +656,19 @@ impl CloneRepoModal {
                             .color(text_primary()),
                     ),
                 );
-                ui.add(
+                let named_field = ui.add(
                     egui::TextEdit::singleline(&mut self.folder_name_input)
                         .hint_text("repo-name")
                         .desired_width(f32::INFINITY),
                 );
+                crate::icons::name_field(ui, &named_field, "Folder name");
             });
 
             target_path = self.target_directory();
             problem = self.checked_destination_problem();
             ui.horizontal_top(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                 let (icon, color, text) = match &problem {
                     Some(problem) => (Codicon::Warning, warning(), problem.clone()),
                     None if self.folder_name_input.trim().is_empty() => (
@@ -743,7 +750,8 @@ impl CloneRepoModal {
         } else if let Some(ref err) = self.error_msg {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                 paint_codicon(ui.painter(), icon_rect, Codicon::Error, danger());
                 ui.label(
                     egui::RichText::new("Clone failed:")

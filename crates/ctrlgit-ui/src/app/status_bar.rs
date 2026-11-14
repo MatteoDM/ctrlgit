@@ -200,7 +200,7 @@ impl CtrlGitApp {
                                 egui::Frame::new()
                                     .fill(mix(bg_primary(), tone, 0.12))
                                     .stroke(Stroke::new(1.0, tone.linear_multiply(0.4)))
-                                    .corner_radius(CornerRadius::same(3))
+                                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                                     .inner_margin(egui::Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
@@ -282,7 +282,8 @@ impl CtrlGitApp {
                             );
                             if console_btn
                                 .on_hover_text(
-                                    "Toggle Git Console & Diagnostics (Ctrl+` or Ctrl+J)",
+                                    crate::keys::Shortcut::ToggleConsole
+                                        .hint("Toggle Git Console & Diagnostics"),
                                 )
                                 .clicked()
                             {

@@ -689,7 +689,8 @@ pub fn parse_patch(files: &[FileChange], output: &str, limit: usize) -> Option<V
     Some(patches)
 }
 
-/// Parses `git config --get-regexp ^user\.(name|email)$` into `Identity`.
+/// Parses `git config --get-regexp` of [`IDENTITY_CONFIG_PATTERN`] into `Identity`: who
+/// commits, and how the commits are signed.
 pub fn parse_identity(output: &str) -> Identity {
     let mut identity = Identity::default();
     for line in output.lines() {
@@ -697,9 +698,33 @@ pub fn parse_identity(output: &str) -> Identity {
             identity.name = rest.trim().to_string();
         } else if let Some(rest) = line.strip_prefix("user.email ") {
             identity.email = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("user.signingkey ") {
+            identity.signing_key = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("gpg.format ") {
+            identity.signing_format = rest.trim().to_lowercase();
+        } else if line == "commit.gpgsign" {
+            // A key with no value is true, as git reads it.
+            identity.sign_commits = true;
+        } else if let Some(rest) = line.strip_prefix("commit.gpgsign ") {
+            identity.sign_commits = config_value_is_true(rest.trim());
         }
     }
     identity
+}
+
+/// The keys `git config --get-regexp` reads for [`parse_identity`]: who commits, and how the
+/// commits are signed.
+pub const IDENTITY_CONFIG_PATTERN: &str =
+    "^(user\\.(name|email|signingkey)|gpg\\.format|commit\\.gpgsign)$";
+
+/// A boolean of git's configuration as git reads it: `true`, `yes`, `on` or a number other
+/// than 0; anything else (`false`, `no`, `off`, `0`, empty) is false.
+pub fn config_value_is_true(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    match value.as_str() {
+        "true" | "yes" | "on" => true,
+        _ => value.parse::<i64>().is_ok_and(|number| number != 0),
+    }
 }
 
 /// Parses `git for-each-ref refs/bisect` into (good, bad, skipped).

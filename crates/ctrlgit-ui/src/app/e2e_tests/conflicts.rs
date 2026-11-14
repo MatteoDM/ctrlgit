@@ -233,7 +233,7 @@ fn e2e_ctrl_f_searches_the_merge_tool_and_esc_closes_the_search_first() {
                 .expect("the merge tool stays open");
             assert!(!editor.find_open());
 
-            d.click_label("Find (Ctrl+F)");
+            d.click_label(&crate::keys::Shortcut::Find.hint("Find"));
             d.settle();
             let editor = d
                 .app
@@ -1580,7 +1580,7 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
             });
             d.settle();
             assert!(d.has("file 1 of 2"), "{:?}", d.visible_labels());
-            d.click_label("Next conflicted file (Alt+Down)");
+            d.click_label(&crate::keys::Shortcut::NextFile.hint("Next conflicted file"));
             d.settle();
             assert_eq!(
                 d.app

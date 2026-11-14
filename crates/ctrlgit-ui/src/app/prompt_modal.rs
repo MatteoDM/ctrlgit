@@ -632,7 +632,31 @@ fn name_problem(
         NameOf::Tag if repo.tags.iter().any(|tag| tag.name == name) => {
             Some(format!("A tag named '{name}' already exists"))
         }
-        _ => None,
+        NameOf::Branch => ctrlgit_core::ops::ref_folder_clash(
+            name,
+            repo.branches
+                .iter()
+                .map(|branch| branch.name.as_str())
+                .filter(|other| Some(*other) != renamed),
+        )
+        .map(|other| folder_clash_sentence("branch", name, other)),
+        NameOf::Tag => {
+            ctrlgit_core::ops::ref_folder_clash(name, repo.tags.iter().map(|tag| tag.name.as_str()))
+                .map(|other| folder_clash_sentence("tag", name, other))
+        }
+    }
+}
+
+/// Why `name` can't be made next to `other` (`feature/x` next to `feature`, or the reverse).
+fn folder_clash_sentence(what: &str, name: &str, other: &str) -> String {
+    if other.len() < name.len() {
+        format!(
+            "A {what} named '{other}' exists: git can't also have '{name}' below it. Rename or delete '{other}' first"
+        )
+    } else {
+        format!(
+            "'{name}' is a folder of {what}es ('{other}'): git can't also have a {what} named '{name}'"
+        )
     }
 }
 
@@ -1280,6 +1304,7 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Branch name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "Branch name");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -1308,17 +1333,19 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Tag name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. v1.0.0").desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "Tag name");
                         if focus_now {
                             text_resp.request_focus();
                         }
                         ui.add_space(6.0);
                         ui.label("Message (optional, creates an annotated tag):");
-                        ui.add(
+                        let named_field = ui.add(
                             egui::TextEdit::multiline(message)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
                                 .hint_text("Release notes or tag description...")
                         );
+                        crate::icons::name_field(ui, &named_field, "Message (optional, creates an annotated tag)");
                         ui.add_space(6.0);
                         ui.checkbox(sign, "Sign tag with GPG / SSH key (-s)")
                             .on_hover_text("Create a cryptographically signed tag using git's configured signing key.");
@@ -1475,12 +1502,14 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Remote name:");
                         let name_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. origin or upstream").desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &name_resp, "Remote name");
                         if focus_now {
                             name_resp.request_focus();
                         }
                         ui.add_space(6.0);
                         ui.label("Remote URL:");
-                        ui.add(egui::TextEdit::singleline(url).hint_text("https://github.com/user/repo.git or git@...").desired_width(f32::INFINITY));
+                        let named_field = ui.add(egui::TextEdit::singleline(url).hint_text("https://github.com/user/repo.git or git@...").desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &named_field, "Remote URL");
 
                         let valid = !name.trim().is_empty() && !url.trim().is_empty();
                         if enter_submits(ui) && valid {
@@ -1516,6 +1545,7 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("Fetch URL:");
                         let url_resp = ui.add(egui::TextEdit::singleline(url).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &url_resp, "Fetch URL");
                         if focus_now {
                             url_resp.request_focus();
                         }
@@ -1524,7 +1554,8 @@ pub(super) fn render_prompt_modal(
                         if *separate_push {
                             ui.add_space(4.0);
                             ui.label("Push URL:");
-                            ui.add(egui::TextEdit::singleline(push_url).desired_width(f32::INFINITY));
+                            let named_field = ui.add(egui::TextEdit::singleline(push_url).desired_width(f32::INFINITY));
+                            crate::icons::name_field(ui, &named_field, "Push URL");
                         }
 
                         let valid = !url.trim().is_empty() && (!*separate_push || !push_url.trim().is_empty());
@@ -1563,6 +1594,7 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "New name");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -1644,6 +1676,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "New name");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -1721,11 +1754,12 @@ Commits on your local branches will not be affected."
                         }
                         ui.add_space(6.0);
                         ui.label("Commit message:");
-                        ui.add(
+                        let named_field = ui.add(
                             egui::TextEdit::multiline(message)
                                 .desired_rows(6)
                                 .desired_width(f32::INFINITY),
                         );
+                        crate::icons::name_field(ui, &named_field, "Commit message");
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel").clicked() {
@@ -1788,6 +1822,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label("Reason (optional):");
                         let text_resp = ui.add(egui::TextEdit::singleline(reason).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "Reason (optional)");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -1950,6 +1985,7 @@ Commits on your local branches will not be affected."
                             ui.end_row();
                             ui.label("Branch");
                             let field = ui.add(egui::TextEdit::singleline(target).desired_width(260.0));
+                            crate::icons::name_field(ui, &field, "Branch");
                             if focus_now && upstream.is_none() {
                                 field.request_focus();
                             }
@@ -2002,7 +2038,8 @@ Commits on your local branches will not be affected."
                             ui.end_row();
                             ui.label("Branch");
                             ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(branch).desired_width(232.0));
+                                let named_field = ui.add(egui::TextEdit::singleline(branch).desired_width(232.0));
+                                crate::icons::name_field(ui, &named_field, "Branch");
                                 ui.add_enabled_ui(!on_remote.is_empty(), |ui| {
                                     egui::ComboBox::from_id_salt("pull_from_branch")
                                         .selected_text("")
@@ -2132,6 +2169,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
                         let text_resp = ui.add(egui::TextEdit::singleline(message).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "Stash Message (optional)");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -2164,6 +2202,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(branch_name).desired_width(f32::INFINITY));
+                        crate::icons::name_field(ui, &text_resp, "New Branch Name");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -2379,6 +2418,7 @@ Commits on your local branches will not be affected."
                         ui.label("Repository URL / Local Path:");
                         let prev_url = url.clone();
                         let url_resp = ui.add(egui::TextEdit::singleline(url).desired_width(f32::INFINITY).hint_text("https://github.com/owner/repo.git"));
+                        crate::icons::name_field(ui, &url_resp, "Repository URL / Local Path");
                         if focus_now {
                             url_resp.request_focus();
                         }
@@ -2394,11 +2434,13 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(6.0);
                         ui.label("Submodule Path (directory in worktree):");
-                        ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY).hint_text("e.g. deps/mylib"));
+                        let named_field = ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY).hint_text("e.g. deps/mylib"));
+                        crate::icons::name_field(ui, &named_field, "Submodule Path (directory in worktree)");
 
                         ui.add_space(6.0);
                         ui.label("Branch to Track (optional):");
-                        ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY).hint_text("e.g. main or leave blank for default"));
+                        let named_field = ui.add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY).hint_text("e.g. main or leave blank for default"));
+                        crate::icons::name_field(ui, &named_field, "Branch to Track (optional)");
 
                         let can_submit = !url.trim().is_empty() && !path.trim().is_empty();
 
@@ -2483,6 +2525,7 @@ Commits on your local branches will not be affected."
                         ui.horizontal(|ui| {
                             ui.label("Filter:");
                             let text_resp = ui.add(egui::TextEdit::singleline(filter).desired_width(f32::INFINITY));
+                            crate::icons::name_field(ui, &text_resp, "Filter");
                             if focus_now {
                                 text_resp.request_focus();
                             }
@@ -2619,6 +2662,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
                         ui.label("Optional commit message / details:");
                         let text_resp = ui.add(egui::TextEdit::multiline(message).desired_width(f32::INFINITY).desired_rows(4));
+                        crate::icons::name_field(ui, &text_resp, "Commit message");
                         if focus_now {
                             text_resp.request_focus();
                         }
@@ -2696,6 +2740,7 @@ Commits on your local branches will not be affected."
                         ui.label("Patch destination file path:");
                         ui.horizontal(|ui| {
                             let text_resp = ui.add(egui::TextEdit::singleline(output_path).desired_width(ui.available_width() - 80.0));
+                            crate::icons::name_field(ui, &text_resp, "Patch destination file path");
                             if focus_now {
                                 text_resp.request_focus();
                             }
@@ -2767,6 +2812,7 @@ Commits on your local branches will not be affected."
                         ui.label("Patch file path:");
                         ui.horizontal(|ui| {
                             let text_resp = ui.add(egui::TextEdit::singleline(patch_path).desired_width(ui.available_width() - 80.0).hint_text("Path to .patch or .diff file"));
+                            crate::icons::name_field(ui, &text_resp, "Patch file path");
                             if focus_now {
                                 text_resp.request_focus();
                             }
@@ -2868,7 +2914,8 @@ Commits on your local branches will not be affected."
                         ui.add_space(6.0);
 
                         ui.label("Revision / Tree-ish to archive:");
-                        ui.add(egui::TextEdit::singleline(tree_ish).desired_width(f32::INFINITY).hint_text("HEAD, branch name, tag, or commit hash"));
+                        let named_field = ui.add(egui::TextEdit::singleline(tree_ish).desired_width(f32::INFINITY).hint_text("HEAD, branch name, tag, or commit hash"));
+                        crate::icons::name_field(ui, &named_field, "Revision / Tree-ish to archive");
 
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Archive Format:").strong());
@@ -2889,12 +2936,14 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(6.0);
                         ui.label("Archive root prefix (optional):");
-                        ui.add(egui::TextEdit::singleline(prefix).desired_width(f32::INFINITY).hint_text("e.g. project-v1.0/"));
+                        let named_field = ui.add(egui::TextEdit::singleline(prefix).desired_width(f32::INFINITY).hint_text("e.g. project-v1.0/"));
+                        crate::icons::name_field(ui, &named_field, "Archive root prefix (optional)");
 
                         ui.add_space(6.0);
                         ui.label("Output archive destination path:");
                         ui.horizontal(|ui| {
                             let text_resp = ui.add(egui::TextEdit::singleline(output_path).desired_width(ui.available_width() - 80.0));
+                            crate::icons::name_field(ui, &text_resp, "Output archive destination path");
                             if focus_now {
                                 text_resp.request_focus();
                             }
@@ -2963,6 +3012,7 @@ Commits on your local branches will not be affected."
                                     .hint_text("Search by #number, title, author, branch...")
                                     .desired_width(ui.available_width() - 80.0)
                             );
+                            crate::icons::name_field(ui, &filter_resp, "Filter");
                             if focus_now {
                                 filter_resp.request_focus();
                             }

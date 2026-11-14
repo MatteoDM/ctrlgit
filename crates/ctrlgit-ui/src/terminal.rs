@@ -668,7 +668,7 @@ fn render_contents(ui: &mut Ui, state: &mut TerminalDrawerState, max_height: f32
             .max_rect(header_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let (icon_rect, _) = header.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    let (icon_rect, _) = header.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
     paint_codicon(header.painter(), icon_rect, Codicon::Terminal, accent());
     let (mut select, mut kill, mut hide) = (None, None, false);
     // However many tabs there are, the buttons after them stay in the header.

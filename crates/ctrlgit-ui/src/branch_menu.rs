@@ -48,6 +48,8 @@ pub enum BranchAction {
         base: String,
         head: String,
     },
+    /// Open a pull request of the branch on its service, into a branch picked next.
+    CreatePullRequest(String),
     Delete(String),
     ForceDeletePrompt(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
@@ -215,6 +217,17 @@ pub fn local_to_reset<'a>(repo: &'a RepoState, remote_name: &str) -> Option<&'a 
             && b.upstream
                 .as_ref()
                 .is_some_and(|u| u.name == remote_name && !u.gone)
+    })
+}
+
+/// Whether a remote of the repository is on a service where a pull request opens in the
+/// browser (GitHub, GitLab, Azure DevOps).
+pub fn has_forge_remote(repo: &RepoState) -> bool {
+    repo.remote_details.iter().any(|remote| {
+        [&remote.fetch_url, &remote.push_url]
+            .into_iter()
+            .flatten()
+            .any(|url| ctrlgit_core::forge::parse_forge_url(url).is_some())
     })
 }
 
@@ -663,7 +676,8 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(240.0);
                 ui.horizontal(|ui| {
-                    let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                    let (icon, _) =
+                        ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
                     paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
                     ui.label(
                         egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
@@ -728,7 +742,7 @@ pub fn branch_drag_and_drop(
     {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Stroke::new(2.0, accent()),
             egui::epaint::StrokeKind::Inside,
         );
@@ -756,10 +770,14 @@ pub fn paint_drag_ghost(ctx: &egui::Context) {
         pointer + vec2(14.0, 6.0),
         vec2(galley.size().x + 30.0, 20.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(3), bg_selected());
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        bg_selected(),
+    );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Stroke::new(1.0, accent()),
         egui::epaint::StrokeKind::Inside,
     );
@@ -929,7 +947,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     };
     ui.set_min_width(240.0);
     ui.horizontal(|ui| {
-        let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+        let (icon, _) = ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::GitBranch, accent());
         ui.label(egui::RichText::new(name).font(font_heading()));
     });
@@ -1011,6 +1029,18 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                 },
             );
         }
+    }
+    // A published branch on GitHub, GitLab or Azure DevOps: its pull request.
+    let published = branch
+        .upstream
+        .as_ref()
+        .is_some_and(|upstream| !upstream.gone);
+    if published && has_forge_remote(repo) {
+        item(
+            ui,
+            "\u{E0A0} Create Pull Request…".into(),
+            BranchAction::CreatePullRequest(name.clone()),
+        );
     }
     ui.separator();
     item(

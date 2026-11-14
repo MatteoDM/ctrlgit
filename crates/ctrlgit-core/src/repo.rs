@@ -335,7 +335,11 @@ fn assemble_repo_state_with_status(
             let identity_out = read_or_git(
                 root,
                 inproc_state::identity_output,
-                &["config", "--get-regexp", "^user\\.(name|email)$"],
+                &[
+                    "config",
+                    "--get-regexp",
+                    crate::git::parse::IDENTITY_CONFIG_PATTERN,
+                ],
             )
             .unwrap_or_default();
             parse_identity(&identity_out)

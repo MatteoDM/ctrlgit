@@ -78,7 +78,7 @@ impl CtrlGitApp {
                                 if ui
                                     .add(
                                         egui::Button::new("New Repository Tab…")
-                                            .shortcut_text("Ctrl+T"),
+                                            .shortcut_text(crate::keys::Shortcut::NewTab.label()),
                                     )
                                     .clicked()
                                 {
@@ -86,10 +86,9 @@ impl CtrlGitApp {
                                     ui.close();
                                 }
                                 if ui
-                                    .add(
-                                        egui::Button::new("Open Repository…")
-                                            .shortcut_text("Ctrl+O"),
-                                    )
+                                    .add(egui::Button::new("Open Repository…").shortcut_text(
+                                        crate::keys::Shortcut::OpenRepository.label(),
+                                    ))
                                     .clicked()
                                 {
                                     self.open_repository_dialog();
@@ -99,7 +98,9 @@ impl CtrlGitApp {
                                     && ui
                                         .add(
                                             egui::Button::new("Close Repository Tab")
-                                                .shortcut_text("Ctrl+W"),
+                                                .shortcut_text(
+                                                    crate::keys::Shortcut::CloseTab.label(),
+                                                ),
                                         )
                                         .clicked()
                                 {
@@ -113,10 +114,9 @@ impl CtrlGitApp {
                                     ui.close();
                                 }
                                 if ui
-                                    .add(
-                                        egui::Button::new("Clone Repository…")
-                                            .shortcut_text("Ctrl+Shift+O"),
-                                    )
+                                    .add(egui::Button::new("Clone Repository…").shortcut_text(
+                                        crate::keys::Shortcut::CloneRepository.label(),
+                                    ))
                                     .clicked()
                                 {
                                     self.open_clone_dialog();
@@ -153,7 +153,10 @@ impl CtrlGitApp {
                                         ui.close();
                                     }
                                 } else if ui
-                                    .add(egui::Button::new("Settings").shortcut_text("Ctrl+,"))
+                                    .add(
+                                        egui::Button::new("Settings")
+                                            .shortcut_text(crate::keys::Shortcut::Settings.label()),
+                                    )
                                     .clicked()
                                 {
                                     self.active_tab = AppTab::Settings;
@@ -182,7 +185,9 @@ impl CtrlGitApp {
                                                 "↖ Return to {}",
                                                 parent.name
                                             ))
-                                            .shortcut_text("Alt+Left"),
+                                            .shortcut_text(
+                                                crate::keys::Shortcut::ReturnToParent.label(),
+                                            ),
                                         )
                                         .clicked()
                                     {
@@ -195,7 +200,10 @@ impl CtrlGitApp {
                                 ui.add_enabled_ui(has_repo, |ui| {
                                     // The toolbar's Undo and Redo, with their keys.
                                     if ui
-                                        .add(egui::Button::new("Undo").shortcut_text("Ctrl+Z"))
+                                        .add(
+                                            egui::Button::new("Undo")
+                                                .shortcut_text(crate::keys::Shortcut::Undo.label()),
+                                        )
                                         .on_hover_text("Undo the last commit, reset or checkout")
                                         .clicked()
                                     {
@@ -205,7 +213,8 @@ impl CtrlGitApp {
                                     if ui
                                         .add_enabled(
                                             self.redo_available,
-                                            egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
+                                            egui::Button::new("Redo")
+                                                .shortcut_text(crate::keys::Shortcut::Redo.label()),
                                         )
                                         .clicked()
                                     {
@@ -279,7 +288,11 @@ impl CtrlGitApp {
                                     }
                                     ui.separator();
                                     if ui
-                                        .add(egui::Button::new("Refresh").shortcut_text("F5"))
+                                        .add(
+                                            egui::Button::new("Refresh").shortcut_text(
+                                                crate::keys::Shortcut::Refresh.label(),
+                                            ),
+                                        )
                                         .clicked()
                                     {
                                         self.refresh_state();
@@ -359,8 +372,10 @@ impl CtrlGitApp {
                                 );
                                 if parent_btn
                                     .on_hover_text(format!(
-                                        "Return to the main repository {}\n{} (Alt+Left)",
-                                        parent.name, parent.root
+                                        "Return to the main repository {}\n{} ({})",
+                                        parent.name,
+                                        parent.root,
+                                        crate::keys::Shortcut::ReturnToParent.label()
                                     ))
                                     .clicked()
                                 {
@@ -375,8 +390,8 @@ impl CtrlGitApp {
 
                             let room = ui.available_width() - 8.0;
                             if room >= 180.0 {
-                                let (r_ic, _) =
-                                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                let (r_ic, _) = ui
+                                    .allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                                 paint_codicon(ui.painter(), r_ic, Codicon::Folder, info());
                                 let repo_room = (room * 0.4).min(220.0);
                                 let galley = crate::fit::elided(
@@ -430,16 +445,16 @@ impl CtrlGitApp {
                         if self.active_tab != AppTab::Settings {
                             let is_insp = self.is_inspector_visible();
                             let insp_tt = if is_insp {
-                                "Hide Inspector Panel (Ctrl+B)"
+                                crate::keys::Shortcut::ToggleInspector.hint("Hide Inspector Panel")
                             } else {
-                                "Show Inspector Panel (Ctrl+B)"
+                                crate::keys::Shortcut::ToggleInspector.hint("Show Inspector Panel")
                             };
                             if codicon_icon_toggle_button(
                                 ui,
                                 Codicon::LayoutSidebarRight,
                                 14.0,
                                 is_insp,
-                                insp_tt,
+                                &insp_tt,
                             )
                             .clicked()
                             {
@@ -448,16 +463,16 @@ impl CtrlGitApp {
 
                             let is_sb = self.is_sidebar_visible();
                             let sb_tt = if is_sb {
-                                "Hide Left Sidebar (Ctrl+Shift+B)"
+                                crate::keys::Shortcut::ToggleSidebar.hint("Hide Left Sidebar")
                             } else {
-                                "Show Left Sidebar (Ctrl+Shift+B)"
+                                crate::keys::Shortcut::ToggleSidebar.hint("Show Left Sidebar")
                             };
                             if codicon_icon_toggle_button(
                                 ui,
                                 Codicon::LayoutSidebarLeft,
                                 14.0,
                                 is_sb,
-                                sb_tt,
+                                &sb_tt,
                             )
                             .clicked()
                             {
@@ -720,7 +735,7 @@ impl CtrlGitApp {
                     .min_size(vec2(22.0, 22.0)),
             );
             if plus_btn
-                .on_hover_text("Open repository in a new tab (Ctrl+T)")
+                .on_hover_text(crate::keys::Shortcut::NewTab.hint("Open repository in a new tab"))
                 .clicked()
             {
                 trigger_new_tab = true;
@@ -741,12 +756,11 @@ impl CtrlGitApp {
     /// The entries of the View menu. Every one has a key of its own, shown beside it: the menu
     /// is where the keys are learned.
     fn view_menu_entries(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let entry = |ui: &mut egui::Ui, label: &str, keys: &str| {
+        let entry = |ui: &mut egui::Ui, label: &str, keys: Option<crate::keys::Shortcut>| {
             let button = egui::Button::new(label);
-            let button = if keys.is_empty() {
-                button
-            } else {
-                button.shortcut_text(keys)
+            let button = match keys {
+                None => button,
+                Some(keys) => button.shortcut_text(keys.label()),
             };
             let clicked = ui.add(button).clicked();
             if clicked {
@@ -754,48 +768,64 @@ impl CtrlGitApp {
             }
             clicked
         };
-        if entry(ui, "Command Palette…", "Ctrl+Shift+P") {
+        if entry(
+            ui,
+            "Command Palette…",
+            Some(crate::keys::Shortcut::CommandPalette),
+        ) {
             self.command_palette
                 .open(PaletteMode::Commands, &self.repo_root);
         }
-        if entry(ui, "Go to File…", "Ctrl+P") {
+        if entry(ui, "Go to File…", Some(crate::keys::Shortcut::GoToFile)) {
             self.command_palette
                 .open(PaletteMode::Files, &self.repo_root);
         }
-        if entry(ui, "Find in Graph", "Ctrl+F") {
+        if entry(ui, "Find in Graph", Some(crate::keys::Shortcut::Find)) {
             self.execute_palette_command(PaletteCommand::FindInGraph);
         }
         ui.separator();
-        if entry(ui, "Left Sidebar", "Ctrl+Shift+B") {
+        if entry(
+            ui,
+            "Left Sidebar",
+            Some(crate::keys::Shortcut::ToggleSidebar),
+        ) {
             self.toggle_sidebar();
         }
-        if entry(ui, "Inspector Panel", "Ctrl+B") {
+        if entry(
+            ui,
+            "Inspector Panel",
+            Some(crate::keys::Shortcut::ToggleInspector),
+        ) {
             self.toggle_inspector();
         }
-        if entry(ui, "Git Console", "Ctrl+J") {
+        if entry(
+            ui,
+            "Git Console",
+            Some(crate::keys::Shortcut::ToggleConsole),
+        ) {
             self.execute_palette_command(PaletteCommand::ToggleConsole);
         }
-        if entry(ui, "Terminal Drawer", "") {
+        if entry(ui, "Terminal Drawer", None) {
             self.execute_palette_command(PaletteCommand::ToggleTerminal);
         }
         ui.separator();
-        if entry(ui, "Word Wrap", "Alt+Z") {
+        if entry(ui, "Word Wrap", Some(crate::keys::Shortcut::WordWrap)) {
             self.toggle_word_wrap();
         }
         ui.separator();
-        if entry(ui, "Zoom In", "Ctrl++") {
+        if entry(ui, "Zoom In", Some(crate::keys::Shortcut::ZoomIn)) {
             let zoom = normalize_zoom_factor(self.config.ui_zoom_factor) + UI_ZOOM_STEP;
             self.set_zoom_factor(ctx, zoom);
         }
-        if entry(ui, "Zoom Out", "Ctrl+-") {
+        if entry(ui, "Zoom Out", Some(crate::keys::Shortcut::ZoomOut)) {
             let zoom = normalize_zoom_factor(self.config.ui_zoom_factor) - UI_ZOOM_STEP;
             self.set_zoom_factor(ctx, zoom);
         }
-        if entry(ui, "Actual Size", "Ctrl+0") {
+        if entry(ui, "Actual Size", Some(crate::keys::Shortcut::ActualSize)) {
             self.set_zoom_factor(ctx, UI_ZOOM_DEFAULT);
         }
         ui.separator();
-        if entry(ui, "Keyboard Shortcuts", "") {
+        if entry(ui, "Keyboard Shortcuts", None) {
             self.settings_state.active_category = crate::settings::SettingsCategory::Shortcuts;
             self.active_tab = AppTab::Settings;
         }
@@ -821,8 +851,14 @@ impl CtrlGitApp {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
 
-            if codicon_icon_button_enabled(ui, Codicon::Plus, 14.0, can_zoom_in, "Zoom In (Ctrl++)")
-                .clicked()
+            if codicon_icon_button_enabled(
+                ui,
+                Codicon::Plus,
+                14.0,
+                can_zoom_in,
+                &crate::keys::Shortcut::ZoomIn.hint("Zoom In"),
+            )
+            .clicked()
             {
                 self.set_zoom_factor(ui.ctx(), zoom + UI_ZOOM_STEP);
             }
@@ -861,7 +897,7 @@ impl CtrlGitApp {
                 Codicon::Minus,
                 14.0,
                 can_zoom_out,
-                "Zoom Out (Ctrl+-)",
+                &crate::keys::Shortcut::ZoomOut.hint("Zoom Out"),
             )
             .clicked()
             {

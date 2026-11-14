@@ -235,7 +235,7 @@ impl ImagePreview {
             let text = Align2::CENTER_BOTTOM.anchor_size(at, galley.size());
             painter.rect_filled(
                 text.expand2(vec2(5.0, 1.0)),
-                CornerRadius::same(3),
+                CornerRadius::same(crate::theme::RADIUS_ROW),
                 Color32::from_black_alpha(170),
             );
             painter.galley(text.min, galley, Color32::WHITE);
@@ -451,7 +451,7 @@ impl ImageDiffState {
                             .strong(),
                     )
                     .fill(accent())
-                    .corner_radius(CornerRadius::same(3))
+                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                 } else {
                     egui::Button::new(
                         egui::RichText::new(m.label())
@@ -459,7 +459,7 @@ impl ImageDiffState {
                             .color(text_secondary()),
                     )
                     .fill(bg_secondary())
-                    .corner_radius(CornerRadius::same(3))
+                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                 };
 
                 if ui.add(btn).on_hover_text(m.tooltip()).clicked() {
@@ -809,7 +809,7 @@ impl ImageDiffState {
         // Labels
         painter.rect_filled(
             Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 8.0), vec2(60.0, 20.0)),
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Color32::from_rgba_unmultiplied(180, 40, 40, 200),
         );
         painter.text(
@@ -825,7 +825,7 @@ impl ImageDiffState {
                 pos2(rect.right() - 68.0, rect.top() + 8.0),
                 vec2(60.0, 20.0),
             ),
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Color32::from_rgba_unmultiplied(40, 160, 60, 200),
         );
         painter.text(
@@ -942,7 +942,7 @@ fn paint_two_up(
             pos2(left_rect.left() + 8.0, left_rect.top() + 8.0),
             vec2(60.0, 20.0),
         ),
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Color32::from_rgba_unmultiplied(180, 40, 40, 200),
     );
     painter.text(
@@ -960,7 +960,7 @@ fn paint_two_up(
             pos2(right_rect.right() - 68.0, right_rect.top() + 8.0),
             vec2(60.0, 20.0),
         ),
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Color32::from_rgba_unmultiplied(40, 160, 60, 200),
     );
     painter.text(

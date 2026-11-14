@@ -67,6 +67,10 @@ changed |= setting_toggle_row(
 - Layout values the user drags (column widths, sidebar width) are written from the panel code
   with `save_config`, not from the Settings page; copy that pattern for similar values.
 
+A setting a feature needs follows the `feature-completeness` skill: on the Settings page a
+user would look on, reachable by a `Preferences:` command of the palette, and a UI toggle that
+depends on it shows what it resolves to.
+
 ## 3. Read it
 
 Read the value from `self.config` in `app.rs` (or pass it into the panel). Settings needed by

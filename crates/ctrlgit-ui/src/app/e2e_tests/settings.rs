@@ -826,7 +826,7 @@ fn e2e_the_file_list_view_is_a_setting_kept_after_a_restart() {
             // Settings changes it too, and the lists follow.
             restarted.key(Key::Comma, Modifiers::CTRL);
             restarted.click_label("\u{E30C} Filter settings...");
-            restarted.type_text("tree");
+            restarted.type_text("file list");
             restarted.settle();
             restarted.click_label("Tree");
             assert!(restarted.app.config.files_tree_view);
@@ -906,4 +906,47 @@ fn e2e_a_settings_search_without_results_says_so() {
         assert!(d.app.settings_state.search_query.is_empty());
         assert!(!d.has("No setting matches"));
     });
+}
+
+/// The search finds a setting by the words of its row, not only by its card's keywords, and
+/// a card found by the words of its rows alone shows only those rows.
+#[test]
+fn e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them() {
+    run_isolated!(
+        "e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("\u{E30C} Filter settings...");
+            d.type_text("file views");
+            d.settle();
+            assert!(
+                d.has("Hide Left Sidebar in File Views"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.has("Show Left Sidebar"),
+                "the card's other rows step aside: {:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Interface Font Size"));
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+
+            // A search of the card's own words still shows all of it.
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("sidebar");
+            d.settle();
+            assert!(d.has("Show Left Sidebar"), "{:?}", d.visible_labels());
+            assert!(d.has("Hide Left Sidebar in File Views"));
+
+            // No search: every row again.
+            d.click_label("Clear filter");
+            d.settle();
+            d.click_label("Appearance");
+            d.settle();
+            assert!(d.has("Interface Font Size"));
+        },
+    );
 }

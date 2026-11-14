@@ -244,35 +244,14 @@ impl CtrlGitApp {
                                     amend,
                                     signoff,
                                     gpg_sign,
-                                } => {
-                                    if let Some(refusal) = self.unfinished_submodule_staged() {
-                                        self.set_status(refusal);
-                                    } else {
-                                        // Queued behind any staging still running, so it
-                                        // commits exactly what was staged before the click.
-                                        let (summary, description) =
-                                            crate::inspector::panel_kit::split_message(&message);
-                                        let done = commit_done_message(&summary, amend);
-                                        let follow_up = JobFollowUp::Commit { summary, description };
-                                        let gpg_sign_opt = if gpg_sign {
-                                            Some(true)
-                                        } else if self.inspector_state.gpg_sign_toggled {
-                                            Some(false)
-                                        } else {
-                                            None
-                                        };
-                                        self.queue_local_job("Committing", Some(follow_up), move |root| {
-                                            ctrlgit_core::ops::commit_changes_ext(
-                                                root,
-                                                &message,
-                                                amend,
-                                                signoff,
-                                                gpg_sign_opt,
-                                            )
-                                            .map(|_| done)
-                                            .map_err(|e| format!("Commit failed: {}", e))
-                                        });
-                                    }
+                                    push,
+                                } => self.commit_staged(message, amend, signoff, gpg_sign, push),
+                                InspectorAction::PushAfterCommitToggled(push) => {
+                                    self.config.commit_push_after = push;
+                                    let _ = ctrlgit_core::config::save_config(&self.config);
+                                }
+                                InspectorAction::OpenIdentitySettings => {
+                                    self.open_settings_page(crate::settings::SettingsCategory::GitIdentity);
                                 }
                                 InspectorAction::CommitBlocked(reason) => self.set_status(reason),
                                 InspectorAction::ShowGitConsole => {
@@ -367,6 +346,7 @@ impl CtrlGitApp {
                 return;
             }
             self.render_git_action_toolbar(ui);
+            self.render_git_check_banner(ui);
             self.render_operation_banner(ui);
             self.render_bisect_banner(ui);
             self.render_path_filter_banner(ui);
@@ -650,7 +630,7 @@ impl CtrlGitApp {
                                     egui::RichText::new("Clear")
                                         .font(font_small())
                                         .color(text_secondary()),
-                                ).corner_radius(CornerRadius::same(3));
+                                ).corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW));
                                 if ui.add(clear_btn).on_hover_text("Clear the Selection (Esc)").clicked() {
                                     diff_action = Some(DiffAction::ClearSelection);
                                 }
@@ -803,7 +783,7 @@ impl CtrlGitApp {
                             )
                             .fill(color.linear_multiply(0.12))
                             .stroke(Stroke::new(1.0, color.linear_multiply(0.5)))
-                            .corner_radius(CornerRadius::same(3));
+                            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW));
                             ui.add(chip).on_hover_text(tip);
                         }
                         let step = toolbar::file_steps(ui);
@@ -1504,7 +1484,7 @@ impl CtrlGitApp {
                             "Open a Repository…",
                             crate::buttons::Tone::Accent,
                         ))
-                        .on_hover_text("Choose a repository's folder (Ctrl+O)")
+                        .on_hover_text(crate::keys::Shortcut::OpenRepository.hint("Choose a repository's folder"))
                         .clicked()
                     {
                         self.open_repository_dialog();
@@ -1512,13 +1492,118 @@ impl CtrlGitApp {
                     ui.add_space(6.0);
                     if ui
                         .button("Clone or Create One…")
-                        .on_hover_text("Clone from a URL or an account, or start a new repository (Ctrl+Shift+O)")
+                        .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or an account, or start a new repository"))
                         .clicked()
                     {
                         self.open_clone_dialog();
                     }
+                    // The repositories opened last, one click away.
+                    let recent: Vec<String> = self
+                        .config
+                        .recent_repos
+                        .iter()
+                        .filter(|path| !path.trim().is_empty())
+                        .take(WELCOME_RECENT_REPOS)
+                        .cloned()
+                        .collect();
+                    if !recent.is_empty() {
+                        ui.add_space(22.0);
+                        ui.label(
+                            egui::RichText::new("Recent")
+                                .font(font_small())
+                                .strong()
+                                .color(text_muted()),
+                        );
+                        ui.add_space(4.0);
+                        let width = ui.available_width().min(ui_px(420.0));
+                        for path in recent {
+                            let name = repo_display_name(&path);
+                            let row = ui.allocate_ui(vec2(width, 0.0), |ui| {
+                                ui.horizontal(|ui| {
+                                    let link = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&name)
+                                                .font(font_body())
+                                                .color(accent()),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&path)
+                                                .font(font_small())
+                                                .color(text_dim()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    link
+                                })
+                                .inner
+                            });
+                            let link = row
+                                .inner
+                                .on_hover_text(format!("Open {path}"))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if link.clicked() {
+                                self.open_repository(path);
+                            }
+                        }
+                    }
                 });
             }
+        });
+    }
+}
+
+/// How many recent repositories the first screen lists.
+const WELCOME_RECENT_REPOS: usize = 8;
+
+impl CtrlGitApp {
+    /// Commits `message` (the commit box, Ctrl+Enter or the command palette), then pushes when
+    /// `push`. Queued behind any staging still running, so it commits exactly what was staged
+    /// before the click.
+    pub(super) fn commit_staged(
+        &mut self,
+        message: String,
+        amend: bool,
+        signoff: bool,
+        gpg_sign: bool,
+        push: bool,
+    ) {
+        if let Some(refusal) = self.unfinished_submodule_staged() {
+            self.set_status(refusal);
+            return;
+        }
+        let (summary, description) = crate::inspector::panel_kit::split_message(&message);
+        let mut done = commit_done_message(&summary, amend);
+        // An amended commit that was pushed needs a force push, which is never automatic; and
+        // the Pull a refused push offers first would bring the old commit back.
+        let push = if push && amend && self.inspector_state.amend_published {
+            done.push_str(
+                "\nNot pushed: the amended commit was already on the remote, so the branch \
+                 needs a force push (Push, then Force with lease)",
+            );
+            false
+        } else {
+            push
+        };
+        let follow_up = JobFollowUp::Commit {
+            summary,
+            description,
+            push,
+        };
+        let gpg_sign_opt = if gpg_sign {
+            Some(true)
+        } else if self.inspector_state.gpg_sign_toggled {
+            Some(false)
+        } else {
+            None
+        };
+        self.queue_local_job("Committing", Some(follow_up), move |root| {
+            ctrlgit_core::ops::commit_changes_ext(root, &message, amend, signoff, gpg_sign_opt)
+                .map(|_| done)
+                .map_err(|e| format!("Commit failed: {}", e))
         });
     }
 }

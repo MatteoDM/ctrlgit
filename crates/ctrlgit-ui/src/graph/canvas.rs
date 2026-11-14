@@ -28,10 +28,14 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         pointer + vec2(14.0, 6.0),
         vec2(galley.size().x + 30.0, 20.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(3), bg_selected());
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        bg_selected(),
+    );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Stroke::new(1.0, accent()),
         egui::epaint::StrokeKind::Inside,
     );
@@ -438,13 +442,13 @@ fn ref_label_chip(
     } else {
         text
     };
-    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    painter.rect_filled(rect, CornerRadius::same(crate::theme::RADIUS_ROW), fill);
     if dashed {
         paint_dashed_rect(painter, rect, stroke.color);
     } else {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             stroke,
             egui::epaint::StrokeKind::Inside,
         );
@@ -587,12 +591,12 @@ fn ref_counter_chip(
     });
     painter.rect_filled(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         lane.linear_multiply(if resp.hovered() { 0.35 } else { 0.2 }),
     );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Stroke::new(1.0, lane),
         egui::epaint::StrokeKind::Inside,
     );
@@ -837,7 +841,7 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
     let mut action = None;
     ui.set_min_width(220.0);
     ui.horizontal(|ui| {
-        let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+        let (icon, _) = ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
         paint_codicon(ui.painter(), icon, Codicon::Check, accent());
         let short_sha = &row.hash[..7.min(row.hash.len())];
         ui.label(
@@ -1460,6 +1464,8 @@ pub struct GraphCanvasState {
     /// The commit clicked last, where a Shift+click range starts. Its id, not its row: a refresh,
     /// a filter or another repository moves the rows.
     pub last_clicked_hash: Option<String>,
+    /// Where Shift+↑/↓ took the other end of the range from `last_clicked_hash`.
+    pub range_end_hash: Option<String>,
     pub custom_graph_width: Option<f32>,
     /// The Branch / Tag column, left of the graph (`ctrlgit.graph.refsWidth`, `.showRefs`).
     pub refs_width: f32,
@@ -1539,6 +1545,7 @@ impl Default for GraphCanvasState {
             stash_lanes: 0,
             last_refs_hash: 0,
             last_clicked_hash: None,
+            range_end_hash: None,
             custom_graph_width: None,
             refs_width: DEFAULT_REFS_COLUMN_WIDTH,
             show_refs: true,
@@ -1935,7 +1942,10 @@ pub fn render_graph_canvas(
     let refs_col_width = columns.refs_width;
 
     // Table Header (Strict Pixel-Perfect Layout & Interactive Column Resizing)
-    let (h_rect, h_resp) = ui.allocate_exact_size(vec2(available_w, ui_px(22.0)), Sense::click());
+    let (h_rect, h_resp) = ui.allocate_exact_size(
+        vec2(available_w, crate::theme::list_row_h()),
+        Sense::click(),
+    );
     let h_painter = ui.painter().with_clip_rect(h_rect);
 
     // Right-click context menu to toggle columns and reset widths
@@ -2275,6 +2285,47 @@ pub fn render_graph_canvas(
                 None
             }
         });
+        // Shift+↑/↓ stretches the selection along the history from the commit selected first,
+        // as Shift+click does; Enter opens the selected commit's first file, as a double-click.
+        let (shift_step, enter) = ui.input(|i| {
+            let shift_only = i.modifiers.shift && !i.modifiers.command && !i.modifiers.ctrl;
+            let step =
+                i.num_presses(Key::ArrowDown) as isize - i.num_presses(Key::ArrowUp) as isize;
+            (
+                if shift_only { step } else { 0 },
+                i.modifiers.is_none() && i.key_pressed(Key::Enter),
+            )
+        });
+        if shift_step != 0 && state.last_clicked_hash.is_some() {
+            let end = state
+                .range_end_hash
+                .as_deref()
+                .filter(|hash| selected_hashes.contains(*hash))
+                .or(state.last_clicked_hash.as_deref())
+                .and_then(|hash| state.hash_to_idx.get(hash).copied());
+            if let Some(end) = end {
+                let new_end =
+                    (end as isize + shift_step).clamp(0, repo.rows.len() as isize - 1) as usize;
+                let hash = repo.rows[new_end].hash.clone();
+                state.range_end_hash = Some(hash.clone());
+                requested_action = Some(GraphAction::SelectRange(hash));
+                let top = (new_end + extra_wip_rows) as f32 * ROW_HEIGHT;
+                let mut offset = scroll_offset_y.unwrap_or(state.current_scroll_y);
+                if top < offset {
+                    offset = top;
+                } else if top + ROW_HEIGHT > offset + viewport_h {
+                    offset = top + ROW_HEIGHT - viewport_h;
+                }
+                state.current_scroll_y = offset;
+                scroll_offset_y = Some(offset);
+            }
+        } else if enter
+            && let Some(hash) = selected_hashes.iter().next()
+            && selected_hashes.len() == 1
+            && hash != "WORKTREE"
+        {
+            requested_action = Some(GraphAction::OpenCommitDiff(hash.clone()));
+        }
         if let Some(target) = target.filter(|_| selectable > 0) {
             let target = target.clamp(0, selectable as isize - 1) as usize;
             if Some(target) != current {
@@ -2506,8 +2557,8 @@ pub fn render_graph_canvas(
                     let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - chip_h / 2.0), vec2(stat_w, chip_h));
 
                     let wip_painter = painter.with_clip_rect(rect);
-                    wip_painter.rect_filled(stat_rect, CornerRadius::same(3), success().linear_multiply(0.2));
-                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(3), Stroke::new(1.0, success()), egui::epaint::StrokeKind::Inside);
+                    wip_painter.rect_filled(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), success().linear_multiply(0.2));
+                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), Stroke::new(1.0, success()), egui::epaint::StrokeKind::Inside);
                     wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), success());
 
                     let wip_text_x = badge_x + stat_w + 8.0;
@@ -2554,11 +2605,11 @@ pub fn render_graph_canvas(
                 if row_idx >= repo.rows.len() {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     let p = ui.painter().with_clip_rect(rect);
-                    let ic_r = Rect::from_min_size(pos2(rect.center().x - 75.0, rect.center().y - 7.0), vec2(14.0, 14.0));
+                    let ic_r = Rect::from_min_size(pos2(rect.center().x - 75.0, rect.center().y - crate::theme::icon_px() / 2.0), crate::theme::icon_size());
                     paint_codicon(&p, ic_r, Codicon::ArrowDown, accent());
                     p.text(pos2(rect.center().x - 55.0, rect.center().y), Align2::LEFT_CENTER, "Load more commits...", font_body(), accent());
                     if resp.clicked() {
@@ -2622,7 +2673,7 @@ pub fn render_graph_canvas(
                     if let Some(stashes) = stash_opt {
                         for s in stashes {
                             ui.horizontal(|ui| {
-                                let (ic_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                let (ic_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                                 paint_codicon(ui.painter(), ic_rect, Codicon::Stash, purple());
                                 ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
                             });
@@ -3456,7 +3507,7 @@ pub fn render_graph_canvas(
                         let chip_resp = accessible(chip_resp, egui::Role::Image, None, badge_text)
                             .on_hover_text(format!("{badge_text}: {hover}"));
                         if chip_resp.hovered() {
-                            row_painter.rect_filled(c_rect, CornerRadius::same(3), badge_color.linear_multiply(0.22));
+                            row_painter.rect_filled(c_rect, CornerRadius::same(crate::theme::RADIUS_ROW), badge_color.linear_multiply(0.22));
                         }
                         let ic_rect = Rect::from_center_size(c_rect.center(), vec2(12.0, 12.0));
                         paint_codicon(&row_painter, ic_rect, icon, badge_color);

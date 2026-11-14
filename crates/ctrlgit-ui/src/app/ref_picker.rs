@@ -199,7 +199,7 @@ pub(super) fn render_ref_picker(
     let mut moved = false;
 
     ui.horizontal(|ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        let (icon_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, current_icon, accent());
 
         let has_focus = ui.memory(|m| m.has_focus(edit_id));
@@ -249,8 +249,11 @@ pub(super) fn render_ref_picker(
 
         let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
         if toggle_resp.hovered() {
-            ui.painter()
-                .rect_filled(toggle_rect, CornerRadius::same(2), bg_hover());
+            ui.painter().rect_filled(
+                toggle_rect,
+                CornerRadius::same(crate::theme::RADIUS_SMALL),
+                bg_hover(),
+            );
         }
         paint_codicon(
             ui.painter(),
@@ -348,12 +351,12 @@ pub(super) fn render_ref_picker(
                                     if is_highlighted {
                                         ui.painter().rect_filled(
                                             row_r,
-                                            CornerRadius::same(2),
+                                            CornerRadius::same(crate::theme::RADIUS_SMALL),
                                             bg_selected(),
                                         );
                                         ui.painter().rect_stroke(
                                             row_r,
-                                            CornerRadius::same(2),
+                                            CornerRadius::same(crate::theme::RADIUS_SMALL),
                                             Stroke::new(1.0, accent()),
                                             egui::StrokeKind::Inside,
                                         );
@@ -363,13 +366,13 @@ pub(super) fn render_ref_picker(
                                     } else if is_curr {
                                         ui.painter().rect_filled(
                                             row_r,
-                                            CornerRadius::same(2),
+                                            CornerRadius::same(crate::theme::RADIUS_SMALL),
                                             bg_selected(),
                                         );
                                     } else if resp.hovered() {
                                         ui.painter().rect_filled(
                                             row_r,
-                                            CornerRadius::same(2),
+                                            CornerRadius::same(crate::theme::RADIUS_SMALL),
                                             bg_hover(),
                                         );
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

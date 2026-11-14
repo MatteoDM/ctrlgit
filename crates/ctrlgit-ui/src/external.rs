@@ -19,6 +19,25 @@ pub fn open(
     failure: impl FnOnce(String) -> String + Send + 'static,
 ) {
     let target = target.into();
+    // Tests never start a browser or a file manager: they read what would have opened.
+    #[cfg(test)]
+    {
+        let _ = (ctx, failure);
+        OPENED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(target.to_string_lossy().into_owned());
+    }
+    #[cfg(not(test))]
+    open_detached(ctx, target, failure);
+}
+
+#[cfg(not(test))]
+fn open_detached(
+    ctx: &egui::Context,
+    target: OsString,
+    failure: impl FnOnce(String) -> String + Send + 'static,
+) {
     let shown = target.to_string_lossy().into_owned();
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
@@ -32,6 +51,16 @@ pub fn open(
     if let Err(error) = spawned {
         push_failure(format!("Could not open '{shown}': {error}"));
     }
+}
+
+/// What tests asked to open, oldest first.
+#[cfg(test)]
+static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What was asked to open since the last call (tests only: nothing is opened there).
+#[cfg(test)]
+pub fn take_opened() -> Vec<String> {
+    std::mem::take(&mut *OPENED.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn push_failure(message: String) {

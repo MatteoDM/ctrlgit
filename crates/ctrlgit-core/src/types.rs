@@ -410,6 +410,16 @@ pub struct RepoInfo {
 pub struct Identity {
     pub name: String,
     pub email: String,
+    /// `user.signingKey`: the key commits are signed with; empty, git's default (the GPG key
+    /// matching the committer's email; SSH signing has none).
+    #[serde(default, rename = "signingKey")]
+    pub signing_key: String,
+    /// `gpg.format`: `openpgp` (also when empty, git's default), `ssh` or `x509`.
+    #[serde(default, rename = "signingFormat")]
+    pub signing_format: String,
+    /// `commit.gpgSign`: git signs every commit unless told `--no-gpg-sign`.
+    #[serde(default, rename = "signCommits")]
+    pub sign_commits: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

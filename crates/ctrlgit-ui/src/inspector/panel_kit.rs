@@ -91,6 +91,7 @@ pub fn message_editor(
     summary: &mut String,
     description: &mut String,
     summary_hint: &str,
+    focus: bool,
 ) -> bool {
     // A summary getting long shows its length beside the field, which makes room for it:
     // nothing is ever drawn over the text.
@@ -109,6 +110,9 @@ pub fn message_editor(
                     .id_salt((id, "summary"))
                     .hint_text(summary_hint),
             );
+            if focus {
+                field.request_focus();
+            }
             if let Some((text, color)) = note {
                 ui.add(
                     egui::Label::new(egui::RichText::new(text).font(font_small()).color(color))

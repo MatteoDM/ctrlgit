@@ -322,6 +322,7 @@ fn token_row(
                     .hint_text("Paste the token...")
                     .desired_width(280.0),
             );
+            crate::icons::name_field(ui, &response, "Token");
             if response.changed() {
                 state.forge_test_status = None;
                 changed = true;
@@ -785,17 +786,19 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
         }
     });
     ui.horizontal(|ui| {
-        ui.add(
+        let named_field = ui.add(
             egui::TextEdit::singleline(&mut state.custom_host_input)
                 .hint_text("https://git.company.com")
                 .desired_width(220.0),
         );
-        ui.add(
+        crate::icons::name_field(ui, &named_field, "Server URL");
+        let named_field = ui.add(
             egui::TextEdit::singleline(&mut state.custom_token_input)
                 .password(true)
                 .hint_text("Personal Access Token")
                 .desired_width(200.0),
         );
+        crate::icons::name_field(ui, &named_field, "Personal Access Token");
         if ui.button("\u{E3D4} Add Server").clicked() && !state.custom_host_input.trim().is_empty()
         {
             let kind = state.custom_kind_input;

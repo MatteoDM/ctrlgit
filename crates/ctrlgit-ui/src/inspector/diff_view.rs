@@ -1851,11 +1851,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         if !rect.intersects(clip) {
             continue;
         }
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(3), hunk_bg());
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            hunk_bg(),
+        );
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Stroke::new(1.0, hunk_border()),
             egui::epaint::StrokeKind::Inside,
         );
@@ -1890,11 +1893,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 let stroke =
                     Stroke::new(1.0, color.gamma_multiply(if hovered { 0.90 } else { 0.60 }));
                 let text_col = if hovered { text_bright() } else { color };
-                ui.painter()
-                    .rect_filled(btn_rect, CornerRadius::same(3), fill);
+                ui.painter().rect_filled(
+                    btn_rect,
+                    CornerRadius::same(crate::theme::RADIUS_ROW),
+                    fill,
+                );
                 ui.painter().rect_stroke(
                     btn_rect,
-                    CornerRadius::same(3),
+                    CornerRadius::same(crate::theme::RADIUS_ROW),
                     stroke,
                     egui::epaint::StrokeKind::Inside,
                 );
@@ -2582,7 +2588,7 @@ fn selection_menu(
         if ui
             .add_enabled(
                 selected.is_some(),
-                egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+                egui::Button::new("Copy").shortcut_text(crate::keys::Shortcut::Copy.label()),
             )
             .clicked()
         {
@@ -2592,7 +2598,10 @@ fn selection_menu(
             ui.close();
         }
         if ui
-            .add(egui::Button::new("Select All").shortcut_text("Ctrl+A"))
+            .add(
+                egui::Button::new("Select All")
+                    .shortcut_text(crate::keys::Shortcut::SelectAll.label()),
+            )
             .clicked()
         {
             state.view.select_all(view.doc);

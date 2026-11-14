@@ -20,6 +20,7 @@ impl CtrlGitApp {
             self.applied_accounts = Some(self.config.integrations.clone());
         }
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
+        self.keep_git_checked();
         // Three string comparisons a frame; only a change rebuilds `GIT_SSH_COMMAND`.
         ctrlgit_core::ssh::set_ssh(
             &self.config.ssh_mode,
@@ -244,6 +245,7 @@ impl CtrlGitApp {
                     Some(JobFollowUp::Commit {
                         summary,
                         description,
+                        ..
                     }),
                 ) => {
                     self.restore_commit_message(summary, description);

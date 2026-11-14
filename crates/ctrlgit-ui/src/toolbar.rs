@@ -15,6 +15,7 @@
 
 use crate::icons::*;
 use crate::inspector::diff_view::DiffMode;
+use crate::keys::Shortcut;
 use crate::theme::*;
 use egui::{Response, Ui, vec2};
 
@@ -74,23 +75,27 @@ fn steps(
 
 /// Chevrons: the previous or the next file of the list.
 pub fn file_steps(ui: &mut Ui) -> Option<bool> {
+    let previous = Shortcut::PreviousFile.hint("Previous File");
+    let next = Shortcut::NextFile.hint("Next File");
     steps(
         ui,
         ICON,
         true,
-        (Codicon::ChevronUp, "Previous File (Alt+Up)"),
-        (Codicon::ChevronDown, "Next File (Alt+Down)"),
+        (Codicon::ChevronUp, &previous),
+        (Codicon::ChevronDown, &next),
     )
 }
 
 /// Chevrons: the previous or the next conflicted file.
 pub fn conflict_file_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
+    let previous = Shortcut::PreviousFile.hint("Previous conflicted file");
+    let next = Shortcut::NextFile.hint("Next conflicted file");
     steps(
         ui,
         ICON,
         enabled,
-        (Codicon::ChevronUp, "Previous conflicted file (Alt+Up)"),
-        (Codicon::ChevronDown, "Next conflicted file (Alt+Down)"),
+        (Codicon::ChevronUp, &previous),
+        (Codicon::ChevronDown, &next),
     )
 }
 
@@ -159,7 +164,7 @@ pub fn wrap_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
         ICON,
         enabled,
         on,
-        "Word Wrap (Alt+Z)",
+        &Shortcut::WordWrap.hint("Word Wrap"),
     )
     .clicked()
 }
@@ -180,7 +185,14 @@ pub fn whitespace_toggle(ui: &mut Ui, shown: bool, enabled: bool) -> bool {
 
 /// Opens the Ctrl+F bar of the view.
 pub fn find_button(ui: &mut Ui, enabled: bool) -> bool {
-    codicon_icon_button_enabled(ui, Codicon::Search, ICON, enabled, "Find (Ctrl+F)").clicked()
+    codicon_icon_button_enabled(
+        ui,
+        Codicon::Search,
+        ICON,
+        enabled,
+        &crate::keys::Shortcut::Find.hint("Find"),
+    )
+    .clicked()
 }
 
 pub fn blame_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
@@ -188,17 +200,15 @@ pub fn blame_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
         .clicked()
 }
 
+/// The name of the button that edits the file: "Edit File (Ctrl+S saves)".
+pub fn edit_file_label() -> String {
+    format!("Edit File ({} saves)", Shortcut::Save.label())
+}
+
 /// The working-tree copy of the file, in the built-in editor.
 pub fn edit_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
-    codicon_icon_toggle_button_enabled(
-        ui,
-        Codicon::Edit,
-        ICON,
-        enabled,
-        on,
-        "Edit File (Ctrl+S saves)",
-    )
-    .clicked()
+    codicon_icon_toggle_button_enabled(ui, Codicon::Edit, ICON, enabled, on, &edit_file_label())
+        .clicked()
 }
 
 /// The file as a commit has it, which can't be edited.
@@ -254,7 +264,7 @@ pub fn edit_state(ui: &mut Ui, dirty: bool) -> bool {
         ("Editing", info())
     };
     let save = egui::Button::new(
-        egui::RichText::new("Save (Ctrl+S)")
+        egui::RichText::new(crate::keys::Shortcut::Save.hint("Save"))
             .font(font_small())
             .color(if dirty { success() } else { text_dim() })
             .strong(),

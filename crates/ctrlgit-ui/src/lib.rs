@@ -11,6 +11,7 @@ pub mod fit;
 pub mod graph;
 pub mod icons;
 pub mod inspector;
+pub mod keys;
 pub mod modals;
 pub mod rebase_editor;
 pub mod settings;

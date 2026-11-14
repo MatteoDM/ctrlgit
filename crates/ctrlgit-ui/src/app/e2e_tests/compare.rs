@@ -137,17 +137,17 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
                 |app: &CtrlGitApp| app.compare_selected_file.as_ref().map(|f| f.path.clone());
             // Folders first, as the tree lists them.
             assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
-            d.click_label("Next File (Alt+Down)");
+            d.click_label(&crate::keys::Shortcut::NextFile.hint("Next File"));
             assert_eq!(selected(&d.app).as_deref(), Some("a.txt"));
             d.settle();
-            d.click_label("Next File (Alt+Down)");
+            d.click_label(&crate::keys::Shortcut::NextFile.hint("Next File"));
             assert_eq!(
                 selected(&d.app).as_deref(),
                 Some("dir/ws.txt"),
                 "wraps around to the first file"
             );
             d.settle();
-            d.click_label("Previous File (Alt+Up)");
+            d.click_label(&crate::keys::Shortcut::PreviousFile.hint("Previous File"));
             assert_eq!(
                 selected(&d.app).as_deref(),
                 Some("a.txt"),
@@ -448,7 +448,7 @@ fn e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view() {
             };
             let unwrapped = long_rows(&d);
             assert!(unwrapped > 0);
-            d.click_label("Word Wrap (Alt+Z)");
+            d.click_label(&crate::keys::Shortcut::WordWrap.hint("Word Wrap"));
             assert!(d.app.config.diff_word_wrap);
             d.settle();
             d.settle();
@@ -553,7 +553,10 @@ fn e2e_previous_comes_before_next_in_the_diff_and_compare_headers() {
             d.settle();
             open_compare(&mut d);
             assert!(
-                x_of(&d, "Previous File (Alt+Up)") < x_of(&d, "Next File (Alt+Down)"),
+                x_of(
+                    &d,
+                    &crate::keys::Shortcut::PreviousFile.hint("Previous File")
+                ) < x_of(&d, &crate::keys::Shortcut::NextFile.hint("Next File")),
                 "the Compare bar"
             );
         },
@@ -848,12 +851,12 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
             assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
             assert!(!d.app.editor_edit_mode);
             assert!(
-                d.has("Edit File (Ctrl+S saves)"),
+                d.has(&crate::toolbar::edit_file_label()),
                 "{:?}",
                 d.visible_labels()
             );
 
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             assert!(d.app.editor_edit_mode);
             assert!(d.has("Editing"), "{:?}", d.visible_labels());
 
@@ -1050,7 +1053,7 @@ fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
             let mut d = Driver::open(&repo);
             open_compare(&mut d);
             d.click_label("a.txt");
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
             assert_eq!(
                 d.app.active_tab,
@@ -1076,7 +1079,7 @@ fn e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream() {
                 "one\ntwo\nthree\n"
             );
 
-            d.click_label("Next File (Alt+Down)");
+            d.click_label(&crate::keys::Shortcut::NextFile.hint("Next File"));
             assert_eq!(
                 d.app.compare_editing.as_deref(),
                 Some("dir/c.txt"),
@@ -1127,7 +1130,7 @@ fn e2e_compare_with_the_working_tree() {
         assert!(d.app.compare_diff_cache["dir/b.txt"].contains("+bee changed"));
 
         d.click_label("b.txt");
-        d.click_label("Edit File (Ctrl+S saves)");
+        d.click_label(&crate::toolbar::edit_file_label());
         d.app
             .editors
             .get_mut("dir/b.txt")
@@ -1233,7 +1236,7 @@ fn e2e_compare_steps_through_changes_from_file_to_file() {
             d.settle();
 
             // The chevrons still go from file to file.
-            d.click_label("Next File (Alt+Down)");
+            d.click_label(&crate::keys::Shortcut::NextFile.hint("Next File"));
             d.settle();
             assert_eq!(
                 d.app
@@ -1258,7 +1261,7 @@ fn e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once() {
             open_compare(&mut d);
             d.click_label("a.txt");
             fs::write(repo.join("a.txt"), b"\xff\xfe not utf-8\n").unwrap();
-            d.click_label("Edit File (Ctrl+S saves)");
+            d.click_label(&crate::toolbar::edit_file_label());
             assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
             let says = |d: &Driver, what: &str| d.visible_labels().iter().any(|l| l.contains(what));
             assert!(says(&d, "is not UTF-8 text"), "{:?}", d.visible_labels());

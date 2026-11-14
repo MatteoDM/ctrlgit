@@ -590,7 +590,8 @@ impl InitForm {
                 .max_height(ui_px(40.0))
                 .show(&mut bottom_ui, |ui| {
                     ui.horizontal_top(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        let (icon, _) =
+                            ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                         paint_codicon(ui.painter(), icon, Codicon::Error, danger());
                         ui.add(
                             egui::Label::new(
@@ -669,11 +670,12 @@ impl InitForm {
         ui.horizontal(|ui| {
             row_label(ui, "Create in");
             let browse_w = ui_px(86.0);
-            ui.add(
+            let named_field = ui.add(
                 egui::TextEdit::singleline(parent)
                     .hint_text("~/Work")
                     .desired_width((ui.available_width() - browse_w - 8.0).max(60.0)),
             );
+            crate::icons::name_field(ui, &named_field, "Create in");
             if ui
                 .add_sized(
                     vec2(browse_w, ui.spacing().interact_size.y),
@@ -687,38 +689,40 @@ impl InitForm {
         });
         ui.horizontal(|ui| {
             row_label(ui, "Name");
-            ui.add(
+            let named_field = ui.add(
                 egui::TextEdit::singleline(&mut self.name)
                     .hint_text("new-repository")
                     .desired_width(f32::INFINITY),
             );
+            crate::icons::name_field(ui, &named_field, "Name");
         });
         ui.horizontal(|ui| {
             row_label(ui, "Description");
-            ui.add(
+            let named_field = ui.add(
                 egui::TextEdit::singleline(&mut self.description)
                     .hint_text("What it is for (optional)")
                     .desired_width(f32::INFINITY),
             );
+            crate::icons::name_field(ui, &named_field, "Description");
         });
         ui.horizontal(|ui| {
             row_label(ui, "First branch");
-            if ui
+            let field = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.branch)
                         .hint_text("main")
                         .desired_width(f32::INFINITY),
                 )
-                .on_hover_text("Git's init.defaultBranch, or main when it is not set")
-                .changed()
-            {
+                .on_hover_text("Git's init.defaultBranch, or main when it is not set");
+            crate::icons::name_field(ui, &field, "First branch");
+            if field.changed() {
                 self.branch_edited = true;
             }
         });
 
         let problem = self.checked_problem(parent);
         ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
             let (icon, color, text) = match &problem {
                 Some(problem) => (Codicon::Warning, warning(), problem.clone()),
                 None if self.name.trim().is_empty() => (
@@ -772,14 +776,13 @@ impl InitForm {
         if self.license.is_some() {
             ui.horizontal(|ui| {
                 row_label(ui, "Copyright holder");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.license_holder)
-                            .hint_text("Your name or your organization's")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.license_holder)
+                        .hint_text("Your name or your organization's")
+                        .desired_width(f32::INFINITY),
+                );
+                crate::icons::name_field(ui, &field, "Copyright holder");
+                if field.changed() {
                     self.holder_edited = true;
                 }
             });
@@ -803,15 +806,17 @@ impl InitForm {
         );
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.commit, "First commit");
-            ui.add_enabled(
-                self.commit,
-                egui::TextEdit::singleline(&mut self.commit_message)
-                    .hint_text("Initial commit")
-                    .desired_width(f32::INFINITY),
-            )
-            .on_hover_text(
-                "Commits the files above only: what the folder already has stays untracked",
-            );
+            let field = ui
+                .add_enabled(
+                    self.commit,
+                    egui::TextEdit::singleline(&mut self.commit_message)
+                        .hint_text("Initial commit")
+                        .desired_width(f32::INFINITY),
+                )
+                .on_hover_text(
+                    "Commits the files above only: what the folder already has stays untracked",
+                );
+            crate::icons::name_field(ui, &field, "First commit message");
         });
 
         ui.add_space(6.0);
@@ -843,11 +848,12 @@ impl InitForm {
             RemoteChoice::Url => {
                 ui.horizontal(|ui| {
                     row_label(ui, "Remote URL");
-                    ui.add(
+                    let named_field = ui.add(
                         egui::TextEdit::singleline(&mut self.remote_url)
                             .hint_text("https://github.com/owner/repository.git")
                             .desired_width(f32::INFINITY),
                     );
+                    crate::icons::name_field(ui, &named_field, "Remote URL");
                 });
             }
             RemoteChoice::Service => self.render_service(ui, config, label_w),
@@ -855,11 +861,12 @@ impl InitForm {
         if self.remote != RemoteChoice::None {
             ui.horizontal(|ui| {
                 row_label(ui, "Remote name");
-                ui.add(
+                let named_field = ui.add(
                     egui::TextEdit::singleline(&mut self.remote_name)
                         .hint_text("origin")
                         .desired_width(ui_px(140.0)),
                 );
+                crate::icons::name_field(ui, &named_field, "Remote name");
             });
             ui.add_enabled(
                 self.commit,
@@ -1030,11 +1037,12 @@ impl InitForm {
     fn render_gitignores(&mut self, ui: &mut Ui) {
         section(ui, ".gitignore templates");
         ui.horizontal(|ui| {
-            ui.add(
+            let named_field = ui.add(
                 egui::TextEdit::singleline(&mut self.gitignore_search)
                     .hint_text("Search .gitignore templates")
                     .desired_width((ui.available_width() - ui_px(60.0)).max(60.0)),
             );
+            crate::icons::name_field(ui, &named_field, "Search .gitignore templates");
             if ui
                 .add_enabled(!self.gitignores.is_empty(), egui::Button::new("Clear"))
                 .on_hover_text("No template")

@@ -656,7 +656,7 @@ impl HostingBrowser {
                     };
                     let icon_rect = Rect::from_center_size(
                         pos2(rect.left() + 14.0, rect.center().y),
-                        vec2(14.0, 14.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(&painter, icon_rect, icon, color);
                     let left = rect.left() + 28.0;
@@ -1001,11 +1001,12 @@ impl HostingBrowser {
                 );
             },
             |ui| {
-                ui.add(
+                let named_field = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search repositories")
                         .desired_width(ui.available_width()),
                 );
+                crate::icons::name_field(ui, &named_field, "Search repositories");
             },
         );
         if listing.truncated {

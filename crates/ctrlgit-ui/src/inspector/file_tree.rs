@@ -350,14 +350,17 @@ pub fn render_repo_tree_node_actions(
             }
             let top = ui.cursor().min.y;
             let is_open = expanded_folders.contains(path);
-            let row_h = ui_px(22.0);
+            let row_h = crate::theme::list_row_h();
             let indent = depth as f32 * 14.0;
             let (row_rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
 
             if resp.hovered() {
-                ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                ui.painter().rect_filled(
+                    row_rect,
+                    CornerRadius::same(crate::theme::RADIUS_ROW),
+                    bg_hover(),
+                );
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -424,7 +427,7 @@ pub fn render_repo_tree_node_actions(
             // Folder icon
             let folder_rect = Rect::from_center_size(
                 pos2(row_rect.left() + indent + 24.0, row_rect.center().y),
-                vec2(14.0, 14.0),
+                crate::theme::icon_size(),
             );
             paint_folder_icon(ui.painter(), folder_rect, is_open);
 
@@ -468,7 +471,7 @@ pub fn render_repo_tree_node_actions(
         }
         TreeNode::File { name, file } => {
             let is_selected = selected_file_path == Some(&file.path);
-            let row_h = ui_px(22.0);
+            let row_h = crate::theme::list_row_h();
             if super::panel_kit::skip_offscreen_row(ui, row_h) {
                 return None;
             }
@@ -479,15 +482,18 @@ pub fn render_repo_tree_node_actions(
             if is_selected {
                 paint_azzurrino_selection(ui.painter(), row_rect);
             } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                ui.painter().rect_filled(
+                    row_rect,
+                    CornerRadius::same(crate::theme::RADIUS_ROW),
+                    bg_hover(),
+                );
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
             // File icon based on extension (aligned with folder icon: indent + 24.0)
             let icon_rect = Rect::from_center_size(
                 pos2(row_rect.left() + indent + 24.0, row_rect.center().y),
-                vec2(14.0, 14.0),
+                crate::theme::icon_size(),
             );
             paint_file_icon(ui.painter(), icon_rect, name);
 
@@ -719,8 +725,11 @@ pub fn render_commit_tree_node(
                         Sense::click(),
                     );
                     if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(crate::theme::RADIUS_SMALL),
+                            bg_hover(),
+                        );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     let icon_rect = Rect::from_min_size(
@@ -807,8 +816,11 @@ pub fn render_commit_tree_node(
                     *scroll_to_selected = false;
                 }
             } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+                ui.painter().rect_filled(
+                    row_rect,
+                    CornerRadius::same(crate::theme::RADIUS_SMALL),
+                    bg_hover(),
+                );
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -821,8 +833,11 @@ pub fn render_commit_tree_node(
 
             // File icon
             let f_rect = Rect::from_min_size(
-                pos2(row_rect.left() + 24.0, row_rect.center().y - 7.0),
-                vec2(14.0, 14.0),
+                pos2(
+                    row_rect.left() + 24.0,
+                    row_rect.center().y - crate::theme::icon_px() / 2.0,
+                ),
+                crate::theme::icon_size(),
             );
             paint_file_icon(ui.painter(), f_rect, name);
 
@@ -920,7 +935,7 @@ pub fn render_working_tree_node(
                     );
                     if resp.hovered() {
                         ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+                            .rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     let icon_rect = Rect::from_min_size(
@@ -1069,8 +1084,11 @@ pub fn render_working_tree_node(
                     *scroll_to_selected = false;
                 }
             } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+                ui.painter().rect_filled(
+                    row_rect,
+                    CornerRadius::same(crate::theme::RADIUS_SMALL),
+                    bg_hover(),
+                );
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
 
@@ -1268,8 +1286,11 @@ pub fn render_working_tree_node(
 
             // File icon
             let f_rect = Rect::from_min_size(
-                pos2(row_rect.left() + 24.0, row_rect.center().y - 7.0),
-                vec2(14.0, 14.0),
+                pos2(
+                    row_rect.left() + 24.0,
+                    row_rect.center().y - crate::theme::icon_px() / 2.0,
+                ),
+                crate::theme::icon_size(),
             );
             paint_file_icon(ui.painter(), f_rect, name);
 

@@ -1,6 +1,17 @@
+//! The command palette (Ctrl+Shift+P), Quick Open (Ctrl+P) and the second step some commands
+//! take (a branch to switch to, a repository to open).
+//!
+//! Every command says when it applies ([`PaletteCommand::unavailable`], from a
+//! [`PaletteContext`] the app fills from what it already holds: no git and no disk here). With
+//! nothing typed the list shows what can run now, the commands used last first; a search also
+//! lists, dimmed at the end, the commands that can't run now with the reason, so a command
+//! looked for is never just missing. The rules a new command follows are in the
+//! `feature-completeness` skill; `tests` below hold them.
+
 use crate::icons::{Codicon, paint_codicon};
+use crate::keys::Shortcut;
 use crate::theme::{
-    font_body, font_small, paint_row_bg, text_dim, text_muted, text_primary, ui_px,
+    font_body, font_small, paint_row_bg, success, text_dim, text_muted, text_primary, ui_px,
 };
 use egui::{Color32, Key, Rect, RichText, Sense, pos2, vec2};
 use std::path::Path;
@@ -9,31 +20,129 @@ use std::path::Path;
 pub enum PaletteMode {
     Files,
     Commands,
+    /// The second step of a command: one of [`CommandPaletteModal::pick_items`].
+    Pick,
 }
 
+/// What a command's second step picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickKind {
+    SwitchBranch,
+    MergeIntoCurrent,
+    RebaseCurrentOnto,
+    DeleteBranch,
+    /// The branch a pull request of the current branch goes into.
+    PullRequestBase,
+    OpenRecent,
+}
+
+/// A row of the second step: what it shows and what it gives back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickItem {
+    pub label: String,
+    /// Shown dimmed after the label (a remote branch's remote, a repository's folder).
+    pub detail: String,
+    pub value: String,
+}
+
+/// What the palette knows of the window when it lists the commands, read by the app from what
+/// it already holds (the repository's state, the open tabs): never git or the disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaletteContext {
+    pub has_repo: bool,
+    pub has_commits: bool,
+    /// HEAD is on a branch (not detached, not unborn).
+    pub on_branch: bool,
+    pub has_remotes: bool,
+    /// A remote of GitHub, GitLab or Azure DevOps, where a pull request can open.
+    pub forge_remote: bool,
+    pub local_branches: usize,
+    pub has_staged: bool,
+    pub has_unstaged: bool,
+    pub has_stashes: bool,
+    pub has_submodules: bool,
+    /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
+    pub operation: Option<String>,
+    pub has_conflicts: bool,
+    pub bisecting: bool,
+    pub redo_available: bool,
+    pub repo_tabs: usize,
+    pub has_recent_repos: bool,
+    pub path_filter: bool,
+    pub anything_hidden: bool,
+    /// A diff is shown, whose Hex view can be toggled.
+    pub diff_shown: bool,
+    pub editor_available: bool,
+    pub signoff: bool,
+    pub sign_commits: bool,
+    pub word_wrap: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaletteCommand {
     Fetch,
     Pull,
+    PullMerge,
+    PullRebase,
+    PullFastForwardOnly,
+    PullFrom,
     Push,
+    PushTo,
+    SwitchBranch,
     CreateBranch,
+    RenameCurrentBranch,
+    DeleteBranch,
+    MergeIntoCurrent,
+    RebaseCurrentOnto,
     CreateTag,
-    StashSave,
-    StashPop,
+    Commit,
+    CommitAndPush,
+    AmendLastCommit,
     StageAll,
     UnstageAll,
+    DiscardAll,
+    StashSave,
+    StashStaged,
+    StashPop,
+    StashApplyLatest,
+    ClearStashes,
+    ContinueOperation,
+    SkipCommit,
+    AbortOperation,
+    BisectStart,
+    BisectGood,
+    BisectBad,
+    BisectSkip,
+    BisectStop,
+    BisectShow,
     Refresh,
     FindInGraph,
+    ShowGraph,
+    ShowWorkingChanges,
     ToggleSidebar,
     ToggleInspector,
     ToggleConsole,
     ToggleTerminal,
     ToggleWordWrap,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
     Undo,
     Redo,
     OpenRepo,
+    OpenRecent,
     CloneRepo,
+    InitRepo,
+    RevealInFileManager,
+    OpenInTerminal,
+    OpenInEditor,
     OpenSettings,
+    OpenIdentitySettings,
+    OpenAccountsSettings,
+    OpenSshSettings,
+    OpenThemeSettings,
+    OpenAiSettings,
+    OpenShortcuts,
     ClearPathFilter,
     AddRemote,
     PruneRemotes,
@@ -46,11 +155,13 @@ pub enum PaletteCommand {
     AddSubmodule,
     SyncAllSubmodules,
     UpdateAllSubmodules,
+    AddWorktree,
     PruneWorktrees,
     OpenReflog,
     ApplyPatch,
     ExportWorkingPatch,
     ExportArchive,
+    CreatePullRequest,
     CheckoutPullRequest,
     RefreshPullRequests,
     UnmuteAllBranches,
@@ -69,217 +180,455 @@ pub enum PaletteCommand {
     OpenCompare,
 }
 
+/// The categories a title starts with, as VS Code writes them: "Git: Push".
+pub const TITLE_PREFIXES: &[&str] = &[
+    "Git: ",
+    "Git LFS: ",
+    "Bisect: ",
+    "File: ",
+    "Edit: ",
+    "View: ",
+    "Tabs: ",
+    "Preferences: ",
+    "AI: ",
+];
+
 impl PaletteCommand {
+    /// Every command, in the order the list shows them with nothing typed.
     pub const ALL: &'static [PaletteCommand] = &[
         PaletteCommand::Fetch,
         PaletteCommand::Pull,
         PaletteCommand::Push,
-        PaletteCommand::CreateBranch,
-        PaletteCommand::CreateTag,
-        PaletteCommand::StashSave,
-        PaletteCommand::StashPop,
+        PaletteCommand::Commit,
+        PaletteCommand::CommitAndPush,
+        PaletteCommand::AmendLastCommit,
         PaletteCommand::StageAll,
         PaletteCommand::UnstageAll,
+        PaletteCommand::DiscardAll,
+        PaletteCommand::SwitchBranch,
+        PaletteCommand::CreateBranch,
+        PaletteCommand::RenameCurrentBranch,
+        PaletteCommand::DeleteBranch,
+        PaletteCommand::MergeIntoCurrent,
+        PaletteCommand::RebaseCurrentOnto,
+        PaletteCommand::ContinueOperation,
+        PaletteCommand::SkipCommit,
+        PaletteCommand::AbortOperation,
+        PaletteCommand::PullMerge,
+        PaletteCommand::PullRebase,
+        PaletteCommand::PullFastForwardOnly,
+        PaletteCommand::PullFrom,
+        PaletteCommand::PushTo,
+        PaletteCommand::CreateTag,
+        PaletteCommand::StashSave,
+        PaletteCommand::StashStaged,
+        PaletteCommand::StashPop,
+        PaletteCommand::StashApplyLatest,
+        PaletteCommand::ClearStashes,
+        PaletteCommand::CreatePullRequest,
+        PaletteCommand::CheckoutPullRequest,
+        PaletteCommand::RefreshPullRequests,
+        PaletteCommand::Undo,
+        PaletteCommand::Redo,
         PaletteCommand::Refresh,
         PaletteCommand::FindInGraph,
+        PaletteCommand::ShowGraph,
+        PaletteCommand::ShowWorkingChanges,
+        PaletteCommand::OpenCompare,
+        PaletteCommand::OpenReflog,
         PaletteCommand::ToggleSidebar,
         PaletteCommand::ToggleInspector,
         PaletteCommand::ToggleConsole,
         PaletteCommand::ToggleTerminal,
         PaletteCommand::ToggleWordWrap,
-        PaletteCommand::Undo,
-        PaletteCommand::Redo,
-        PaletteCommand::OpenRepo,
-        PaletteCommand::CloneRepo,
-        PaletteCommand::OpenSettings,
-        PaletteCommand::ClearPathFilter,
-        PaletteCommand::AddRemote,
-        PaletteCommand::PruneRemotes,
-        PaletteCommand::ToggleCommitSignoff,
-        PaletteCommand::ToggleCommitGpgSign,
         PaletteCommand::ToggleHexDiff,
-        PaletteCommand::ManageLocallyIgnored,
-        PaletteCommand::ClearAssumeUnchanged,
-        PaletteCommand::ClearSkipWorktree,
-        PaletteCommand::AddSubmodule,
-        PaletteCommand::SyncAllSubmodules,
-        PaletteCommand::UpdateAllSubmodules,
-        PaletteCommand::PruneWorktrees,
-        PaletteCommand::OpenReflog,
-        PaletteCommand::OpenCompare,
-        PaletteCommand::ApplyPatch,
-        PaletteCommand::ExportWorkingPatch,
-        PaletteCommand::ExportArchive,
-        PaletteCommand::CheckoutPullRequest,
-        PaletteCommand::RefreshPullRequests,
-        PaletteCommand::UnmuteAllBranches,
-        PaletteCommand::ViewLfsLocks,
-        PaletteCommand::LfsPrune,
-        PaletteCommand::LfsPull,
-        PaletteCommand::LfsFetchAll,
-        PaletteCommand::LfsOpenSettings,
-        PaletteCommand::RerereRun,
-        PaletteCommand::RerereToggle,
-        PaletteCommand::AiGenerateCommitMessage,
+        PaletteCommand::ZoomIn,
+        PaletteCommand::ZoomOut,
+        PaletteCommand::ActualSize,
+        PaletteCommand::OpenRepo,
+        PaletteCommand::OpenRecent,
+        PaletteCommand::CloneRepo,
+        PaletteCommand::InitRepo,
+        PaletteCommand::RevealInFileManager,
+        PaletteCommand::OpenInTerminal,
+        PaletteCommand::OpenInEditor,
         PaletteCommand::NewRepoTab,
         PaletteCommand::CloseRepoTab,
         PaletteCommand::NextRepoTab,
         PaletteCommand::PrevRepoTab,
+        PaletteCommand::OpenSettings,
+        PaletteCommand::OpenIdentitySettings,
+        PaletteCommand::OpenAccountsSettings,
+        PaletteCommand::OpenSshSettings,
+        PaletteCommand::OpenThemeSettings,
+        PaletteCommand::OpenAiSettings,
+        PaletteCommand::OpenShortcuts,
+        PaletteCommand::ToggleCommitSignoff,
+        PaletteCommand::ToggleCommitGpgSign,
+        PaletteCommand::AiGenerateCommitMessage,
+        PaletteCommand::BisectStart,
+        PaletteCommand::BisectGood,
+        PaletteCommand::BisectBad,
+        PaletteCommand::BisectSkip,
+        PaletteCommand::BisectStop,
+        PaletteCommand::BisectShow,
+        PaletteCommand::ClearPathFilter,
+        PaletteCommand::UnmuteAllBranches,
+        PaletteCommand::AddRemote,
+        PaletteCommand::PruneRemotes,
+        PaletteCommand::AddWorktree,
+        PaletteCommand::PruneWorktrees,
+        PaletteCommand::AddSubmodule,
+        PaletteCommand::SyncAllSubmodules,
+        PaletteCommand::UpdateAllSubmodules,
+        PaletteCommand::ManageLocallyIgnored,
+        PaletteCommand::ClearAssumeUnchanged,
+        PaletteCommand::ClearSkipWorktree,
+        PaletteCommand::ApplyPatch,
+        PaletteCommand::ExportWorkingPatch,
+        PaletteCommand::ExportArchive,
+        PaletteCommand::RerereRun,
+        PaletteCommand::RerereToggle,
+        PaletteCommand::ViewLfsLocks,
+        PaletteCommand::LfsPull,
+        PaletteCommand::LfsFetchAll,
+        PaletteCommand::LfsPrune,
+        PaletteCommand::LfsOpenSettings,
     ];
 
     pub fn title(&self) -> &'static str {
         match self {
             PaletteCommand::Fetch => "Git: Fetch All Remotes",
             PaletteCommand::Pull => "Git: Pull (as set in Settings → Pull mode)",
+            PaletteCommand::PullMerge => "Git: Pull (Merge)",
+            PaletteCommand::PullRebase => "Git: Pull (Rebase)",
+            PaletteCommand::PullFastForwardOnly => "Git: Pull (Fast-forward Only)",
+            PaletteCommand::PullFrom => "Git: Pull From…",
             PaletteCommand::Push => "Git: Push to Remote",
-            PaletteCommand::CreateBranch => "Git: Create New Branch...",
-            PaletteCommand::CreateTag => "Git: Create New Tag...",
-            PaletteCommand::StashSave => "Git: Stash Changes...",
-            PaletteCommand::StashPop => "Git: Pop Latest Stash",
+            PaletteCommand::PushTo => "Git: Push To…",
+            PaletteCommand::SwitchBranch => "Git: Switch to Branch…",
+            PaletteCommand::CreateBranch => "Git: Create New Branch…",
+            PaletteCommand::RenameCurrentBranch => "Git: Rename Current Branch…",
+            PaletteCommand::DeleteBranch => "Git: Delete Branch…",
+            PaletteCommand::MergeIntoCurrent => "Git: Merge Branch into Current…",
+            PaletteCommand::RebaseCurrentOnto => "Git: Rebase Current Branch onto…",
+            PaletteCommand::CreateTag => "Git: Create New Tag…",
+            PaletteCommand::Commit => "Git: Commit Staged Changes",
+            PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
+            PaletteCommand::AmendLastCommit => "Git: Amend Last Commit…",
             PaletteCommand::StageAll => "Git: Stage All Changes",
             PaletteCommand::UnstageAll => "Git: Unstage All Changes",
+            PaletteCommand::DiscardAll => "Git: Discard All Changes…",
+            PaletteCommand::StashSave => "Git: Stash Changes…",
+            PaletteCommand::StashStaged => "Git: Stash Staged Changes Only",
+            PaletteCommand::StashPop => "Git: Pop Latest Stash",
+            PaletteCommand::StashApplyLatest => "Git: Apply Latest Stash (keep it)",
+            PaletteCommand::ClearStashes => "Git: Clear All Stashes…",
+            PaletteCommand::ContinueOperation => {
+                "Git: Continue Merge / Rebase / Cherry-pick / Revert"
+            }
+            PaletteCommand::SkipCommit => "Git: Skip the Commit the Operation Stopped At…",
+            PaletteCommand::AbortOperation => "Git: Abort Merge / Rebase / Cherry-pick / Revert…",
+            PaletteCommand::BisectStart => "Bisect: Start (the current commit is broken)",
+            PaletteCommand::BisectGood => "Bisect: Mark the Commit Checked Out Good",
+            PaletteCommand::BisectBad => "Bisect: Mark the Commit Checked Out Bad",
+            PaletteCommand::BisectSkip => "Bisect: Skip the Commit Checked Out",
+            PaletteCommand::BisectStop => "Bisect: Stop and Go Back",
+            PaletteCommand::BisectShow => "Bisect: Show the Bisect View",
             PaletteCommand::Refresh => "View: Refresh Repository",
-            PaletteCommand::FindInGraph => "Find: Search Commits in Graph",
+            PaletteCommand::FindInGraph => "View: Find in Graph",
+            PaletteCommand::ShowGraph => "View: Show the Graph",
+            PaletteCommand::ShowWorkingChanges => "View: Show Working Changes",
             PaletteCommand::ToggleSidebar => "View: Toggle Sidebar Panel",
             PaletteCommand::ToggleInspector => "View: Toggle Inspector Panel",
             PaletteCommand::ToggleConsole => "View: Toggle Git Console Drawer",
             PaletteCommand::ToggleTerminal => "View: Toggle Terminal Drawer",
-            PaletteCommand::ToggleWordWrap => "Editor: Toggle Word Wrap",
+            PaletteCommand::ToggleWordWrap => "View: Toggle Word Wrap",
+            PaletteCommand::ZoomIn => "View: Zoom In",
+            PaletteCommand::ZoomOut => "View: Zoom Out",
+            PaletteCommand::ActualSize => "View: Actual Size",
             PaletteCommand::Undo => "Edit: Undo Git Action",
             PaletteCommand::Redo => "Edit: Redo Git Action",
-            PaletteCommand::OpenRepo => "File: Open Repository...",
-            PaletteCommand::CloneRepo => "File: Clone Repository...",
+            PaletteCommand::OpenRepo => "File: Open Repository…",
+            PaletteCommand::OpenRecent => "File: Open Recent Repository…",
+            PaletteCommand::CloneRepo => "File: Clone Repository…",
+            PaletteCommand::InitRepo => "File: Create New Repository…",
+            PaletteCommand::RevealInFileManager => "File: Reveal Repository in File Manager",
+            PaletteCommand::OpenInTerminal => "File: Open Repository in System Terminal",
+            PaletteCommand::OpenInEditor => "File: Open Repository in External Editor",
             PaletteCommand::OpenSettings => "Preferences: Open Settings",
-            PaletteCommand::ClearPathFilter => "Git: Clear Path Filter from Graph",
-            PaletteCommand::AddRemote => "Git: Add Remote...",
+            PaletteCommand::OpenIdentitySettings => "Preferences: Git Identity and Commit Signing",
+            PaletteCommand::OpenAccountsSettings => "Preferences: Cloud & Forge Accounts",
+            PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
+            PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",
+            PaletteCommand::OpenAiSettings => "Preferences: AI Assistant",
+            PaletteCommand::OpenShortcuts => "Preferences: Keyboard Shortcuts",
+            PaletteCommand::ClearPathFilter => "View: Clear Path Filter from Graph",
+            PaletteCommand::AddRemote => "Git: Add Remote…",
             PaletteCommand::PruneRemotes => "Git: Prune All Remotes",
             PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
-            PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit GPG Signing (-S)",
+            PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit Signing (GPG / SSH)",
             PaletteCommand::ToggleHexDiff => "View: Toggle Hex Diff Viewer (Binary / Hex)",
             PaletteCommand::ManageLocallyIgnored => {
-                "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)..."
+                "Git: Manage Locally Ignored Files (Assume-Unchanged / Skip-Worktree)…"
             }
             PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
             PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
-            PaletteCommand::AddSubmodule => "Git: Add Submodule...",
+            PaletteCommand::AddSubmodule => "Git: Add Submodule…",
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
             PaletteCommand::UpdateAllSubmodules => {
                 "Git: Update All Submodules (git submodule update --init --recursive)"
             }
+            PaletteCommand::AddWorktree => "Git: Add Worktree…",
             PaletteCommand::PruneWorktrees => {
                 "Git: Prune Worktrees (forget worktrees whose folder was deleted)"
             }
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
             PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
-            PaletteCommand::ApplyPatch => "Git: Apply Patch from File... (git apply / git am)",
-            PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch...",
+            PaletteCommand::ApplyPatch => "Git: Apply Patch from File… (git apply / git am)",
+            PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch…",
             PaletteCommand::ExportArchive => {
-                "Git: Export Repository / Commit as Archive (.zip / .tar.gz)..."
+                "Git: Export Repository / Commit as Archive (.zip / .tar.gz)…"
             }
-            PaletteCommand::CheckoutPullRequest => {
-                "Git: Browse & Checkout Pull Requests (gh / glab)..."
-            }
-            PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests (gh / glab)",
-            PaletteCommand::UnmuteAllBranches => "Git: Unmute All Branches in Graph",
-            PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files...",
+            PaletteCommand::CreatePullRequest => "Git: Create Pull Request…",
+            PaletteCommand::CheckoutPullRequest => "Git: Browse & Check Out Pull Requests…",
+            PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests",
+            PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
+            PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
             PaletteCommand::LfsPrune => {
                 "Git LFS: Prune Local LFS Objects (keeps the retention period of Settings)"
             }
             PaletteCommand::LfsPull => "Git LFS: Pull LFS Files for Current Branch (git lfs pull)",
             PaletteCommand::LfsFetchAll => "Git LFS: Fetch All LFS Objects (git lfs fetch --all)",
-            PaletteCommand::LfsOpenSettings => "Git LFS: Open Git LFS Settings...",
-            PaletteCommand::RerereRun => "Git rerere: Apply Recorded Resolutions (git rerere)",
+            PaletteCommand::LfsOpenSettings => "Git LFS: Open Git LFS Settings…",
+            PaletteCommand::RerereRun => "Git: Apply Recorded Conflict Resolutions (rerere)",
             PaletteCommand::RerereToggle => {
-                "Git rerere: Toggle Enable Auto-resolution (rerere.enabled)"
+                "Git: Toggle Reuse of Recorded Resolutions (rerere.enabled)"
             }
-            PaletteCommand::AiGenerateCommitMessage => {
-                "AI: Generate Commit Message from Staged Changes (Ollama / Claude / OpenAI / Gemini)"
-            }
-            PaletteCommand::NewRepoTab => "Tabs: New Repository Tab...",
+            PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message",
+            PaletteCommand::NewRepoTab => "Tabs: New Repository Tab…",
             PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
             PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
         }
     }
 
-    pub fn shortcut(&self) -> Option<&'static str> {
+    /// The window's shortcut for the command, named by [`crate::keys`] as the menus name it.
+    pub fn shortcut(&self) -> Option<Shortcut> {
         match self {
-            PaletteCommand::Refresh => Some("F5"),
-            PaletteCommand::FindInGraph => Some("Ctrl+F"),
-            PaletteCommand::ToggleSidebar => Some("Ctrl+Shift+B"),
-            PaletteCommand::ToggleInspector => Some("Ctrl+B"),
-            PaletteCommand::ToggleConsole => Some("Ctrl+J"),
-            PaletteCommand::ToggleWordWrap => Some("Alt+Z"),
-            PaletteCommand::Undo => Some("Ctrl+Z"),
-            PaletteCommand::Redo => Some("Ctrl+Y"),
-            PaletteCommand::OpenRepo => Some("Ctrl+O"),
-            PaletteCommand::CloneRepo => Some("Ctrl+Shift+O"),
-            PaletteCommand::OpenSettings => Some("Ctrl+,"),
-            PaletteCommand::OpenReflog => Some("Ctrl+H"),
-            PaletteCommand::NewRepoTab => Some("Ctrl+T"),
-            PaletteCommand::CloseRepoTab => Some("Ctrl+W"),
-            PaletteCommand::NextRepoTab => Some("Ctrl+Tab"),
-            PaletteCommand::PrevRepoTab => Some("Ctrl+Shift+Tab"),
+            PaletteCommand::Refresh => Some(Shortcut::Refresh),
+            PaletteCommand::FindInGraph => Some(Shortcut::Find),
+            PaletteCommand::ToggleSidebar => Some(Shortcut::ToggleSidebar),
+            PaletteCommand::ToggleInspector => Some(Shortcut::ToggleInspector),
+            PaletteCommand::ToggleConsole => Some(Shortcut::ToggleConsole),
+            PaletteCommand::ToggleWordWrap => Some(Shortcut::WordWrap),
+            PaletteCommand::ZoomIn => Some(Shortcut::ZoomIn),
+            PaletteCommand::ZoomOut => Some(Shortcut::ZoomOut),
+            PaletteCommand::ActualSize => Some(Shortcut::ActualSize),
+            PaletteCommand::Undo => Some(Shortcut::Undo),
+            PaletteCommand::Redo => Some(Shortcut::Redo),
+            PaletteCommand::Commit => Some(Shortcut::Commit),
+            PaletteCommand::OpenRepo => Some(Shortcut::OpenRepository),
+            PaletteCommand::CloneRepo => Some(Shortcut::CloneRepository),
+            PaletteCommand::OpenSettings => Some(Shortcut::Settings),
+            PaletteCommand::OpenReflog => Some(Shortcut::Reflog),
+            PaletteCommand::NewRepoTab => Some(Shortcut::NewTab),
+            PaletteCommand::CloseRepoTab => Some(Shortcut::CloseTab),
+            PaletteCommand::NextRepoTab => Some(Shortcut::NextTab),
+            PaletteCommand::PrevRepoTab => Some(Shortcut::PreviousTab),
+            _ => None,
+        }
+    }
+
+    /// Why the command can't run now, or `None` when it can.
+    pub fn unavailable(&self, c: &PaletteContext) -> Option<&'static str> {
+        use PaletteCommand::*;
+        const NO_REPO: &str = "Open a repository first";
+        const NO_REMOTE: &str = "This repository has no remote";
+        const DETACHED: &str = "HEAD is not on a branch";
+        const NO_COMMITS: &str = "The repository has no commit yet";
+        let needs_repo = !matches!(
+            self,
+            OpenRepo
+                | OpenRecent
+                | CloneRepo
+                | InitRepo
+                | NewRepoTab
+                | CloseRepoTab
+                | NextRepoTab
+                | PrevRepoTab
+                | OpenSettings
+                | OpenIdentitySettings
+                | OpenAccountsSettings
+                | OpenSshSettings
+                | OpenThemeSettings
+                | OpenAiSettings
+                | OpenShortcuts
+                | LfsOpenSettings
+                | ToggleSidebar
+                | ToggleInspector
+                | ToggleConsole
+                | ToggleTerminal
+                | ToggleWordWrap
+                | ZoomIn
+                | ZoomOut
+                | ActualSize
+                | ToggleCommitSignoff
+                | ToggleCommitGpgSign
+        );
+        if needs_repo && !c.has_repo {
+            return Some(NO_REPO);
+        }
+        let in_operation = c.operation.is_some();
+        match self {
+            Fetch | PruneRemotes | CheckoutPullRequest | RefreshPullRequests if !c.has_remotes => {
+                Some(NO_REMOTE)
+            }
+            Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom | Push | PushTo
+                if !c.has_remotes =>
+            {
+                Some(NO_REMOTE)
+            }
+            Pull | PullMerge | PullRebase | PullFastForwardOnly | Push | PushTo
+            | RenameCurrentBranch | CommitAndPush
+                if !c.on_branch =>
+            {
+                Some(DETACHED)
+            }
+            CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
+            Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
+            StageAll if !c.has_unstaged => Some("Every change is staged"),
+            UnstageAll | StashStaged if !c.has_staged => Some("Nothing is staged"),
+            DiscardAll | StashSave | AiGenerateCommitMessage | ExportWorkingPatch
+                if !c.has_staged && !c.has_unstaged =>
+            {
+                Some("The working tree is clean")
+            }
+            StashPop | StashApplyLatest | ClearStashes if !c.has_stashes => Some("No stashes"),
+            AmendLastCommit | SwitchBranch | MergeIntoCurrent | RebaseCurrentOnto
+            | DeleteBranch | CreateTag | BisectStart | CreateBranch | AddWorktree
+            | ExportArchive
+                if !c.has_commits =>
+            {
+                Some(NO_COMMITS)
+            }
+            MergeIntoCurrent | RebaseCurrentOnto if !c.on_branch => Some(DETACHED),
+            DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
+            ContinueOperation | AbortOperation if !in_operation => {
+                Some("No merge, rebase, cherry-pick or revert in progress")
+            }
+            ContinueOperation if c.has_conflicts => {
+                Some("Resolve the conflicts first, then mark them resolved")
+            }
+            SkipCommit
+                if !matches!(
+                    c.operation.as_deref(),
+                    Some("rebase" | "cherry-pick" | "revert" | "am")
+                ) =>
+            {
+                Some("No rebase, cherry-pick or revert stopped at a commit")
+            }
+            MergeIntoCurrent | RebaseCurrentOnto | SwitchBranch if in_operation => {
+                Some("Finish or abort the operation in progress first")
+            }
+            RerereRun if !c.has_conflicts => Some("No conflicts to resolve"),
+            BisectStart if c.bisecting => Some("A bisect is already running"),
+            BisectStart if in_operation => Some("Finish or abort the operation in progress first"),
+            BisectGood | BisectBad | BisectSkip | BisectStop if !c.bisecting => {
+                Some("No bisect is running")
+            }
+            CreatePullRequest if !c.on_branch => Some(DETACHED),
+            CreatePullRequest if !c.forge_remote => {
+                Some("No GitHub, GitLab or Azure DevOps remote")
+            }
+            SyncAllSubmodules | UpdateAllSubmodules if !c.has_submodules => Some("No submodules"),
+            Redo if !c.redo_available => Some("Nothing to redo"),
+            ClearPathFilter if !c.path_filter => Some("The graph is not filtered by a path"),
+            UnmuteAllBranches if !c.anything_hidden => Some("Nothing is hidden in the graph"),
+            ToggleHexDiff if !c.diff_shown => Some("Open a file's diff first"),
+            CloseRepoTab | NextRepoTab | PrevRepoTab if c.repo_tabs < 2 => {
+                Some("Only one repository is open")
+            }
+            OpenRecent if !c.has_recent_repos => Some("No recent repositories"),
+            OpenInEditor if !c.editor_available => {
+                Some("No external editor found: choose one in Settings → Editor")
+            }
+            _ => None,
+        }
+    }
+
+    /// The state of a command that turns something on or off, shown beside it.
+    pub fn state(&self, c: &PaletteContext) -> Option<bool> {
+        match self {
+            PaletteCommand::ToggleCommitSignoff => Some(c.signoff),
+            PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
+            PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
             _ => None,
         }
     }
 
     pub fn icon(&self) -> Codicon {
+        use PaletteCommand::*;
         match self {
-            PaletteCommand::Fetch => Codicon::RepoFetch,
-            PaletteCommand::Pull => Codicon::RepoPull,
-            PaletteCommand::Push => Codicon::RepoPush,
-            PaletteCommand::CreateBranch => Codicon::GitBranch,
-            PaletteCommand::CreateTag => Codicon::Tag,
-            PaletteCommand::StashSave => Codicon::Stash,
-            PaletteCommand::StashPop => Codicon::StashPop,
-            PaletteCommand::StageAll => Codicon::CheckAll,
-            PaletteCommand::UnstageAll => Codicon::Discard,
-            PaletteCommand::Refresh => Codicon::Refresh,
-            PaletteCommand::FindInGraph => Codicon::Search,
-            PaletteCommand::ToggleSidebar => Codicon::LayoutSidebarLeft,
-            PaletteCommand::ToggleInspector => Codicon::LayoutSidebarRight,
-            PaletteCommand::ToggleConsole => Codicon::Code,
-            PaletteCommand::ToggleTerminal => Codicon::Terminal,
-            PaletteCommand::ToggleWordWrap => Codicon::WordWrap,
-            PaletteCommand::Undo => Codicon::Undo,
-            PaletteCommand::Redo => Codicon::Redo,
-            PaletteCommand::OpenRepo => Codicon::FolderOpen,
-            PaletteCommand::CloneRepo => Codicon::Cloud,
-            PaletteCommand::OpenSettings => Codicon::Settings,
-            PaletteCommand::ClearPathFilter => Codicon::Filter,
-            PaletteCommand::AddRemote => Codicon::Cloud,
-            PaletteCommand::PruneRemotes => Codicon::RepoFetch,
-            PaletteCommand::ToggleCommitSignoff => Codicon::Edit,
-            PaletteCommand::ToggleCommitGpgSign => Codicon::Lock,
-            PaletteCommand::ToggleHexDiff => Codicon::Code,
-            PaletteCommand::ManageLocallyIgnored => Codicon::Eye,
-            PaletteCommand::ClearAssumeUnchanged => Codicon::Refresh,
-            PaletteCommand::ClearSkipWorktree => Codicon::Refresh,
-            PaletteCommand::AddSubmodule => Codicon::Folder,
-            PaletteCommand::SyncAllSubmodules => Codicon::Refresh,
-            PaletteCommand::UpdateAllSubmodules => Codicon::Refresh,
-            PaletteCommand::PruneWorktrees => Codicon::Folder,
-            PaletteCommand::OpenReflog => Codicon::History,
-            PaletteCommand::OpenCompare => Codicon::GitCompare,
-            PaletteCommand::ApplyPatch => Codicon::DiffUnified,
-            PaletteCommand::ExportWorkingPatch => Codicon::DiffSplit,
-            PaletteCommand::ExportArchive => Codicon::Folder,
-            PaletteCommand::CheckoutPullRequest => Codicon::GitFork,
-            PaletteCommand::RefreshPullRequests => Codicon::Refresh,
-            PaletteCommand::UnmuteAllBranches => Codicon::Eye,
-            PaletteCommand::ViewLfsLocks => Codicon::Lock,
-            PaletteCommand::LfsPrune => Codicon::Discard,
-            PaletteCommand::LfsPull => Codicon::ArrowDown,
-            PaletteCommand::LfsFetchAll => Codicon::Cloud,
-            PaletteCommand::LfsOpenSettings => Codicon::Settings,
-            PaletteCommand::RerereRun => Codicon::GitMerge,
-            PaletteCommand::RerereToggle => Codicon::Settings,
-            PaletteCommand::AiGenerateCommitMessage => Codicon::Edit,
-            PaletteCommand::NewRepoTab => Codicon::Add,
-            PaletteCommand::CloseRepoTab => Codicon::Close,
-            PaletteCommand::NextRepoTab => Codicon::ChevronRight,
-            PaletteCommand::PrevRepoTab => Codicon::ChevronUp,
+            Fetch | LfsFetchAll => Codicon::RepoFetch,
+            Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom => Codicon::RepoPull,
+            Push | PushTo | CommitAndPush => Codicon::RepoPush,
+            SwitchBranch | CreateBranch | RenameCurrentBranch | DeleteBranch => Codicon::GitBranch,
+            MergeIntoCurrent | RerereRun | ContinueOperation => Codicon::GitMerge,
+            RebaseCurrentOnto => Codicon::GitCommit,
+            CreateTag => Codicon::Tag,
+            Commit | AmendLastCommit => Codicon::GitCommit,
+            StashSave | StashStaged => Codicon::Stash,
+            StashPop | StashApplyLatest => Codicon::StashPop,
+            ClearStashes => Codicon::Trash,
+            StageAll => Codicon::CheckAll,
+            UnstageAll | DiscardAll | LfsPrune => Codicon::Discard,
+            SkipCommit => Codicon::ArrowDown,
+            AbortOperation => Codicon::Close,
+            BisectStart | BisectGood | BisectBad | BisectSkip | BisectStop | BisectShow => {
+                Codicon::Search
+            }
+            Refresh => Codicon::Refresh,
+            FindInGraph => Codicon::Search,
+            ShowGraph => Codicon::GitCommit,
+            ShowWorkingChanges => Codicon::Edit,
+            ToggleSidebar => Codicon::LayoutSidebarLeft,
+            ToggleInspector => Codicon::LayoutSidebarRight,
+            ToggleConsole | ToggleHexDiff => Codicon::Code,
+            ToggleTerminal | OpenInTerminal => Codicon::Terminal,
+            ToggleWordWrap => Codicon::WordWrap,
+            ZoomIn => Codicon::Plus,
+            ZoomOut => Codicon::Minus,
+            ActualSize => Codicon::Search,
+            Undo => Codicon::Undo,
+            Redo => Codicon::Redo,
+            OpenRepo | OpenRecent | RevealInFileManager => Codicon::FolderOpen,
+            CloneRepo | AddRemote => Codicon::Cloud,
+            InitRepo => Codicon::Repo,
+            OpenInEditor => Codicon::Edit,
+            OpenSettings | OpenAiSettings | LfsOpenSettings | RerereToggle => Codicon::Settings,
+            OpenIdentitySettings | OpenAccountsSettings => Codicon::Account,
+            OpenSshSettings => Codicon::Lock,
+            OpenThemeSettings => Codicon::Eye,
+            OpenShortcuts => Codicon::Keyboard,
+            ClearPathFilter => Codicon::Filter,
+            PruneRemotes => Codicon::RepoFetch,
+            ToggleCommitSignoff | AiGenerateCommitMessage => Codicon::Edit,
+            ToggleCommitGpgSign | ViewLfsLocks => Codicon::Lock,
+            ManageLocallyIgnored | UnmuteAllBranches => Codicon::Eye,
+            ClearAssumeUnchanged | ClearSkipWorktree | SyncAllSubmodules | UpdateAllSubmodules
+            | RefreshPullRequests => Codicon::Refresh,
+            AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
+            OpenReflog => Codicon::History,
+            OpenCompare => Codicon::GitCompare,
+            ApplyPatch => Codicon::DiffUnified,
+            ExportWorkingPatch => Codicon::DiffSplit,
+            CreatePullRequest | CheckoutPullRequest => Codicon::GitFork,
+            LfsPull => Codicon::ArrowDown,
+            NewRepoTab => Codicon::Add,
+            CloseRepoTab => Codicon::Close,
+            NextRepoTab => Codicon::ChevronRight,
+            PrevRepoTab => Codicon::ArrowLeft,
         }
     }
 }
@@ -288,7 +637,21 @@ impl PaletteCommand {
 pub enum PaletteAction {
     OpenFile(String),
     ExecuteCommand(PaletteCommand),
+    /// The second step of a command chose `value` ([`PickItem::value`]).
+    Picked(PickKind, String),
 }
+
+/// A row of the command list: the command, and why it can't run now (dimmed) or whether it was
+/// used lately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandRow {
+    pub command: PaletteCommand,
+    pub unavailable: Option<&'static str>,
+    pub recent: bool,
+}
+
+/// How many commands the list remembers as used lately.
+const RECENT_COMMANDS: usize = 5;
 
 #[derive(Clone, Debug)]
 pub struct CommandPaletteModal {
@@ -299,9 +662,20 @@ pub struct CommandPaletteModal {
     pub focus_input: bool,
     pub cached_files: Vec<String>,
     pub last_repo_root: String,
-    pub matching_commands: Vec<PaletteCommand>,
+    pub matching_commands: Vec<CommandRow>,
     pub matching_files: Vec<String>,
     pub filter_dirty: bool,
+    /// What the window holds now, filled by the app every frame the palette is open.
+    pub context: PaletteContext,
+    /// The commands run from the palette lately, the last first.
+    pub recent: Vec<PaletteCommand>,
+    /// The second step: what it picks, its prompt and its rows.
+    pub pick_kind: Option<PickKind>,
+    pub pick_title: String,
+    pub pick_items: Vec<PickItem>,
+    pub matching_picks: Vec<usize>,
+    /// Why the command chosen can't run, said in the footer.
+    pub notice: Option<&'static str>,
     last_query: String,
     /// The pattern of the last file search and every file it matched (indices into
     /// `cached_files`): a longer pattern that starts with it only searches those.
@@ -334,6 +708,13 @@ impl CommandPaletteModal {
             matching_commands: Vec::new(),
             matching_files: Vec::new(),
             filter_dirty: true,
+            context: PaletteContext::default(),
+            recent: Vec::new(),
+            pick_kind: None,
+            pick_title: String::new(),
+            pick_items: Vec::new(),
+            matching_picks: Vec::new(),
+            notice: None,
             last_query: String::new(),
             file_candidates: None,
             files_rx: None,
@@ -346,7 +727,7 @@ impl CommandPaletteModal {
         // Listed again at every opening, so files added since are found, and on a thread: a
         // repository of 80 000 files takes 37 ms here, far more under an antivirus. The list of
         // the last opening is searched meanwhile.
-        if !repo_root.is_empty() {
+        if !repo_root.is_empty() && mode == PaletteMode::Files {
             if self.last_repo_root != repo_root {
                 self.cached_files.clear();
                 self.last_repo_root = repo_root.to_string();
@@ -363,15 +744,36 @@ impl CommandPaletteModal {
         }
         self.mode = mode;
         match mode {
-            PaletteMode::Files => self.query.clear(),
+            PaletteMode::Files | PaletteMode::Pick => self.query.clear(),
             PaletteMode::Commands => self.query = "> ".to_string(),
         }
+        self.reset_list();
+        self.is_open = true;
+    }
+
+    /// Opens the second step of a command: `title` above the field, `items` to pick from.
+    pub fn open_pick(&mut self, kind: PickKind, title: impl Into<String>, items: Vec<PickItem>) {
+        self.pick_kind = Some(kind);
+        self.pick_title = title.into();
+        self.pick_items = items;
+        self.open(PaletteMode::Pick, "");
+    }
+
+    fn reset_list(&mut self) {
         self.last_query = self.query.clone();
         self.filter_dirty = true;
         self.selected_index = 0;
         self.revealed = None;
         self.focus_input = true;
-        self.is_open = true;
+        self.notice = None;
+    }
+
+    /// The window as it is now: a change lists the commands again.
+    pub fn set_context(&mut self, context: PaletteContext) {
+        if self.context != context {
+            self.context = context;
+            self.filter_dirty = true;
+        }
     }
 
     /// Whether the repository's files are still being listed.
@@ -386,8 +788,82 @@ impl CommandPaletteModal {
         self.last_query.clear();
         self.matching_commands.clear();
         self.matching_files.clear();
+        self.matching_picks.clear();
+        self.pick_kind = None;
+        self.pick_items.clear();
+        self.notice = None;
         self.filter_dirty = true;
         self.selected_index = 0;
+    }
+
+    /// Remembers `command` as the last used: the list starts with it next time.
+    fn used(&mut self, command: PaletteCommand) {
+        self.recent.retain(|c| *c != command);
+        self.recent.insert(0, command);
+        self.recent.truncate(RECENT_COMMANDS);
+    }
+
+    /// The command rows for `pattern`: with nothing typed, what can run now, the commands used
+    /// lately first; with a search, the matches that can run, then those that can't, dimmed.
+    fn command_rows(&self, pattern: &str) -> Vec<CommandRow> {
+        let context = &self.context;
+        let row = |command: PaletteCommand| CommandRow {
+            command,
+            unavailable: command.unavailable(context),
+            recent: self.recent.contains(&command),
+        };
+        if pattern.is_empty() {
+            let recent = self.recent.iter().copied().map(row);
+            let others = PaletteCommand::ALL
+                .iter()
+                .copied()
+                .filter(|command| !self.recent.contains(command))
+                .map(row);
+            return recent
+                .chain(others)
+                .filter(|row| row.unavailable.is_none())
+                .collect();
+        }
+        let matches: Vec<CommandRow> =
+            ctrlgit_core::fuzzy_search(PaletteCommand::ALL, pattern, |cmd| cmd.title())
+                .into_iter()
+                .map(|(_, &cmd)| row(cmd))
+                .collect();
+        let (mut rows, dimmed): (Vec<_>, Vec<_>) = matches
+            .into_iter()
+            .partition(|row| row.unavailable.is_none());
+        rows.extend(dimmed);
+        rows
+    }
+
+    fn total_items(&self) -> usize {
+        match self.mode {
+            PaletteMode::Pick => self.matching_picks.len(),
+            _ if self.query.starts_with('>') => self.matching_commands.len(),
+            _ => self.matching_files.len(),
+        }
+    }
+
+    /// The action of row `index`, or `None` for a command that can't run now (its reason goes
+    /// to the footer).
+    fn choose(&mut self, index: usize) -> Option<PaletteAction> {
+        if self.mode == PaletteMode::Pick {
+            let item = self.pick_items.get(*self.matching_picks.get(index)?)?;
+            return Some(PaletteAction::Picked(self.pick_kind?, item.value.clone()));
+        }
+        if self.query.starts_with('>') {
+            let row = *self.matching_commands.get(index)?;
+            if let Some(reason) = row.unavailable {
+                self.notice = Some(reason);
+                return None;
+            }
+            self.used(row.command);
+            return Some(PaletteAction::ExecuteCommand(row.command));
+        }
+        self.matching_files
+            .get(index)
+            .cloned()
+            .map(PaletteAction::OpenFile)
     }
 
     /// Renders the command palette window and returns an action if the user picked one.
@@ -412,26 +888,34 @@ impl CommandPaletteModal {
             }
         }
 
+        let is_pick = self.mode == PaletteMode::Pick;
         // Determine effective mode based on query prefix
-        let is_commands_mode = self.query.starts_with('>');
+        let is_commands_mode = !is_pick && self.query.starts_with('>');
         let effective_pattern = if is_commands_mode {
-            self.query.trim_start_matches('>').trim()
+            self.query.trim_start_matches('>').trim().to_string()
         } else {
-            self.query.trim()
+            self.query.trim().to_string()
         };
 
         // Recompute fuzzy search only when query changes or filter is dirty (avoids per-frame CPU burn)
         if self.query != self.last_query || self.filter_dirty {
-            self.selected_index = 0;
+            if self.query != self.last_query {
+                self.selected_index = 0;
+                self.notice = None;
+            }
             self.last_query = self.query.clone();
-            if is_commands_mode {
-                self.matching_commands =
-                    ctrlgit_core::fuzzy_search(PaletteCommand::ALL, effective_pattern, |cmd| {
-                        cmd.title()
+            if is_pick {
+                let indices: Vec<usize> = (0..self.pick_items.len()).collect();
+                let items = &self.pick_items;
+                self.matching_picks =
+                    ctrlgit_core::fuzzy_search(&indices, &effective_pattern, |&index| {
+                        items[index].label.as_str()
                     })
                     .into_iter()
-                    .map(|(_, &cmd)| cmd)
+                    .map(|(_, &index)| index)
                     .collect();
+            } else if is_commands_mode {
+                self.matching_commands = self.command_rows(&effective_pattern);
                 self.matching_files.clear();
             } else {
                 let candidates = self
@@ -444,19 +928,15 @@ impl CommandPaletteModal {
                     })
                     .map(|(_, matched)| matched);
                 let (shown, matched) =
-                    search_files(&self.cached_files, candidates, effective_pattern);
+                    search_files(&self.cached_files, candidates, &effective_pattern);
                 self.matching_files = shown;
-                self.file_candidates = Some((effective_pattern.to_string(), matched));
+                self.file_candidates = Some((effective_pattern.clone(), matched));
                 self.matching_commands.clear();
             }
             self.filter_dirty = false;
         }
 
-        let total_items = if is_commands_mode {
-            self.matching_commands.len()
-        } else {
-            self.matching_files.len()
-        };
+        let total_items = self.total_items();
 
         if total_items > 0 {
             self.selected_index = self.selected_index.min(total_items - 1);
@@ -491,16 +971,14 @@ impl CommandPaletteModal {
         }
 
         if key_enter && total_items > 0 && self.selected_index < total_items {
-            let action = if is_commands_mode {
-                PaletteAction::ExecuteCommand(self.matching_commands[self.selected_index])
-            } else {
-                PaletteAction::OpenFile(self.matching_files[self.selected_index].clone())
-            };
-            self.close();
-            return Some(action);
+            let action = self.choose(self.selected_index);
+            if action.is_some() {
+                self.close();
+            }
+            return action;
         }
 
-        let mut chosen_action = None;
+        let mut clicked_row = None;
         let screen_rect = ctx.viewport_rect();
         let modal_w = (screen_rect.width() * 0.52)
             .clamp(480.0, 680.0)
@@ -519,12 +997,23 @@ impl CommandPaletteModal {
                 ui.set_width(modal_w - 2.0 * ui.spacing().window_margin.leftf());
                 ui.add_space(4.0);
 
+                if is_pick {
+                    ui.label(
+                        RichText::new(&self.pick_title)
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
+                    ui.add_space(2.0);
+                }
+
                 // Top search box
                 ui.horizontal(|ui| {
                     let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     paint_codicon(ui.painter(), icon_rect, Codicon::Search, text_muted());
 
-                    let hint = if is_commands_mode {
+                    let hint = if is_pick {
+                        "Type to filter…"
+                    } else if is_commands_mode {
                         "Type a command to run..."
                     } else {
                         "Type a file name to open... (type > for commands)"
@@ -549,8 +1038,10 @@ impl CommandPaletteModal {
                 if total_items == 0 {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
-                        let empty = if !is_commands_mode && self.files_rx.is_some() {
+                        let empty = if !is_commands_mode && !is_pick && self.files_rx.is_some() {
                             "Loading files…"
+                        } else if is_pick && self.pick_items.is_empty() {
+                            "Nothing to choose from"
                         } else {
                             "No matching results"
                         };
@@ -578,100 +1069,58 @@ impl CommandPaletteModal {
                     let shown = area.show_rows(ui, ui_px(28.0), total_items, |ui, row_range| {
                         let available_w = ui.available_width();
                         let row_h = ui_px(28.0);
-
-                        if is_commands_mode {
-                            for idx in row_range {
-                                let cmd = self.matching_commands[idx];
-                                let is_selected = idx == self.selected_index;
-                                let (row_rect, row_resp) = ui
-                                    .allocate_exact_size(vec2(available_w, row_h), Sense::click());
-
-                                paint_row_bg(
-                                    ui.painter(),
-                                    row_rect,
-                                    is_selected,
-                                    row_resp.hovered(),
-                                );
-
-                                if row_resp.clicked() {
-                                    chosen_action = Some(PaletteAction::ExecuteCommand(cmd));
-                                }
-
-                                // Draw command icon
-                                let icon_rect = Rect::from_center_size(
-                                    pos2(row_rect.left() + 6.0 + ui_px(7.0), row_rect.center().y),
-                                    vec2(ui_px(14.0), ui_px(14.0)),
-                                );
-                                paint_codicon(
-                                    ui.painter(),
-                                    icon_rect,
-                                    cmd.icon(),
-                                    if is_selected {
-                                        text_primary()
-                                    } else {
-                                        text_muted()
-                                    },
-                                );
-
-                                // Draw title
-                                let text_pos =
-                                    pos2(row_rect.left() + ui_px(28.0), row_rect.center().y);
-                                let title_color = text_primary();
-                                ui.painter().text(
-                                    text_pos,
-                                    egui::Align2::LEFT_CENTER,
-                                    cmd.title(),
-                                    font_body(),
-                                    title_color,
-                                );
-
-                                // Draw shortcut hint on right
-                                if let Some(sc) = cmd.shortcut() {
-                                    let sc_pos = pos2(row_rect.right() - 8.0, row_rect.center().y);
-                                    ui.painter().text(
-                                        sc_pos,
-                                        egui::Align2::RIGHT_CENTER,
-                                        sc,
-                                        font_small(),
-                                        text_muted(),
-                                    );
-                                }
+                        for idx in row_range {
+                            let is_selected = idx == self.selected_index;
+                            let (row_rect, row_resp) =
+                                ui.allocate_exact_size(vec2(available_w, row_h), Sense::click());
+                            // Painted rows, named for a screen reader: what the row runs or opens.
+                            let name = if is_pick {
+                                self.pick_items[self.matching_picks[idx]].label.as_str()
+                            } else if is_commands_mode {
+                                self.matching_commands[idx].command.title()
+                            } else {
+                                self.matching_files[idx].as_str()
+                            };
+                            let row_resp = crate::icons::accessible(
+                                row_resp,
+                                egui::Role::Button,
+                                Some(is_selected),
+                                name,
+                            );
+                            paint_row_bg(ui.painter(), row_rect, is_selected, row_resp.hovered());
+                            if row_resp.clicked() {
+                                clicked_row = Some(idx);
                             }
-                        } else {
-                            for idx in row_range {
-                                let file_path = &self.matching_files[idx];
-                                let is_selected = idx == self.selected_index;
-                                let (row_rect, row_resp) = ui
-                                    .allocate_exact_size(vec2(available_w, row_h), Sense::click());
-
-                                paint_row_bg(
-                                    ui.painter(),
+                            let icon_rect = Rect::from_center_size(
+                                pos2(row_rect.left() + 6.0 + ui_px(7.0), row_rect.center().y),
+                                vec2(ui_px(14.0), ui_px(14.0)),
+                            );
+                            let icon_color = if is_selected {
+                                text_primary()
+                            } else {
+                                text_muted()
+                            };
+                            if is_pick {
+                                let item = &self.pick_items[self.matching_picks[idx]];
+                                let icon = match self.pick_kind {
+                                    Some(PickKind::OpenRecent) => Codicon::Repo,
+                                    _ => Codicon::GitBranch,
+                                };
+                                paint_codicon(ui.painter(), icon_rect, icon, icon_color);
+                                paint_name_and_detail(ui, row_rect, &item.label, &item.detail);
+                            } else if is_commands_mode {
+                                let row = self.matching_commands[idx];
+                                paint_command_row(
+                                    ui,
                                     row_rect,
-                                    is_selected,
-                                    row_resp.hovered(),
-                                );
-
-                                if row_resp.clicked() {
-                                    chosen_action =
-                                        Some(PaletteAction::OpenFile(file_path.clone()));
-                                }
-
-                                // Draw file icon
-                                let icon_rect = Rect::from_center_size(
-                                    pos2(row_rect.left() + 6.0 + ui_px(7.0), row_rect.center().y),
-                                    vec2(ui_px(14.0), ui_px(14.0)),
-                                );
-                                paint_codicon(
-                                    ui.painter(),
                                     icon_rect,
-                                    Codicon::File,
-                                    if is_selected {
-                                        text_primary()
-                                    } else {
-                                        text_muted()
-                                    },
+                                    row,
+                                    row.command.state(&self.context),
+                                    is_selected,
                                 );
-
+                            } else {
+                                let file_path = &self.matching_files[idx];
+                                paint_codicon(ui.painter(), icon_rect, Codicon::File, icon_color);
                                 // Split into basename and directory
                                 let path_obj = Path::new(file_path);
                                 let basename = path_obj
@@ -683,30 +1132,7 @@ impl CommandPaletteModal {
                                     .and_then(|p| p.to_str())
                                     .filter(|d| !d.is_empty())
                                     .unwrap_or("");
-
-                                let galley_name = ui.painter().layout_no_wrap(
-                                    basename.to_string(),
-                                    font_body(),
-                                    text_primary(),
-                                );
-                                let name_size = galley_name.size();
-                                let text_pos = pos2(
-                                    row_rect.left() + ui_px(28.0),
-                                    row_rect.center().y - name_size.y * 0.5,
-                                );
-                                ui.painter().galley(text_pos, galley_name, Color32::WHITE);
-
-                                if !dir.is_empty() {
-                                    let dir_pos =
-                                        pos2(text_pos.x + name_size.x + 8.0, row_rect.center().y);
-                                    ui.painter().text(
-                                        dir_pos,
-                                        egui::Align2::LEFT_CENTER,
-                                        dir,
-                                        font_small(),
-                                        text_muted(),
-                                    );
-                                }
+                                paint_name_and_detail(ui, row_rect, basename, dir);
                             }
                         }
                     });
@@ -717,13 +1143,19 @@ impl CommandPaletteModal {
                 ui.add_space(2.0);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("↑↓ navigate · ↵ select · Esc close · > commands")
-                            .size(11.0)
-                            .color(text_dim()),
-                    );
+                    let (text, color) = match self.notice {
+                        Some(reason) => (reason, crate::theme::warning()),
+                        None if is_pick => ("↑↓ navigate · ↵ select · Esc close", text_dim()),
+                        None => (
+                            "↑↓ navigate · ↵ select · Esc close · > commands",
+                            text_dim(),
+                        ),
+                    };
+                    ui.label(RichText::new(text).size(11.0).color(color));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let count_str = if is_commands_mode {
+                        let count_str = if is_pick {
+                            format!("{} items", total_items)
+                        } else if is_commands_mode {
                             format!("{} commands", total_items)
                         } else {
                             format!("{} files", total_items)
@@ -733,12 +1165,100 @@ impl CommandPaletteModal {
                 });
             });
 
+        let chosen_action = clicked_row.and_then(|row| {
+            self.selected_index = row;
+            self.choose(row)
+        });
         if chosen_action.is_some() {
             self.close();
         }
 
         chosen_action
     }
+}
+
+/// A row's name, and after it a dimmed detail (a file's folder, a branch's remote).
+fn paint_name_and_detail(ui: &egui::Ui, row_rect: Rect, name: &str, detail: &str) {
+    let galley_name = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), font_body(), text_primary());
+    let name_size = galley_name.size();
+    let text_pos = pos2(
+        row_rect.left() + ui_px(28.0),
+        row_rect.center().y - name_size.y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley_name, Color32::WHITE);
+    if !detail.is_empty() {
+        ui.painter().text(
+            pos2(text_pos.x + name_size.x + 8.0, row_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            detail,
+            font_small(),
+            text_muted(),
+        );
+    }
+}
+
+/// A command's row: its icon and title, then on the right why it can't run now, or its state
+/// (On / Off), its shortcut and "recently used".
+fn paint_command_row(
+    ui: &egui::Ui,
+    row_rect: Rect,
+    icon_rect: Rect,
+    row: CommandRow,
+    state: Option<bool>,
+    is_selected: bool,
+) {
+    let dimmed = row.unavailable.is_some();
+    let icon_color = if dimmed {
+        text_dim()
+    } else if is_selected {
+        text_primary()
+    } else {
+        text_muted()
+    };
+    paint_codicon(ui.painter(), icon_rect, row.command.icon(), icon_color);
+    // The right side first (the reason, the state, the shortcut), then the title in the room
+    // left: both shortened with "…" in a narrow window, never drawn over each other.
+    let title_left = row_rect.left() + ui_px(28.0);
+    let mut right = row_rect.right() - 8.0;
+    let mut paint_right = |text: &str, color: Color32, max_width: f32| {
+        let galley = crate::fit::elided(ui, text, font_small(), color, max_width);
+        let left = right - galley.size().x;
+        ui.painter().galley(
+            pos2(left, row_rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        right = left - 10.0;
+    };
+    let half = (row_rect.width() / 2.0).max(60.0);
+    if let Some(reason) = row.unavailable {
+        paint_right(reason, text_dim(), half);
+    } else {
+        if let Some(shortcut) = row.command.shortcut() {
+            paint_right(&shortcut.label(), text_muted(), half);
+        }
+        if let Some(on) = state {
+            paint_right(
+                if on { "On" } else { "Off" },
+                if on { success() } else { text_muted() },
+                half,
+            );
+        }
+        if row.recent {
+            paint_right("recently used", text_dim(), half);
+        }
+    }
+    crate::fit::paint_elided(
+        ui.painter(),
+        pos2(title_left, row_rect.center().y),
+        egui::Align::Min,
+        row.command.title(),
+        font_body(),
+        if dimmed { text_dim() } else { text_primary() },
+        right - title_left,
+    );
 }
 
 /// The best 150 files for `pattern`, and every file it matches. `candidates` are the files a
@@ -783,6 +1303,206 @@ fn search_files(
 mod tests {
     use super::*;
     use egui::{Event, RawInput};
+
+    /// A context where every command can run.
+    fn everything() -> PaletteContext {
+        PaletteContext {
+            has_repo: true,
+            has_commits: true,
+            on_branch: true,
+            has_remotes: true,
+            forge_remote: true,
+            local_branches: 3,
+            has_staged: true,
+            has_unstaged: true,
+            has_stashes: true,
+            has_submodules: true,
+            operation: Some("rebase".to_string()),
+            has_conflicts: false,
+            bisecting: false,
+            redo_available: true,
+            repo_tabs: 2,
+            has_recent_repos: true,
+            path_filter: true,
+            anything_hidden: true,
+            diff_shown: true,
+            editor_available: true,
+            signoff: false,
+            sign_commits: false,
+            word_wrap: false,
+        }
+    }
+
+    fn key(key: Key) -> RawInput {
+        RawInput {
+            events: vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The rules of `feature-completeness` for the palette: every command once in the list, a
+    /// title with a known category and no other command's, and the window's shortcuts named
+    /// by `crate::keys`.
+    #[test]
+    fn every_command_is_listed_once_with_a_category_and_its_own_title() {
+        let mut titles = std::collections::HashSet::new();
+        let mut listed = std::collections::HashSet::new();
+        for command in PaletteCommand::ALL {
+            assert!(listed.insert(*command), "{command:?} is listed twice");
+            let title = command.title();
+            assert!(
+                TITLE_PREFIXES
+                    .iter()
+                    .any(|prefix| title.starts_with(prefix)),
+                "'{title}' starts with none of {TITLE_PREFIXES:?}"
+            );
+            assert!(titles.insert(title), "two commands are called '{title}'");
+            assert!(
+                !title.contains("..."),
+                "'{title}': a command that asks first ends with '…'"
+            );
+        }
+        // `ALL` has every variant: the icon match is exhaustive, and so is this count.
+        assert_eq!(PaletteCommand::ALL.len(), listed.len());
+    }
+
+    /// Every command can run somewhere, and none is offered where it would only fail.
+    #[test]
+    fn every_command_says_when_it_can_run() {
+        let nothing = PaletteContext::default();
+        let mut bisecting = everything();
+        bisecting.bisecting = true;
+        bisecting.operation = None;
+        let mut conflicted = everything();
+        conflicted.has_conflicts = true;
+        let mut idle = everything();
+        idle.operation = None;
+        for command in PaletteCommand::ALL {
+            let runs_somewhere = [
+                everything(),
+                bisecting.clone(),
+                conflicted.clone(),
+                idle.clone(),
+            ]
+            .iter()
+            .any(|context| command.unavailable(context).is_none());
+            assert!(runs_somewhere, "{command:?} can never run");
+        }
+        assert!(
+            PaletteCommand::ContinueOperation
+                .unavailable(&conflicted)
+                .is_some()
+        );
+        // Without a repository, only what opens one, the window and the settings.
+        for command in PaletteCommand::ALL {
+            if command.unavailable(&nothing).is_none() {
+                assert!(
+                    command.title().starts_with("File: ")
+                        || command.title().starts_with("View: ")
+                        || command.title().starts_with("Tabs: ")
+                        || command.title().starts_with("Preferences: ")
+                        || matches!(
+                            command,
+                            PaletteCommand::LfsOpenSettings
+                                | PaletteCommand::ToggleCommitSignoff
+                                | PaletteCommand::ToggleCommitGpgSign
+                        ),
+                    "{command:?} is offered without a repository"
+                );
+            }
+        }
+        assert_eq!(
+            PaletteCommand::Push.unavailable(&PaletteContext {
+                has_repo: true,
+                ..Default::default()
+            }),
+            Some("This repository has no remote")
+        );
+        let mut clean = everything();
+        clean.operation = None;
+        assert!(
+            PaletteCommand::ContinueOperation
+                .unavailable(&clean)
+                .is_some()
+        );
+        assert!(PaletteCommand::AbortOperation.unavailable(&clean).is_some());
+    }
+
+    /// With nothing typed only what can run is listed, the last used first; a search also
+    /// finds what can't, dimmed at the end, and choosing it says why instead of running it.
+    #[test]
+    fn a_search_finds_what_cannot_run_and_says_why() {
+        let mut modal = CommandPaletteModal::new();
+        modal.open(PaletteMode::Commands, "");
+        modal.set_context(PaletteContext {
+            has_repo: true,
+            has_commits: true,
+            on_branch: true,
+            repo_tabs: 1,
+            ..Default::default()
+        });
+        modal.recent = vec![PaletteCommand::CreateBranch];
+        let rows = modal.command_rows("");
+        assert_eq!(rows[0].command, PaletteCommand::CreateBranch);
+        assert!(rows[0].recent);
+        assert!(rows.iter().all(|row| row.unavailable.is_none()));
+        assert!(!rows.iter().any(|row| row.command == PaletteCommand::Push));
+
+        let rows = modal.command_rows("push to remote");
+        let push = rows
+            .iter()
+            .position(|row| row.command == PaletteCommand::Push)
+            .expect("found by a search");
+        assert_eq!(
+            rows[push].unavailable,
+            Some("This repository has no remote")
+        );
+        assert!(rows[push..].iter().all(|row| row.unavailable.is_some()));
+
+        modal.query = "> push to remote".to_string();
+        modal.matching_commands = rows;
+        assert_eq!(modal.choose(push), None);
+        assert_eq!(modal.notice, Some("This repository has no remote"));
+    }
+
+    /// The second step lists its items, filters them as typed and gives back the value.
+    #[test]
+    fn a_pick_gives_back_the_value_chosen() {
+        let mut modal = CommandPaletteModal::new();
+        let item = |label: &str, value: &str| PickItem {
+            label: label.into(),
+            detail: String::new(),
+            value: value.into(),
+        };
+        modal.open_pick(
+            PickKind::SwitchBranch,
+            "Switch to branch",
+            vec![item("main", "main"), item("feature/x", "feature/x")],
+        );
+        modal.query = "feat".to_string();
+        let ctx = egui::Context::default();
+        let mut picked = None;
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let _ = modal.render(ui.ctx());
+        });
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(key(Key::Enter), |ui| picked = modal.render(ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(
+            picked,
+            Some(PaletteAction::Picked(
+                PickKind::SwitchBranch,
+                "feature/x".to_string()
+            ))
+        );
+        assert!(!modal.is_open);
+    }
 
     /// Each letter typed searches the last matches only, and finds what a search of every file
     /// finds, in the same order.
@@ -847,23 +1567,12 @@ mod tests {
     fn test_navigation_and_selection() {
         let mut modal = CommandPaletteModal::new();
         modal.open(PaletteMode::Commands, "");
+        modal.set_context(everything());
         let ctx = egui::Context::default();
 
-        let mut output = ctx.run_ui(
-            RawInput {
-                events: vec![Event::Key {
-                    key: Key::ArrowDown,
-                    physical_key: Some(Key::ArrowDown),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                }],
-                ..Default::default()
-            },
-            |ui| {
-                let _ = modal.render(ui.ctx());
-            },
-        );
+        let mut output = ctx.run_ui(key(Key::ArrowDown), |ui| {
+            let _ = modal.render(ui.ctx());
+        });
         output.textures_delta.clear();
 
         assert_eq!(modal.selected_index, 1);
@@ -875,22 +1584,10 @@ mod tests {
         modal.open(PaletteMode::Files, "");
         let ctx = egui::Context::default();
 
-        let mut output = ctx.run_ui(
-            RawInput {
-                events: vec![Event::Key {
-                    key: Key::Escape,
-                    physical_key: Some(Key::Escape),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                }],
-                ..Default::default()
-            },
-            |ui| {
-                let action = modal.render(ui.ctx());
-                assert!(action.is_none());
-            },
-        );
+        let mut output = ctx.run_ui(key(Key::Escape), |ui| {
+            let action = modal.render(ui.ctx());
+            assert!(action.is_none());
+        });
         output.textures_delta.clear();
 
         assert!(!modal.is_open);
@@ -900,24 +1597,13 @@ mod tests {
     fn test_enter_executes_selected_command() {
         let mut modal = CommandPaletteModal::new();
         modal.open(PaletteMode::Commands, "");
+        modal.set_context(everything());
         let ctx = egui::Context::default();
 
         let mut executed = None;
-        let mut output = ctx.run_ui(
-            RawInput {
-                events: vec![Event::Key {
-                    key: Key::Enter,
-                    physical_key: Some(Key::Enter),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                }],
-                ..Default::default()
-            },
-            |ui| {
-                executed = modal.render(ui.ctx());
-            },
-        );
+        let mut output = ctx.run_ui(key(Key::Enter), |ui| {
+            executed = modal.render(ui.ctx());
+        });
         output.textures_delta.clear();
 
         assert_eq!(
@@ -925,5 +1611,6 @@ mod tests {
             Some(PaletteAction::ExecuteCommand(PaletteCommand::ALL[0]))
         );
         assert!(!modal.is_open);
+        assert_eq!(modal.recent, vec![PaletteCommand::ALL[0]]);
     }
 }

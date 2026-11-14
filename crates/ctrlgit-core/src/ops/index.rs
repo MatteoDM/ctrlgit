@@ -428,3 +428,80 @@ pub fn create_squash_commit(
 pub fn is_commit_gpgsign_enabled(root: &str) -> bool {
     config_bool(root, "commit.gpgSign").unwrap_or(false)
 }
+
+/// How commits are signed, as *Settings → Git & Identity → Commit Signing* writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SigningSettings {
+    /// `gpg.format`: `openpgp`, `ssh` or `x509`.
+    pub format: String,
+    /// `user.signingKey`: a GPG key id, an SSH public key file or `key::` literal, or empty for
+    /// git's default (the GPG key of the committer's email).
+    pub key: String,
+    /// `commit.gpgSign`: sign every commit.
+    pub sign_commits: bool,
+}
+
+/// The signing formats git knows (`gpg.format`).
+pub const SIGNING_FORMATS: &[&str] = &["openpgp", "ssh", "x509"];
+
+/// Writes `settings` with `git config`, in the repository (`root`) or for every repository of
+/// the user (`global`). An empty key removes `user.signingKey` from that file, so git's
+/// default (or a value of another file) applies again. `root` may be any folder when `global`.
+pub fn set_signing_settings(root: &str, global: bool, settings: &SigningSettings) -> AppResult<()> {
+    let format = settings.format.trim();
+    if !SIGNING_FORMATS.contains(&format) {
+        return Err(AppError::General(format!(
+            "'{format}' is not a signing format git knows: openpgp, ssh or x509"
+        )));
+    }
+    let key = settings.key.trim();
+    if format == "ssh" && key.is_empty() {
+        return Err(AppError::General(
+            "SSH signing needs a key: choose a public key file (.pub) or paste the key".into(),
+        ));
+    }
+    let scope: &[&str] = if global { &["--global"] } else { &[] };
+    let set = |name: &str, value: &str| -> AppResult<()> {
+        let mut args = vec!["config"];
+        args.extend_from_slice(scope);
+        args.extend(["--", name, value]);
+        git_exec(root, &args).map(|_| ())
+    };
+    set("gpg.format", format)?;
+    if key.is_empty() {
+        // Removed only from a file that sets it: `--unset-all` of a missing key fails.
+        if config_value(root, scope, "user.signingkey").is_some() {
+            let mut args = vec!["config"];
+            args.extend_from_slice(scope);
+            args.extend(["--unset-all", "user.signingkey"]);
+            git_exec(root, &args)?;
+        }
+    } else {
+        set("user.signingkey", key)?;
+    }
+    set(
+        "commit.gpgsign",
+        if settings.sign_commits {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    Ok(())
+}
+
+/// The value of `key` in one configuration file (`--global`, or the repository's own with no
+/// scope): `None` when that file doesn't set it.
+pub fn config_value(root: &str, scope: &[&str], key: &str) -> Option<String> {
+    let mut args = vec!["config"];
+    if scope.is_empty() {
+        args.push("--local");
+    } else {
+        args.extend_from_slice(scope);
+    }
+    args.extend(["--get", key]);
+    git_exec(root, &args)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}

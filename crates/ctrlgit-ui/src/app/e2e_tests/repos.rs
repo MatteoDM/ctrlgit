@@ -72,6 +72,9 @@ fn e2e_a_repository_that_runs_commands_opens_only_once_trusted() {
             // Settings list it, and can forget it.
             d.key(Key::Comma, Modifiers::CTRL);
             d.click_label("Git & Identity");
+            // The page is longer than the window: the search brings the card up.
+            d.app.settings_state.search_query = "trusted".into();
+            d.settle();
             assert!(d.has("Trusted Repositories"), "{:?}", d.visible_labels());
             d.click_label("Forget");
             assert!(d.app.config.trusted_repositories.is_empty());

@@ -248,3 +248,36 @@ fn e2e_a_branch_name_already_taken_is_said_in_the_dialog() {
         }
     );
 }
+
+/// `topic/x` next to a branch `topic` (or `topic` next to `topic/x`) is said in the dialog,
+/// as git would refuse it ("cannot lock ref"), and the dialog stays open.
+#[test]
+fn e2e_a_branch_name_clashing_with_a_folder_of_branches_is_said_in_the_dialog() {
+    run_isolated!(
+        "e2e_a_branch_name_clashing_with_a_folder_of_branches_is_said_in_the_dialog",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "topic"]);
+            git(&repo, &["branch", "fix/ui"]);
+            let mut d = Driver::open(&repo);
+
+            d.click_label("Branch");
+            d.type_text("topic/x");
+            assert!(
+                d.has("A branch named 'topic' exists: git can't also have 'topic/x' below it. Rename or delete 'topic' first"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "the dialog stays open");
+
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("fix");
+            assert!(d.has(
+                "'fix' is a folder of branches ('fix/ui'): git can't also have a branch named 'fix'"
+            ));
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+        },
+    );
+}

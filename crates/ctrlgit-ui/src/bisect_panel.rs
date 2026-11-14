@@ -460,7 +460,7 @@ fn commit_row(
     // What is known about the commit.
     let mark_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 14.0, rect.center().y),
-        vec2(14.0, 14.0),
+        crate::theme::icon_size(),
     );
     let (mark_text, mark_color) = match mark {
         BisectMark::Good => {

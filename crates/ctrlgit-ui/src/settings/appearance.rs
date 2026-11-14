@@ -81,9 +81,13 @@ pub(super) fn render_appearance_section(
                             .color(text_muted()),
                     );
                     for i in 0..16 {
-                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(3), lane_color(i));
+                        let (rect, _) =
+                            ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                            lane_color(i),
+                        );
                     }
                 });
             },
@@ -175,7 +179,8 @@ pub(super) fn render_appearance_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Show Left Sidebar",
-                    "Display the left sidebar for branches, remotes, tags, and stashes (Ctrl+Shift+B)",
+                    &crate::keys::Shortcut::ToggleSidebar
+                        .hint("Display the left sidebar for branches, remotes, tags, and stashes"),
                     &mut config.show_sidebar,
                 );
                 changed |= setting_toggle_row(
@@ -202,7 +207,9 @@ pub(super) fn render_appearance_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Show Right Inspector",
-                    "Display the right inspector panel for commit details and file diffs (Ctrl+B)",
+                    &crate::keys::Shortcut::ToggleInspector.hint(
+                        "Display the right inspector panel for commit details and file diffs",
+                    ),
                     &mut config.show_inspector,
                 );
                 changed |= setting_slider_row(
@@ -496,7 +503,7 @@ pub(super) fn render_diff_blame_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Word wrap",
-                    "Wrap long lines in the diff and file views and in Compare instead of scrolling sideways (Alt+Z)",
+                    &crate::keys::Shortcut::WordWrap.hint("Wrap long lines in the diff and file views and in Compare instead of scrolling sideways"),
                     &mut config.diff_word_wrap,
                 );
                 changed |= setting_toggle_row(

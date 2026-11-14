@@ -279,7 +279,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     .fill(Color32::TRANSPARENT),
                 );
                 if close_btn
-                    .on_hover_text("Close Console (Ctrl+` or Ctrl+J)")
+                    .on_hover_text(crate::keys::Shortcut::ToggleConsole.hint("Close Console"))
                     .clicked()
                 {
                     state.is_open = false;
@@ -356,7 +356,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                             .strong(),
                     )
                     .fill(if is_all { bg_selected() } else { bg_tertiary() })
-                    .corner_radius(CornerRadius::same(3)),
+                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
                 );
                 if all_btn.clicked() {
                     state.active_tab = ConsoleTab::All;
@@ -391,7 +391,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                             .strong(),
                     )
                     .fill(err_fill)
-                    .corner_radius(CornerRadius::same(3)),
+                    .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
                 );
                 if err_btn.clicked() {
                     state.active_tab = ConsoleTab::Errors;
@@ -416,7 +416,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         } else {
                             bg_tertiary()
                         })
-                        .corner_radius(CornerRadius::same(3)),
+                        .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
                     )
                     .on_hover_text("What the status bar said, kept: each message shows there for a few seconds");
                 if messages_btn.clicked() {
@@ -506,7 +506,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         left_ui.allocate_exact_size(vec2(left_w, header_h), Sense::hover());
                     left_ui
                         .painter()
-                        .rect_filled(h_rect, CornerRadius::same(2), bg_tertiary());
+                        .rect_filled(h_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_tertiary());
 
                     // Columns as wide as the text they hold: `HH:MM:SS.mmm` and up to five-digit
                     // milliseconds at the interface's font size.
@@ -559,7 +559,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                         Stroke::new(1.0, border()),
                     );
 
-                    let row_height = ui_px(22.0);
+                    let row_height = crate::theme::list_row_h();
                     let num_rows = filtered_entries.len();
 
                     egui::ScrollArea::vertical()
@@ -588,7 +588,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                 if bg_color != Color32::TRANSPARENT {
                                     ui.painter().rect_filled(
                                         row_rect,
-                                        CornerRadius::same(2),
+                                        CornerRadius::same(crate::theme::RADIUS_SMALL),
                                         bg_color,
                                     );
                                 }
@@ -760,12 +760,12 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                     );
                                     ui.painter().rect_filled(
                                         badge_rect,
-                                        CornerRadius::same(3),
+                                        CornerRadius::same(crate::theme::RADIUS_ROW),
                                         status_bg,
                                     );
                                     ui.painter().rect_stroke(
                                         badge_rect,
-                                        CornerRadius::same(3),
+                                        CornerRadius::same(crate::theme::RADIUS_ROW),
                                         Stroke::new(1.0, status_fg),
                                         egui::epaint::StrokeKind::Inside,
                                     );
@@ -884,7 +884,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                 1.0,
                                                 mix(diff_code_bg(), stderr_tone, 0.3),
                                             ))
-                                            .corner_radius(CornerRadius::same(3))
+                                            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
                                                 ui.add(
@@ -931,7 +931,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         egui::Frame::new()
                                             .fill(diff_code_bg())
                                             .stroke(Stroke::new(1.0, diff_gutter_sep()))
-                                            .corner_radius(CornerRadius::same(3))
+                                            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW))
                                             .inner_margin(egui::Margin::same(6))
                                             .show(ui, |ui| {
                                                 ui.add(

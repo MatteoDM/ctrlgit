@@ -309,6 +309,7 @@ pub(super) fn render_git_lfs_section(
                                 .hint_text("e.g. *.psd, *.zip, models/*.onnx")
                                 .desired_width(200.0),
                         );
+                        crate::icons::name_field(ui, &resp, "Track pattern");
                         let add_clicked = ui
                             .add_enabled(idle, egui::Button::new("\u{E3D4} Track Pattern"))
                             .clicked()

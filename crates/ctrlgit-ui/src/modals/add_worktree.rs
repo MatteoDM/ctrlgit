@@ -181,6 +181,7 @@ pub fn render_add_worktree(
                         .hint_text("branch, tag or commit")
                         .desired_width(field_w - button_w - gap),
                 );
+                crate::icons::name_field(ui, &field, "Check out");
                 if focus_now {
                     field.request_focus();
                 }
@@ -219,21 +220,23 @@ pub fn render_add_worktree(
             ui.end_row();
 
             ui.label("New branch");
-            ui.add(
+            let named_field = ui.add(
                 egui::TextEdit::singleline(&mut form.new_branch)
                     .hint_text("empty: check out the reference itself")
                     .desired_width(field_w),
             );
+            crate::icons::name_field(ui, &named_field, "New branch");
             ui.end_row();
 
             ui.label("Folder");
             ui.horizontal(|ui| {
                 let hint = form.default_path().display().to_string();
-                ui.add(
+                let named_field = ui.add(
                     egui::TextEdit::singleline(&mut form.path)
                         .hint_text(hint)
                         .desired_width(field_w - button_w - gap),
                 );
+                crate::icons::name_field(ui, &named_field, "Folder");
                 if ui
                     .add_sized(
                         vec2(button_w, ui.spacing().interact_size.y),

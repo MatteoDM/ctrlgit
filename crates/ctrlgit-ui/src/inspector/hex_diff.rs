@@ -449,7 +449,11 @@ fn paint_hex_row(
         );
 
         if let Some(bg_color) = bg {
-            painter.rect_filled(byte_rect, CornerRadius::same(2), bg_color);
+            painter.rect_filled(
+                byte_rect,
+                CornerRadius::same(crate::theme::RADIUS_SMALL),
+                bg_color,
+            );
         }
 
         painter.text(
@@ -517,7 +521,11 @@ fn paint_hex_row(
         );
 
         if let Some(bg_color) = bg {
-            painter.rect_filled(ch_rect, CornerRadius::same(2), bg_color);
+            painter.rect_filled(
+                ch_rect,
+                CornerRadius::same(crate::theme::RADIUS_SMALL),
+                bg_color,
+            );
         }
 
         painter.text(
@@ -630,7 +638,11 @@ fn paint_unified_hex_row(
         );
 
         if let Some(bg_color) = bg {
-            painter.rect_filled(byte_rect, CornerRadius::same(2), bg_color);
+            painter.rect_filled(
+                byte_rect,
+                CornerRadius::same(crate::theme::RADIUS_SMALL),
+                bg_color,
+            );
         }
 
         painter.text(

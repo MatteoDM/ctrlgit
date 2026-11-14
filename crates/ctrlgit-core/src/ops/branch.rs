@@ -313,6 +313,26 @@ pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// The existing branch (or tag) `name` can't live beside: git keeps `feature` as a file where
+/// `feature/x` needs a folder, so it refuses one while the other exists ("cannot lock ref").
+/// Said while the name is typed, as the other problems of a name; no process is started.
+pub fn ref_folder_clash<'a>(
+    name: &str,
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    if name.is_empty() {
+        return None;
+    }
+    let below = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    existing
+        .into_iter()
+        .find(|other| *other != name && (below(other, name) || below(name, other)))
+}
+
 /// Why git would refuse `name` as a branch or tag name (`git check-ref-format`'s rules), as a
 /// short sentence to show under the field while it is typed, or `None` for a name git takes.
 /// It starts no process, so a dialog can ask on every frame. An empty name has no problem to

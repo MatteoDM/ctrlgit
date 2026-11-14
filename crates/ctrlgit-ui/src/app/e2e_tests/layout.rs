@@ -448,3 +448,37 @@ fn e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window() {
         }
     );
 }
+
+/// At the largest interface text the icons grow with it (`theme::icon_px`), and nothing is drawn
+/// over anything else: the graph with its sidebar, the commit box, Settings.
+#[test]
+fn e2e_icons_grow_with_the_interface_text_and_nothing_overlaps() {
+    run_isolated!(
+        "e2e_icons_grow_with_the_interface_text_and_nothing_overlaps",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            d.app.config.ui_font_size = largest;
+            crate::theme::set_ui_font_size(&d.app.repaint, largest);
+            d.settle_until_still();
+            assert!(
+                crate::theme::icon_px() > 14.0,
+                "{}",
+                crate::theme::icon_px()
+            );
+            assert!(crate::theme::list_row_h() > 22.0);
+            assert_eq!(d.layout_problems(), Vec::<String>::new(), "the graph");
+
+            open_working_changes(&mut d.app);
+            d.settle_until_still();
+            assert_eq!(d.layout_problems(), Vec::<String>::new(), "the commit box");
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Git & Identity");
+            d.settle_until_still();
+            assert_eq!(d.layout_problems(), Vec::<String>::new(), "Settings");
+            crate::theme::set_ui_font_size(&d.app.repaint, 16.0);
+        },
+    );
+}

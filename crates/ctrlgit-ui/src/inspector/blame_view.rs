@@ -131,7 +131,8 @@ pub fn render_file_editor_view(
                 ui.separator();
                 let step = crate::toolbar::file_steps(ui);
                 ui.add_space(2.0);
-                let (f_icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (f_icon_rect, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                 crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
                 let lines_str = format!("({} lines)", total_lines);
@@ -595,7 +596,8 @@ pub fn render_clean_code(
                     if ui
                         .add_enabled(
                             selected.is_some(),
-                            egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+                            egui::Button::new("Copy")
+                                .shortcut_text(crate::keys::Shortcut::Copy.label()),
                         )
                         .clicked()
                     {
@@ -605,7 +607,10 @@ pub fn render_clean_code(
                         ui.close();
                     }
                     if ui
-                        .add(egui::Button::new("Select All").shortcut_text("Ctrl+A"))
+                        .add(
+                            egui::Button::new("Select All")
+                                .shortcut_text(crate::keys::Shortcut::SelectAll.label()),
+                        )
                         .clicked()
                     {
                         state.select_all(&doc);
@@ -951,7 +956,7 @@ pub fn render_interactive_blame(
                     let hash_resp = ui.interact(hash_rect, ui.scope_id().with(("blame_hash", idx)), Sense::click());
 
                     if hash_resp.hovered() {
-                        ui.painter().rect_filled(hash_rect, CornerRadius::same(2), bg_hover());
+                        ui.painter().rect_filled(hash_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 

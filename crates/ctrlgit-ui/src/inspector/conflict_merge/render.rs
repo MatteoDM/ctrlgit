@@ -32,7 +32,7 @@ fn tool_button(ui: &mut Ui, text: &str, fill: Color32, enabled: bool) -> egui::R
         enabled,
         egui::Button::new(egui::RichText::new(text).strong().color(text_color))
             .fill(fill)
-            .corner_radius(CornerRadius::same(3)),
+            .corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW)),
     )
 }
 
@@ -41,7 +41,7 @@ fn side_letter(ui: &mut Ui, letter: &str, color: Color32) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Stroke::new(1.5, color),
         egui::epaint::StrokeKind::Inside,
     );
@@ -819,11 +819,11 @@ fn render_pane_header(
 
 /// A tick: an outline, filled green with a tick once taken, a dash when only some lines are.
 fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered: bool) {
-    let check = egui::Rect::from_center_size(cell.center(), vec2(14.0, 14.0));
+    let check = egui::Rect::from_center_size(cell.center(), crate::theme::icon_size());
     if taken == Taken::Nothing {
         ui.painter().rect_stroke(
             check,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Stroke::new(
                 1.2,
                 if hovered {
@@ -836,8 +836,11 @@ fn paint_check(ui: &Ui, cell: egui::Rect, taken: Taken, color: Color32, hovered:
         );
         return;
     }
-    ui.painter()
-        .rect_filled(check, CornerRadius::same(3), diff_add());
+    ui.painter().rect_filled(
+        check,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        diff_add(),
+    );
     ui.painter().text(
         check.center(),
         egui::Align2::CENTER_CENTER,

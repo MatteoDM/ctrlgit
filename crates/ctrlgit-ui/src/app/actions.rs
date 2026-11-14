@@ -626,6 +626,7 @@ impl CtrlGitApp {
                 self.open_export_archive_prompt(&name);
             }
             BranchAction::Delete(name) => self.delete_local_branch(name),
+            BranchAction::CreatePullRequest(head) => self.open_pull_request_pick(head),
             BranchAction::Compare { base, head } => {
                 self.compare_base = base;
                 self.compare_target = head;
@@ -721,6 +722,210 @@ impl CtrlGitApp {
         }
     }
 
+    /// What the command palette needs to know of the window to say which commands can run:
+    /// read from what the app already holds, never git or the disk (it runs every frame the
+    /// palette is open).
+    pub(crate) fn palette_context(&self) -> PaletteContext {
+        let repo = self.repo_state.as_ref();
+        let forge_remote = repo.is_some_and(crate::branch_menu::has_forge_remote);
+        PaletteContext {
+            has_repo: repo.is_some(),
+            has_commits: repo.is_some_and(|r| r.head.is_some()),
+            on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
+            has_remotes: repo.is_some_and(|r| !r.remotes.is_empty()),
+            forge_remote,
+            local_branches: repo.map_or(0, |r| r.branches.len()),
+            has_staged: repo.is_some_and(|r| !r.working.staged.is_empty()),
+            has_unstaged: repo
+                .is_some_and(|r| !r.working.unstaged.is_empty() || !r.working.conflicts.is_empty()),
+            has_stashes: repo.is_some_and(|r| !r.stashes.is_empty()),
+            has_submodules: repo.is_some_and(|r| !r.submodules.is_empty()),
+            operation: repo.and_then(|r| r.operation.clone()),
+            has_conflicts: repo
+                .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
+            bisecting: repo.is_some_and(|r| r.bisect.is_some()),
+            redo_available: self.redo_available,
+            repo_tabs: self.open_repo_tabs.len(),
+            has_recent_repos: self
+                .config
+                .recent_repos
+                .iter()
+                .any(|path| *path != self.repo_root),
+            path_filter: self.graph_path_filter.is_some(),
+            anything_hidden: !self.muted_branches.is_empty()
+                || !self.muted_tags.is_empty()
+                || !self.muted_stashes.is_empty()
+                || self.hide_tags
+                || self.hide_stashes,
+            diff_shown: self.inspector_state.selected_file.is_some()
+                && self.inspector_state.diff_content.is_some(),
+            editor_available: ctrlgit_core::is_editor_available(&self.config.editor_command),
+            signoff: self.inspector_state.signoff,
+            sign_commits: self.inspector_state.gpg_sign,
+            word_wrap: self.config.diff_word_wrap,
+        }
+    }
+
+    /// Settings, on page `category`, with no search typed.
+    pub(super) fn open_settings_page(&mut self, category: crate::settings::SettingsCategory) {
+        self.settings_state.active_category = category;
+        self.settings_state.search_query.clear();
+        self.active_tab = AppTab::Settings;
+    }
+
+    /// The branch checked out, or "HEAD" when none is.
+    fn current_branch_name(&self) -> String {
+        self.repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone())
+            .unwrap_or_else(|| "HEAD".to_string())
+    }
+
+    /// The branches a command picks from: the local ones but the checked-out one, then the
+    /// remote ones when `remote` (without `origin/HEAD`).
+    fn branch_pick_items(&self, local: bool, remote: bool) -> Vec<PickItem> {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        if local {
+            items.extend(
+                repo.branches
+                    .iter()
+                    .filter(|b| !b.current)
+                    .map(|b| PickItem {
+                        label: b.name.clone(),
+                        detail: "local".to_string(),
+                        value: b.name.clone(),
+                    }),
+            );
+        }
+        if remote {
+            items.extend(
+                repo.remote_branches
+                    .iter()
+                    .filter(|b| !b.name.ends_with("/HEAD"))
+                    .map(|b| PickItem {
+                        label: b.name.clone(),
+                        detail: "remote".to_string(),
+                        value: b.name.clone(),
+                    }),
+            );
+        }
+        items
+    }
+
+    /// Asks which branch a pull request of `head` goes into (the palette's second step).
+    fn open_pull_request_pick(&mut self, head: String) {
+        let items = self.pull_request_base_items(&head);
+        let title = format!("Create a pull request of '{head}' into");
+        self.pull_request_head = Some(head);
+        self.command_palette
+            .open_pick(PickKind::PullRequestBase, title, items);
+    }
+
+    /// The branches a pull request of `head` can go into: the remote branches first, the usual
+    /// targets (`main`, `master`, `develop`) at the top, then the local ones.
+    fn pull_request_base_items(&self, head: &str) -> Vec<PickItem> {
+        let current = head.to_string();
+        let upstream = self.repo_state.as_ref().and_then(|repo| {
+            repo.branches
+                .iter()
+                .find(|b| b.name == head)
+                .and_then(|b| b.upstream.as_ref().map(|u| u.name.clone()))
+        });
+        let mut items: Vec<PickItem> = self
+            .branch_pick_items(false, true)
+            .into_iter()
+            .filter(|item| Some(&item.value) != upstream.as_ref())
+            .collect();
+        let rank = |item: &PickItem| {
+            let name = item.value.rsplit('/').next().unwrap_or(&item.value);
+            match name {
+                "main" | "master" => 0,
+                "develop" | "dev" => 1,
+                _ => 2,
+            }
+        };
+        items.sort_by_key(rank);
+        items.extend(
+            self.branch_pick_items(true, false)
+                .into_iter()
+                .filter(|item| item.value != current),
+        );
+        items.retain(|item| item.value != current);
+        items
+    }
+
+    /// A pull in `mode`, whatever Settings → Pull mode says.
+    fn pull_with(&mut self, mode: PullMode) {
+        let (_, options) = self.configured_pull();
+        self.run_git_action_async(mode.label(), move |root| {
+            pull(&root, mode, options).map_err(|e| e.to_string())
+        });
+    }
+
+    /// Commit (and push) from the palette: what the commit box would commit, or, when it
+    /// can't yet, the commit box with the keyboard in the summary and the step that is missing.
+    fn commit_from_palette(&mut self, push: bool) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let state = &self.inspector_state;
+        let blocked = crate::inspector::commit_blocked(
+            &state.commit_message,
+            repo.working.staged.len(),
+            repo.working.unstaged.len(),
+            state.amend,
+        );
+        let push = push && crate::inspector::can_push_now(repo);
+        match blocked {
+            None => {
+                let message = crate::inspector::panel_kit::full_message(
+                    &state.commit_message,
+                    &state.commit_description,
+                );
+                let (amend, signoff, gpg_sign) = (state.amend, state.signoff, state.gpg_sign);
+                self.inspector_state.commit_message.clear();
+                self.inspector_state.commit_description.clear();
+                self.inspector_state.commit_error = None;
+                self.commit_staged(message, amend, signoff, gpg_sign, push);
+            }
+            Some(reason) => {
+                self.show_working_changes();
+                self.inspector_state.focus_message = true;
+                self.set_status(reason.explanation());
+            }
+        }
+    }
+
+    /// The second step of a command chose `value`.
+    pub(super) fn handle_palette_pick(
+        &mut self,
+        ctx: &egui::Context,
+        kind: PickKind,
+        value: String,
+    ) {
+        match kind {
+            PickKind::SwitchBranch => self.checkout_branch(&value),
+            PickKind::MergeIntoCurrent => {
+                self.handle_branch_action(ctx, BranchAction::MergeIntoCurrent(value))
+            }
+            PickKind::RebaseCurrentOnto => {
+                self.handle_branch_action(ctx, BranchAction::RebaseCurrentOnto(value))
+            }
+            PickKind::DeleteBranch => self.delete_local_branch(value),
+            PickKind::PullRequestBase => {
+                let head = self
+                    .pull_request_head
+                    .take()
+                    .unwrap_or_else(|| self.current_branch_name());
+                self.create_pull_request_web(&head, &value);
+            }
+            PickKind::OpenRecent => self.open_repository(value),
+        }
+    }
+
     pub fn execute_palette_command(&mut self, cmd: PaletteCommand) {
         match cmd {
             PaletteCommand::Fetch => {
@@ -737,6 +942,201 @@ impl CtrlGitApp {
                     push(&root, None).map_err(|error| error.to_string())
                 });
             }
+            PaletteCommand::PullMerge => self.pull_with(PullMode::Merge),
+            PaletteCommand::PullRebase => self.pull_with(PullMode::Rebase),
+            PaletteCommand::PullFastForwardOnly => self.pull_with(PullMode::FastForwardOnly),
+            PaletteCommand::PullFrom => self.open_pull_from(),
+            PaletteCommand::PushTo => self.open_push_to(false),
+            PaletteCommand::SwitchBranch => {
+                let items = self.branch_pick_items(true, true);
+                self.command_palette
+                    .open_pick(PickKind::SwitchBranch, "Switch to branch", items);
+            }
+            PaletteCommand::MergeIntoCurrent => {
+                let items = self.branch_pick_items(true, true);
+                let title = format!("Merge into '{}'", self.current_branch_name());
+                self.command_palette
+                    .open_pick(PickKind::MergeIntoCurrent, title, items);
+            }
+            PaletteCommand::RebaseCurrentOnto => {
+                let items = self.branch_pick_items(true, true);
+                let title = format!("Rebase '{}' onto", self.current_branch_name());
+                self.command_palette
+                    .open_pick(PickKind::RebaseCurrentOnto, title, items);
+            }
+            PaletteCommand::DeleteBranch => {
+                let items = self.branch_pick_items(true, false);
+                self.command_palette.open_pick(
+                    PickKind::DeleteBranch,
+                    "Delete branch (asks first when it is not merged)",
+                    items,
+                );
+            }
+            PaletteCommand::RenameCurrentBranch => {
+                let current = self.current_branch_name();
+                self.prompt_modal = Some(PromptModal::RenameBranch {
+                    new: current.clone(),
+                    old: current,
+                });
+            }
+            PaletteCommand::CreatePullRequest => {
+                let head = self.current_branch_name();
+                self.open_pull_request_pick(head);
+            }
+            PaletteCommand::Commit => self.commit_from_palette(false),
+            PaletteCommand::CommitAndPush => self.commit_from_palette(true),
+            PaletteCommand::AmendLastCommit => {
+                self.show_working_changes();
+                if !self.inspector_state.amend {
+                    self.inspector_state.amend = true;
+                    self.amend_toggled(true);
+                }
+                self.inspector_state.focus_message = true;
+                self.set_status("Amend: edit the last commit's message, then commit");
+            }
+            PaletteCommand::DiscardAll => {
+                self.request_destructive(DestructiveAction::DiscardAll);
+            }
+            PaletteCommand::StashStaged => {
+                self.run_git_action_async("Stash staged changes", |root| {
+                    stash_push(&root, None, true, Some("CtrlGit staged stash"))
+                        .map_err(|e| e.to_string())
+                });
+            }
+            PaletteCommand::StashApplyLatest => {
+                self.run_git_action_async("Apply stash", |root| {
+                    stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+                });
+            }
+            PaletteCommand::ClearStashes => {
+                self.request_destructive(DestructiveAction::ClearStashes);
+            }
+            PaletteCommand::ContinueOperation => {
+                if let Some(kind) = self.repo_state.as_ref().and_then(|r| r.operation.clone()) {
+                    let state = &self.inspector_state;
+                    let message = crate::inspector::panel_kit::full_message(
+                        &state.operation_summary,
+                        &state.operation_description,
+                    );
+                    let message = (!message.trim().is_empty()).then_some(message);
+                    self.continue_operation(kind, message, false);
+                }
+            }
+            PaletteCommand::SkipCommit => {
+                let repo = self.repo_state.as_ref();
+                if let Some(operation) = repo.and_then(|r| r.operation.clone()) {
+                    let commit = repo
+                        .and_then(|r| r.operation_detail.as_ref())
+                        .and_then(|detail| detail.commit.clone());
+                    self.prompt_modal = Some(PromptModal::SkipCommitConfirm { operation, commit });
+                }
+            }
+            PaletteCommand::AbortOperation => {
+                if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
+                {
+                    self.prompt_modal = Some(PromptModal::AbortOperationConfirm { operation });
+                }
+            }
+            PaletteCommand::BisectStart => {
+                if let Some(head) = self.repo_state.as_ref().and_then(|r| r.head.clone()) {
+                    self.active_tab = AppTab::Graph;
+                    self.start_bisect(head, None);
+                }
+            }
+            PaletteCommand::BisectGood => {
+                self.mark_bisect(ctrlgit_core::bisect::BisectVerdict::Good, None)
+            }
+            PaletteCommand::BisectBad => {
+                self.mark_bisect(ctrlgit_core::bisect::BisectVerdict::Bad, None)
+            }
+            PaletteCommand::BisectSkip => {
+                self.mark_bisect(ctrlgit_core::bisect::BisectVerdict::Skip, None)
+            }
+            PaletteCommand::BisectStop => self.finish_bisect(None),
+            PaletteCommand::BisectShow => {
+                self.active_tab = AppTab::Graph;
+                self.bisect_open = true;
+            }
+            PaletteCommand::ShowGraph => {
+                self.active_tab = AppTab::Graph;
+                self.bisect_open = false;
+            }
+            PaletteCommand::ShowWorkingChanges => {
+                self.active_tab = AppTab::Graph;
+                self.show_working_changes();
+            }
+            PaletteCommand::ZoomIn | PaletteCommand::ZoomOut | PaletteCommand::ActualSize => {
+                let zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
+                let zoom = match cmd {
+                    PaletteCommand::ZoomIn => zoom + UI_ZOOM_STEP,
+                    PaletteCommand::ZoomOut => zoom - UI_ZOOM_STEP,
+                    _ => UI_ZOOM_DEFAULT,
+                };
+                let ctx = self.repaint.clone();
+                self.set_zoom_factor(&ctx, zoom);
+            }
+            PaletteCommand::OpenRecent => {
+                let items = self
+                    .config
+                    .recent_repos
+                    .iter()
+                    .filter(|path| **path != self.repo_root)
+                    .map(|path| PickItem {
+                        label: repo_display_name(path),
+                        detail: path.clone(),
+                        value: path.clone(),
+                    })
+                    .collect();
+                self.command_palette.open_pick(
+                    PickKind::OpenRecent,
+                    "Open a recent repository",
+                    items,
+                );
+            }
+            PaletteCommand::InitRepo => {
+                self.open_clone_dialog();
+                self.clone_repo_modal.tab = crate::modals::clone_repo::RepoTab::Init;
+            }
+            PaletteCommand::RevealInFileManager => {
+                let root = self.repo_root.clone();
+                self.set_status(format!("Opened '{root}' in file manager"));
+                let shown = root.clone();
+                let ctx = self.repaint.clone();
+                crate::external::open(&ctx, root, move |e| {
+                    format!("Could not reveal '{shown}' in file manager: {e}")
+                });
+            }
+            PaletteCommand::OpenInTerminal => {
+                if let Err(e) = open_terminal(&self.repo_root) {
+                    self.set_status(format!("Could not open a terminal: {e}"));
+                }
+            }
+            PaletteCommand::OpenInEditor => {
+                let editor = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
+                match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+                    Ok(()) => self.set_status(format!("Opened in {editor}")),
+                    Err(e) => self.set_status(format!("Failed to open editor: {e}")),
+                }
+            }
+            PaletteCommand::OpenIdentitySettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::GitIdentity)
+            }
+            PaletteCommand::OpenAccountsSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::Integrations)
+            }
+            PaletteCommand::OpenSshSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::Ssh)
+            }
+            PaletteCommand::OpenThemeSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::Appearance)
+            }
+            PaletteCommand::OpenAiSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::AiAssistant)
+            }
+            PaletteCommand::OpenShortcuts => {
+                self.open_settings_page(crate::settings::SettingsCategory::Shortcuts)
+            }
+            PaletteCommand::AddWorktree => self.open_add_worktree(None),
             PaletteCommand::CreateBranch => {
                 self.prompt_modal = Some(PromptModal::CreateBranch {
                     at: "HEAD".to_string(),
@@ -847,14 +1247,19 @@ impl CtrlGitApp {
             PaletteCommand::ToggleCommitGpgSign => {
                 self.inspector_state.gpg_sign = !self.inspector_state.gpg_sign;
                 self.inspector_state.gpg_sign_toggled = true;
-                self.set_status(format!(
-                    "Commit GPG signing {}",
-                    if self.inspector_state.gpg_sign {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                ));
+                let needs_key = self
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|repo| crate::inspector::signing_needs_a_key(&repo.identity));
+                self.set_status(if !self.inspector_state.gpg_sign {
+                    "Commit signing disabled".to_string()
+                } else if needs_key {
+                    "Commit signing enabled, but SSH signing has no key: choose one in Settings → \
+                     Git & Identity → Commit Signing"
+                        .to_string()
+                } else {
+                    "Commit signing enabled".to_string()
+                });
             }
             PaletteCommand::ToggleHexDiff => {
                 let shown = self
@@ -872,13 +1277,17 @@ impl CtrlGitApp {
                 ));
             }
             PaletteCommand::ManageLocallyIgnored => {
-                let repo_path = self.repo_root.clone();
-                let files =
-                    ctrlgit_core::ops::list_locally_ignored_files(&repo_path).unwrap_or_default();
-                self.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
-                    filter: String::new(),
-                    files,
-                });
+                // `git ls-files -v` on a thread: a large repository lists for a while.
+                self.read_then(
+                    "locally ignored",
+                    |root| ctrlgit_core::ops::list_locally_ignored_files(root).unwrap_or_default(),
+                    |app, files| {
+                        app.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
+                            filter: String::new(),
+                            files,
+                        });
+                    },
+                );
             }
             PaletteCommand::ClearAssumeUnchanged => {
                 self.queue_local_job("Clearing assume-unchanged files", None, |root| {
@@ -980,9 +1389,7 @@ impl CtrlGitApp {
                 self.queue_lfs_action(crate::settings::LfsAction::FetchAll, None)
             }
             PaletteCommand::LfsOpenSettings => {
-                self.settings_state.active_category = crate::settings::SettingsCategory::GitLfs;
-                self.settings_state.search_query.clear();
-                self.active_tab = AppTab::Settings;
+                self.open_settings_page(crate::settings::SettingsCategory::GitLfs)
             }
             PaletteCommand::RerereRun => {
                 self.run_git_action_async("Applying rerere recorded resolutions", |root| {
@@ -992,22 +1399,14 @@ impl CtrlGitApp {
                 });
             }
             PaletteCommand::RerereToggle => {
-                let curr = ctrlgit_core::ops::get_rerere_info(&self.repo_root).enabled;
-                let next = !curr;
-                let root = self.repo_root.clone();
-                let Some(result) = self.while_no_write(&root, "Toggle rerere", |_| {
-                    ctrlgit_core::ops::rerere_set_enabled(&root, next)
-                }) else {
-                    return;
-                };
-                if let Err(e) = result {
-                    self.set_status(format!("Failed to toggle rerere: {e}"));
-                } else {
-                    self.set_status(format!(
-                        "Git rerere {}",
-                        if next { "enabled" } else { "disabled" }
-                    ));
-                }
+                self.queue_local_job("Toggling rerere", None, |root| {
+                    let next = !ctrlgit_core::ops::get_rerere_info(root).enabled;
+                    ctrlgit_core::ops::rerere_set_enabled(root, next)
+                        .map(|_| {
+                            format!("Git rerere {}", if next { "enabled" } else { "disabled" })
+                        })
+                        .map_err(|e| format!("Failed to toggle rerere: {e}"))
+                });
             }
             PaletteCommand::AiGenerateCommitMessage => {
                 self.trigger_ai_commit_generation();

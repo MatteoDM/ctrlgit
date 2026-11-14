@@ -462,6 +462,14 @@ pub(crate) fn accessible(
     resp
 }
 
+/// Gives a text field the name a screen reader says, and a test finds it by: the label written
+/// beside it ("Branch name"). egui names a field after nothing, so without it every field of a
+/// dialog is an anonymous "edit text".
+pub(crate) fn name_field(ui: &Ui, field: &Response, name: &str) {
+    ui.ctx()
+        .accesskit_node_builder(field.id, |node| node.set_label(name));
+}
+
 /// The small icon at the end of a list row that acts on the row (stage, unstage, discard), at
 /// `rect` inside the row. Hovering says what it does (`action`) and to what (`target`, the
 /// row's file); together they are its accessible name, one per row, so a screen reader and a
@@ -477,8 +485,11 @@ pub fn row_action_button(
     let resp = ui.allocate_rect(rect, Sense::click());
     if ui.is_rect_visible(rect) {
         if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(2), crate::theme::bg_active());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::RADIUS_SMALL),
+                crate::theme::bg_active(),
+            );
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         paint_codicon(ui.painter(), rect, icon, color);

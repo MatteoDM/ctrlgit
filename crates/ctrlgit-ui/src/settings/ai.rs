@@ -163,6 +163,7 @@ pub(super) fn render_ai_assistant_section(
                             .hint_text("sk-...")
                             .desired_width(280.0),
                     );
+                    crate::icons::name_field(ui, &response, "API Key");
                     if response.changed() {
                         config.ai.api_key = key_input;
                         state.ai_test_status = None;
@@ -340,14 +341,14 @@ pub(super) fn render_ai_assistant_section(
                 "Instructions for All Repositories",
                 "What the AI has to keep in mind on every conflict. Up to 2000 characters",
             );
-            changed |= ui
-                .add(
-                    egui::TextEdit::multiline(&mut config.ai.conflict_instructions)
-                        .hint_text(hint)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                )
-                .changed();
+            let field = ui.add(
+                egui::TextEdit::multiline(&mut config.ai.conflict_instructions)
+                    .hint_text(hint)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            crate::icons::name_field(ui, &field, "Instructions for All Repositories");
+            changed |= field.changed();
             if !repo_root.is_empty() {
                 ui.add_space(8.0);
                 setting_label(
@@ -360,15 +361,14 @@ pub(super) fn render_ai_assistant_section(
                     .get(repo_root)
                     .cloned()
                     .unwrap_or_default();
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut own)
-                            .hint_text(hint)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
+                let field = ui.add(
+                    egui::TextEdit::multiline(&mut own)
+                        .hint_text(hint)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                crate::icons::name_field(ui, &field, "Instructions for This Repository");
+                if field.changed() {
                     if own.trim().is_empty() {
                         config.ai_repository_instructions.remove(repo_root);
                     } else {

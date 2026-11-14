@@ -1063,6 +1063,27 @@ pub fn modal_layer(ctx: &egui::Context, window: egui::LayerId, just_opened: bool
 
 /// Corner radius of buttons, inputs and other widgets.
 pub const RADIUS: u8 = 4;
+/// Corner radius of a list row's background (hover, selection).
+pub const RADIUS_ROW: u8 = 3;
+/// Corner radius of small marks inside a row: badges, chips, status pills.
+pub const RADIUS_SMALL: u8 = 2;
+
+/// Height of a row of the lists (sidebar, file lists, menus of names), at the interface's
+/// font size: 22 points at the design size.
+pub fn list_row_h() -> f32 {
+    ui_px(22.0)
+}
+
+/// Side of an icon in a row or beside a label, at the interface's font size: 14 points at the
+/// design size, so icons grow with the text they sit with.
+pub fn icon_px() -> f32 {
+    ui_px(14.0)
+}
+
+/// [`icon_px`] square.
+pub fn icon_size() -> egui::Vec2 {
+    egui::vec2(icon_px(), icon_px())
+}
 /// Corner radius of windows, menus and popups.
 pub const WINDOW_RADIUS: u8 = 6;
 /// Space between a window's edge and what it holds.

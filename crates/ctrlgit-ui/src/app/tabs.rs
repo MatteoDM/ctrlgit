@@ -141,7 +141,11 @@ fn paint_tab_item(
             TabStyle::Pill => {
                 let bg = if active { active_bg } else { bg_hover() };
                 if active || resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(crate::theme::RADIUS_ROW),
+                        bg,
+                    );
                 }
             }
             TabStyle::Folder => {

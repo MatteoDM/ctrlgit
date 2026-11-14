@@ -340,10 +340,14 @@ pub fn chip_within(
         ui.allocate_exact_size(vec2(chrome + galley.size().x, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(3), color.linear_multiply(0.14));
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            color.linear_multiply(0.14),
+        );
         painter.rect_stroke(
             rect,
-            CornerRadius::same(3),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
             Stroke::new(1.0, color.linear_multiply(0.7)),
             egui::epaint::StrokeKind::Inside,
         );

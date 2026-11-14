@@ -260,7 +260,7 @@ fn e2e_ctrl_z_while_typing_does_not_undo_a_commit() {
         let reflog = git_stdout(&repo, &["reflog", "--format=%H %gs"]);
         let mut d = Driver::open(&repo);
         d.click_label("Changes");
-        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Fix typo");
         for (key, modifiers) in [
             (Key::Z, Modifiers::COMMAND),

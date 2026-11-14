@@ -49,6 +49,9 @@ pub(super) fn card_frame<R>(
 }
 
 pub(super) fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
     let mut changed = false;
     let total_w = ui.available_width();
     let left_w = (total_w - 70.0).max(120.0);
@@ -95,6 +98,9 @@ pub(super) fn setting_slider_row(
     range: std::ops::RangeInclusive<f32>,
     suffix: &str,
 ) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
     let mut changed = false;
     let total_w = ui.available_width();
     let left_w = (total_w - 220.0).max(120.0);
@@ -154,6 +160,9 @@ pub(super) fn setting_u32_slider_row_scaled(
     suffix: &str,
     logarithmic: bool,
 ) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
     let mut changed = false;
     let total_w = ui.available_width();
     let left_w = (total_w - 220.0).max(120.0);
@@ -200,6 +209,9 @@ pub(super) fn setting_text_row(
     value: &mut String,
     placeholder: &str,
 ) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
     let mut changed = false;
     let total_w = ui.available_width();
     let left_w = (total_w - 280.0).max(120.0);
@@ -230,7 +242,9 @@ pub(super) fn setting_text_row(
             let edit = egui::TextEdit::singleline(value)
                 .hint_text(placeholder)
                 .desired_width(260.0);
-            if ui.add(edit).changed() {
+            let field = ui.add(edit);
+            crate::icons::name_field(ui, &field, title);
+            if field.changed() {
                 changed = true;
             }
         });
@@ -247,6 +261,9 @@ pub(super) fn setting_list_row(
     value: &mut Vec<String>,
     hint: &str,
 ) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
     setting_label(ui, title, desc);
     let id = ui.make_persistent_id(("setting_list", title));
     let mut text = ui
@@ -259,6 +276,7 @@ pub(super) fn setting_list_row(
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
+    crate::icons::name_field(ui, &resp, title);
     let mut changed = false;
     if resp.changed() {
         let parsed: Vec<String> = text
@@ -282,14 +300,130 @@ pub(super) fn setting_list_row(
     changed
 }
 
+/// The search of the Settings page, by row: a card is found by its keywords and by the words
+/// of its rows (titles and descriptions), and a card whose rows match shows only those rows.
+///
+/// The cards are drawn by code that knows their keywords, not their rows, so each row records
+/// its words under the card being drawn (the keywords `matches_filter` was last asked about),
+/// and the search reads them on the next frame. The first search draws every page once,
+/// invisible and disabled, so the cards not visited yet are found by their rows too
+/// (`prime_row_search`). UI thread only.
+#[derive(Default)]
+struct RowSearch {
+    /// The words of each card's rows, by its keywords' hash: titles and descriptions,
+    /// lowercased, each once.
+    words: std::collections::HashMap<u64, Vec<String>>,
+    /// The card being drawn, and whether the search matched its own keywords (then all its
+    /// rows show: a search of a card's words shows the card).
+    card: u64,
+    card_matched: bool,
+    /// The search being drawn, lowercased; `None` when the page shows a category.
+    query: Option<String>,
+    /// The cards with a row matching `query`: last frame's, and this frame's so far.
+    matched: std::collections::HashSet<u64>,
+    matching: std::collections::HashSet<u64>,
+    /// The query `matched` was found for.
+    matched_for: String,
+    /// Every page was drawn once for its rows' words (`prime_row_search`).
+    primed: bool,
+}
+
+thread_local! {
+    static ROW_SEARCH: std::cell::RefCell<RowSearch> = std::cell::RefCell::new(RowSearch::default());
+}
+
+fn card_key(texts: &[&str]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    texts.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Every word of `query` is in `text` (both lowercased).
+fn words_match(text: &str, query: &str) -> bool {
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+/// Starts (`Some`) or ends (`None`) the frame of a search: a new query shows every row of the
+/// cards it finds for one frame, then only the rows that match.
+pub(super) fn begin_row_search(ui: &Ui, query: Option<&str>) {
+    ROW_SEARCH.with(|search| {
+        let mut search = search.borrow_mut();
+        match query {
+            Some(query) => {
+                let query = query.trim().to_lowercase();
+                if search.matched_for == query {
+                    search.matched = std::mem::take(&mut search.matching);
+                } else {
+                    search.matched.clear();
+                    search.matching.clear();
+                    search.matched_for = query.clone();
+                    ui.ctx().request_repaint();
+                }
+                search.query = Some(query);
+            }
+            None => search.query = None,
+        }
+    });
+}
+
+/// Whether every page's rows were recorded yet; the first call says no, and the caller draws
+/// them (the first search primes them).
+pub(super) fn row_search_primed() -> bool {
+    ROW_SEARCH.with(|search| std::mem::replace(&mut search.borrow_mut().primed, true))
+}
+
 pub(super) fn matches_filter(filter: Option<&str>, texts: &[&str]) -> bool {
+    let key = card_key(texts);
+    let keywords = filter.is_some_and(|query| {
+        let q = query.to_lowercase();
+        texts.iter().any(|t| t.to_lowercase().contains(&q))
+    });
+    ROW_SEARCH.with(|search| {
+        let mut search = search.borrow_mut();
+        search.card = key;
+        search.card_matched = keywords;
+    });
     match filter {
         None => true,
         Some(query) => {
             let q = query.to_lowercase();
-            texts.iter().any(|t| t.to_lowercase().contains(&q))
+            keywords
+                || ROW_SEARCH.with(|search| {
+                    search
+                        .borrow()
+                        .words
+                        .get(&key)
+                        .is_some_and(|rows| rows.iter().any(|row| words_match(row, q.trim())))
+                })
         }
     }
+}
+
+/// Records a row's words under the card being drawn and says whether the row shows: always
+/// without a search; in one, when it matches, or when no row of its card matched.
+pub(super) fn row_shown(title: &str, desc: &str) -> bool {
+    ROW_SEARCH.with(|search| {
+        let mut search = search.borrow_mut();
+        let key = search.card;
+        let rows = search.words.entry(key).or_default();
+        if !rows
+            .iter()
+            .any(|row| row.starts_with(&title.to_lowercase()))
+        {
+            rows.push(format!("{} {}", title.to_lowercase(), desc.to_lowercase()));
+        }
+        let Some(query) = search.query.clone() else {
+            return true;
+        };
+        let text = format!("{} {}", title.to_lowercase(), desc.to_lowercase());
+        if words_match(&text, &query) {
+            search.matching.insert(key);
+            true
+        } else {
+            search.card_matched || !search.matched.contains(&key)
+        }
+    })
 }
 
 /// A setting's title and description on their own lines, for rows whose controls sit below.
@@ -317,7 +451,7 @@ pub(super) fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
     };
     ui.horizontal(|ui| {
         ui.add_space(4.0);
-        let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        let (icon_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
         paint_codicon(ui.painter(), icon_rect, icon, color);
         // Without wrapping, a long note widens the whole page and pushes its fields out of the window.
         ui.add(egui::Label::new(egui::RichText::new(text).font(font_small()).color(color)).wrap());

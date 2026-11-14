@@ -1,0 +1,220 @@
+//! The keyboard shortcuts as the window names them: in the menus, the command palette, the
+//! tooltips and the *Shortcuts* page of Settings. One name per shortcut, written here once,
+//! so the places that show a key can't disagree with each other (`app/shortcuts.rs` reads the
+//! keys; a test there presses each one named here).
+//!
+//! The names follow the platform: `Ctrl+Shift+P` on Windows and Linux, `⇧⌘P` on macOS, where
+//! `app/shortcuts.rs` takes Command for Ctrl (`modifiers.command`).
+
+/// A shortcut of the main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Shortcut {
+    CommandPalette,
+    GoToFile,
+    Find,
+    ToggleSidebar,
+    ToggleInspector,
+    ToggleConsole,
+    WordWrap,
+    Undo,
+    Redo,
+    OpenRepository,
+    CloneRepository,
+    Settings,
+    Reflog,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Refresh,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
+    ReturnToParent,
+    Commit,
+    Save,
+    Copy,
+    SelectAll,
+    PreviousFile,
+    NextFile,
+}
+
+/// A modifier as the shortcut is written: `Command` is Ctrl, or ⌘ on macOS; `Control` is the
+/// Control key on every platform (Ctrl+Tab: ⌘Tab belongs to macOS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modifier {
+    Control,
+    Alt,
+    Shift,
+    Command,
+}
+
+impl Shortcut {
+    /// Every shortcut, for the tests that check each one is shown and works.
+    pub const ALL: &'static [Shortcut] = &[
+        Shortcut::CommandPalette,
+        Shortcut::GoToFile,
+        Shortcut::Find,
+        Shortcut::ToggleSidebar,
+        Shortcut::ToggleInspector,
+        Shortcut::ToggleConsole,
+        Shortcut::WordWrap,
+        Shortcut::Undo,
+        Shortcut::Redo,
+        Shortcut::OpenRepository,
+        Shortcut::CloneRepository,
+        Shortcut::Settings,
+        Shortcut::Reflog,
+        Shortcut::NewTab,
+        Shortcut::CloseTab,
+        Shortcut::NextTab,
+        Shortcut::PreviousTab,
+        Shortcut::Refresh,
+        Shortcut::ZoomIn,
+        Shortcut::ZoomOut,
+        Shortcut::ActualSize,
+        Shortcut::ReturnToParent,
+        Shortcut::Commit,
+        Shortcut::Save,
+        Shortcut::Copy,
+        Shortcut::SelectAll,
+        Shortcut::PreviousFile,
+        Shortcut::NextFile,
+    ];
+
+    fn parts(self) -> (&'static [Modifier], &'static str) {
+        use Modifier::*;
+        match self {
+            Shortcut::CommandPalette => (&[Shift, Command], "P"),
+            Shortcut::GoToFile => (&[Command], "P"),
+            Shortcut::Find => (&[Command], "F"),
+            Shortcut::ToggleSidebar => (&[Shift, Command], "B"),
+            Shortcut::ToggleInspector => (&[Command], "B"),
+            Shortcut::ToggleConsole => (&[Command], "J"),
+            Shortcut::WordWrap => (&[Alt], "Z"),
+            Shortcut::Undo => (&[Command], "Z"),
+            Shortcut::Redo => (&[Command], "Y"),
+            Shortcut::OpenRepository => (&[Command], "O"),
+            Shortcut::CloneRepository => (&[Shift, Command], "O"),
+            Shortcut::Settings => (&[Command], ","),
+            Shortcut::Reflog => (&[Command], "H"),
+            Shortcut::NewTab => (&[Command], "T"),
+            Shortcut::CloseTab => (&[Command], "W"),
+            Shortcut::NextTab => (&[Control], "Tab"),
+            Shortcut::PreviousTab => (&[Control, Shift], "Tab"),
+            Shortcut::Refresh => (&[], "F5"),
+            Shortcut::ZoomIn => (&[Command], "+"),
+            Shortcut::ZoomOut => (&[Command], "-"),
+            Shortcut::ActualSize => (&[Command], "0"),
+            Shortcut::ReturnToParent => (&[Alt], "Left"),
+            Shortcut::Commit => (&[Command], "Enter"),
+            Shortcut::Save => (&[Command], "S"),
+            Shortcut::Copy => (&[Command], "C"),
+            Shortcut::SelectAll => (&[Command], "A"),
+            Shortcut::PreviousFile => (&[Alt], "Up"),
+            Shortcut::NextFile => (&[Alt], "Down"),
+        }
+    }
+
+    /// The shortcut's name on this platform: `Ctrl+Shift+P`, or `⇧⌘P` on macOS.
+    pub fn label(self) -> String {
+        self.label_for(cfg!(target_os = "macos"))
+    }
+
+    /// The name on macOS (`mac`) or on the other platforms, whichever runs the code.
+    pub fn label_for(self, mac: bool) -> String {
+        let (modifiers, key) = self.parts();
+        if mac {
+            // Apple's order: Control, Option, Shift, Command, then the key, with no separator.
+            let mut text = String::new();
+            for (modifier, symbol) in [
+                (Modifier::Control, "⌃"),
+                (Modifier::Alt, "⌥"),
+                (Modifier::Shift, "⇧"),
+                (Modifier::Command, "⌘"),
+            ] {
+                if modifiers.contains(&modifier) {
+                    text.push_str(symbol);
+                }
+            }
+            text.push_str(match key {
+                "Left" => "←",
+                "Up" => "↑",
+                "Down" => "↓",
+                "Enter" => "↩",
+                "Tab" => "⇥",
+                other => other,
+            });
+            text
+        } else {
+            let mut parts: Vec<&str> = Vec::new();
+            for (modifier, name) in [
+                (Modifier::Control, "Ctrl"),
+                (Modifier::Command, "Ctrl"),
+                (Modifier::Shift, "Shift"),
+                (Modifier::Alt, "Alt"),
+            ] {
+                if modifiers.contains(&modifier) && !parts.contains(&name) {
+                    parts.push(name);
+                }
+            }
+            parts.push(key);
+            parts.join("+")
+        }
+    }
+
+    /// `text` followed by the shortcut in brackets, for a tooltip: "Find (Ctrl+F)".
+    pub fn hint(self, text: &str) -> String {
+        format!("{text} ({})", self.label())
+    }
+}
+
+/// A key written in a free text (the Shortcuts page's keys that are not shortcuts of the
+/// window: F7 in a diff, Ctrl+Click in a list), named for the platform as [`Shortcut::label`]
+/// does: on macOS `Ctrl` is ⌘, `Alt` is ⌥ and `Shift` is ⇧.
+pub fn platform_text(text: &str) -> String {
+    platform_text_for(text, cfg!(target_os = "macos"))
+}
+
+pub fn platform_text_for(text: &str, mac: bool) -> String {
+    if !mac {
+        return text.to_string();
+    }
+    text.replace("Ctrl", "⌘")
+        .replace("Alt", "⌥")
+        .replace("Shift", "⇧")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_are_named_for_each_platform() {
+        assert_eq!(Shortcut::CommandPalette.label_for(false), "Ctrl+Shift+P");
+        assert_eq!(Shortcut::CommandPalette.label_for(true), "⇧⌘P");
+        assert_eq!(Shortcut::PreviousTab.label_for(false), "Ctrl+Shift+Tab");
+        assert_eq!(Shortcut::PreviousTab.label_for(true), "⌃⇧⇥");
+        assert_eq!(Shortcut::ReturnToParent.label_for(false), "Alt+Left");
+        assert_eq!(Shortcut::ReturnToParent.label_for(true), "⌥←");
+        assert_eq!(Shortcut::Refresh.label_for(true), "F5");
+        assert_eq!(Shortcut::Settings.label_for(false), "Ctrl+,");
+        assert_eq!(
+            Shortcut::Find.hint("Find"),
+            format!("Find ({})", Shortcut::Find.label())
+        );
+        assert_eq!(platform_text_for("Ctrl + Click", true), "⌘ + Click");
+        assert_eq!(platform_text_for("Ctrl + Click", false), "Ctrl + Click");
+    }
+
+    #[test]
+    fn no_two_shortcuts_share_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for shortcut in Shortcut::ALL {
+            assert!(
+                seen.insert(shortcut.label_for(false)),
+                "{shortcut:?} has the keys of another shortcut"
+            );
+        }
+    }
+}

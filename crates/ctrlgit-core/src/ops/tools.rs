@@ -1,4 +1,72 @@
-//! External tools: the terminal and the editor.
+//! External tools: git itself, the terminal and the editor.
+
+/// The oldest git everything of CtrlGit works with: *Stash staged* needs 2.35 (README). An
+/// older one runs, and what it lacks fails with a sentence naming the version needed.
+pub const RECOMMENDED_GIT: (u32, u32) = (2, 35);
+
+/// The git CtrlGit runs, as found when the window opens or its executable is changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitInstallation {
+    /// Found and recent enough: `git --version`'s answer.
+    Ready { version: String },
+    /// Found but older than [`RECOMMENDED_GIT`].
+    Old { version: String },
+    /// Not found, or found but it does not run: why.
+    Missing { reason: String },
+}
+
+/// The version `git --version` prints: "git version 2.47.1.windows.1" is (2, 47, 1).
+pub fn parse_git_version(output: &str) -> Option<(u32, u32, u32)> {
+    let version = output.trim().strip_prefix("git version ")?;
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|part| part.parse::<u32>().ok());
+    let major = numbers.next()??;
+    let minor = numbers.next()??;
+    let patch = numbers.next().flatten().unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// Looks for the git of Settings (or the one on PATH) and asks its version: one process, run
+/// on a thread by the caller.
+pub fn check_git_installation() -> GitInstallation {
+    let git = match crate::git::exec::find_git() {
+        Ok(git) => git,
+        Err(error) => {
+            return GitInstallation::Missing {
+                reason: error.to_string(),
+            };
+        }
+    };
+    let mut command = std::process::Command::new(&git);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .current_dir(std::env::temp_dir());
+    crate::git::exec::english_messages(&mut command);
+    crate::git::exec::hide_console_window(&mut command);
+    match command.output() {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            match parse_git_version(&version) {
+                Some((major, minor, _)) if (major, minor) < RECOMMENDED_GIT => {
+                    GitInstallation::Old { version }
+                }
+                _ => GitInstallation::Ready { version },
+            }
+        }
+        Ok(output) => GitInstallation::Missing {
+            reason: format!(
+                "{} --version failed: {}",
+                git.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        },
+        Err(error) => GitInstallation::Missing {
+            reason: format!("{} could not start: {error}", git.display()),
+        },
+    }
+}
 
 pub fn open_terminal(path: &str) -> Result<(), String> {
     let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {

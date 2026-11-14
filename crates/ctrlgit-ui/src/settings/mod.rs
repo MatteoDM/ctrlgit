@@ -336,6 +336,19 @@ pub struct SettingsState {
     pub confirm_clear_repositories: bool,
     pub git_name_input: String,
     pub git_email_input: String,
+    /// The repository the identity and signing fields were filled from: another repository
+    /// (or the first one opened after none) fills them again.
+    pub identity_loaded_for: Option<String>,
+    /// *Commit Signing*: `gpg.format`, `user.signingKey` and `commit.gpgSign` as typed.
+    pub signing_format_input: String,
+    pub signing_key_input: String,
+    pub sign_commits_input: bool,
+    /// *Apply* of the signing settings clicked, for the app to queue (`git config` writes).
+    pub request_signing_apply: Option<IdentityScope>,
+    /// *Browse…* for an SSH public key: the app opens the system's dialog, whose answer comes
+    /// back on `signing_key_pick`.
+    pub request_signing_key_picker: bool,
+    pub signing_key_pick: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
     pub clone_folder_input: String,
     pub editor_command_input: String,
     pub merge_tool_input: String,
@@ -406,6 +419,13 @@ impl Default for SettingsState {
             confirm_clear_repositories: false,
             git_name_input: String::new(),
             git_email_input: String::new(),
+            identity_loaded_for: None,
+            signing_format_input: "openpgp".to_string(),
+            signing_key_input: String::new(),
+            sign_commits_input: false,
+            request_signing_apply: None,
+            request_signing_key_picker: false,
+            signing_key_pick: None,
             clone_folder_input: String::new(),
             editor_command_input: String::new(),
             merge_tool_input: String::new(),
@@ -626,6 +646,8 @@ fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
         let item_h = 32.0;
 
         let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
+        // Painted, so named here: a screen reader says the page, and which one is open.
+        let resp = crate::icons::accessible(resp, egui::Role::Tab, Some(is_selected), cat.title());
         let hovered = resp.hovered();
 
         if ui.is_rect_visible(rect) {
@@ -650,8 +672,11 @@ fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
                 text_primary()
             };
             let icon_rect = Rect::from_min_size(
-                pos2(rect.left() + 10.0, rect.center().y - 7.0),
-                vec2(14.0, 14.0),
+                pos2(
+                    rect.left() + 10.0,
+                    rect.center().y - crate::theme::icon_px() / 2.0,
+                ),
+                crate::theme::icon_size(),
             );
             paint_codicon(ui.painter(), icon_rect, cat.icon(), icon_color);
 
@@ -662,12 +687,15 @@ fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
                 text_primary()
             };
             let text_pos = pos2(icon_rect.right() + 8.0, rect.center().y);
-            ui.painter().text(
+            // Shortened with "…" in a narrow sidebar or at a large interface text.
+            crate::fit::paint_elided(
+                ui.painter(),
                 text_pos,
-                Align2::LEFT_CENTER,
+                egui::Align::Min,
                 cat.title(),
                 font_body(),
                 text_color,
+                rect.right() - 4.0 - text_pos.x,
             );
         }
 
@@ -685,13 +713,16 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
 
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "CtrlGit v{} · Schema v{}",
-                APP_VERSION, CONFIG_SCHEMA_VERSION
-            ))
-            .font(font_small())
-            .color(text_muted()),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!(
+                    "CtrlGit v{} · Schema v{}",
+                    APP_VERSION, CONFIG_SCHEMA_VERSION
+                ))
+                .font(font_small())
+                .color(text_muted()),
+            )
+            .truncate(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
@@ -815,12 +846,33 @@ pub fn render_settings_content(
     let mut exit_clicked = false;
     let mut changed = false;
 
+    // The identity and signing fields, from the repository open: again for another one.
+    if let Some(state_repo) = repo_state
+        && state.identity_loaded_for.as_deref() != Some(state_repo.root.as_str())
+    {
+        let identity = &state_repo.identity;
+        state.git_name_input = identity.name.clone();
+        state.git_email_input = identity.email.clone();
+        state.signing_format_input = if identity.signing_format.is_empty() {
+            "openpgp".to_string()
+        } else {
+            identity.signing_format.clone()
+        };
+        state.signing_key_input = identity.signing_key.clone();
+        state.sign_commits_input = identity.sign_commits;
+        state.identity_loaded_for = Some(state_repo.root.clone());
+    }
+    if let Some(path) = state
+        .signing_key_pick
+        .as_ref()
+        .and_then(|rx| rx.try_recv().ok())
+    {
+        state.signing_key_input = path.to_string_lossy().into_owned();
+        state.signing_format_input = "ssh".to_string();
+        state.signing_key_pick = None;
+    }
     // Initialize local input buffers once
     if !state.initialized {
-        if let Some(state_repo) = repo_state {
-            state.git_name_input = state_repo.identity.name.clone();
-            state.git_email_input = state_repo.identity.email.clone();
-        }
         state.clone_folder_input = config.clone_default_folder.clone();
         state.editor_command_input = config.editor_command.clone();
         state.merge_tool_input = config.merge_tool_command.clone();
@@ -961,6 +1013,28 @@ pub fn render_settings_content(
                     .color(info()),
                 );
                 ui.add_space(6.0);
+                // The first search reads every card's rows, drawn once invisible and disabled:
+                // a card not visited yet is found by the words of its rows too.
+                if !widgets::row_search_primed() {
+                    let mut hidden = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(ui.max_rect())
+                            .invisible()
+                            .disabled(),
+                    );
+                    let mut scratch = config.clone();
+                    widgets::begin_row_search(&hidden, None);
+                    render_general_section(&mut hidden, &mut scratch, state, None);
+                    render_appearance_section(&mut hidden, &mut scratch, None);
+                    render_git_identity_section(&mut hidden, &mut scratch, state, repo_root, None);
+                    render_graph_view_section(&mut hidden, &mut scratch, None);
+                    render_submodules_worktrees_section(&mut hidden, &mut scratch, None);
+                    render_diff_blame_section(&mut hidden, &mut scratch, None);
+                    render_editor_section(&mut hidden, &mut scratch, state, repo_root, None);
+                    render_confirmations_section(&mut hidden, &mut scratch, None);
+                    render_ai_assistant_section(&mut hidden, &mut scratch, state, repo_root, None);
+                }
+                widgets::begin_row_search(ui, Some(&filter_str));
                 // Sections without a match still leave their spacing: what tells that the
                 // search found nothing is that no card was drawn.
                 let results_top = ui.cursor().top();
@@ -981,6 +1055,7 @@ pub fn render_settings_content(
                 changed |=
                     render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
                 render_shortcuts_section(ui, Some(&filter_str));
+                widgets::begin_row_search(ui, None);
                 // No section drew a card (nor anything else of its own): say so, with the
                 // way back.
                 let cards = ui.data(|data| data.get_temp::<usize>(widgets::cards_drawn_id()));

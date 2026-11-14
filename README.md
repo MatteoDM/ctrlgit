@@ -212,7 +212,9 @@ ctrlgit-app/
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
-| **Select Commit Range** | `Shift + Click` | Commit Graph |
+| **Select Commit Range** | `Shift + Click`, or `Shift + ↑` / `Shift + ↓` | Commit Graph |
+| **Open the Selected Commit** | `Enter` | Commit Graph: its first file, as a double-click |
+| **Move Through the Refs** | `↑` / `↓`, `Enter` to check out, `Esc` to leave | Sidebar, after a click on a branch, tag, worktree or stash |
 | **Pick Several Refs** | `Ctrl + Click` / `Shift + Click`, then `Delete` | Sidebar (Stashes, Local, Remote, Tags) |
 | **Edit a File from Compare** | Pencil in the bar or file header; `Ctrl + S` saves, `Esc` back | Compare |
 | **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
@@ -224,7 +226,8 @@ ctrlgit-app/
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
 | **Back Navigation** | Mouse Button 4 | Settings / Submodule |
 
-The in-app cheat sheet lives under *Settings → Shortcuts*.
+The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and
+`Shift` is `⇧`: the menus, the command palette and the cheat sheet write the keys that way there.
 
 ---
 
@@ -374,6 +377,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.diff.hideSidebar": true,
   "ctrlgit.cherryPick.promptConfirmation": true,
   "ctrlgit.pull.rebase": true,
+  "ctrlgit.commit.pushAfterCommit": false,
   "ctrlgit.pull.autostash": true,
   "ctrlgit.checkout.autostash": true,
   "ctrlgit.submodules.updateOnCheckout": true,

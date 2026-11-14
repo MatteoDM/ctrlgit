@@ -68,7 +68,13 @@ pub enum InspectorAction {
         amend: bool,
         signoff: bool,
         gpg_sign: bool,
+        /// Push once the commit is made (*Push* ticked beside the commit button).
+        push: bool,
     },
+    /// *Push* beside the commit button was ticked or unticked: the app keeps the choice.
+    PushAfterCommitToggled(bool),
+    /// Open Settings on Git & Identity, where the name, the email and the signing key are set.
+    OpenIdentitySettings,
     /// Ctrl+Enter in the message while nothing can be committed: the sentence that says why.
     CommitBlocked(&'static str),
     /// Open the Git Console, where the refused commit's whole output is.
@@ -126,6 +132,10 @@ pub struct InspectorState {
     pub signoff: bool,
     pub gpg_sign: bool,
     pub gpg_sign_toggled: bool,
+    /// Push after each commit (*Push* beside the commit button, kept in the settings).
+    pub push_after_commit: bool,
+    /// Put the keyboard in the commit summary at the next frame (a command of the palette).
+    pub focus_message: bool,
     /// The last commit's message as Amend filled it in, to take it back when Amend is unticked
     /// and it was not edited.
     pub amend_prefill: Option<(String, String)>,
@@ -181,6 +191,11 @@ pub struct InspectorState {
     pub commit_error: Option<String>,
     /// How tall that note was drawn last frame: the room the commit box sets aside for it.
     pub commit_error_height: f32,
+    /// The height the setup note above the commit button took last frame (no name or email,
+    /// SSH signing without a key), reserved under the file lists as the error note's is.
+    pub setup_note_height: f32,
+    /// The same for the line under Amend saying the last commit is pushed.
+    pub amend_note_height: f32,
 }
 
 impl Default for InspectorState {
@@ -199,6 +214,8 @@ impl Default for InspectorState {
             signoff: false,
             gpg_sign: false,
             gpg_sign_toggled: false,
+            push_after_commit: false,
+            focus_message: false,
             amend_prefill: None,
             amend_published: false,
             is_working_tree: false,
@@ -230,6 +247,8 @@ impl Default for InspectorState {
             keys_free: true,
             commit_error: None,
             commit_error_height: 0.0,
+            setup_note_height: 0.0,
+            amend_note_height: 0.0,
         }
     }
 }
@@ -505,7 +524,7 @@ pub fn render_inspector(
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(
                                         row_rect,
-                                        CornerRadius::same(2),
+                                        CornerRadius::same(crate::theme::RADIUS_SMALL),
                                         bg_hover(),
                                     );
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -621,7 +640,7 @@ pub fn render_inspector(
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             let (icon_rect, _) =
-                                ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                             paint_codicon(ui.painter(), icon_rect, Codicon::Stash, purple());
                             ui.add(
                                 egui::Label::new(
@@ -903,12 +922,12 @@ pub fn render_inspector(
                             ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                         ui.painter().rect_filled(
                             badge_rect,
-                            CornerRadius::same(3),
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
                             purple().linear_multiply(0.25),
                         );
                         ui.painter().rect_stroke(
                             badge_rect,
-                            CornerRadius::same(3),
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
                             Stroke::new(1.0, purple()),
                             egui::epaint::StrokeKind::Inside,
                         );
@@ -972,6 +991,16 @@ pub fn render_inspector(
                     state.commit_error_height.max(ui_px(60.0)) + 6.0
                 } else {
                     0.0
+                }
+                + if setup_note(repo, state).is_some() {
+                    state.setup_note_height.max(ui_px(24.0))
+                } else {
+                    0.0
+                }
+                + if state.amend && state.amend_published {
+                    state.amend_note_height.max(ui_px(16.0))
+                } else {
+                    0.0
                 };
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
@@ -994,11 +1023,11 @@ pub fn render_inspector(
                             );
                         });
                         let keep = None;
-                        panel_kit::rows_in_view(ui, repo.working.conflicts.len(), ui_px(22.0), keep, |ui, index| {
+                        panel_kit::rows_in_view(ui, repo.working.conflicts.len(), crate::theme::list_row_h(), keep, |ui, index| {
                             let file = &repo.working.conflicts[index];
                             let is_selected = selected_path == Some(file.path.as_str());
                             let (row_rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), ui_px(22.0)),
+                                vec2(ui.available_width(), crate::theme::list_row_h()),
                                 Sense::click(),
                             );
                             if is_selected {
@@ -1006,7 +1035,7 @@ pub fn render_inspector(
                             } else if response.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
-                                    CornerRadius::same(2),
+                                    CornerRadius::same(crate::theme::RADIUS_SMALL),
                                     bg_hover(),
                                 );
                             }
@@ -1116,7 +1145,7 @@ pub fn render_inspector(
                         let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, ui_px(22.0)),
+                            vec2(left_w, crate::theme::list_row_h()),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 let title = if left_w < 90.0 {
@@ -1140,7 +1169,7 @@ pub fn render_inspector(
 
                         if unstaged_count > 0 {
                             ui.allocate_ui_with_layout(
-                                vec2(right_w, ui_px(22.0)),
+                                vec2(right_w, crate::theme::list_row_h()),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
 
@@ -1271,7 +1300,7 @@ pub fn render_inspector(
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
-                                    CornerRadius::same(2),
+                                    CornerRadius::same(crate::theme::RADIUS_SMALL),
                                     bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1543,7 +1572,7 @@ pub fn render_inspector(
                         let left_w = (avail_w - right_w - ui.spacing().item_spacing.x).max(10.0);
 
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, ui_px(22.0)),
+                            vec2(left_w, crate::theme::list_row_h()),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 let title = if left_w < 90.0 {
@@ -1567,7 +1596,7 @@ pub fn render_inspector(
 
                         if staged_count > 0 {
                             ui.allocate_ui_with_layout(
-                                vec2(right_w, ui_px(22.0)),
+                                vec2(right_w, crate::theme::list_row_h()),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
 
@@ -1673,7 +1702,7 @@ pub fn render_inspector(
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
-                                    CornerRadius::same(2),
+                                    CornerRadius::same(crate::theme::RADIUS_SMALL),
                                     bg_hover(),
                                 );
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1872,7 +1901,7 @@ pub fn render_inspector(
                             );
 
                             ui.allocate_ui_with_layout(
-                                vec2(avail_w.max(60.0), ui_px(22.0)),
+                                vec2(avail_w.max(60.0), crate::theme::list_row_h()),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
@@ -1889,13 +1918,13 @@ pub fn render_inspector(
                         ui.add_space(2.0);
 
                         for path in &repo.working.assume_unchanged {
-                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                             }
 
                             let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
-                            ui.painter().rect_filled(b_rect, CornerRadius::same(3), egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35));
+                            ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35));
                             ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "assumed", font_small(), purple());
 
                             ui.painter().text(
@@ -1909,7 +1938,7 @@ pub fn render_inspector(
                             let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
                             let x_resp = ui.allocate_rect(x_rect, Sense::click());
                             if x_resp.hovered() {
-                                ui.painter().rect_filled(x_rect, CornerRadius::same(2), bg_active());
+                                ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
@@ -1919,13 +1948,13 @@ pub fn render_inspector(
                         }
 
                         for path in &repo.working.skip_worktree {
-                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                             }
 
                             let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
-                            ui.painter().rect_filled(b_rect, CornerRadius::same(3), egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35));
+                            ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35));
                             ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "skipped", font_small(), warning());
 
                             ui.painter().text(
@@ -1939,7 +1968,7 @@ pub fn render_inspector(
                             let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
                             let x_resp = ui.allocate_rect(x_rect, Sense::click());
                             if x_resp.hovered() {
-                                ui.painter().rect_filled(x_rect, CornerRadius::same(2), bg_active());
+                                ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
@@ -1985,6 +2014,7 @@ pub fn render_inspector(
                                 amend: state.amend,
                                 signoff: state.signoff,
                                 gpg_sign: state.gpg_sign,
+                                push: state.push_after_commit && can_push_now(repo),
                             });
                             state.commit_message.clear();
                             state.commit_description.clear();
@@ -2000,27 +2030,37 @@ pub fn render_inspector(
                     }
                 }
 
-                // Header row: Commit Message + Amend checkbox + AI Assistant
-                commit_ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Commit Message")
-                            .font(font_body())
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut state.amend, "Amend").changed() {
-                            requested_action = Some(InspectorAction::AmendToggled(state.amend));
-                        }
+                // Header row: Commit Message + AI Assistant + Amend. The title shortens in the
+                // room the buttons leave (a large interface text, a narrow inspector).
+                crate::fit::row_with_trailing(
+                    commit_ui,
+                    "commit_box_header",
+                    ui_px(60.0),
+                    |ui| {
                         if ui.button("\u{E6A2} AI Generate")
                             .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Assistant")
                             .clicked()
                         {
                             requested_action = Some(InspectorAction::GenerateAiCommitMessage);
                         }
-                    });
-                });
+                        if ui.checkbox(&mut state.amend, "Amend").changed() {
+                            requested_action = Some(InspectorAction::AmendToggled(state.amend));
+                        }
+                    },
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("Commit Message")
+                                    .font(font_body())
+                                    .strong()
+                                    .color(text_primary()),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
                 if state.amend && state.amend_published {
+                    let top = commit_ui.cursor().top();
                     commit_ui.label(
                         egui::RichText::new(
                             "The last commit is already pushed: amending it will need a force push.",
@@ -2028,6 +2068,7 @@ pub fn render_inspector(
                         .font(font_small())
                         .color(warning()),
                     );
+                    state.amend_note_height = commit_ui.cursor().top() - top;
                 }
 
                 commit_ui.add_space(2.0);
@@ -2037,23 +2078,57 @@ pub fn render_inspector(
                     "wip_commit_message",
                     &mut state.commit_message,
                     &mut state.commit_description,
-                    "Summary (Ctrl+Enter to commit)",
+                    &commit_message_hint(),
+                    std::mem::take(&mut state.focus_message),
                 );
 
                 commit_ui.add_space(4.0);
 
-                // Commit options row: Sign-off & GPG Sign
+                // Until ticked or unticked here, the box says what git will do: `commit.gpgSign`.
+                if !state.gpg_sign_toggled {
+                    state.gpg_sign = repo.identity.sign_commits;
+                }
+                // Commit options row: Sign-off, signing, and Push after the commit
                 commit_ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
                     ui.checkbox(&mut state.signoff, "Sign-off")
                         .on_hover_text("Append 'Signed-off-by: Author <email>' trailer to commit message (--signoff)");
-                    if ui.checkbox(&mut state.gpg_sign, "GPG Sign")
-                        .on_hover_text("Cryptographically sign this commit using your configured GPG or SSH key (-S)")
+                    if ui.checkbox(&mut state.gpg_sign, "Sign")
+                        .on_hover_text(signing_hint(&repo.identity))
                         .changed()
                     {
                         state.gpg_sign_toggled = true;
                     }
+                    let push = ui
+                        .add_enabled(
+                            can_push_now(repo),
+                            egui::Checkbox::new(&mut state.push_after_commit, "Push"),
+                        )
+                        .on_hover_text("Push the branch after each commit, as Push does: a push the remote refuses offers Pull first")
+                        .on_disabled_hover_text("Push needs a remote and a branch checked out");
+                    if push.changed() {
+                        requested_action = Some(InspectorAction::PushAfterCommitToggled(
+                            state.push_after_commit,
+                        ));
+                    }
                 });
+                // Said before the commit, not after git refuses it.
+                state.setup_note_height = 0.0;
+                if let Some((text, button)) = setup_note(repo, state) {
+                    let top = commit_ui.cursor().top();
+                    commit_ui.add_space(4.0);
+                    commit_ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(text)
+                                .font(font_small())
+                                .color(warning()),
+                        );
+                        if ui.small_button(button).clicked() {
+                            requested_action = Some(InspectorAction::OpenIdentitySettings);
+                        }
+                    });
+                    state.setup_note_height = commit_ui.cursor().top() - top;
+                }
 
                 commit_ui.add_space(6.0);
 
@@ -2074,10 +2149,19 @@ pub fn render_inspector(
                 let btn_text = if let Some(reason) = blocked {
                     reason.label().to_string()
                 } else if state.amend {
-                    "Amend Last Commit".to_string()
+                    if state.push_after_commit && can_push_now(repo) && !state.amend_published {
+                        "Amend Last Commit and Push".to_string()
+                    } else {
+                        "Amend Last Commit".to_string()
+                    }
                 } else {
                     format!(
-                        "Commit changes to {} file{}",
+                        "Commit {}changes to {} file{}",
+                        if state.push_after_commit && can_push_now(repo) {
+                            "and push "
+                        } else {
+                            ""
+                        },
                         staged_count,
                         if staged_count == 1 { "" } else { "s" }
                     )
@@ -2088,7 +2172,7 @@ pub fn render_inspector(
                     panel_kit::primary_button(commit_ui, &btn_text, can_commit, width);
                 let commit_button = match blocked {
                     Some(reason) => commit_button.on_disabled_hover_text(reason.explanation()),
-                    None => commit_button.on_hover_text("Commit the staged changes (Ctrl+Enter)"),
+                    None => commit_button.on_hover_text(crate::keys::Shortcut::Commit.hint("Commit the staged changes")),
                 };
                 if commit_button.clicked() {
                     requested_action = Some(InspectorAction::Commit {
@@ -2096,6 +2180,7 @@ pub fn render_inspector(
                         amend: state.amend,
                         signoff: state.signoff,
                         gpg_sign: state.gpg_sign,
+                        push: state.push_after_commit && can_push_now(repo),
                     });
                     state.commit_message.clear();
                     state.commit_description.clear();
@@ -2106,6 +2191,65 @@ pub fn render_inspector(
     }
 
     requested_action
+}
+
+/// What is missing for git to make the commit as asked, said above the commit button with the
+/// button that sets it up: no name or email, or SSH signing without a key.
+fn setup_note(repo: &RepoState, state: &InspectorState) -> Option<(&'static str, &'static str)> {
+    if repo.identity.name.trim().is_empty() || repo.identity.email.trim().is_empty() {
+        Some((
+            "Git doesn't know your name and email yet: commits will be refused.",
+            "Set Name and Email…",
+        ))
+    } else if state.gpg_sign && signing_needs_a_key(&repo.identity) {
+        Some((
+            "Signing with SSH needs a key: none is set.",
+            "Choose a Signing Key…",
+        ))
+    } else {
+        None
+    }
+}
+
+/// Whether *Push* beside the commit button can push: a remote, and a branch checked out.
+pub(crate) fn can_push_now(repo: &RepoState) -> bool {
+    !repo.remotes.is_empty() && repo.branch.is_some()
+}
+
+/// What *Sign* does with the configuration as it is: which key, or how git finds one.
+fn signing_hint(identity: &ctrlgit_core::types::Identity) -> String {
+    let format = identity.signing_format.as_str();
+    let what = match format {
+        "ssh" => "SSH",
+        "x509" => "X.509",
+        _ => "GPG",
+    };
+    let key = identity.signing_key.trim();
+    let key = if key.is_empty() {
+        if format == "ssh" {
+            "but no key is set: choose one in Settings".to_string()
+        } else {
+            "with the key matching your email".to_string()
+        }
+    } else {
+        format!("with the key {key}")
+    };
+    format!(
+        "Sign the commit using {what}, {key} (-S). Set in Settings → Git & Identity → Commit Signing"
+    )
+}
+
+/// SSH signing has no key to fall back on: git refuses to sign without `user.signingKey`.
+pub(crate) fn signing_needs_a_key(identity: &ctrlgit_core::types::Identity) -> bool {
+    identity.signing_format == "ssh" && identity.signing_key.trim().is_empty()
+}
+
+/// The hint of the empty commit summary: "Summary (Ctrl+Enter to commit)".
+pub fn commit_message_hint() -> String {
+    format!(
+        "Summary ({} to commit)",
+        crate::keys::Shortcut::Commit.label()
+    )
 }
 
 /// What to do about a commit git refused, for the failures that have one plain answer. Git's
@@ -2405,8 +2549,11 @@ fn commit_file_row(
             *scroll_to_selected = false;
         }
     } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(row_rect, CornerRadius::same(2), bg_hover());
+        ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            bg_hover(),
+        );
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 

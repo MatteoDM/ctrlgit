@@ -1,0 +1,573 @@
+//! The command palette's commands and second steps, and the setup the window offers before an
+//! action fails: Commit and Push, the identity and signing, Create Pull Request, the git check
+//! and the first screen (the `feature-completeness` skill).
+
+use super::*;
+use crate::modals::{PaletteCommand, PaletteMode, PickKind};
+
+/// Ctrl+Shift+P with `query` typed.
+fn palette_with(d: &mut Driver, query: &str) {
+    d.key(
+        Key::P,
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!(d.app.command_palette.is_open);
+    d.type_text(query);
+    d.settle();
+}
+
+/// Fields and painted rows have names a screen reader says (and a test finds them by).
+#[test]
+fn e2e_dialog_fields_palette_rows_and_settings_pages_are_named() {
+    run_isolated!(
+        "e2e_dialog_fields_palette_rows_and_settings_pages_are_named",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let named = |d: &Driver, label: &str, role: Role| {
+                d.widget_matches(label).iter().any(|w| w.role == role)
+            };
+
+            d.app.execute_palette_command(PaletteCommand::CreateBranch);
+            d.settle();
+            assert!(
+                named(&d, "Branch name", Role::TextInput),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+
+            palette_with(&mut d, "stage all");
+            assert!(named(&d, "Git: Stage All Changes", Role::Button));
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            assert!(named(&d, "Git & Identity", Role::Tab));
+            d.click_label("Git & Identity");
+            assert!(named(&d, "Author Name", Role::TextInput));
+            assert!(named(&d, "Signing key", Role::TextInput));
+        }
+    );
+}
+
+#[test]
+fn e2e_the_palette_switches_and_merges_branches_in_two_steps() {
+    run_isolated!(
+        "e2e_the_palette_switches_and_merges_branches_in_two_steps",
+        |area| {
+            let repo = fixture_repo(area);
+            let feature = commit_on_branch(&repo, "feature", "f.txt");
+            let mut d = Driver::open(&repo);
+
+            palette_with(&mut d, "merge branch into current");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::MergeIntoCurrent)
+            );
+            assert!(d.has("Merge into 'main'"), "{:?}", d.visible_labels());
+            let offered: Vec<&str> = d
+                .app
+                .command_palette
+                .pick_items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect();
+            assert_eq!(
+                offered,
+                ["feature"],
+                "the branch checked out is not offered"
+            );
+
+            d.type_text("feat");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            assert!(!d.app.command_palette.is_open);
+            d.run_until("the merge", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.rows.iter().any(|row| row.hash == feature)
+                        && repo.head.as_deref() == Some(feature.as_str())
+                })
+            });
+            assert_eq!(
+                head_hash(&repo),
+                feature,
+                "a fast-forward merge of 'feature'"
+            );
+
+            // The same second step switches branch.
+            git(&repo, &["checkout", "-q", "-b", "other"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            d.app.refresh_state();
+            d.run_until("the new branch", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.branches.iter().any(|b| b.name == "other"))
+            });
+            palette_with(&mut d, "switch to branch");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.type_text("other");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the checkout", current_branch_is("other"));
+        }
+    );
+}
+
+#[test]
+fn e2e_the_palette_offers_only_what_opens_a_repository_without_one() {
+    run_isolated!(
+        "e2e_the_palette_offers_only_what_opens_a_repository_without_one",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.repo_state = None;
+            d.app.repo_root.clear();
+            d.settle();
+
+            palette_with(&mut d, "");
+            assert!(d.has("File: Open Repository…"), "{:?}", d.visible_labels());
+            let listed: Vec<PaletteCommand> = d
+                .app
+                .command_palette
+                .matching_commands
+                .iter()
+                .map(|row| row.command)
+                .collect();
+            assert!(listed.contains(&PaletteCommand::InitRepo));
+            assert!(listed.contains(&PaletteCommand::CloneRepo));
+            assert!(!listed.contains(&PaletteCommand::Push));
+            assert!(!listed.contains(&PaletteCommand::Commit));
+            assert!(
+                d.app
+                    .command_palette
+                    .matching_commands
+                    .iter()
+                    .all(|row| row.unavailable.is_none())
+            );
+
+            // Searched for, it is there with the reason.
+            d.app.command_palette.query = "> push to remote".into();
+            d.settle();
+            assert!(d.has("Git: Push to Remote"));
+            assert!(d.has("Open a repository first"));
+            d.key(Key::Escape, Modifiers::NONE);
+
+            // Create New Repository opens Repository Management on Init.
+            d.app.execute_palette_command(PaletteCommand::InitRepo);
+            d.settle();
+            assert!(d.app.clone_repo_modal.is_open);
+            assert_eq!(
+                d.app.clone_repo_modal.tab,
+                crate::modals::clone_repo::RepoTab::Init
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_commit_and_push_pushes_once_the_commit_is_made() {
+    run_isolated!(
+        "e2e_commit_and_push_pushes_once_the_commit_is_made",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            fs::write(me.join("new.txt"), "new\n").expect("write new.txt");
+            git(&me, &["add", "new.txt"]);
+            let mut d = Driver::open(&me);
+            open_working_changes(&mut d.app);
+            d.settle();
+
+            // *Push* beside the commit button: the button says it, and the choice is kept.
+            let push_box = d
+                .widget_matches("Push")
+                .into_iter()
+                .find(|widget| widget.role == Role::CheckBox)
+                .expect("the Push box beside the commit button")
+                .center;
+            d.click(push_box);
+            d.settle();
+            assert!(d.app.inspector_state.push_after_commit);
+            assert!(d.app.config.commit_push_after, "kept in the settings");
+
+            d.click_label(&crate::inspector::commit_message_hint());
+            d.type_text("add new");
+            d.settle();
+            assert!(
+                d.has("Commit and push changes to 1 file"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Commit and push changes to 1 file");
+            d.run_until("the commit on the remote", |_| {
+                git_stdout(&origin, &["log", "-1", "--format=%s", "main"]).trim() == "add new"
+            });
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "main"]).trim(),
+                head_hash(&me),
+                "the remote has the commit just made"
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit() {
+    run_isolated!(
+        "e2e_an_amended_pushed_commit_is_never_pushed_after_the_commit",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let pushed = git_stdout(&origin, &["rev-parse", "main"])
+                .trim()
+                .to_string();
+            fs::write(
+                me.join("new.txt"),
+                "new
+",
+            )
+            .expect("write new.txt");
+            git(&me, &["add", "new.txt"]);
+            let mut d = Driver::open(&me);
+            d.app.inspector_state.push_after_commit = true;
+            d.click_label("Changes");
+            d.click_label("Amend");
+            d.run_until("the amended commit known as pushed", |app| {
+                app.inspector_state.amend_published
+                    && !app.inspector_state.commit_message.is_empty()
+            });
+            d.settle();
+            // The button doesn't promise a push it won't make.
+            assert!(d.has("Amend Last Commit"), "{:?}", d.visible_labels());
+            assert!(!d.has("Amend Last Commit and Push"));
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+            d.click_label("Amend Last Commit");
+            d.run_until("the amend", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.working.staged.is_empty())
+            });
+            d.settle();
+            assert_ne!(head_hash(&me), pushed);
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "main"]).trim(),
+                pushed,
+                "nothing was forced onto the remote"
+            );
+            assert!(
+                status_text(&d.app).contains("needs a force push") || d.app.prompt_modal.is_none(),
+                "{}",
+                status_text(&d.app)
+            );
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no Push Rejected dialog offering Pull"
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_the_palette_commits_and_pushes_or_says_what_is_missing() {
+    run_isolated!(
+        "e2e_the_palette_commits_and_pushes_or_says_what_is_missing",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            fs::write(me.join("new.txt"), "new\n").expect("write new.txt");
+            git(&me, &["add", "new.txt"]);
+            let mut d = Driver::open(&me);
+
+            // No summary yet: the commit box, with the keyboard in it, and why.
+            d.app.execute_palette_command(PaletteCommand::CommitAndPush);
+            d.settle();
+            assert!(d.app.inspector_state.is_working_tree);
+            assert!(!status_text(&d.app).is_empty());
+            assert_eq!(git_stdout(&me, &["log", "--format=%s"]).lines().count(), 1);
+
+            d.app.inspector_state.commit_message = "from the palette".into();
+            d.app.execute_palette_command(PaletteCommand::CommitAndPush);
+            d.run_until("the commit on the remote", |_| {
+                git_stdout(&origin, &["log", "-1", "--format=%s", "main"]).trim()
+                    == "from the palette"
+            });
+        }
+    );
+}
+
+#[test]
+fn e2e_the_commit_box_asks_for_a_name_before_git_refuses_the_commit() {
+    run_isolated!(
+        "e2e_the_commit_box_asks_for_a_name_before_git_refuses_the_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "--unset", "user.name"]);
+            git(&repo, &["config", "--unset", "user.email"]);
+            let mut d = Driver::open(&repo);
+            open_working_changes(&mut d.app);
+            d.settle();
+            assert!(
+                d.has("Git doesn't know your name and email yet: commits will be refused."),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The note takes its room: the commit button stays in the window.
+            assert!(d.has("Stage files to commit"), "{:?}", d.visible_labels());
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+            d.click_label("Set Name and Email…");
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::GitIdentity
+            );
+            d.app.settings_state.git_name_input = "Ada".into();
+            d.app.settings_state.git_email_input = "ada@example.invalid".into();
+            d.settle();
+            d.click_label("Apply to Current Repository");
+            d.run_until("the identity read again", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.identity.name == "Ada")
+            });
+            d.key(Key::Escape, Modifiers::NONE);
+            open_working_changes(&mut d.app);
+            d.settle();
+            assert!(!d.has("Git doesn't know your name and email yet: commits will be refused."));
+        }
+    );
+}
+
+#[test]
+fn e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box() {
+    run_isolated!(
+        "e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(!d.app.inspector_state.gpg_sign);
+            d.app
+                .execute_palette_command(PaletteCommand::OpenIdentitySettings);
+            d.settle();
+            assert!(d.has("Commit Signing"), "{:?}", d.visible_labels());
+
+            // The page is longer than the window: the search brings the card up.
+            d.app.settings_state.search_query = "signing".into();
+            d.settle();
+            // "SSH" is also a page of Settings: the format's radio button.
+            let ssh = d
+                .widget_matches("SSH")
+                .into_iter()
+                .find(|widget| widget.role == Role::RadioButton)
+                .expect("the SSH format")
+                .center;
+            d.click(ssh);
+            d.settle();
+            assert_eq!(d.app.settings_state.signing_format_input, "ssh");
+            assert!(d.has("SSH signing needs a key: git refuses to sign without one"));
+            d.app.settings_state.signing_key_input =
+                "key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample e2e".into();
+            // A key typed: the warning goes, and the rows under it move up.
+            d.settle();
+            assert!(!d.has("SSH signing needs a key: git refuses to sign without one"));
+            d.click_label("Sign every commit");
+            d.settle();
+            assert!(d.app.settings_state.sign_commits_input);
+            d.click_label("Apply Signing to Current Repository");
+            d.run_until("the signing settings read again", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.identity.sign_commits)
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "gpg.format"]).trim(),
+                "ssh"
+            );
+            assert!(
+                git_stdout(&repo, &["config", "--local", "user.signingkey"])
+                    .trim()
+                    .starts_with("key::ssh-ed25519")
+            );
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "commit.gpgsign"]).trim(),
+                "true"
+            );
+
+            // The commit box follows `commit.gpgSign` until ticked by hand.
+            d.key(Key::Escape, Modifiers::NONE);
+            open_working_changes(&mut d.app);
+            d.settle();
+            assert!(
+                d.app.inspector_state.gpg_sign,
+                "Sign ticked as git will sign"
+            );
+            assert!(!d.has("Signing with SSH needs a key: none is set."));
+        }
+    );
+}
+
+#[test]
+fn e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked() {
+    run_isolated!(
+        "e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked",
+        |area| {
+            let (_origin, me) = origin_and_clone(area, "me");
+            git(&me, &["checkout", "-q", "-b", "feature"]);
+            fs::write(me.join("f.txt"), "f\n").expect("write f.txt");
+            git(&me, &["add", "f.txt"]);
+            git(&me, &["commit", "-qm", "feature work"]);
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            git(&me, &["checkout", "-q", "main"]);
+            // A GitHub remote whose host never answers: nothing here goes on the network.
+            git(
+                &me,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://github.example.invalid/acme/widgets.git",
+                ],
+            );
+            fs::write(me.join("a.txt"), "changed\n").expect("edit a.txt");
+            let mut d = Driver::open(&me);
+            let _ = crate::external::take_opened();
+
+            d.context_click_label("Local branch feature");
+            d.settle();
+            d.click_label("\u{E0A0} Create Pull Request…");
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::PullRequestBase)
+            );
+            assert_eq!(
+                d.app.command_palette.pick_items[0].value, "origin/main",
+                "the usual target first"
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                crate::external::take_opened(),
+                ["https://github.example.invalid/acme/widgets/compare/main...feature?expand=1"]
+            );
+
+            // From the palette, for the branch checked out.
+            git(&me, &["checkout", "-q", "feature"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            d.app
+                .execute_palette_command(PaletteCommand::CreatePullRequest);
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                crate::external::take_opened(),
+                ["https://github.example.invalid/acme/widgets/compare/main...feature?expand=1"]
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing() {
+    run_isolated!(
+        "e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let path = repo.to_string_lossy().into_owned();
+            d.app.config.recent_repos = vec![path.clone()];
+            d.app.repo_state = None;
+            d.app.repo_root.clear();
+            d.settle();
+            assert!(d.has("Recent"), "{:?}", d.visible_labels());
+            assert!(d.has(&path));
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+            d.click_label("repo");
+            d.run_until("the recent repository open", |app| app.repo_state.is_some());
+
+            // A git that is not there: said above the graph, with the way to fix it.
+            d.app.config.git_use_custom_executable = true;
+            d.app.config.git_executable_path =
+                area.join("no-such-git.exe").to_string_lossy().into_owned();
+            d.settle_until_still();
+            d.run_until("the banner", |app| {
+                matches!(
+                    app.git_check.installation,
+                    Some(ctrlgit_core::ops::GitInstallation::Missing { .. })
+                )
+            });
+            d.settle();
+            assert!(d.has("Git was not found"), "{:?}", d.visible_labels());
+            assert!(d.has("Choose Git Executable…"));
+
+            d.app.config.git_use_custom_executable = false;
+            d.run_until("git found again", |app| {
+                matches!(
+                    app.git_check.installation,
+                    Some(ctrlgit_core::ops::GitInstallation::Ready { .. })
+                        | Some(ctrlgit_core::ops::GitInstallation::Old { .. })
+                )
+            });
+            d.settle();
+            assert!(!d.has("Git was not found"));
+        }
+    );
+}
+
+#[test]
+fn e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts() {
+    run_isolated!(
+        "e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge", in_merge_with_conflicts);
+            let context = d.app.palette_context();
+            assert_eq!(
+                PaletteCommand::ContinueOperation.unavailable(&context),
+                Some("Resolve the conflicts first, then mark them resolved")
+            );
+            assert_eq!(PaletteCommand::AbortOperation.unavailable(&context), None);
+            assert!(
+                PaletteCommand::SkipCommit.unavailable(&context).is_some(),
+                "a merge has no commit to skip"
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::AbortOperation);
+            d.settle();
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::AbortOperationConfirm { .. })
+            ));
+            assert!(
+                has_unmerged_files(&repo),
+                "nothing aborted before the answer"
+            );
+        }
+    );
+}
+
+/// In a narrow window a dimmed command's long title and its reason share the row: both are
+/// shortened with "…", never drawn over each other (found in the real window).
+#[test]
+fn e2e_a_palette_row_and_its_reason_never_overlap_in_a_narrow_window() {
+    run_isolated!(
+        "e2e_a_palette_row_and_its_reason_never_overlap_in_a_narrow_window",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(820.0, 900.0);
+            d.settle();
+            let before = d.texts.clone();
+            palette_with(&mut d, "continue");
+            assert!(
+                d.app
+                    .command_palette
+                    .matching_commands
+                    .iter()
+                    .any(|row| row.unavailable.is_some()),
+                "a dimmed row with its reason"
+            );
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+        }
+    );
+}

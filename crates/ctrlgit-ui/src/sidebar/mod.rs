@@ -10,6 +10,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, p
 use std::collections::HashSet;
 
 mod branch_tree;
+pub mod keys;
 
 pub enum SidebarAction {
     SelectCommit(String),
@@ -376,11 +377,14 @@ impl Picks {
 
 /// Paints a picked row.
 fn paint_picked(ui: &Ui, row_rect: Rect) {
-    ui.painter()
-        .rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+    ui.painter().rect_filled(
+        row_rect,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        bg_selected(),
+    );
     ui.painter().rect_stroke(
         row_rect,
-        CornerRadius::same(3),
+        CornerRadius::same(crate::theme::RADIUS_ROW),
         Stroke::new(1.0, accent()),
         egui::StrokeKind::Inside,
     );
@@ -449,6 +453,10 @@ pub struct SidebarState {
     pub tree_heights: FolderHeights,
     /// Rows picked together in one section.
     pub picks: Picks,
+    /// The arrow keys and Enter, once a row was clicked ([`keys::RowKeys`]).
+    pub keys: keys::RowKeys,
+    /// No dialog, menu or palette has the keyboard: set by the app every frame.
+    pub keys_free: bool,
     /// The commits selected in the graph, to show which stash is open.
     pub selected_hashes: HashSet<String>,
 }
@@ -500,6 +508,8 @@ impl Default for SidebarState {
             cached_files_len: 0,
             tree_heights: FolderHeights::default(),
             picks: Picks::default(),
+            keys: keys::RowKeys::default(),
+            keys_free: true,
             selected_hashes: HashSet::new(),
         }
     }
@@ -617,12 +627,18 @@ fn show_branch_tree<'a, T>(
 ) -> Option<(String, Vec<String>)> {
     let indent = depth as f32 * TREE_INDENT;
     let mut eye_clicked = None;
+    let draw_all = keys::draw_every_row(ui);
     for node in nodes {
         let (name, path, children) = match node {
             branch_tree::Node::Branch { label, item } => {
                 // Every branch row is 22 points tall: one out of view only takes its place, so
                 // thousands of branches cost what the rows on screen cost.
-                if !crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                if draw_all
+                    || !crate::inspector::panel_kit::skip_offscreen_row(
+                        ui,
+                        crate::theme::list_row_h(),
+                    )
+                {
                     branch(ui, item, label, indent);
                 }
                 continue;
@@ -647,8 +663,10 @@ fn show_branch_tree<'a, T>(
                 .into_iter()
                 .all(|b| muted.contains(&full_name(b)));
 
-        let (row_rect, resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+        let (row_rect, resp) = ui.allocate_exact_size(
+            vec2(ui.available_width(), crate::theme::list_row_h()),
+            Sense::click(),
+        );
         let resp = crate::icons::accessible(
             resp,
             egui::Role::Button,
@@ -668,8 +686,11 @@ fn show_branch_tree<'a, T>(
         }
         ui.ctx().data_mut(|d| d.insert_persisted(id, is_open));
         if resp.hovered() {
-            ui.painter()
-                .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+            ui.painter().rect_filled(
+                row_rect,
+                CornerRadius::same(crate::theme::RADIUS_ROW),
+                bg_hover(),
+            );
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
@@ -687,8 +708,11 @@ fn show_branch_tree<'a, T>(
         };
         paint_codicon(painter, chevron_rect, chevron, text_dim());
         let icon_rect = Rect::from_min_size(
-            pos2(left + 16.0, row_rect.center().y - 7.0),
-            vec2(14.0, 14.0),
+            pos2(
+                left + 16.0,
+                row_rect.center().y - crate::theme::icon_px() / 2.0,
+            ),
+            crate::theme::icon_size(),
         );
         let folder = if shown_open {
             Codicon::FolderOpen
@@ -745,7 +769,11 @@ fn show_branch_tree<'a, T>(
                 )
             };
             if eye_resp.hovered() {
-                painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                painter.rect_filled(
+                    eye_rect.shrink(2.0),
+                    CornerRadius::same(crate::theme::RADIUS_ROW),
+                    bg_hover(),
+                );
             }
             let eye_icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
             paint_codicon(
@@ -855,7 +883,7 @@ fn render_collapsing_section_header(
         {
             ui.painter().rect_stroke(
                 left.response.rect,
-                CornerRadius::same(3),
+                CornerRadius::same(crate::theme::RADIUS_ROW),
                 Stroke::new(2.0, accent()),
                 egui::epaint::StrokeKind::Inside,
             );
@@ -908,6 +936,9 @@ pub fn render_sidebar(
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
     let sections_before = state.sections();
+    let area = ui.max_rect();
+    state.keys.begin(ui, state.keys_free, area);
+    state.keys.publish(ui);
     state.picks.next_frame();
     state.picks.retain_existing(repo);
     // Delete acts on the rows picked together (asking first); Esc drops them (see `CtrlGitApp::ui`).
@@ -1133,7 +1164,7 @@ pub fn render_sidebar(
                                 if is_drop_target {
                                     ui.painter().rect_filled(
                                         ui.max_rect(),
-                                        CornerRadius::same(3),
+                                        CornerRadius::same(crate::theme::RADIUS_ROW),
                                         accent().linear_multiply(0.18),
                                     );
                                 }
@@ -1158,8 +1189,8 @@ pub fn render_sidebar(
                                     },
                                     text_muted(),
                                 );
-                                let (icon_rect, _) =
-                                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                let (icon_rect, _) = ui
+                                    .allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                                 paint_codicon(ui.painter(), icon_rect, Codicon::Folder, info());
                                 ui.add(
                                     egui::Label::new(
@@ -1242,11 +1273,17 @@ pub fn render_sidebar(
                     });
 
                     if is_current {
-                        ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                            bg_selected(),
+                        );
                     } else if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                            bg_hover(),
+                        );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -1267,8 +1304,11 @@ pub fn render_sidebar(
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(
+                            row_rect.left() + 6.0,
+                            row_rect.center().y - crate::theme::icon_px() / 2.0,
+                        ),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(
                         painter,
@@ -1278,7 +1318,11 @@ pub fn render_sidebar(
                     );
 
                     if del_resp.hovered() {
-                        painter.rect_filled(del_btn_rect, CornerRadius::same(2), bg_active());
+                        painter.rect_filled(
+                            del_btn_rect,
+                            CornerRadius::same(crate::theme::RADIUS_SMALL),
+                            bg_active(),
+                        );
                     }
                     painter.text(
                         del_btn_rect.center(),
@@ -1417,7 +1461,7 @@ pub fn render_sidebar(
             "Git Refs".to_string()
         };
         let (refs_rect, refs_resp) =
-            ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
+            ui.allocate_exact_size(vec2(btn_w, crate::theme::list_row_h()), Sense::click());
         let refs_bg = if is_refs {
             bg_selected()
         } else if refs_resp.hovered() {
@@ -1425,11 +1469,17 @@ pub fn render_sidebar(
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter()
-            .rect_filled(refs_rect, CornerRadius::same(3), refs_bg);
+        ui.painter().rect_filled(
+            refs_rect,
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            refs_bg,
+        );
         let icon_rect = Rect::from_min_size(
-            pos2(refs_rect.left() + 6.0, refs_rect.center().y - 7.0),
-            vec2(14.0, 14.0),
+            pos2(
+                refs_rect.left() + 6.0,
+                refs_rect.center().y - crate::theme::icon_px() / 2.0,
+            ),
+            crate::theme::icon_size(),
         );
         paint_codicon(
             ui.painter(),
@@ -1458,7 +1508,8 @@ pub fn render_sidebar(
             state.tab = SidebarTab::Refs;
         }
 
-        let (exp_rect, exp_resp) = ui.allocate_exact_size(vec2(btn_w, ui_px(22.0)), Sense::click());
+        let (exp_rect, exp_resp) =
+            ui.allocate_exact_size(vec2(btn_w, crate::theme::list_row_h()), Sense::click());
         let exp_bg = if is_explorer {
             bg_selected()
         } else if exp_resp.hovered() {
@@ -1466,11 +1517,17 @@ pub fn render_sidebar(
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter()
-            .rect_filled(exp_rect, CornerRadius::same(3), exp_bg);
+        ui.painter().rect_filled(
+            exp_rect,
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            exp_bg,
+        );
         let icon_rect = Rect::from_min_size(
-            pos2(exp_rect.left() + 6.0, exp_rect.center().y - 7.0),
-            vec2(14.0, 14.0),
+            pos2(
+                exp_rect.left() + 6.0,
+                exp_rect.center().y - crate::theme::icon_px() / 2.0,
+            ),
+            crate::theme::icon_size(),
         );
         paint_codicon(
             ui.painter(),
@@ -1726,7 +1783,7 @@ pub fn render_sidebar(
             ui.add_space(4.0);
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    let (icon_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                     paint_codicon(ui.painter(), icon_rect, Codicon::GitBranch, success());
                     ui.label(egui::RichText::new("Active:").font(font_small()).color(text_dim()));
                     // Truncated: a long name would widen the scroll content and push every row's
@@ -1793,7 +1850,7 @@ pub fn render_sidebar(
                 let branch_name = b.name.clone();
 
                 let (row_rect, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
+                    ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click_and_drag());
                 let dropped_source = branch_drag_and_drop(ui, &resp, row_rect, &branch_name, false);
                 if let Some(source) = dropped_source.clone() {
                     requested_action = Some(SidebarAction::Branch(BranchAction::Dropped {
@@ -1802,10 +1859,10 @@ pub fn render_sidebar(
                     }));
                 }
                 if is_current {
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), success().linear_multiply(0.12));
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), success().linear_multiply(0.12));
                 }
                 if resp.hovered() {
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
@@ -1839,12 +1896,21 @@ pub fn render_sidebar(
                 if resp.double_clicked() && !is_current && dropped_source.is_none() && !eye_resp.hovered() {
                     requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                 }
+                match state.keys.row(ui, egui::Id::unique(("sidebar-local", b.name.as_str())), &resp) {
+                    Some(keys::RowAsk::Select) => {
+                        requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
+                    }
+                    Some(keys::RowAsk::Activate) if !is_current => {
+                        requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
+                    }
+                    _ => {}
+                }
 
                 // Render row content
                 let painter = ui.painter();
                 let icon_rect = Rect::from_min_size(
-                    pos2(row_rect.left() + 4.0 + indent, row_rect.center().y - 7.0),
-                    vec2(14.0, 14.0),
+                    pos2(row_rect.left() + 4.0 + indent, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                    crate::theme::icon_size(),
                 );
                 if is_current {
                     paint_codicon(painter, icon_rect, Codicon::Check, success());
@@ -1923,7 +1989,7 @@ pub fn render_sidebar(
                         (Codicon::Eye, text_muted(), format!("Click to hide branch '{}' from graph", b.name))
                     };
                     if eye_resp.hovered() {
-                        painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                        painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                     }
                     let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                     paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
@@ -2061,7 +2127,7 @@ Push:  {push}"));
                             {
                                 ui.painter().rect_stroke(
                                     row_rect,
-                                    CornerRadius::same(3),
+                                    CornerRadius::same(crate::theme::RADIUS_ROW),
                                     Stroke::new(2.0, accent()),
                                     egui::epaint::StrokeKind::Inside,
                                 );
@@ -2076,7 +2142,7 @@ Push:  {push}"));
                                 }));
                             }
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                             }
 
                             let painter = ui.painter();
@@ -2122,7 +2188,7 @@ Push:  {push}"));
                                     )
                                 };
                                 if eye_resp.hovered() {
-                                    painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                                    painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                                 }
                                 let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                                 paint_codicon(painter, icon_rect, icon, if eye_resp.hovered() { warning() } else { color });
@@ -2207,7 +2273,7 @@ Push:  {push}"));
                                 let folder_eye = show_branch_tree(ui, &tree, 0, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
                                     let rb_name = rb.name.clone();
 
-                                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click_and_drag());
+                                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click_and_drag());
                                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Remote branch {rb_name}"));
                                     let dropped_source = branch_drag_and_drop(ui, &resp, row_rect, &rb_name, true);
                                     if let Some(source) = dropped_source {
@@ -2217,7 +2283,7 @@ Push:  {push}"));
                                         }));
                                     }
                                     if resp.hovered() {
-                                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
 
@@ -2250,11 +2316,20 @@ Push:  {push}"));
                                     if resp.double_clicked() && !eye_resp.hovered() {
                                         requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
                                     }
+                                    match state.keys.row(ui, egui::Id::unique(("sidebar-remote", rb_name.as_str())), &resp) {
+                                        Some(keys::RowAsk::Select) => {
+                                            requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
+                                        }
+                                        Some(keys::RowAsk::Activate) => {
+                                            requested_action = Some(SidebarAction::CheckoutBranch(rb_name.clone()));
+                                        }
+                                        None => {}
+                                    }
 
                                     let painter = ui.painter();
                                     let icon_rect = Rect::from_min_size(
-                                        pos2(row_rect.left() + 16.0 + indent, row_rect.center().y - 7.0),
-                                        vec2(14.0, 14.0),
+                                        pos2(row_rect.left() + 16.0 + indent, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                                        crate::theme::icon_size(),
                                     );
                                     paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { text_secondary() });
 
@@ -2281,7 +2356,7 @@ Push:  {push}"));
                                             (Codicon::Eye, text_muted(), format!("Click to hide remote branch '{rb_name}' from graph"))
                                         };
                                         if eye_resp.hovered() {
-                                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                                         }
                                         let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                                         paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
@@ -2517,11 +2592,11 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                         let visible_count = matching_prs.len().min(active_limit);
                         for pr in matching_prs.iter().take(active_limit) {
                             let (row_rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), ui_px(22.0)),
+                                vec2(ui.available_width(), crate::theme::list_row_h()),
                                 Sense::click(),
                             );
                             if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
 
@@ -2734,7 +2809,7 @@ Right-click for options",
                     };
 
                     let badge = RowBadge::new(badge_text, badge_compact, badge_color).outlined();
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let tooltip = if let Some(operation) = &sub.operation {
                         format!(
                             "A {operation} is in progress in {}: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent.",
@@ -2752,7 +2827,7 @@ Right-click for options",
                     };
                     let resp = resp.on_hover_text(tooltip);
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -2763,8 +2838,8 @@ Right-click for options",
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(painter, icon_rect, Codicon::Folder, accent());
 
@@ -2875,17 +2950,18 @@ Right-click for options",
                 tags_header.toggle();
             }
             let (_, _, body_opt) = tags_header.body(|ui| {
+                let draw_all = state.keys.needs_every_row();
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
                         continue;
                     }
 
-                    if crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                    if !draw_all && crate::inspector::panel_kit::skip_offscreen_row(ui, crate::theme::list_row_h()) {
                         continue;
                     }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let eye_rect = Rect::from_center_size(
                         pos2(row_rect.right() - 12.0, row_rect.center().y),
                         vec2(22.0, 22.0),
@@ -2900,7 +2976,7 @@ Right-click for options",
                     }
 
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -2919,11 +2995,20 @@ Right-click for options",
                     if resp.double_clicked() && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
                     }
+                    match state.keys.row(ui, egui::Id::unique(("sidebar-tag", t.name.as_str())), &resp) {
+                        Some(keys::RowAsk::Select) => {
+                            requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
+                        }
+                        Some(keys::RowAsk::Activate) => {
+                            requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
+                        }
+                        None => {}
+                    }
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(painter, icon_rect, Codicon::Tag, if is_muted { text_muted() } else { warning() });
 
@@ -2949,7 +3034,7 @@ Right-click for options",
                             (Codicon::Eye, text_muted(), format!("Click to hide tag '{}' from graph", t.name))
                         };
                         if eye_resp.hovered() {
-                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         }
                         let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                         paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
@@ -3025,17 +3110,18 @@ Right-click for options",
                     });
                 }
 
+                let draw_all = state.keys.needs_every_row();
                 for t in &repo.remote_only_tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
                         continue;
                     }
 
-                    if crate::inspector::panel_kit::skip_offscreen_row(ui, ui_px(22.0)) {
+                    if !draw_all && crate::inspector::panel_kit::skip_offscreen_row(ui, crate::theme::list_row_h()) {
                         continue;
                     }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let remotes = t.remotes.join(", ");
                     let resp = resp.on_hover_text(format!(
                         "'{}' exists only on {} (deleted locally or never fetched).\nDouble-click to restore it, right-click for more",
@@ -3056,7 +3142,7 @@ Right-click for options",
                     }
 
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if resp.clicked() && !eye_resp.clicked() && !eye_resp.hovered() {
@@ -3074,8 +3160,8 @@ Right-click for options",
                     let dim = warning().linear_multiply(0.6);
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(painter, icon_rect, Codicon::Cloud, if is_muted { text_muted() } else { dim });
                     paint_row_label_and_badges(
@@ -3096,7 +3182,7 @@ Right-click for options",
                             (Codicon::Eye, text_muted(), format!("Click to hide remote tag '{}' from graph", t.name))
                         };
                         if eye_resp.hovered() {
-                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         }
                         let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                         paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
@@ -3181,7 +3267,7 @@ Right-click for options",
                         continue;
                     }
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let resp = match &wt.operation {
                         Some(operation) => resp.on_hover_text(format!(
                             "A {operation} is in progress in this worktree: open it to continue or abort it"
@@ -3189,7 +3275,7 @@ Right-click for options",
                         None => resp,
                     };
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 
@@ -3201,11 +3287,20 @@ Right-click for options",
                     if resp.double_clicked() {
                         requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
                     }
+                    match state.keys.row(ui, egui::Id::unique(("sidebar-worktree", wt.path.as_str())), &resp) {
+                        Some(keys::RowAsk::Select) if !wt.hash.is_empty() => {
+                            requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
+                        }
+                        Some(keys::RowAsk::Activate) => {
+                            requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
+                        }
+                        _ => {}
+                    }
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(painter, icon_rect, Codicon::GitFork, info());
 
@@ -3339,7 +3434,7 @@ Right-click for options",
                 for s in &repo.stashes {
                     let is_muted = state.hide_stashes != (state.muted_stashes.contains(&s.r#ref) || state.muted_stashes.contains(&s.hash));
 
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(22.0)), Sense::click());
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                     let resp = crate::icons::accessible(resp, egui::Role::Button, None, &format!("Stash {}", s.r#ref));
 
                     let eye_rect = Rect::from_center_size(
@@ -3378,11 +3473,16 @@ Right-click for options",
                     {
                         requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
                     }
+                    if let Some(keys::RowAsk::Select | keys::RowAsk::Activate) =
+                        state.keys.row(ui, egui::Id::unique(("sidebar-stash", s.r#ref.as_str())), &resp)
+                    {
+                        requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
+                    }
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - 7.0),
-                        vec2(14.0, 14.0),
+                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                        crate::theme::icon_size(),
                     );
                     paint_codicon(painter, icon_rect, Codicon::Stash, if is_muted { text_muted() } else { purple() });
 
@@ -3411,7 +3511,7 @@ Right-click for options",
                             (Codicon::Eye, text_muted(), format!("Click to hide stash '{}' from graph", s.r#ref))
                         };
                         if eye_resp.hovered() {
-                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(3), bg_hover());
+                            painter.rect_filled(eye_rect.shrink(2.0), CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         }
                         let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                         paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
@@ -3480,6 +3580,7 @@ Right-click for options",
         let _ = ctrlgit_core::config::save_config(config);
     }
 
+    state.keys.end();
     requested_action
 }
 
@@ -3582,11 +3683,15 @@ pub(crate) fn paint_row_label_and_badges(
             pos2(x - width, row_rect.center().y - 8.0),
             vec2(width, 16.0),
         );
-        painter.rect_filled(rect, CornerRadius::same(3), badge.fill);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            badge.fill,
+        );
         if badge.outlined {
             painter.rect_stroke(
                 rect,
-                CornerRadius::same(3),
+                CornerRadius::same(crate::theme::RADIUS_ROW),
                 Stroke::new(1.0, badge.color),
                 egui::epaint::StrokeKind::Inside,
             );
@@ -3716,7 +3821,7 @@ mod tests {
     /// Paints one row at `width` and returns every text with its screen rectangle.
     fn paint_row(width: f32, label: &str, badges: &[RowBadge]) -> Vec<(String, Rect, bool)> {
         let ctx = egui::Context::default();
-        let row_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, ui_px(22.0)));
+        let row_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, crate::theme::list_row_h()));
         let mut output = ctx.run_ui(Default::default(), |ui| {
             paint_row_label_and_badges(
                 ui.painter(),

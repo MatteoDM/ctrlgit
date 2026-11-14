@@ -12,12 +12,67 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **The command palette knows what can run.** With nothing typed it lists only the commands
+  that apply (no *Push* without a remote, no *Continue* without a merge or rebase in progress),
+  the ones used last first; a search also finds the others, dimmed with the reason, and
+  choosing one says why instead of failing. About forty commands joined it: switch, merge,
+  rebase, rename and delete branches, commit, *Commit Staged Changes and Push*, amend, discard
+  all, every pull mode, *Pull From…*, *Push To…*, continue / skip / abort an operation, bisect,
+  the stash variants, worktrees, *Create Pull Request…*, *Open Recent Repository…*, *Create New
+  Repository…*, reveal / terminal / editor, zoom, and a *Preferences:* command for each Settings
+  page a feature needs. Commands that need a branch or a repository ask for it in a second step.
+- **Commit and Push**: *Push* beside the commit button pushes once the commit is made, as
+  Push does (a refused push offers Pull first, never a force); kept in
+  `ctrlgit.commit.pushAfterCommit`. An amend of a pushed commit is never pushed this way.
+- **Commit Signing in Settings → Git & Identity**: GPG, SSH or X.509, the signing key (an SSH
+  public key file, or CtrlGit's own SSH key in one click), and *Sign every commit*, for the
+  repository or globally. The commit box's *Sign* follows `commit.gpgSign`, and SSH signing
+  without a key is said before committing.
+- **Create Pull Request…** in a published branch's menu and in the command palette; it used to
+  be reachable only by dragging a branch onto another.
+- **What a commit lacks is said before git refuses it**: no name or email, with *Set Name and
+  Email…*.
+- **Git is checked when the window opens**: missing, or older than 2.35, a banner says so with
+  *Choose Git Executable…*, *Download Git* and *Check Again*.
+- **The recent repositories on the first screen**, one click away.
+- **The sidebar with the keyboard**: after a click on a branch, tag, worktree or stash, `↑` / `↓`
+  go from row to row, `Enter` checks out (or opens the worktree), `Esc` gives the keys back.
+- **The graph with the keyboard**: `Shift+↑` / `Shift+↓` stretch the selection along the
+  history, `Enter` opens the selected commit's first file.
+- **Settings search by row**: a setting is found by the words of its name and description, and
+  a card found that way shows only the rows that match.
+- **A branch name that clashes with a folder of branches** (`feature/x` beside `feature`) is said
+  while typing, instead of git's "cannot lock ref" after the dialog closed.
+- Text fields of the dialogs and of Settings, the palette's rows and the Settings pages have
+  names for screen readers.
+
+### Changed
+- Shortcuts are named for the platform everywhere (menus, palette, tooltips, the Shortcuts page),
+  `⇧⌘P` on macOS, from one list: they could disagree before.
+- The commit box's *GPG Sign* is *Sign*: it signs with GPG, SSH or X.509 as git is set up.
+- *Manage Locally Ignored Files* and *Toggle rerere* no longer run git on the window's thread.
+- Icons, list rows and corner radii come from the theme's tokens: icons grow with the interface's
+  text size.
+
 ### Fixed
 - **Picking a side in a long conflict is fast again.** Since the merge tool's Output took the
   file's colours, every pick, *Take all* or edit laid out the whole Output anew: on a
   20 000-line file a pick took 140 ms, and a second in a file of code. Only the lines that
   changed are laid out now (19 ms and 70 ms). Typing in a long file in the editor gains the
   same.
+- With *Amend* ticked on a pushed commit, the warning pushed the commit button out of a window
+  900 px tall: the commit box now keeps room for its notes.
+- The Shortcuts page said `Alt+Left` goes back from a diff to the graph: it returns from a
+  submodule to its repository.
+- A window taller or wider than 8192 pixels made the GPU surface fail (a panic): the surface may
+  now be as large as the GPU draws.
+- At the largest interface text, *Commit Message* was drawn under *AI Generate*, and the names
+  of the Settings pages were cut instead of shortened.
+- In a narrow window a command's long title in the palette was drawn over its shortcut or its
+  reason: both are shortened with "…" now.
+- The title bar of *Repository Management* stopped short of the window's right edge: the
+  content was laid out wider than the window's size and pushed it past its title bar.
 - After a zoom (`Ctrl+=`, `Ctrl+-`), an open editor or merge Output kept its text laid out at
   the previous zoom until it was edited.
 - **Discard in the header of the Unstaged list keeps what is staged**, as discarding a file of

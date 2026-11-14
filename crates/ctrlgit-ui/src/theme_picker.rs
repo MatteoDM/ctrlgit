@@ -163,7 +163,11 @@ fn theme_card(ui: &mut Ui, name: &str, colors: &ThemeColors, selected: bool) -> 
             pos2(main_left - 2.0, selected_row.bottom() + 16.0),
             pos2(preview.right() - 6.0, preview.bottom() - 4.0),
         );
-        p.rect_filled(code, CornerRadius::same(2), colors.code_bg);
+        p.rect_filled(
+            code,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            colors.code_bg,
+        );
         let half = code.height() / 2.0;
         for (i, line) in [colors.diff_add, colors.diff_del].into_iter().enumerate() {
             let row = Rect::from_min_size(
@@ -247,7 +251,7 @@ fn bar(p: &egui::Painter, left_center: egui::Pos2, width: f32, color: Color32) {
             pos2(left_center.x, left_center.y - 2.0),
             vec2(width.max(4.0), 4.0),
         ),
-        CornerRadius::same(2),
+        CornerRadius::same(crate::theme::RADIUS_SMALL),
         color,
     );
 }

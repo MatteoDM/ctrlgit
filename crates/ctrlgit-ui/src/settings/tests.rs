@@ -58,9 +58,35 @@ fn test_matches_filter() {
 fn test_shortcuts_definitions() {
     assert!(!SHORTCUTS.is_empty());
     for sc in SHORTCUTS {
-        assert!(!sc.keys.is_empty());
+        assert!(!sc.keys.display().is_empty());
         assert!(!sc.action.is_empty());
         assert!(!sc.description.is_empty());
+    }
+}
+
+/// Every shortcut of the window is on the Shortcuts page, named as the menus and the palette
+/// name it: none is written there by hand.
+#[test]
+fn every_shortcut_of_the_window_is_on_the_shortcuts_page() {
+    use crate::keys::Shortcut;
+    for shortcut in Shortcut::ALL {
+        assert!(
+            SHORTCUTS
+                .iter()
+                .any(|sc| matches!(sc.keys, shortcuts::Keys::Of(list) if list.contains(shortcut))),
+            "{shortcut:?} is missing from the Shortcuts page"
+        );
+    }
+    for sc in SHORTCUTS {
+        if let shortcuts::Keys::Text(text) = sc.keys {
+            for shortcut in Shortcut::ALL {
+                let keys = shortcut.label_for(false).replace('+', " + ");
+                assert!(
+                    !text.split("  ").any(|part| part.trim() == keys),
+                    "'{text}' writes {shortcut:?} by hand"
+                );
+            }
+        }
     }
 }
 

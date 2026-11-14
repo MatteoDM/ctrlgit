@@ -1105,7 +1105,12 @@ fn refresh_reads_match_git(root: &str, what: &str) {
     assert_eq!(
         json(&parse_identity(&st::identity_output(root).unwrap())),
         json(&parse_identity(
-            &git(&["config", "--get-regexp", "^user\\.(name|email)$"]).unwrap_or_default()
+            &git(&[
+                "config",
+                "--get-regexp",
+                ctrlgit_core::git::parse::IDENTITY_CONFIG_PATTERN
+            ])
+            .unwrap_or_default()
         )),
         "{what}: identity"
     );
@@ -1206,6 +1211,40 @@ fn refresh_reads_match_git_test() {
     fx.git(&["bisect", "reset"]);
     fx.git(&["checkout", "-q", "--detach", "HEAD~1"]);
     refresh_reads_match_git(fx.root(), "a detached HEAD");
+    // How commits are signed, read with the identity.
+    fx.git(&["config", "gpg.format", "ssh"]);
+    fx.git(&[
+        "config",
+        "user.signingkey",
+        "key::ssh-ed25519 AAAAC3Nz example",
+    ]);
+    fx.git(&["config", "commit.gpgsign", "yes"]);
+    refresh_reads_match_git(fx.root(), "SSH signing of every commit");
+    fx.git(&["config", "--unset", "commit.gpgsign"]);
+    {
+        use std::io::Write;
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(Path::new(fx.root()).join(".git").join("config"))
+            .expect("open .git/config");
+        // A key with no value: true, as git reads it.
+        writeln!(config, "[commit]\n\tgpgsign").expect("append to .git/config");
+    }
+    refresh_reads_match_git(fx.root(), "commit.gpgsign with no value");
+    assert!(
+        ctrlgit_core::git::parse::parse_identity(
+            &ctrlgit_core::git::inproc_state::identity_output(fx.root()).unwrap()
+        )
+        .sign_commits
+    );
+    fx.git(&["config", "commit.gpgsign", "maybe"]);
+    assert!(
+        ctrlgit_core::git::inproc_state::identity_output(fx.root()).is_err(),
+        "a value git refuses as a boolean is left to git"
+    );
+    fx.git(&["config", "--unset-all", "commit.gpgsign"]);
+    fx.git(&["config", "--unset", "gpg.format"]);
+    fx.git(&["config", "--unset", "user.signingkey"]);
 
     // An empty `.git/branches`, as old `git init` templates leave it, defines no remote; a file
     // in `.git/remotes` does (which `git remote` lists or not depending on the git version), so
