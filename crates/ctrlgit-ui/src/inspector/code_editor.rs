@@ -129,7 +129,8 @@ impl SyntaxColours {
 
     /// `text` laid out in its colours where they are known. egui lays a text box out on every
     /// frame: the same text, colours and width give back the last galley (kept under
-    /// `memo_id`), without building the coloured text again.
+    /// `memo_id`), without building the coloured text again. A changed text lays out again only
+    /// the lines that changed (`layout_in_paragraphs`).
     pub(crate) fn layout(
         &self,
         ui: &Ui,
@@ -142,22 +143,42 @@ impl SyntaxColours {
             .colours
             .as_ref()
             .map_or(0, |(_, found)| Arc::as_ptr(found) as usize);
+        let atlas_fill = ui.fonts(|f| f.font_atlas_fill_ratio());
+        let pixels_per_point = ui.ctx().pixels_per_point();
         let memo: Option<GalleyMemo> = ui.data(|d| d.get_temp(memo_id));
-        if let Some(memo) = memo.filter(|m| {
+        // A galley points into the font atlas and is drawn at one zoom: egui empties the atlas
+        // when it fills up (the only time its fill goes down), and makes a new one at another
+        // zoom; nothing laid out before can be drawn then.
+        let memo =
+            memo.filter(|m| atlas_fill >= m.atlas_fill && m.pixels_per_point == pixels_per_point);
+        if let Some(memo) = memo.as_ref().filter(|m| {
             m.colours == colours_key && m.width == width && m.font == *font && *m.text == *text
         }) {
-            return memo.galley;
+            return memo.galley.clone();
         }
-        let galley =
-            ui.fonts_mut(|f| f.layout_job(layout_job(text, self.colours.as_ref(), width, font)));
+        let kept = memo.map(|m| m.paragraphs).unwrap_or_default();
+        let job = layout_job(text, self.colours.as_ref(), width, font);
+        let (galley, paragraphs, reused) =
+            ui.fonts_mut(|f| layout_in_paragraphs(f, pixels_per_point, job, &kept));
         let memo = GalleyMemo {
             text: Arc::from(text),
             colours: colours_key,
             width,
             font: font.clone(),
             galley: galley.clone(),
+            paragraphs: Arc::new(paragraphs),
+            atlas_fill: ui.fonts(|f| f.font_atlas_fill_ratio()),
+            pixels_per_point,
         };
         ui.data_mut(|d| d.insert_temp(memo_id, memo));
+        // The paragraphs the new text no longer has: thousands of galleys after an edit of
+        // the whole text (Take all), 50 ms to free on the frame of the click. egui freed its
+        // own between two frames; these go on a thread, unless only a few are left to free.
+        if kept.len().saturating_sub(reused) > 1000 {
+            let _ = std::thread::Builder::new()
+                .name("editor-layout-free".into())
+                .spawn(move || drop(kept));
+        }
         galley
     }
 }
@@ -311,6 +332,98 @@ fn line_tokens<'a>(text: &str, earlier: &'a str, found: &'a Highlights) -> Vec<O
             same(i as isize).or_else(|| same(i as isize + shift))
         })
         .collect()
+}
+
+/// Galleys of single paragraphs, by the hash of the job that laid each out.
+type Paragraphs = std::collections::HashMap<u64, Arc<egui::Galley>>;
+
+/// Lays `job` out paragraph by paragraph (the text between two newlines) and joins them, as
+/// egui does with a long text, taking each paragraph's galley from `kept` when the same job
+/// was laid out before. egui keeps its paragraphs only through the frames that ask it for the
+/// text, and the memo of `SyntaxColours::layout` gives the galley back without asking: an edit
+/// found none kept and laid out every line again (130 ms for 20 000 lines, a second in
+/// colour). Returns the galley, its paragraphs to keep for the next edit, and how many of
+/// them were taken from `kept`.
+fn layout_in_paragraphs(
+    fonts: &mut egui::epaint::text::FontsView<'_>,
+    pixels_per_point: f32,
+    mut job: LayoutJob,
+    kept: &Paragraphs,
+) -> (Arc<egui::Galley>, Paragraphs, usize) {
+    use egui::epaint::text::{ByteIndex, LayoutSection};
+    if job.wrap.max_width.is_finite() {
+        // What egui does to a job before laying it out (and its paragraphs).
+        job.wrap.max_width = job.wrap.max_width.round();
+    }
+    // The jobs egui lays out paragraph by paragraph; any other is laid out whole, as egui would.
+    if !(job.break_on_newline && job.wrap.max_rows == usize::MAX && job.text.contains('\n')) {
+        return (fonts.layout_job(job), Paragraphs::new(), 0);
+    }
+    let mut paragraphs = Paragraphs::new();
+    let mut galleys = Vec::new();
+    let mut reused = 0;
+    let mut section = 0;
+    let mut start = 0;
+    // As epaint's `layout_each_paragraph_individually`, which this must match.
+    while start < job.text.len() {
+        // A paragraph without its newline, except the last one of a text that ends with one.
+        let mut end = job.text[start..]
+            .find('\n')
+            .map_or(job.text.len(), |i| start + i);
+        if end == job.text.len() - 1 && job.text.ends_with('\n') {
+            end += 1;
+        }
+        let mut paragraph = LayoutJob {
+            text: job.text[start..end].to_owned(),
+            wrap: job.wrap.clone(),
+            sections: Vec::new(),
+            break_on_newline: job.break_on_newline,
+            halign: job.halign,
+            justify: job.justify,
+            first_row_min_height: if start == 0 {
+                job.first_row_min_height
+            } else {
+                0.0
+            },
+            round_output_to_gui: job.round_output_to_gui,
+            keep_trailing_whitespace: job.keep_trailing_whitespace,
+        };
+        for piece in &job.sections[section..] {
+            let range = &piece.byte_range;
+            if range.end <= ByteIndex(start) {
+                section += 1;
+            } else if ByteIndex(end) < range.start {
+                break;
+            } else {
+                paragraph.sections.push(LayoutSection {
+                    leading_space: if ByteIndex(start) <= range.start {
+                        piece.leading_space
+                    } else {
+                        0.0
+                    },
+                    byte_range: range.start.saturating_sub(start)
+                        ..range.end.min(ByteIndex(end)).saturating_sub(start),
+                    format: piece.format.clone(),
+                });
+            }
+        }
+        let key = egui::epaint::util::hash((&paragraph, pixels_per_point.to_bits()));
+        let galley = match kept.get(&key) {
+            Some(galley) => {
+                reused += 1;
+                galley.clone()
+            }
+            None => match paragraphs.get(&key) {
+                Some(galley) => galley.clone(),
+                None => fonts.layout_job(paragraph),
+            },
+        };
+        paragraphs.insert(key, galley.clone());
+        galleys.push(galley);
+        start = end + 1;
+    }
+    let galley = egui::Galley::concat(Arc::new(job), &galleys, pixels_per_point);
+    (Arc::new(galley), paragraphs, reused)
 }
 
 /// The text laid out with its syntax colours where they are known.
@@ -493,6 +606,12 @@ struct GalleyMemo {
     width: f32,
     font: egui::FontId,
     galley: Arc<egui::Galley>,
+    /// The galley's paragraphs by the hash of their job, for the next edit to reuse.
+    paragraphs: Arc<Paragraphs>,
+    /// How full the font atlas was after the layout: less now means it was emptied since.
+    atlas_fill: f32,
+    /// The zoom it was laid out at.
+    pixels_per_point: f32,
 }
 
 /// Draws the editor filling the available space; `wrap` breaks long lines at the view's
@@ -846,5 +965,145 @@ mod tests {
             tokens[3].and_then(|t| t.first()).map(|t| t.2),
             Some(syntax::Token::String)
         );
+    }
+
+    /// Jobs of every shape the editors give `layout_in_paragraphs`, and a few they don't: one
+    /// section or one per token, sections across newlines, a first-row indent, wrapping or
+    /// not, empty lines, no newline, a newline first or last.
+    fn jobs() -> Vec<LayoutJob> {
+        let font = egui::FontId::monospace(13.0);
+        let plain = TextFormat::simple(font.clone(), egui::Color32::GRAY);
+        let red = TextFormat::simple(font.clone(), egui::Color32::RED);
+        let texts = [
+            "",
+            "one line",
+            "a\nb\nc",
+            "a\nb\nc\n",
+            "a\n\n\nb\n\n",
+            "\nfirst line empty",
+            "\n",
+            "\n\n",
+            "\ttab\tand ünïcödé → 漢字\nfn main() { let x = 1; }\n",
+            "a long line that wraps several times at the width of sixty points or so\nshort\n",
+        ];
+        let mut jobs = Vec::new();
+        for text in texts {
+            for width in [f32::INFINITY, 60.4] {
+                // One section, as egui's simple jobs.
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = width;
+                job.append(text, 0.0, plain.clone());
+                jobs.push(job);
+                // A section every few bytes, across the newlines, a first one indented.
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = width;
+                let mut at = 0;
+                let mut index = 0;
+                while at < text.len() {
+                    let mut next = (at + 3).min(text.len());
+                    while !text.is_char_boundary(next) {
+                        next += 1;
+                    }
+                    let format = if index % 2 == 0 {
+                        red.clone()
+                    } else {
+                        plain.clone()
+                    };
+                    job.append(&text[at..next], if index == 0 { 7.0 } else { 0.0 }, format);
+                    at = next;
+                    index += 1;
+                }
+                jobs.push(job);
+            }
+        }
+        jobs
+    }
+
+    /// One frame of `ctx` running `ui` (its texture changes are not for a screen here).
+    fn frame(ctx: &egui::Context, ui: impl FnMut(&mut Ui)) {
+        ctx.run_ui(egui::RawInput::default(), ui)
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
+    fn laying_out_by_paragraph_gives_the_galley_egui_gives() {
+        let ctx = egui::Context::default();
+        frame(&ctx, |ui| {
+            let ppp = ui.ctx().pixels_per_point();
+            for job in jobs() {
+                let theirs = ui.fonts_mut(|f| f.layout_job(job.clone()));
+                let (ours, _, _) =
+                    ui.fonts_mut(|f| layout_in_paragraphs(f, ppp, job.clone(), &Paragraphs::new()));
+                assert_eq!(*ours, *theirs, "{:?}", job.text);
+                // With every paragraph taken from an earlier layout, the same again.
+                let (_, kept, _) =
+                    ui.fonts_mut(|f| layout_in_paragraphs(f, ppp, job.clone(), &Paragraphs::new()));
+                let (again, _, reused) =
+                    ui.fonts_mut(|f| layout_in_paragraphs(f, ppp, job.clone(), &kept));
+                assert_eq!(*again, *theirs, "{:?}", job.text);
+                if job.text.contains('\n') {
+                    let paragraphs =
+                        job.text.matches('\n').count() + 1 - usize::from(job.text.ends_with('\n'));
+                    assert_eq!(reused, paragraphs, "{:?}: each taken as it was", job.text);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn after_a_zoom_the_editor_text_is_laid_out_at_the_new_scale() {
+        let ctx = egui::Context::default();
+        let font = egui::FontId::monospace(13.0);
+        let id = Id::unique("zoom_test");
+        let colours = SyntaxColours::new("");
+        let mut scales = Vec::new();
+        for zoom in [1.0, 1.5] {
+            ctx.set_zoom_factor(zoom);
+            frame(&ctx, |_| {});
+            frame(&ctx, |ui| {
+                let galley = colours.layout(ui, id, "a\nb\n", f32::INFINITY, &font);
+                scales.push((galley.pixels_per_point, ui.ctx().pixels_per_point()));
+            });
+        }
+        assert_eq!(scales, [(1.0, 1.0), (1.5, 1.5)]);
+    }
+
+    #[test]
+    fn an_edit_in_the_editor_lays_out_again_only_the_line_it_changed() {
+        let ctx = egui::Context::default();
+        let font = egui::FontId::monospace(13.0);
+        let id = Id::unique("paragraph_test");
+        let colours = SyntaxColours::new("");
+        let text: String = (0..2000).map(|n| format!("line {n}\n")).collect();
+        let edited = text.replacen("line 1000\n", "line one thousand\n", 1);
+        let layout = |text: &str| {
+            let mut galley = None;
+            frame(&ctx, |ui| {
+                galley = Some(colours.layout(ui, id, text, f32::INFINITY, &font));
+            });
+            let memo: GalleyMemo = ctx.data(|d| d.get_temp(id)).expect("the memo");
+            (galley.expect("laid out"), memo.paragraphs)
+        };
+        let (_, before) = layout(&text);
+        // A frame that doesn't ask for the text: egui lets its own paragraphs go.
+        frame(&ctx, |_| {});
+        let (galley, after) = layout(&edited);
+        let reused = after
+            .values()
+            .filter(|g| before.values().any(|b| Arc::ptr_eq(b, g)))
+            .count();
+        assert_eq!(after.len(), 2000);
+        assert_eq!(
+            reused, 1999,
+            "every line but the edited one is taken as it was"
+        );
+        assert_eq!(galley.text(), edited);
+        // The galley is the one egui would lay out for the edited text.
+        frame(&ctx, |ui| {
+            let theirs =
+                ui.fonts_mut(|f| f.layout_job(layout_job(&edited, None, f32::INFINITY, &font)));
+            assert_eq!(*galley, *theirs);
+        });
     }
 }

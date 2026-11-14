@@ -12,6 +12,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **Picking a side in a long conflict is fast again.** Since the merge tool's Output took the
+  file's colours, every pick, *Take all* or edit laid out the whole Output anew: on a
+  20 000-line file a pick took 140 ms, and a second in a file of code. Only the lines that
+  changed are laid out now (19 ms and 70 ms). Typing in a long file in the editor gains the
+  same.
+- After a zoom (`Ctrl+=`, `Ctrl+-`), an open editor or merge Output kept its text laid out at
+  the previous zoom until it was edited.
+
 ## [0.20.0] - 2026-11-14
 
 ### Added

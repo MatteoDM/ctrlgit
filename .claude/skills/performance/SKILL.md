@@ -132,6 +132,18 @@ somebody's repository.
   comparison of the whole output: ask it a few times a frame, never once per conflict
   (`resolved_count`, not `is_resolved` in a loop; test
   `a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_resolved`).
+- **A memo in front of egui's text layout must keep the paragraphs itself.** egui lays out a
+  long text paragraph by paragraph and keeps each one only through the frames that ask it for
+  that text. A memo that gives the last galley back without asking (`SyntaxColours::layout`,
+  so the coloured text isn't built every frame) leaves egui with nothing kept after one frame:
+  every edit laid the whole text out again (**141 ms per pick** in the 20 000-line merge
+  Output, **965 ms** in a file of code, against 17 ms before it had colours). The memo keeps
+  the paragraphs' galleys by the hash of their job and joins them with `Galley::concat`, as
+  egui does (`layout_in_paragraphs`, held to egui's galley by
+  `laying_out_by_paragraph_gives_the_galley_egui_gives`); the ones an edit of the whole text
+  leaves behind are freed on a thread (50 ms on the click's frame otherwise). A kept galley
+  points into the font atlas at one zoom: drop it when the atlas fill goes down (egui emptied
+  it) or `pixels_per_point` changes.
 - **Bulk actions do the expensive step once**: "Take all" picked each conflict and rebuilt the
   output after each (O(conflicts × file)); pick all, rebuild once (120 ms → 15 ms).
 
@@ -235,6 +247,8 @@ CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --fe
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture
 python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stopped at 300 conflicts, one 20 000 lines long
 CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
+python scripts/bench_repos.py conflicts-code <scratch>/big-conflicts-code # the same, the long file in Rust: the Output in colour
+CTRLGIT_BENCH_REPO=<scratch>/big-conflicts-code cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
 ```
 
 The diff of a real source file, with its syntax colours (the benchmarks above use text the
@@ -286,6 +300,8 @@ machine, after the work that introduced this skill:
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | 20 000-line conflict: idle / scroll frame | 1.3 ms / 1.6 ms (was 24 ms) |
 | 20 000-line conflict: Take all | 15 ms (was 120 ms) |
+| 20 000-line conflict: pick a side and go to the next one / Take all (Windows) | 19 ms / 16 ms (was 141 / 128 ms with the Output's galley memo, 17 / 13 ms before the Output had colours) |
+| 20 000-line conflict in Rust (`conflicts-code`): pick / Take all / idle (Windows) | 69 ms / 310–380 ms / 2.6 ms (was 965 ms / 310–420 ms / 2.6 ms: every pick laid the coloured Output out whole) |
 | 20 000-line conflict, every conflict resolved: idle frame (Windows) | 1.5 ms (was 5.6 ms: the AI button asked each of the 500 conflicts whether it was open, each time comparing the whole output) |
 | click a changed Rust file until its side-by-side diff is drawn, worst of 39 (Linux) | 10 ms (was 44 ms lining up every block on the UI thread) |
 | syntax colours of a 6 655-line Rust file: all / the first lines shown (Linux, i3-1215U: 2 performance + 4 efficiency cores) | 274 ms / 99 ms (was 717 ms, all at once) |
@@ -333,7 +349,7 @@ config) the benchmark's 100k-line diff takes 8 s to read in process (`git diff` 
 about a minute on it); `get_compare_files` still starts `git diff --name-status` once per
 comparison (gix lacks git's exact rename detection here); `config_stamp` still probes 6–8
 files once per request (each a file open under an antivirus); the first frame of a very long
-conflict output (egui lays out the whole `TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines); a Ctrl+F query
+conflict output (egui lays out the whole `TextEdit` once: 150 ms for 20 000 lines, then it reuses the laid-out lines); in colour, an edit of a long file still builds the coloured text whole and hashes every line to find the ones it changed (the 69 ms of a pick in `conflicts-code`), *Take all* lays nearly every line out again (310–380 ms), and the colours of a new text arriving lay out again every line whose colours changed (a 530–600 ms frame on 20 000 lines of Rust, as before); a Ctrl+F query
 that matches a third of a 100k-line diff costs about 20 ms a key, twice the search, since the
 current match it selects searches for its occurrences too.
 

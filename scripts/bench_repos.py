@@ -12,6 +12,9 @@ skill), with `git fast-import`, in a few seconds:
                                    in `files` files (default 300), the first of them,
                                    `large/conflict_00000.txt`, a 20 000-line file with `hunks`
                                    conflicts (default 500): the conflicts panel and the editor
+  conflicts-code <dir> [files] [hunks]
+                                   the same with `large/conflict_00000.rs`, a file of Rust the
+                                   editor colours, to measure the merge output in colour
 
 Run the benchmarks against them, in release mode:
 
@@ -90,7 +93,7 @@ def history(repo, commits=30000, wide=5000):
                         else f"\tline {i} original text here {i * 7}\n" for i in range(100000)))
 
 
-def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000):
+def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False):
     importer = init(repo)
     write = importer.stdin.write
     for c in range(commits):
@@ -99,13 +102,19 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000):
               f"{1600000000 + c * 60} +0000\ndata {len(message)}\n".encode())
         write(message)
         blob(write, f"src/m{c % 97}/f{c % 1013}.txt", f"content {c}\n".encode() * 20)
-    path = lambda i: "large/conflict_00000.txt" if i == 0 else f"conflicts/d{i // 50:02d}/c{i:05d}.txt"
+    large = "large/conflict_00000.rs" if code else "large/conflict_00000.txt"
+    path = lambda i: large if i == 0 else f"conflicts/d{i // 50:02d}/c{i:05d}.txt"
     size = lambda i: lines if i == 0 else 200
+
+    def line(i, n, side):
+        if code and i == 0:  # Rust the highlighter colours: keywords, numbers, strings, comments
+            return f'    let {side}_{n}: u32 = compute({n}, "file {i}"); // line {n}\n'
+        return f"{side} line {n} of file {i}\n"
 
     def version(i, side):
         step = max(1, size(i) // (hunks if i == 0 else 3))
-        return "".join(f"{side} line {n} of file {i}\n" if side and n % step == step // 2
-                       else f"common line {n} of file {i}\n" for n in range(size(i)))
+        return "".join(line(i, n, side) if side and n % step == step // 2
+                       else line(i, n, "common") for n in range(size(i)))
 
     def commit(ref, mark, parent, when, side):
         message = (side or "base").encode()
@@ -127,7 +136,8 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000):
 
 
 if __name__ == "__main__":
-    kinds = {"compare": compare, "history": history, "conflicts": conflicts}
+    kinds = {"compare": compare, "history": history, "conflicts": conflicts,
+             "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)
     kind, target, *counts = sys.argv[1:]
