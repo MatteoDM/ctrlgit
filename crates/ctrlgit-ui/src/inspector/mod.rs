@@ -47,7 +47,8 @@ pub enum InspectorAction {
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
     DiscardFiles(Vec<String>),
-    DiscardAll,
+    /// *Discard all* of the unstaged list: what it shows, what is staged kept.
+    DiscardAllUnstaged(Vec<FileChange>),
     /// Add a pattern to the repository's `.gitignore`.
     AddToGitignore(String),
     /// Add multiple patterns to the repository's `.gitignore`.
@@ -1161,10 +1162,13 @@ pub fn render_inspector(
                                     // The one button here that throws work away is the one
                                     // in the danger colour; it asks before doing it.
                                     if panel_kit::section_button(ui, discard_all_label, danger(), true)
-                                        .on_hover_text("Discard every uncommitted change, staged ones included, and delete untracked files…")
+                                        .on_hover_text("Discard every unstaged change and delete untracked files; what is staged is kept…")
                                         .clicked()
                                     {
-                                        requested_action = Some(InspectorAction::DiscardAll);
+                                        // The list as it is, copied on the click, not every frame.
+                                        requested_action = Some(InspectorAction::DiscardAllUnstaged(
+                                            repo.working.unstaged.clone(),
+                                        ));
                                     }
 
                                     if has_multi_selection {

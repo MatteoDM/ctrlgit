@@ -411,6 +411,50 @@ rename in stage → il vecchio nome non va toccato dal discard unstaged.
 `one\nstaged\n` sia nel file sia nell'indice. E un test e2e che clicca la ✕ sulla riga della
 lista Unstaged.
 
+### 4b. *Discard all* nell'intestazione della lista Unstaged cancellava anche lo staged
+
+Trovato nella revisione con gli skill del 2026-11-14, corretto dopo la 0.20.0.
+
+**Dove**: il bottone rosso *Discard* dell'intestazione *Unstaged*
+(`crates/ctrlgit-ui/src/inspector/mod.rs`) chiedeva `DestructiveAction::DiscardAll`, cioè
+`ops::discard_all`: `git reset HEAD`, `git checkout -- .`, `git clean -fd`. La conferma lo diceva
+("Staged and unstaged edits will be reverted"), ma il bottone sta nella lista di ciò che non è in
+stage, e il punto 4 vale per lui come per la ✕ di una riga: in VS Code *Discard All Changes* del
+gruppo *Changes* lascia lo stage com'è.
+
+**Correzione**: il bottone chiede `DestructiveAction::DiscardUnstaged` con la lista com'era al
+clic, e `ops::discard_unstaged_changes` esegue due o tre comandi su tutto l'albero, quanti che
+siano i file (passarli per nome voleva dire decine di lotti con 50 000 file, per il limite della
+riga di comando di Windows): `git restore --worktree --ignore-unmerged -- .` dall'indice (un
+conflitto resta com'è; saltato quando non c'è nessun file tracciato da riportare, perché con
+l'indice vuoto git rifiuta il pathspec) e `git clean -fd -- .` solo se la lista mostra file non
+tracciati: con `status.showUntrackedFiles=no` non ne mostra, e non se ne cancella nessuno. Un
+file aggiunto con `git add -N` (stato ` A`, o il nuovo nome di un ` R`) ha tutto il contenuto
+fuori dallo stage: prima esce dall'indice con `git rm --cached` **senza** `--force`, che rifiuta
+un file con contenuto suo in stage (allora non si scarta niente), poi è cancellato come un non
+tracciato, come faceva `reset` + `clean`. La conferma resta quella di *Discard all changes* in
+Settings. Lo scarto completo, stage compreso, resta *Discard all changes...* nel menu della riga
+delle modifiche nel grafo.
+
+**Riproduzione**:
+
+```bash
+git init -q r && cd r
+echo one > f.txt; git add .; git commit -qm base
+printf 'one\nstaged\n' > f.txt; git add f.txt
+printf 'one\nstaged\nunstaged\n' > f.txt
+git reset -q HEAD && git checkout -- . && git clean -fdq   # cosa eseguiva il bottone
+cat f.txt; git show :f.txt                                  # "one" e "one": lo stage è perso
+```
+
+**Test di regressione** (`tests/ops_workflows_e2e.rs`):
+`discard_all_of_the_unstaged_list_keeps_what_is_staged` (stage parziale, file solo in stage, file
+cancellato, non tracciati in una cartella, `add -N`, rename del working tree; al più 3 comandi
+git), `discard_all_of_the_unstaged_list_leaves_conflicts_and_works_before_the_first_commit`,
+`discard_all_of_the_unstaged_list_leaves_untracked_files_it_does_not_show`,
+`discard_all_of_the_unstaged_list_refuses_a_file_with_staged_content`; e2e
+`e2e_changes_discard_restores_the_working_tree`.
+
 ---
 
 ### 5. Reword di un commit vecchio può cambiare il contenuto della storia

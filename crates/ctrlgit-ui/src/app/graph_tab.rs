@@ -137,8 +137,8 @@ impl CtrlGitApp {
                                     // so a staged rename's old name is left alone too.
                                     self.request_destructive(DestructiveAction::DiscardFiles(paths));
                                 }
-                                InspectorAction::DiscardAll => {
-                                    self.request_destructive(DestructiveAction::DiscardAll);
+                                InspectorAction::DiscardAllUnstaged(files) => {
+                                    self.request_destructive(DestructiveAction::DiscardUnstaged(files));
                                 }
                                 InspectorAction::FilterGraphByPath(path) => {
                                     self.set_graph_path_filter(Some(path));

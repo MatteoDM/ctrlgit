@@ -11,16 +11,16 @@ use ctrlgit_core::ops::{
     cherry_pick_multiple, clone_progress_percent, clone_repository, clone_repository_with_progress,
     commit_changes, create_branch, create_tag, delete_branch, delete_remote_branch,
     delete_remote_tag, delete_tag, discard_all, discard_files, discard_hunk,
-    discard_selected_patch, discard_unstaged_files, extract_repo_name_from_url, fast_forward,
-    fetch, get_blame, get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
-    get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
-    get_repo_files, get_unresolved_conflict_paths, mark_conflicts_resolved, merge, push_tag,
-    rebase, rebase_abort, rebase_continue, rename_branch, reset, revert, revert_multiple,
-    reword_commit, search_commits, stage_all, stage_files, stage_hunk, stage_selected_patch,
-    stash_apply, stash_branch, stash_clear, stash_drop, stash_pop, stash_push,
-    stash_push_with_options, undo, unstage_all, unstage_files, unstage_hunk,
-    unstage_selected_patch, update_submodules, worktree_add, worktree_lock, worktree_prune,
-    worktree_remove, worktree_unlock,
+    discard_selected_patch, discard_unstaged_changes, discard_unstaged_files,
+    extract_repo_name_from_url, fast_forward, fetch, get_blame, get_commit_diff, get_compare_diff,
+    get_compare_file_diff, get_compare_files, get_conflict_versions, get_file_blame,
+    get_file_content, get_file_diff, get_merge_side_labels, get_repo_files,
+    get_unresolved_conflict_paths, mark_conflicts_resolved, merge, push_tag, rebase, rebase_abort,
+    rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit, search_commits,
+    stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply, stash_branch,
+    stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all,
+    unstage_files, unstage_hunk, unstage_selected_patch, update_submodules, worktree_add,
+    worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -2546,6 +2546,311 @@ fn discard_unstaged_keeps_the_staged_part() {
     );
     assert!(!repo.join("scratch.txt").exists());
     assert_eq!(status(&repo), "M  f.txt\nA  new.txt\n?? kept.txt");
+}
+
+/// The list of unstaged files as the UI reads it, which *Discard all* there hands over.
+fn unstaged_list(repo: &Path) -> Vec<ctrlgit_core::types::FileChange> {
+    assemble_repo_state(root(repo), 1, None, None, &CtrlGitConfig::default())
+        .expect("read the working changes")
+        .working
+        .unstaged
+}
+
+#[test]
+fn discard_all_of_the_unstaged_list_keeps_what_is_staged() {
+    // It used to run `reset HEAD`, `checkout -- .` and `clean -fd`, which threw the staged
+    // changes away too (docs/GIT_SEMANTICS_AUDIT.md, 4b).
+    let area = TestArea::new("discard_all_unstaged");
+    let repo = area.repo("repo");
+    commit_file(
+        &repo, "f.txt", "one
+", "base",
+    );
+    commit_file(
+        &repo, "gone.txt", "gone
+", "gone",
+    );
+    commit_file(
+        &repo, "same.txt", "same
+", "same",
+    );
+    // Staged, then changed again: the staged version stays.
+    fs::write(
+        repo.join("f.txt"),
+        "one
+staged
+",
+    )
+    .expect("edit");
+    git(&repo, &["add", "f.txt"]);
+    fs::write(
+        repo.join("f.txt"),
+        "one
+staged
+unstaged
+",
+    )
+    .expect("edit again");
+    // Only staged: not in the list, left alone.
+    fs::write(
+        repo.join("only_staged.txt"),
+        "staged only
+",
+    )
+    .expect("write");
+    git(&repo, &["add", "only_staged.txt"]);
+    // Deleted from the folder: back. Untracked, a folder of them too: deleted.
+    fs::remove_file(repo.join("gone.txt")).expect("delete");
+    fs::write(
+        repo.join("scratch.txt"),
+        "scratch
+",
+    )
+    .expect("write untracked");
+    fs::create_dir_all(repo.join("new_dir/deeper")).expect("create dir");
+    fs::write(
+        repo.join("new_dir/deeper/n.txt"),
+        "n
+",
+    )
+    .expect("write untracked in dir");
+    // Added with `git add -N`: all of it is unstaged, so it goes as an untracked file does.
+    fs::write(
+        repo.join("intent.txt"),
+        "intent
+",
+    )
+    .expect("write");
+    git(&repo, &["add", "-N", "intent.txt"]);
+    // A rename in the working tree: the new name was added with -N, the old one deleted.
+    fs::rename(repo.join("same.txt"), repo.join("moved.txt")).expect("move");
+    git(&repo, &["add", "-N", "moved.txt"]);
+
+    let list = unstaged_list(&repo);
+    assert!(
+        list.iter()
+            .any(|f| f.path == "intent.txt" && f.status == "A"),
+        "{list:?}"
+    );
+    let before = last_command_id();
+    discard_unstaged_changes(root(&repo), &list).expect("discard all unstaged");
+    let commands = commands_since(&repo, before);
+    assert!(commands.len() <= 3, "{commands:?}");
+
+    assert_eq!(
+        status(&repo),
+        "M  f.txt
+A  only_staged.txt"
+    );
+    assert_eq!(
+        git(&repo, &["show", ":f.txt"]),
+        "one
+staged",
+        "staged change kept"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("f.txt")).expect("read"),
+        "one
+staged
+"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("only_staged.txt")).expect("read"),
+        "staged only
+"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("gone.txt")).expect("read"),
+        "gone
+"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("same.txt")).expect("read"),
+        "same
+"
+    );
+    for gone in ["scratch.txt", "new_dir", "intent.txt", "moved.txt"] {
+        assert!(!repo.join(gone).exists(), "{gone} is deleted");
+    }
+}
+
+#[test]
+fn discard_all_of_the_unstaged_list_leaves_conflicts_and_works_before_the_first_commit() {
+    // A conflict is not in the list: `--ignore-unmerged` leaves it, markers and all.
+    let area = TestArea::new("discard_all_unstaged_edges");
+    let repo = area.repo("repo");
+    commit_file(
+        &repo, "c.txt", "base
+", "base",
+    );
+    commit_file(
+        &repo, "o.txt", "other
+", "other",
+    );
+    git(&repo, &["checkout", "-qb", "side"]);
+    commit_file(
+        &repo, "c.txt", "side
+", "side",
+    );
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(
+        &repo, "c.txt", "main
+", "main",
+    );
+    assert!(
+        Command::new("git")
+            .args(["merge", "side"])
+            .current_dir(&repo)
+            .output()
+            .expect("run git merge")
+            .status
+            .code()
+            != Some(0)
+    );
+    fs::write(
+        repo.join("o.txt"),
+        "other
+edited
+",
+    )
+    .expect("edit");
+    discard_unstaged_changes(root(&repo), &unstaged_list(&repo)).expect("discard");
+    assert_eq!(status(&repo), "UU c.txt");
+    assert!(
+        fs::read_to_string(repo.join("c.txt"))
+            .expect("read")
+            .contains("<<<<<<<")
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("o.txt")).expect("read"),
+        "other
+"
+    );
+
+    // Before the first commit, with nothing in the index: only the untracked files go.
+    let unborn = area.repo("unborn");
+    fs::write(
+        unborn.join("u.txt"),
+        "u
+",
+    )
+    .expect("write");
+    discard_unstaged_changes(root(&unborn), &unstaged_list(&unborn)).expect("discard unborn");
+    assert_eq!(status(&unborn), "");
+    // And a staged file edited again goes back to what is staged.
+    fs::write(
+        unborn.join("s.txt"),
+        "s
+",
+    )
+    .expect("write");
+    git(&unborn, &["add", "s.txt"]);
+    fs::write(
+        unborn.join("s.txt"),
+        "s
+more
+",
+    )
+    .expect("edit");
+    discard_unstaged_changes(root(&unborn), &unstaged_list(&unborn)).expect("discard unborn");
+    assert_eq!(
+        fs::read_to_string(unborn.join("s.txt")).expect("read"),
+        "s
+"
+    );
+    assert_eq!(status(&unborn), "A  s.txt");
+}
+
+#[test]
+fn discard_all_of_the_unstaged_list_leaves_untracked_files_it_does_not_show() {
+    // With `status.showUntrackedFiles=no` the list shows no untracked file: none is deleted,
+    // but a file added with -N still goes.
+    let area = TestArea::new("discard_all_unstaged_hidden");
+    let repo = area.repo("repo");
+    commit_file(
+        &repo, "f.txt", "one
+", "base",
+    );
+    git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(
+        repo.join("f.txt"),
+        "one
+edited
+",
+    )
+    .expect("edit");
+    fs::write(
+        repo.join("hidden.txt"),
+        "hidden
+",
+    )
+    .expect("write");
+    fs::write(
+        repo.join("intent.txt"),
+        "intent
+",
+    )
+    .expect("write");
+    git(&repo, &["add", "-N", "intent.txt"]);
+    let list = unstaged_list(&repo);
+    assert!(!list.iter().any(|f| f.status == "?"), "{list:?}");
+    discard_unstaged_changes(root(&repo), &list).expect("discard");
+    assert_eq!(
+        fs::read_to_string(repo.join("f.txt")).expect("read"),
+        "one
+"
+    );
+    assert!(
+        repo.join("hidden.txt").exists(),
+        "an untracked file not shown stays"
+    );
+    assert!(!repo.join("intent.txt").exists());
+}
+
+#[test]
+fn discard_all_of_the_unstaged_list_refuses_a_file_with_staged_content() {
+    // Listed as added with -N, then given content of its own in the index (by another tool,
+    // while the dialog was open): `git rm --cached` refuses, and nothing is discarded.
+    let area = TestArea::new("discard_all_unstaged_refused");
+    let repo = area.repo("repo");
+    commit_file(
+        &repo, "f.txt", "one
+", "base",
+    );
+    fs::write(
+        repo.join("f.txt"),
+        "one
+unstaged
+",
+    )
+    .expect("edit");
+    fs::write(
+        repo.join("intent.txt"),
+        "intent
+",
+    )
+    .expect("write");
+    git(&repo, &["add", "-N", "intent.txt"]);
+    let list = unstaged_list(&repo);
+    git(&repo, &["add", "intent.txt"]);
+    fs::write(
+        repo.join("intent.txt"),
+        "intent
+more
+",
+    )
+    .expect("edit");
+    let before = status(&repo);
+
+    assert!(discard_unstaged_changes(root(&repo), &list).is_err());
+    assert_eq!(status(&repo), before, "nothing changed");
+    assert_eq!(git(&repo, &["show", ":intent.txt"]), "intent");
+    assert_eq!(
+        fs::read_to_string(repo.join("f.txt")).expect("read"),
+        "one
+unstaged
+"
+    );
 }
 
 #[test]

@@ -8,6 +8,10 @@ use super::*;
 #[derive(Debug, Clone)]
 pub enum DestructiveAction {
     DiscardFiles(Vec<String>),
+    /// *Discard all* of the list of unstaged files: the list as it was on the click, what is
+    /// staged kept (`ops::discard_unstaged_changes`).
+    DiscardUnstaged(Vec<FileChange>),
+    /// Every uncommitted change, staged ones included (the graph's working-tree row).
     DiscardAll,
     DiscardSelectedPatch {
         file: FileChange,
@@ -369,6 +373,13 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
                 "Discard changes",
             )
         }
+        DestructiveAction::DiscardUnstaged(files) => (
+            format!(
+                "Discard all the unstaged changes ({} file(s))? What is staged is kept; untracked files will be deleted. This cannot be undone.",
+                files.len()
+            ),
+            "Discard unstaged changes",
+        ),
         DestructiveAction::DiscardAll => (
             "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. This cannot be undone.".to_string(),
             "Discard all changes",
@@ -491,6 +502,12 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
             Ok(()) => format!("Discarded {} file(s)", paths.len()),
             Err(e) => format!("Discard failed: {}", e),
         },
+        DestructiveAction::DiscardUnstaged(files) => {
+            match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
+                Ok(()) => format!("Discarded the unstaged changes of {} file(s)", files.len()),
+                Err(e) => format!("Discard failed: {}", e),
+            }
+        }
         DestructiveAction::DiscardAll => match discard_all(repo_root) {
             Ok(()) => "Discarded all working tree changes".to_string(),
             Err(e) => format!("Discard all failed: {}", e),
@@ -691,6 +708,7 @@ pub(super) fn render_prompt_modal(
         let title = match m {
             PromptModal::DestructiveConfirm { action } => match action {
                 DestructiveAction::DiscardFiles(_) => "Discard Changes",
+                DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
                 DestructiveAction::DiscardAll => "Discard All Changes",
                 DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
                 DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",

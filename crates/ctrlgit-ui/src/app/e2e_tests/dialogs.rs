@@ -143,7 +143,7 @@ fn e2e_enter_on_a_confirmation_gives_the_safe_answer() {
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
-                    action: DestructiveAction::DiscardAll
+                    action: DestructiveAction::DiscardUnstaged(_)
                 })
             ));
             d.key(Key::Enter, Modifiers::NONE);
@@ -157,7 +157,7 @@ fn e2e_enter_on_a_confirmation_gives_the_safe_answer() {
 
             // Confirming still discards.
             d.click_label("Discard");
-            d.click_label("Discard all changes");
+            d.click_label("Discard unstaged changes");
             d.run_until("the change to be discarded", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
             });

@@ -1888,7 +1888,9 @@ impl CtrlGitApp {
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
     fn request_destructive(&mut self, action: DestructiveAction) {
         let confirm = match &action {
-            DestructiveAction::DiscardAll => self.config.confirm_discard_all,
+            DestructiveAction::DiscardAll | DestructiveAction::DiscardUnstaged(_) => {
+                self.config.confirm_discard_all
+            }
             DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
             DestructiveAction::DiscardSelectedPatch { .. }
             | DestructiveAction::DiscardHunkPatch { .. } => {

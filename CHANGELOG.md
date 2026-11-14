@@ -20,6 +20,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   same.
 - After a zoom (`Ctrl+=`, `Ctrl+-`), an open editor or merge Output kept its text laid out at
   the previous zoom until it was edited.
+- **Discard in the header of the Unstaged list keeps what is staged**, as discarding a file of
+  that list already did, and as VS Code does: it used to take everything back to the last
+  commit, staged changes included. Untracked files are deleted as before, and so is a file
+  added with `git add -N`. Throwing away the staged changes too is *Discard all changes...* in
+  the menu of the graph's row of uncommitted changes.
 
 ## [0.20.0] - 2026-11-14
 

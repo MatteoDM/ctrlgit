@@ -291,26 +291,41 @@ fn e2e_a_refused_commit_keeps_its_message() {
     });
 }
 
+/// *Discard* of the Unstaged list throws away what that list shows, after asking, and keeps
+/// what is staged, as `git restore --worktree` does (git-semantics, Discard).
 #[test]
 fn e2e_changes_discard_restores_the_working_tree() {
     run_isolated!("e2e_changes_discard_restores_the_working_tree", |area| {
         let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\n").expect("edit a.txt");
+        git(&repo, &["add", "a.txt"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nstaged\nunstaged\n").expect("edit a.txt");
         let mut d = Driver::open(&repo);
         d.click_label("Changes");
 
         d.click_label("Discard");
         assert!(matches!(
             d.app.prompt_modal,
-            Some(PromptModal::DestructiveConfirm { .. })
+            Some(PromptModal::DestructiveConfirm {
+                action: DestructiveAction::DiscardUnstaged(_)
+            })
         ));
-        d.click_label("Discard all changes");
-        d.run_until("the working tree to be clean", |app| {
-            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        d.click_label("Discard unstaged changes");
+        d.run_until("the unstaged changes to be discarded", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.is_empty())
         });
         assert_eq!(
             fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
             "bee\n"
         );
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
+            "one\ntwo\nstaged\n"
+        );
+        assert_eq!(staged_names(&repo), "a.txt", "what is staged stays");
+        assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "one\ntwo\nstaged\n");
     });
 }
 
@@ -346,7 +361,7 @@ fn e2e_discard_all_deletes_untracked_files_after_confirmation() {
             d.click_label("Changes");
 
             d.click_label("Discard");
-            d.click_label("Discard all changes");
+            d.click_label("Discard unstaged changes");
             d.run_until("the untracked file to be removed", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
             });

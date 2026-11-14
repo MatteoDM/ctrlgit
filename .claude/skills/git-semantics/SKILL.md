@@ -45,7 +45,13 @@ Tests in `tests/ops_workflows_e2e.rs`: `undo_refuses_*`, `undo_of_a_commit_keeps
 
 **Discard.** Discard from the *Unstaged* list restores the working tree **from the index**
 (`git restore --worktree`): what is staged stays staged. Only an explicit "discard staged too"
-goes back to `HEAD`. Test: `discard_unstaged_keeps_the_staged_part`.
+goes back to `HEAD`. Test: `discard_unstaged_keeps_the_staged_part`. That includes *Discard
+all* in the list's header (`ops::discard_unstaged_changes`, whole-tree commands: `restore
+--worktree --ignore-unmerged`, and `clean -fd` only when the list shows untracked files): a file
+added with `git add -N` leaves the index through `git rm --cached` without `--force`, which
+refuses one with staged content; the full discard is the graph's *Discard all changes...*.
+Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbours in
+`tests/ops_workflows_e2e.rs`.
 
 **Force push.** Never force automatically. A rejected push first offers *Pull*; force is a
 second, explicit choice (`PromptModal::PushRejected`). "Force with lease" never relies on a bare

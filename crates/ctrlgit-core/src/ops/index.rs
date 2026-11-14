@@ -273,6 +273,58 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+/// Throws away every change of `unstaged`, the list of unstaged files — *Discard all* there —
+/// and keeps what is staged, in two or three git commands however long the list:
+///
+/// - the files added with `git add -N` (shown as added, or as the new name of a rename), all of
+///   whose content is unstaged, leave the index (`git rm --cached` without `--force`, which
+///   refuses a file that has staged content of its own: then nothing is discarded) and go as
+///   the untracked files do;
+/// - the tracked files go back to their staged version, `git restore --worktree` of the whole
+///   tree from the index (`--ignore-unmerged`: a conflict stays as it is);
+/// - the untracked files and folders are deleted (`git clean -fd`), only when the list shows
+///   some: with `status.showUntrackedFiles=no` it shows none, and none is deleted.
+pub fn discard_unstaged_changes(
+    root: &str,
+    unstaged: &[crate::types::FileChange],
+) -> AppResult<()> {
+    let added = |status: &str| matches!(status, "A" | "R" | "C");
+    let intent_to_add: Vec<String> = unstaged
+        .iter()
+        .filter(|f| added(&f.status))
+        .map(|f| f.path.clone())
+        .collect();
+    if !intent_to_add.is_empty() {
+        run_or_one_by_one(
+            root,
+            &["rm", "--cached", "-q"],
+            &literal_pathspecs(&intent_to_add),
+        )?;
+    }
+    // A rename's old name is a tracked file; with no tracked change at all the index may be
+    // empty, and git refuses a pathspec that matches nothing in it.
+    if unstaged
+        .iter()
+        .any(|f| f.status != "?" && (f.status != "A" || f.old_path.is_some()))
+    {
+        git_exec(
+            root,
+            &["restore", "--worktree", "--ignore-unmerged", "--", "."],
+        )?;
+    }
+    if unstaged.iter().any(|f| f.status == "?") {
+        git_exec(root, &["clean", "-fd", "--", "."])?;
+    } else if !intent_to_add.is_empty() {
+        // No untracked file shown: only the ones that just left the index go.
+        run_or_one_by_one(
+            root,
+            &["clean", "-f", "-q"],
+            &literal_pathspecs(&intent_to_add),
+        )?;
+    }
+    Ok(())
+}
+
 /// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
 /// meanwhile, say) its paths are tried one at a time, so the others are still handled and
 /// the error is the failing path's.
