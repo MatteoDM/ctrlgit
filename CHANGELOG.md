@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-14
+
 ### Added
 - **The command palette knows what can run.** With nothing typed it lists only the commands
   that apply (no *Push* without a remote, no *Continue* without a merge or rebase in progress),
@@ -1879,7 +1881,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...v0.18.0
