@@ -2,6 +2,69 @@
 
 use super::*;
 
+/// The View menu lists what had only a key, each with its key, and does what the key does; on
+/// a narrow window it is at the end of the File menu. Undo and Redo are in the Repository menu.
+#[test]
+fn e2e_the_view_menu_does_what_its_keys_do() {
+    run_isolated!("e2e_the_view_menu_does_what_its_keys_do", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+
+        d.click_label("View");
+        for (entry, keys) in [
+            ("Command Palette…", "Ctrl+Shift+P"),
+            ("Go to File…", "Ctrl+P"),
+            ("Find in Graph", "Ctrl+F"),
+            ("Left Sidebar", "Ctrl+Shift+B"),
+            ("Inspector Panel", "Ctrl+B"),
+            ("Git Console", "Ctrl+J"),
+            ("Word Wrap", "Alt+Z"),
+            ("Zoom In", "Ctrl++"),
+            ("Actual Size", "Ctrl+0"),
+        ] {
+            assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
+            assert!(
+                d.has(keys),
+                "{entry} shows {keys}: {:?}",
+                d.visible_labels()
+            );
+        }
+        let inspector = d.app.is_inspector_visible();
+        d.click_label("Inspector Panel");
+        assert_eq!(d.app.is_inspector_visible(), !inspector);
+
+        d.click_label("View");
+        d.click_label("Command Palette…");
+        assert!(d.app.command_palette.is_open);
+        d.key(Key::Escape, Modifiers::NONE);
+        assert!(!d.app.command_palette.is_open);
+
+        d.click_label("View");
+        d.click_label("Keyboard Shortcuts");
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+        assert_eq!(
+            d.app.settings_state.active_category,
+            crate::settings::SettingsCategory::Shortcuts
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+
+        d.click_label("Repository");
+        assert!(d.has("Undo") && d.has("Ctrl+Z"), "{:?}", d.visible_labels());
+        assert!(d.has("Redo") && d.has("Ctrl+Y"), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+
+        // Narrow, the branch keeps its place on the bar and View moves into File.
+        d.viewport = vec2(640.0, 800.0);
+        d.settle();
+        assert!(!d.has("View"), "{:?}", d.visible_labels());
+        d.click_label("File");
+        d.click_label("View");
+        assert!(d.has("Word Wrap"), "{:?}", d.visible_labels());
+        d.viewport = VIEWPORT;
+    });
+}
+
 #[test]
 fn e2e_dragged_sidebar_width_is_saved() {
     run_isolated!("e2e_dragged_sidebar_width_is_saved", |area| {

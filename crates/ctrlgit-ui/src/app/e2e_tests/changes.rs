@@ -2237,6 +2237,51 @@ fn e2e_the_diff_header_stages_the_whole_file() {
     });
 }
 
+/// *Discard File…* over the diff of a file's unstaged changes, confirmed, puts the file back as
+/// the index has it, as `git restore --worktree` does: what is staged of it stays staged.
+#[test]
+fn e2e_discard_file_from_the_diff_header_keeps_what_is_staged() {
+    run_isolated!(
+        "e2e_discard_file_from_the_diff_header_keeps_what_is_staged",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\ntwo\nstaged\n").expect("edit a.txt");
+            git(&repo, &["add", "a.txt"]);
+            fs::write(repo.join("a.txt"), "one\ntwo\nstaged\nunstaged\n").expect("edit a.txt");
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            open_unstaged_diff(&mut d, "a.txt", "+unstaged");
+
+            let discard = format!("{} Discard File…", crate::icons::Codicon::Discard.glyph());
+            d.click_label(&discard);
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::DiscardFiles(_)
+                })
+            ));
+            d.click_label("Discard changes");
+            d.run_until("the unstaged change to be discarded", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.iter().any(|f| f.path == "a.txt"))
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
+                "one\ntwo\nstaged\n",
+                "the file is as the index has it"
+            );
+            assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "one\ntwo\nstaged\n");
+            assert!(staged_names(&repo).contains("a.txt"), "still staged");
+            // The other file's change was not touched.
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read dir/b.txt"),
+                "bee changed\n"
+            );
+        },
+    );
+}
+
 /// A commit git refuses is told beside the commit button, whole, until the next attempt.
 #[test]
 fn e2e_a_refused_commit_is_told_beside_the_button() {

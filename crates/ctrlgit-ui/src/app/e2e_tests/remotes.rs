@@ -2,6 +2,57 @@
 
 use super::*;
 
+/// The commits the upstream has and the branch hasn't show on the toolbar button that brings
+/// them in (*Pull ↓2*), as *Push ↑1* shows the ones to send; a button set to *Fetch All* keeps
+/// its name, since it would not pull them.
+#[test]
+fn e2e_the_toolbar_counts_the_commits_to_pull_and_to_push() {
+    run_isolated!(
+        "e2e_the_toolbar_counts_the_commits_to_pull_and_to_push",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            for n in 0..2 {
+                fs::write(other.join("theirs.txt"), format!("{n}\n")).expect("write theirs.txt");
+                git(&other, &["add", "."]);
+                git(&other, &["commit", "-qm", &format!("theirs {n}")]);
+            }
+            git(&other, &["push", "-q", "origin", "main"]);
+            git(&me, &["fetch", "-q"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write mine.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "mine"]);
+            fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+
+            let mut d = Driver::open_with(&me, |app| {
+                app.config.toolbar_fetch_action = ToolbarFetchMode::Pull.config_value().into();
+            });
+            d.run_until("the upstream's counts", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.branches.iter().any(|b| {
+                        b.current
+                            && b.upstream
+                                .as_ref()
+                                .is_some_and(|u| u.behind == 2 && u.ahead == 1)
+                    })
+                })
+            });
+            d.settle();
+            assert!(d.has("Pull ↓2"), "{:?}", d.visible_labels());
+            assert!(d.has("Push ↑1"), "{:?}", d.visible_labels());
+
+            d.app.config.toolbar_fetch_action = ToolbarFetchMode::FetchAll.config_value().into();
+            d.settle();
+            assert!(d.has("Fetch"), "{:?}", d.visible_labels());
+            assert!(
+                !d.has("Pull ↓2") && !d.has("Fetch ↓2"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
     run_isolated!("e2e_clone_modal_opens_from_shortcut_and_cancels", |area| {

@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// A repository without commits and without changes shows why its graph is empty, not column
+/// headers over nothing.
+#[test]
+fn e2e_an_empty_graph_says_why() {
+    run_isolated!("e2e_an_empty_graph_says_why", |area| {
+        let repo = area.join("new");
+        fs::create_dir_all(&repo).expect("create the repository folder");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        // A change to open it on (the driver waits for one), then none.
+        fs::write(repo.join("notes.txt"), "draft\n").expect("write notes.txt");
+        let repo = canonical_path(&repo).expect("canonical repository");
+        let mut d = Driver::open(&repo);
+        assert!(!d.has("No commits to show"), "the change has its row");
+
+        fs::remove_file(repo.join("notes.txt")).expect("remove notes.txt");
+        d.app.refresh_state();
+        d.run_until("a repository with nothing to list", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.changes == 0 && r.rows.is_empty())
+        });
+        d.settle();
+        assert!(d.has("No commits to show"), "{:?}", d.visible_labels());
+        assert_eq!(d.layout_problems(), Vec::<String>::new());
+    });
+}
+
 #[test]
 fn e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive() {
     run_isolated!(
