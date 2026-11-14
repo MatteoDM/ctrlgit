@@ -247,6 +247,9 @@ impl CtrlGitApp {
                     }),
                 ) => {
                     self.restore_commit_message(summary, description);
+                    // Told where the commit was asked for, whole: the status bar shows its
+                    // first words for a few seconds.
+                    self.inspector_state.commit_error = Some(message.clone());
                     self.set_status(message)
                 }
                 (Err(message), _) => {

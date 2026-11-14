@@ -72,10 +72,34 @@ impl CtrlGitApp {
                     // 2. Budget space for Left repo/branch info vs Center status notification
                     let rem_w = (avail_w - tools_w - 16.0).max(20.0);
                     let (left_w, badge_w) = if has_status_msg {
-                        let bw = if is_narrow {
+                        // As wide as its words, up to a share of the bar: a failure, which is
+                        // read whole and not guessed from its first words, gets the larger one.
+                        let (words, failed) =
+                            self.status_message
+                                .as_ref()
+                                .map_or((0.0, false), |(msg, _)| {
+                                    let first = msg.lines().next().unwrap_or_default();
+                                    (
+                                        crate::fit::text_width(ui, first, font_small()) + 40.0,
+                                        is_failure_status(msg),
+                                    )
+                                });
+                        let room = if is_narrow {
                             (rem_w * 0.40).clamp(60.0, 180.0)
+                        } else if failed {
+                            (rem_w * 0.60).clamp(80.0, 520.0)
                         } else {
                             (rem_w * 0.45).clamp(80.0, 260.0)
+                        };
+                        // A message of several lines shows them joined: it takes the room.
+                        let several = self
+                            .status_message
+                            .as_ref()
+                            .is_some_and(|(msg, _)| msg.trim().contains('\n'));
+                        let bw = if several {
+                            room
+                        } else {
+                            words.clamp(60.0, room)
                         };
                         let lw = (rem_w - bw - 8.0).max(10.0);
                         (lw, bw)
@@ -157,6 +181,8 @@ impl CtrlGitApp {
                         let failure = is_failure_status(msg);
                         let (icon, tone) = if failure {
                             (Codicon::Error, danger())
+                        } else if is_success_status(msg) {
+                            (Codicon::Check, success())
                         } else {
                             (Codicon::Info, info())
                         };

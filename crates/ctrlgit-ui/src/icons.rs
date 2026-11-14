@@ -357,6 +357,21 @@ pub fn toolbar_button(
     enabled: bool,
     compact: bool,
 ) -> Response {
+    toolbar_button_with(ui, icon, label, label, enabled, compact, false)
+}
+
+/// [`toolbar_button`] whose text says more than its name ("Pull ↓3" for the button named
+/// "Pull": the name is what assistive tech and tests find, whatever the count), and that can
+/// stand out (`emphasized`) as the step to take next: something to pull, something to push.
+pub fn toolbar_button_with(
+    ui: &mut Ui,
+    icon: Codicon,
+    label: &str,
+    name: &str,
+    enabled: bool,
+    compact: bool,
+    emphasized: bool,
+) -> Response {
     let font = crate::theme::font_small();
     let text_w = ui
         .painter()
@@ -388,6 +403,13 @@ pub fn toolbar_button(
                 .fg_stroke
                 .color
                 .linear_multiply(0.45)
+        } else if resp.is_pointer_button_down_on() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::RADIUS),
+                crate::theme::bg_active(),
+            );
+            ui.visuals().widgets.active.fg_stroke.color
         } else if resp.hovered() {
             ui.painter().rect_filled(
                 rect,
@@ -395,9 +417,12 @@ pub fn toolbar_button(
                 ui.visuals().widgets.hovered.bg_fill,
             );
             ui.visuals().widgets.hovered.fg_stroke.color
+        } else if emphasized {
+            crate::theme::info()
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         };
+        crate::theme::paint_focus_ring(ui, &resp, rect);
         let icon_center_y = if compact {
             rect.center().y
         } else {
@@ -418,7 +443,7 @@ pub fn toolbar_button(
             );
         }
     }
-    accessible(resp, Role::Button, None, label)
+    accessible(resp, Role::Button, None, name)
 }
 
 /// Gives a widget an accessible name, so tests and assistive tech can find icon-only buttons.
@@ -435,6 +460,32 @@ pub(crate) fn accessible(
         });
     }
     resp
+}
+
+/// The small icon at the end of a list row that acts on the row (stage, unstage, discard), at
+/// `rect` inside the row. Hovering says what it does (`action`) and to what (`target`, the
+/// row's file); together they are its accessible name, one per row, so a screen reader and a
+/// test can tell the buttons of two rows apart.
+pub fn row_action_button(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: Codicon,
+    color: Color32,
+    action: &str,
+    target: &str,
+) -> Response {
+    let resp = ui.allocate_rect(rect, Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(2), crate::theme::bg_active());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        paint_codicon(ui.painter(), rect, icon, color);
+    }
+    // The name is built only when asked for: a list of thousands of rows draws these each frame.
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{action} {target}")));
+    resp.on_hover_text(action)
 }
 
 /// Icon-only clickable square button with hover effect
@@ -467,6 +518,11 @@ pub fn codicon_icon_button_enabled(
                 .color
                 .linear_multiply(0.45)
         } else if resp.is_pointer_button_down_on() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::RADIUS),
+                crate::theme::bg_active(),
+            );
             ui.visuals().widgets.active.fg_stroke.color
         } else if resp.hovered() {
             ui.painter().rect_filled(
@@ -478,6 +534,7 @@ pub fn codicon_icon_button_enabled(
         } else {
             ui.visuals().widgets.inactive.fg_stroke.color
         };
+        crate::theme::paint_focus_ring(ui, &resp, rect);
 
         let icon_rect = Rect::from_center_size(rect.center(), vec2(size, size));
         paint_codicon(ui.painter(), icon_rect, icon, fg);

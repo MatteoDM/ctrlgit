@@ -257,6 +257,10 @@ struct Driver {
     viewport: Vec2,
     /// Also turn each frame into triangles, as the window does before drawing (benchmarks).
     tessellate: bool,
+    /// The time egui is given, in seconds: a frame is 1/60 s and every click starts a second
+    /// after what came before it, so two `click`s on one spot are two clicks. Only
+    /// `double_click` is a double click.
+    clock: f64,
 }
 
 impl Driver {
@@ -299,6 +303,7 @@ impl Driver {
             inputs: Vec::new(),
             viewport: VIEWPORT,
             tessellate: false,
+            clock: 0.0,
         };
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -311,8 +316,10 @@ impl Driver {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.viewport)),
             focused: true,
             events,
+            time: Some(self.clock),
             ..Default::default()
         };
+        self.clock += 1.0 / 60.0;
         let app = &mut self.app;
         let frame = &mut self.frame;
         let mut output = self.ctx.run_ui(input, |ui| {
@@ -431,6 +438,7 @@ impl Driver {
     }
 
     fn click_with(&mut self, pos: Pos2, button: PointerButton) {
+        self.clock += 1.0;
         self.step(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.step(vec![Event::PointerButton {
@@ -453,6 +461,7 @@ impl Driver {
 
     /// Holds `modifiers` down for the click, as `key` does.
     fn modified_click(&mut self, pos: Pos2, modifiers: Modifiers) {
+        self.clock += 1.0;
         self.step(vec![
             Event::PointerMoved(pos),
             Event::ModifiersChanged(modifiers),
@@ -470,6 +479,7 @@ impl Driver {
     }
 
     fn double_click(&mut self, pos: Pos2) {
+        self.clock += 1.0;
         self.step(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false, true, false] {
             self.step(vec![Event::PointerButton {
@@ -1515,6 +1525,7 @@ mod branches;
 mod changes;
 mod compare;
 mod conflicts;
+mod dialogs;
 mod diffs;
 mod graph;
 mod jobs;

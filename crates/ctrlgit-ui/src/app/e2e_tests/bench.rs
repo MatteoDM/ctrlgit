@@ -23,6 +23,7 @@ fn bench_graph_navigation() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     let started = std::time::Instant::now();
     d.run_until("the history", |app| {
@@ -159,6 +160,7 @@ fn bench_compare_navigation() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
@@ -385,6 +387,7 @@ fn bench_workflows() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     let started = std::time::Instant::now();
     d.run_until("the history", |app| {
@@ -522,6 +525,7 @@ fn bench_code_diff() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
@@ -700,6 +704,7 @@ fn bench_conflicts() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     let started = std::time::Instant::now();
     d.run_until("the conflicts", |app| {
@@ -928,6 +933,7 @@ fn bench_sidebar() {
         inputs: Vec::new(),
         viewport: vec2(1600.0, 1000.0),
         tessellate: true,
+        clock: 0.0,
     };
     d.run_until("the history", |app| {
         app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing

@@ -107,6 +107,16 @@ impl CtrlGitApp {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
                     });
                     self.step_inspector_file(plain_down);
+                } else if !typing
+                    && !has_text_caret
+                    && !self.diff_history_active
+                    && !self.editor_history_active
+                    && (diff_open || self.inspector_hovered)
+                    && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Space))
+                    && self.stage_selection_and_move_on()
+                {
+                    // Space stages (or unstages) the file shown and goes to the next one.
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
                 }
             }
 

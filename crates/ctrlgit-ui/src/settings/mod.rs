@@ -321,6 +321,8 @@ pub struct SettingsState {
     pub custom_kind_input: ctrlgit_core::hosting::HostingKind,
     pub search_query: String,
     pub last_saved_time: Option<Instant>,
+    /// Why the last save of the settings failed, with the file's path: shown until one works.
+    pub save_error: Option<String>,
     pub feedback_message: Option<(String, Instant)>,
     /// *Reset Defaults* was pressed and waits for its confirmation.
     pub confirm_reset: bool,
@@ -396,6 +398,7 @@ impl Default for SettingsState {
             custom_kind_input: ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
             search_query: String::new(),
             last_saved_time: None,
+            save_error: None,
             feedback_message: None,
             confirm_reset: false,
             sidebar_footer_height: 90.0,
@@ -506,8 +509,7 @@ impl SettingsState {
                 apply_theme(ctx, &resolve_config_theme(config));
                 set_editor_settings(config.editor_font_size, config.editor_tab_size);
                 crate::theme::set_ui_font_size(ctx, config.ui_font_size);
-                let _ = save_config(config);
-                self.last_saved_time = Some(Instant::now());
+                self.saved(save_config(config));
                 let msg = if report.had_warnings {
                     format!(
                         "Imported settings (schema v{}, invalid values repaired)",
@@ -597,6 +599,26 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
     });
 }
 
+impl SettingsState {
+    /// Records how a save of the settings went. "Saved" shows only when the file was written;
+    /// a failure (a read-only or locked `config.json`) stays in view until a save works, since
+    /// the change on screen would be gone at the next start.
+    pub fn saved<E: std::fmt::Display>(&mut self, result: Result<(), E>) {
+        match result {
+            Ok(()) => {
+                self.last_saved_time = Some(Instant::now());
+                self.save_error = None;
+            }
+            Err(error) => {
+                self.save_error = Some(format!(
+                    "{}: {error}",
+                    ctrlgit_core::config::get_config_path().display()
+                ));
+            }
+        }
+    }
+}
+
 fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
     for cat in SettingsCategory::all() {
         let is_selected = state.active_category == *cat;
@@ -607,17 +629,7 @@ fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
         let hovered = resp.hovered();
 
         if ui.is_rect_visible(rect) {
-            let bg = if is_selected {
-                bg_selected()
-            } else if hovered {
-                bg_hover()
-            } else {
-                Color32::TRANSPARENT
-            };
-
-            if bg != Color32::TRANSPARENT {
-                ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-            }
+            paint_row_bg(ui.painter(), rect, is_selected, hovered);
 
             if is_selected {
                 // Left accent bar
@@ -762,8 +774,7 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
         crate::theme::apply_zoom(ui.ctx(), config.ui_zoom_factor);
         apply_theme(ui.ctx(), &resolve_config_theme(config));
         crate::theme::set_ui_font_size(ui.ctx(), config.ui_font_size);
-        let _ = save_config(config);
-        state.last_saved_time = Some(Instant::now());
+        state.saved(save_config(config));
         state.feedback_message = Some((
             "Reset the preferences to their defaults".to_string(),
             Instant::now(),
@@ -790,8 +801,7 @@ pub fn receive_ssh_answers(
         return;
     }
     if ssh::tick(ctx, config, state) {
-        let _ = save_config(config);
-        state.last_saved_time = Some(Instant::now());
+        state.saved(save_config(config));
     }
 }
 
@@ -848,8 +858,21 @@ pub fn render_settings_content(
                     exit_clicked = true;
                 }
 
-                // Saved status indicator
-                if let Some(time) = state.last_saved_time
+                // Saved status indicator, or why the settings could not be saved.
+                if let Some(error) = &state.save_error {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("\u{E4E0} Settings not saved")
+                                .font(font_small())
+                                .color(danger())
+                                .strong(),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(format!(
+                        "The settings file could not be written, so these changes last only until CtrlGit closes.\n{error}"
+                    ));
+                } else if let Some(time) = state.last_saved_time
                     && time.elapsed() < std::time::Duration::from_secs(3)
                 {
                     ui.label(
@@ -938,6 +961,10 @@ pub fn render_settings_content(
                     .color(info()),
                 );
                 ui.add_space(6.0);
+                // Sections without a match still leave their spacing: what tells that the
+                // search found nothing is that no card was drawn.
+                let results_top = ui.cursor().top();
+                ui.data_mut(|data| data.insert_temp(widgets::cards_drawn_id(), 0_usize));
 
                 changed |= render_general_section(ui, config, state, Some(&filter_str));
                 changed |= render_appearance_section(ui, config, Some(&filter_str));
@@ -954,6 +981,29 @@ pub fn render_settings_content(
                 changed |=
                     render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
                 render_shortcuts_section(ui, Some(&filter_str));
+                // No section drew a card (nor anything else of its own): say so, with the
+                // way back.
+                let cards = ui.data(|data| data.get_temp::<usize>(widgets::cards_drawn_id()));
+                if cards == Some(0) && ui.cursor().top() - results_top < 160.0 {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("No setting matches")
+                                .font(font_heading())
+                                .color(text_primary()),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("Try a word of its name, such as \"font\", \"fetch\" or \"confirm\".")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                        ui.add_space(8.0);
+                        if ui.button("Clear Search").clicked() {
+                            state.search_query.clear();
+                        }
+                    });
+                }
             } else {
                 // Category-specific view
                 match state.active_category {
@@ -1004,8 +1054,7 @@ pub fn render_settings_content(
     });
 
     if changed {
-        let _ = save_config(config);
-        state.last_saved_time = Some(Instant::now());
+        state.saved(save_config(config));
     }
 
     exit_clicked

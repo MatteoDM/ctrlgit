@@ -312,3 +312,57 @@ pub fn delete_remote_branch(root: &str, remote_branch: &str) -> AppResult<()> {
     }
     Ok(())
 }
+
+/// Why git would refuse `name` as a branch or tag name (`git check-ref-format`'s rules), as a
+/// short sentence to show under the field while it is typed, or `None` for a name git takes.
+/// It starts no process, so a dialog can ask on every frame. An empty name has no problem to
+/// tell yet. Whether the name is already taken is for git to say: this knows no repository.
+pub fn ref_name_problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return None;
+    }
+    if name == "@" {
+        return Some("\"@\" alone is not a name");
+    }
+    if name.starts_with('-') {
+        return Some("A name can't start with \"-\"");
+    }
+    if name.contains(' ') {
+        return Some("A name can't contain spaces: use \"-\" or \"_\"");
+    }
+    if name.chars().any(|c| c.is_ascii_control()) {
+        return Some("A name can't contain control characters");
+    }
+    if let Some(c) = name.chars().find(|c| "~^:?*[\\".contains(*c)) {
+        return Some(match c {
+            '~' => "A name can't contain \"~\"",
+            '^' => "A name can't contain \"^\"",
+            ':' => "A name can't contain \":\"",
+            '?' => "A name can't contain \"?\"",
+            '*' => "A name can't contain \"*\"",
+            '[' => "A name can't contain \"[\"",
+            _ => "A name can't contain a backslash",
+        });
+    }
+    if name.contains("..") {
+        return Some("A name can't contain \"..\"");
+    }
+    if name.contains("@{") {
+        return Some("A name can't contain \"@{\"");
+    }
+    if name.starts_with('/') || name.ends_with('/') || name.contains("//") {
+        return Some("A name can't start or end with \"/\", nor contain \"//\"");
+    }
+    if name.ends_with('.') {
+        return Some("A name can't end with \".\"");
+    }
+    for part in name.split('/') {
+        if part.starts_with('.') {
+            return Some("No part of a name can start with \".\"");
+        }
+        if part.ends_with(".lock") {
+            return Some("No part of a name can end with \".lock\"");
+        }
+    }
+    None
+}

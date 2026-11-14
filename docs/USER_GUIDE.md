@@ -341,7 +341,7 @@ CtrlGit provides first-class support for Git linked worktrees:
   - **Green**: Submodule is synchronized and clean.
   - **Yellow**: Submodule has uncommitted changes or has diverged from parent pointer.
 - **Recursive Updates**: Right-click any submodule to update recursively (`git submodule update --init --recursive`).
-- **Back to the Main Repository**: Inside a submodule, the top bar starts with the main repository, `↖ main-repo › submodule › branch`; click it (or press `Alt + Up` / `Alt + Left`, the mouse's back button, or *Repository → Return to Main Repo*) to go back. On a narrow window it shrinks to `↖`, but it is always there. A submodule's detached HEAD shows as its commit, *1a2b3c4 (detached)*.
+- **Back to the Main Repository**: Inside a submodule, the top bar starts with the main repository, `↖ main-repo › submodule › branch`; click it (or press `Alt + Left`, the mouse's back button, or *Repository → Return to Main Repo*) to go back. On a narrow window it shrinks to `↖`, but it is always there. A submodule's detached HEAD shows as its commit, *1a2b3c4 (detached)*.
 - **Open Submodule**: Opens the submodule directory directly in a new CtrlGit window.
 
 - **Reopening at startup**: started without a path (`ctrlgit /path/to/repo`), CtrlGit opens the repository that was open last, if it still exists; otherwise it opens the current directory.
@@ -560,6 +560,7 @@ The **SSH Key** card has the private and public key (*Browse…*, or a path type
 
 Navigate files and lists fluidly with arrow keys without leaving the keyboard:
 - **Diff Inspector Files**: Press `↓` (`ArrowDown`) or `↑` (`ArrowUp`) when viewing commits or WIP changes to step through the list of modified files. The active diff preview updates in real time, and the file tree automatically expands parent folders and scrolls the active file into view (`scroll_to_me`).
+- **Reviewing from the Keyboard**: with a file of the working changes shown, `Space` stages it (or unstages it, in the Staged list) and shows the next file of its list; with several rows selected it takes them all. A double click on a row does what its + or − button does. On a wide enough bar the diff also has *Stage File* / *Discard File…* (or *Unstage File*) for the whole file when no lines are selected. Space types a space wherever text is being written, and does nothing while the caret is in the diff.
 - **Toolbar Chevrons**: Click the `Codicon::ChevronUp` ("Previous File (Alt+Up)") or `Codicon::ChevronDown` ("Next File (Alt+Down)") buttons in the diff top bar or blame view toolbar to jump between files.
 - **List Navigation**: `ArrowUp` and `ArrowDown` navigate seamlessly across Compare stream files (in the order of the changed files list, which scrolls along), Reflog recovery timeline entries (one entry at a time; press `Enter` to jump to the commit in the graph), and Settings categories. In the Compare revision fields they move through the list of references, `Enter` picking one.
 - **Compare with the Working Tree**: pick *Working Tree* in Compare's From or To field (or *Compare with Working Tree* in a commit's menu) to compare a revision with the files on disk, uncommitted changes included; untracked files are not listed, as with `git diff <rev>`.

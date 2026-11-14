@@ -278,8 +278,11 @@ impl CloneRepoModal {
         // folder or error message (typed, or printed by git while cloning) kept widening it,
         // past the edge of the screen. Long lines wrap or are shortened instead.
         let screen_rect = ctx.viewport_rect();
-        let width = (screen_rect.width() - 40.0).clamp(280.0, ui_px(1000.0));
-        let height = (screen_rect.height() - 110.0).clamp(220.0, ui_px(640.0));
+        // The window's own margin comes out of the room, so its frame stays clear of the
+        // bars above and below whatever that margin is.
+        let margin = 2.0 * ctx.global_style().spacing.window_margin.leftf();
+        let width = (screen_rect.width() - 28.0 - margin).clamp(280.0, ui_px(1000.0));
+        let height = (screen_rect.height() - 98.0 - margin).clamp(220.0, ui_px(640.0));
 
         let mut is_open = self.is_open;
         let mut should_close = false;
@@ -297,7 +300,10 @@ impl CloneRepoModal {
             window = window.open(&mut is_open);
         }
 
-        window.show(ctx, |ui| {
+        // The window behind it is dimmed and waits: this one is where the work is.
+        let dialog = egui::Id::unique("repository-management");
+        crate::theme::modal_backdrop(ctx, dialog, false);
+        let shown = window.show(ctx, |ui| {
             ui.set_width(width);
             ui.set_height(height);
             ui.horizontal(|ui| {
@@ -342,6 +348,9 @@ impl CloneRepoModal {
                 }
             }
         });
+        if let Some(shown) = shown {
+            crate::theme::modal_layer(ctx, shown.response.layer_id, false);
+        }
 
         save_if(config_changed, config);
         if !is_open || should_close {

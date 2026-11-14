@@ -1,6 +1,8 @@
 use crate::icons::{Codicon, paint_codicon};
-use crate::theme::{bg_hover, bg_selected, text_dim, text_muted, text_primary};
-use egui::{Color32, CornerRadius, Key, Rect, RichText, Sense, pos2, vec2};
+use crate::theme::{
+    font_body, font_small, paint_row_bg, text_dim, text_muted, text_primary, ui_px,
+};
+use egui::{Color32, Key, Rect, RichText, Sense, pos2, vec2};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +209,6 @@ impl PaletteCommand {
             PaletteCommand::ToggleSidebar => Some("Ctrl+Shift+B"),
             PaletteCommand::ToggleInspector => Some("Ctrl+B"),
             PaletteCommand::ToggleConsole => Some("Ctrl+J"),
-            PaletteCommand::ToggleTerminal => Some("Ctrl+`"),
             PaletteCommand::ToggleWordWrap => Some("Alt+Z"),
             PaletteCommand::Undo => Some("Ctrl+Z"),
             PaletteCommand::Redo => Some("Ctrl+Y"),
@@ -564,7 +565,7 @@ impl CommandPaletteModal {
                     if self.revealed != Some(wanted) {
                         self.revealed = Some(wanted);
                         let (offset, view_h) = self.list_view;
-                        let pitch = 28.0 + ui.spacing().item_spacing.y;
+                        let pitch = ui_px(28.0) + ui.spacing().item_spacing.y;
                         if let Some(offset) = crate::inspector::panel_kit::reveal_row_offset(
                             self.selected_index,
                             pitch,
@@ -574,9 +575,9 @@ impl CommandPaletteModal {
                             area = area.vertical_scroll_offset(offset);
                         }
                     }
-                    let shown = area.show_rows(ui, 28.0, total_items, |ui, row_range| {
+                    let shown = area.show_rows(ui, ui_px(28.0), total_items, |ui, row_range| {
                         let available_w = ui.available_width();
-                        let row_h = 28.0;
+                        let row_h = ui_px(28.0);
 
                         if is_commands_mode {
                             for idx in row_range {
@@ -585,28 +586,21 @@ impl CommandPaletteModal {
                                 let (row_rect, row_resp) = ui
                                     .allocate_exact_size(vec2(available_w, row_h), Sense::click());
 
-                                if is_selected {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(4),
-                                        bg_selected(),
-                                    );
-                                } else if row_resp.hovered() {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(4),
-                                        bg_hover(),
-                                    );
-                                }
+                                paint_row_bg(
+                                    ui.painter(),
+                                    row_rect,
+                                    is_selected,
+                                    row_resp.hovered(),
+                                );
 
                                 if row_resp.clicked() {
                                     chosen_action = Some(PaletteAction::ExecuteCommand(cmd));
                                 }
 
                                 // Draw command icon
-                                let icon_rect = Rect::from_min_size(
-                                    pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
-                                    vec2(14.0, 14.0),
+                                let icon_rect = Rect::from_center_size(
+                                    pos2(row_rect.left() + 6.0 + ui_px(7.0), row_rect.center().y),
+                                    vec2(ui_px(14.0), ui_px(14.0)),
                                 );
                                 paint_codicon(
                                     ui.painter(),
@@ -620,25 +614,26 @@ impl CommandPaletteModal {
                                 );
 
                                 // Draw title
-                                let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
+                                let text_pos =
+                                    pos2(row_rect.left() + ui_px(28.0), row_rect.center().y);
                                 let title_color = text_primary();
                                 ui.painter().text(
                                     text_pos,
-                                    egui::Align2::LEFT_TOP,
+                                    egui::Align2::LEFT_CENTER,
                                     cmd.title(),
-                                    egui::FontId::proportional(13.0),
+                                    font_body(),
                                     title_color,
                                 );
 
                                 // Draw shortcut hint on right
                                 if let Some(sc) = cmd.shortcut() {
-                                    let sc_pos = pos2(row_rect.right() - 8.0, row_rect.top() + 7.0);
+                                    let sc_pos = pos2(row_rect.right() - 8.0, row_rect.center().y);
                                     ui.painter().text(
                                         sc_pos,
-                                        egui::Align2::RIGHT_TOP,
+                                        egui::Align2::RIGHT_CENTER,
                                         sc,
-                                        egui::FontId::proportional(11.0),
-                                        text_dim(),
+                                        font_small(),
+                                        text_muted(),
                                     );
                                 }
                             }
@@ -649,19 +644,12 @@ impl CommandPaletteModal {
                                 let (row_rect, row_resp) = ui
                                     .allocate_exact_size(vec2(available_w, row_h), Sense::click());
 
-                                if is_selected {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(4),
-                                        bg_selected(),
-                                    );
-                                } else if row_resp.hovered() {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        CornerRadius::same(4),
-                                        bg_hover(),
-                                    );
-                                }
+                                paint_row_bg(
+                                    ui.painter(),
+                                    row_rect,
+                                    is_selected,
+                                    row_resp.hovered(),
+                                );
 
                                 if row_resp.clicked() {
                                     chosen_action =
@@ -669,9 +657,9 @@ impl CommandPaletteModal {
                                 }
 
                                 // Draw file icon
-                                let icon_rect = Rect::from_min_size(
-                                    pos2(row_rect.left() + 6.0, row_rect.center().y - 7.0),
-                                    vec2(14.0, 14.0),
+                                let icon_rect = Rect::from_center_size(
+                                    pos2(row_rect.left() + 6.0 + ui_px(7.0), row_rect.center().y),
+                                    vec2(ui_px(14.0), ui_px(14.0)),
                                 );
                                 paint_codicon(
                                     ui.painter(),
@@ -696,22 +684,26 @@ impl CommandPaletteModal {
                                     .filter(|d| !d.is_empty())
                                     .unwrap_or("");
 
-                                let text_pos = pos2(row_rect.left() + 28.0, row_rect.top() + 6.0);
                                 let galley_name = ui.painter().layout_no_wrap(
                                     basename.to_string(),
-                                    egui::FontId::proportional(13.0),
+                                    font_body(),
                                     text_primary(),
                                 );
-                                let name_w = galley_name.size().x;
+                                let name_size = galley_name.size();
+                                let text_pos = pos2(
+                                    row_rect.left() + ui_px(28.0),
+                                    row_rect.center().y - name_size.y * 0.5,
+                                );
                                 ui.painter().galley(text_pos, galley_name, Color32::WHITE);
 
                                 if !dir.is_empty() {
-                                    let dir_pos = pos2(text_pos.x + name_w + 8.0, text_pos.y + 1.5);
+                                    let dir_pos =
+                                        pos2(text_pos.x + name_size.x + 8.0, row_rect.center().y);
                                     ui.painter().text(
                                         dir_pos,
-                                        egui::Align2::LEFT_TOP,
+                                        egui::Align2::LEFT_CENTER,
                                         dir,
-                                        egui::FontId::proportional(11.5),
+                                        font_small(),
                                         text_muted(),
                                     );
                                 }

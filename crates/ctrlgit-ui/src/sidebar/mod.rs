@@ -1875,7 +1875,11 @@ pub fn render_sidebar(
                             "Local branch: {}\nUpstream: {}\n{} commit(s) to push\n{} commit(s) to pull",
                             b.name, up.name, up.ahead, up.behind
                         );
-                        let color = if up.ahead > 0 {
+                        // Diverged is the state that needs a decision: not the green of
+                        // "only to push".
+                        let color = if up.ahead > 0 && up.behind > 0 {
+                            warning()
+                        } else if up.ahead > 0 {
                             success()
                         } else if up.behind > 0 {
                             info()
@@ -1896,8 +1900,9 @@ pub fn render_sidebar(
                 };
 
                 let branch_row = crate::icons::accessible(resp.clone(), egui::Role::Button, Some(is_current), &format!("Local branch {}", b.name)).on_hover_text(format!(
-                    "{}\nDrag this branch onto another local branch for merge, fast-forward, rebase, or checkout actions.",
-                    tracking_tooltip
+                    "{}\n{}Drag it onto another local branch to merge, fast-forward, rebase or check out.",
+                    tracking_tooltip,
+                    if is_current { "" } else { "Double-click to check it out. " }
                 ));
                 // Reserve 24.0px so badges NEVER overlap the eye button!
                 paint_row_label_and_badges(
@@ -1949,7 +1954,8 @@ pub fn render_sidebar(
         ui.add_space(6.0);
 
         // Remote Branches & Remotes (REMOTE)
-        if !repo.remote_branches.is_empty() || !repo.remotes.is_empty() {
+        // Shown without remotes too: its header is where the first one is added.
+        {
             let mut add_remote_clicked = false;
             let remotes_id = ui.make_persistent_id("sidebar_remotes_section");
             let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
@@ -3352,12 +3358,16 @@ Right-click for options",
                     state.picks.drawn(PickKind::Stash, &s.r#ref);
                     if state.picks.contains(PickKind::Stash, &s.r#ref) {
                         paint_picked(ui, row_rect);
-                    } else if state.selected_hashes.contains(&s.hash) {
-                        // The stash open in the inspector.
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_selected());
+                    } else {
+                        // The stash open in the inspector stays marked under the pointer.
+                        paint_row_bg(
+                            ui.painter(),
+                            row_rect,
+                            state.selected_hashes.contains(&s.hash),
+                            resp.hovered(),
+                        );
                     }
                     if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(3), bg_hover());
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
 

@@ -242,7 +242,7 @@ fn test_card(
                     "The problem is there (B)",
                 ),
                 (
-                    egui::Button::new(RichText::new("Skip").font(font_body())),
+                    egui::Button::new(RichText::new("Skip").font(font_body())).into(),
                     BisectVerdict::Skip,
                     "This commit can't be tested, for example it doesn't build (S)",
                 ),

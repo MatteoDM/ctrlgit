@@ -38,11 +38,42 @@ pub fn section_button(ui: &mut Ui, label: &str, color: Color32, enabled: bool) -
     ui.add_enabled(enabled, tinted_button(label, color))
 }
 
+/// What an empty list says in its place: one quiet line, shortened to the panel's width, with
+/// an icon when the emptiness is good news ("Working tree clean").
+pub fn empty_note(ui: &mut Ui, icon: Option<(crate::icons::Codicon, Color32)>, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        if let Some((icon, color)) = icon {
+            crate::icons::ui_codicon(ui, icon, ui_px(13.0), color);
+        }
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .font(font_small())
+                    .color(text_muted()),
+            )
+            .truncate(),
+        );
+    });
+}
+
 /// The panel's main action (commit, continue), full width of `width`.
 pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, width: f32) -> Response {
+    let size = vec2(width, ACTION_HEIGHT);
+    if enabled {
+        return ui.add(solid_button(label, Tone::Success).min_size(size));
+    }
+    // What can't be done yet says what is missing: its words stay legible on a neutral fill,
+    // where the action's own colour, faded, would leave them a dim green on green.
     ui.add_enabled(
-        enabled,
-        solid_button(label, Tone::Success).min_size(vec2(width, ACTION_HEIGHT)),
+        false,
+        egui::Button::new(
+            egui::RichText::new(label)
+                .font(font_body())
+                .color(text_bright()),
+        )
+        .fill(bg_tertiary())
+        .min_size(size),
     )
 }
 
@@ -61,12 +92,37 @@ pub fn message_editor(
     description: &mut String,
     summary_hint: &str,
 ) -> bool {
-    let summary = ui.add_sized(
-        vec2(ui.available_width(), 30.0),
-        egui::TextEdit::singleline(summary)
-            .id_salt((id, "summary"))
-            .hint_text(summary_hint),
-    );
+    // A summary getting long shows its length beside the field, which makes room for it:
+    // nothing is ever drawn over the text.
+    let note = summary_length_note(summary.chars().count());
+    // The row is named: the field's own id hangs from it, and must not move when a line
+    // appears above the editor (the warning under Amend), or the caret would be lost.
+    let summary = ui
+        .push_id((id, "summary row"), |ui| {
+            ui.horizontal(|ui| {
+            let note_w = note.as_ref().map_or(0.0, |(text, _)| {
+                crate::fit::text_width(ui, text, font_small()) + ui.spacing().item_spacing.x
+            });
+            let field = ui.add_sized(
+                vec2((ui.available_width() - note_w).max(40.0), 30.0),
+                egui::TextEdit::singleline(summary)
+                    .id_salt((id, "summary"))
+                    .hint_text(summary_hint),
+            );
+            if let Some((text, color)) = note {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text).font(font_small()).color(color))
+                        .selectable(false),
+                )
+                .on_hover_text(
+                    "Characters in the summary. Short logs show about 50, and past 72 many tools cut it.",
+                );
+            }
+            field
+            })
+            .inner
+        })
+        .inner;
     ui.add_space(3.0);
     let description = ui.add(
         egui::TextEdit::multiline(description)
@@ -76,6 +132,24 @@ pub fn message_editor(
             .hint_text("Description"),
     );
     summary.has_focus() || description.has_focus()
+}
+
+/// From how many characters a summary shows its length, and past how many it is long: the 50
+/// and 72 of git's own conventions (`git log --oneline`, mail subjects).
+pub const SUMMARY_NOTED_FROM: usize = 50;
+pub const SUMMARY_LONG_FROM: usize = 72;
+
+/// The length of a summary that is getting long, and the colour to write it in: quiet up to
+/// 72 characters, the warning colour past them. Nothing for a short one.
+fn summary_length_note(length: usize) -> Option<(String, Color32)> {
+    (length > SUMMARY_NOTED_FROM).then(|| {
+        let color = if length > SUMMARY_LONG_FROM {
+            warning()
+        } else {
+            text_muted()
+        };
+        (length.to_string(), color)
+    })
 }
 
 /// Joins a summary and a description into a commit message.
@@ -323,6 +397,20 @@ mod tests {
             "the last row drawn ({bottom}) reaches the bottom of the view ({})",
             view.bottom()
         );
+    }
+
+    #[test]
+    fn only_a_summary_getting_long_shows_its_length() {
+        assert_eq!(summary_length_note(0), None);
+        assert_eq!(summary_length_note(SUMMARY_NOTED_FROM), None);
+        let (text, quiet) = summary_length_note(SUMMARY_NOTED_FROM + 1).expect("noted");
+        assert_eq!(text, "51");
+        let (_, at_limit) = summary_length_note(SUMMARY_LONG_FROM).expect("noted");
+        assert_eq!(quiet, at_limit, "72 characters are still fine");
+        let (text, long) = summary_length_note(SUMMARY_LONG_FROM + 1).expect("noted");
+        assert_eq!(text, "73");
+        assert_eq!(long, warning());
+        assert_ne!(long, quiet);
     }
 
     #[test]

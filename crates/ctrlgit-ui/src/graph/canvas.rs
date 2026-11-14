@@ -2146,6 +2146,32 @@ pub fn render_graph_canvas(
     let extra_more_rows = if repo.has_more { 1 } else { 0 };
     let num_rows = repo.rows.len() + extra_wip_rows + extra_more_rows;
 
+    if num_rows == 0 {
+        // Column headers over nothing explain nothing: a repository without commits yet, or
+        // a filter that leaves none to list.
+        ui.add_space((ui.available_height() * 0.3).max(16.0));
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new("No commits to show")
+                    .font(font_heading())
+                    .color(text_primary()),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "A new repository gets its first commit once files are added to its folder. \
+                         A search, a path filter or hidden branches can also leave nothing to list.",
+                    )
+                    .font(font_small())
+                    .color(text_muted()),
+                )
+                .wrap(),
+            );
+        });
+        return requested_action;
+    }
+
     ui.spacing_mut().item_spacing.y = 0.0;
 
     let viewport_h = ui.available_height();

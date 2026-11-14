@@ -50,6 +50,10 @@ impl CtrlGitApp {
                 let tabs_w = (stable_tabs_w + transient_tabs_w)
                     .min((avail_w - left_w - gap * 2.0 - right_need_w).max(stable_tabs_w));
 
+                // A third menu on the bar only where the repository and its branch keep
+                // their room beside it.
+                let view_menu_on_bar = left_w >= ui_px(330.0);
+
                 let zone_ltr = egui::Layout::left_to_right(egui::Align::Center);
                 let zone_rtl = egui::Layout::right_to_left(egui::Align::Center);
                 ui.horizontal(|ui| {
@@ -155,6 +159,10 @@ impl CtrlGitApp {
                                     self.active_tab = AppTab::Settings;
                                     ui.close();
                                 }
+                                if !view_menu_on_bar {
+                                    ui.separator();
+                                    ui.menu_button("View", |ui| self.view_menu_entries(ui, &ctx));
+                                }
                                 ui.separator();
                                 if ui.button("Quit").clicked() {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -174,7 +182,7 @@ impl CtrlGitApp {
                                                 "↖ Return to {}",
                                                 parent.name
                                             ))
-                                            .shortcut_text("Alt+Up"),
+                                            .shortcut_text("Alt+Left"),
                                         )
                                         .clicked()
                                     {
@@ -185,6 +193,26 @@ impl CtrlGitApp {
                                 }
                                 let has_repo = self.repo_state.is_some();
                                 ui.add_enabled_ui(has_repo, |ui| {
+                                    // The toolbar's Undo and Redo, with their keys.
+                                    if ui
+                                        .add(egui::Button::new("Undo").shortcut_text("Ctrl+Z"))
+                                        .on_hover_text("Undo the last commit, reset or checkout")
+                                        .clicked()
+                                    {
+                                        self.run_undo();
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            self.redo_available,
+                                            egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.run_redo();
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     if ui.button("Fetch All Remotes").clicked() {
                                         let prune = self.config.fetch_auto_prune;
                                         self.run_git_action_async(
@@ -260,6 +288,13 @@ impl CtrlGitApp {
                                 });
                             });
 
+                            // View: what the window shows, and the ways to find things in
+                            // it. On the bar where it leaves the branch its room, else at
+                            // the end of the File menu.
+                            if view_menu_on_bar {
+                                ui.menu_button("View", |ui| self.view_menu_entries(ui, &ctx));
+                            }
+
                             ui.separator();
 
                             // Repository › branch, inside the menu bar: egui's MenuBar takes the zone's
@@ -324,7 +359,7 @@ impl CtrlGitApp {
                                 );
                                 if parent_btn
                                     .on_hover_text(format!(
-                                        "Return to the main repository {}\n{} (Alt+Up)",
+                                        "Return to the main repository {}\n{} (Alt+Left)",
                                         parent.name, parent.root
                                     ))
                                     .clicked()
@@ -700,6 +735,69 @@ impl CtrlGitApp {
         }
         if trigger_new_tab {
             self.open_repository_dialog();
+        }
+    }
+
+    /// The entries of the View menu. Every one has a key of its own, shown beside it: the menu
+    /// is where the keys are learned.
+    fn view_menu_entries(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let entry = |ui: &mut egui::Ui, label: &str, keys: &str| {
+            let button = egui::Button::new(label);
+            let button = if keys.is_empty() {
+                button
+            } else {
+                button.shortcut_text(keys)
+            };
+            let clicked = ui.add(button).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        if entry(ui, "Command Palette…", "Ctrl+Shift+P") {
+            self.command_palette
+                .open(PaletteMode::Commands, &self.repo_root);
+        }
+        if entry(ui, "Go to File…", "Ctrl+P") {
+            self.command_palette
+                .open(PaletteMode::Files, &self.repo_root);
+        }
+        if entry(ui, "Find in Graph", "Ctrl+F") {
+            self.execute_palette_command(PaletteCommand::FindInGraph);
+        }
+        ui.separator();
+        if entry(ui, "Left Sidebar", "Ctrl+Shift+B") {
+            self.toggle_sidebar();
+        }
+        if entry(ui, "Inspector Panel", "Ctrl+B") {
+            self.toggle_inspector();
+        }
+        if entry(ui, "Git Console", "Ctrl+J") {
+            self.execute_palette_command(PaletteCommand::ToggleConsole);
+        }
+        if entry(ui, "Terminal Drawer", "") {
+            self.execute_palette_command(PaletteCommand::ToggleTerminal);
+        }
+        ui.separator();
+        if entry(ui, "Word Wrap", "Alt+Z") {
+            self.toggle_word_wrap();
+        }
+        ui.separator();
+        if entry(ui, "Zoom In", "Ctrl++") {
+            let zoom = normalize_zoom_factor(self.config.ui_zoom_factor) + UI_ZOOM_STEP;
+            self.set_zoom_factor(ctx, zoom);
+        }
+        if entry(ui, "Zoom Out", "Ctrl+-") {
+            let zoom = normalize_zoom_factor(self.config.ui_zoom_factor) - UI_ZOOM_STEP;
+            self.set_zoom_factor(ctx, zoom);
+        }
+        if entry(ui, "Actual Size", "Ctrl+0") {
+            self.set_zoom_factor(ctx, UI_ZOOM_DEFAULT);
+        }
+        ui.separator();
+        if entry(ui, "Keyboard Shortcuts", "") {
+            self.settings_state.active_category = crate::settings::SettingsCategory::Shortcuts;
+            self.active_tab = AppTab::Settings;
         }
     }
 

@@ -14,7 +14,6 @@ pub use image_diff::*;
 pub mod hex_diff;
 pub use hex_diff::*;
 
-use crate::buttons::*;
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
@@ -69,6 +68,10 @@ pub enum InspectorAction {
         signoff: bool,
         gpg_sign: bool,
     },
+    /// Ctrl+Enter in the message while nothing can be committed: the sentence that says why.
+    CommitBlocked(&'static str),
+    /// Open the Git Console, where the refused commit's whole output is.
+    ShowGitConsole,
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
     RewordCommitPrompt {
@@ -172,6 +175,11 @@ pub struct InspectorState {
     /// No dialog, menu or palette is on top, set by the app before each frame: Ctrl+Enter
     /// commits from outside the message only then, and only when no text field has the keyboard.
     pub keys_free: bool,
+    /// What git said when it refused the last commit, shown above the commit button until the
+    /// next attempt, a commit that works or a click on Dismiss.
+    pub commit_error: Option<String>,
+    /// How tall that note was drawn last frame: the room the commit box sets aside for it.
+    pub commit_error_height: f32,
 }
 
 impl Default for InspectorState {
@@ -219,6 +227,8 @@ impl Default for InspectorState {
             cached_on_head: None,
             message_focused: false,
             keys_free: true,
+            commit_error: None,
+            commit_error_height: 0.0,
         }
     }
 }
@@ -956,7 +966,12 @@ pub fn render_inspector(
             let unstaged_selected_path = selected_path.filter(|_| !state.is_staged);
 
             // Reserve enough height for a readable summary and multi-line description.
-            let commit_box_h = ui_px(184.0);
+            let commit_box_h = ui_px(184.0)
+                + if state.commit_error.is_some() {
+                    state.commit_error_height.max(ui_px(60.0)) + 6.0
+                } else {
+                    0.0
+                };
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND
@@ -1143,9 +1158,10 @@ pub fn render_inspector(
                                             Some(InspectorAction::StageFiles(all_unstaged));
                                     }
 
-                                    if ui
-                                        .small_button(discard_all_label)
-                                        .on_hover_text("Discard all working tree modifications")
+                                    // The one button here that throws work away is the one
+                                    // in the danger colour; it asks before doing it.
+                                    if panel_kit::section_button(ui, discard_all_label, danger(), true)
+                                        .on_hover_text("Discard every uncommitted change, staged ones included, and delete untracked files…")
                                         .clicked()
                                     {
                                         requested_action = Some(InspectorAction::DiscardAll);
@@ -1190,11 +1206,15 @@ pub fn render_inspector(
                     ui.add_space(2.0);
 
                     if repo.working.unstaged.is_empty() {
-                        ui.label(
-                            egui::RichText::new("  (No unstaged changes)")
-                                .font(font_small())
-                                .color(text_dim()),
-                        );
+                        if repo.working.staged.is_empty() {
+                            panel_kit::empty_note(
+                                ui,
+                                Some((Codicon::Check, success())),
+                                "Working tree clean",
+                            );
+                        } else {
+                            panel_kit::empty_note(ui, None, "Every change is staged");
+                        }
                     } else if state.tree_mode {
                         if state.cached_unstaged_files != repo.working.unstaged
                             || state.cached_unstaged_tree.is_none()
@@ -1292,6 +1312,12 @@ pub fn render_inspector(
                                     file: file.clone(),
                                     is_staged: false,
                                 });
+                            }
+
+                            // A double click is the row's + button, for a hand already on it.
+                            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+                                requested_action =
+                                    Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                             }
 
                             if resp.secondary_clicked()
@@ -1436,16 +1462,14 @@ pub fn render_inspector(
                                 pos2(row_rect.right() - 38.0, row_rect.center().y - 8.0),
                                 vec2(16.0, 16.0),
                             );
-                            let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
-                            if disc_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    disc_rect,
-                                    CornerRadius::same(2),
-                                    bg_active(),
-                                );
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            paint_codicon(ui.painter(), disc_rect, Codicon::Discard, danger());
+                            let disc_resp = row_action_button(
+                                ui,
+                                disc_rect,
+                                Codicon::Discard,
+                                danger(),
+                                "Discard changes…",
+                                &file.path,
+                            );
                             if disc_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
@@ -1455,16 +1479,14 @@ pub fn render_inspector(
                                 pos2(row_rect.right() - 18.0, row_rect.center().y - 8.0),
                                 vec2(16.0, 16.0),
                             );
-                            let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
-                            if plus_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    plus_rect,
-                                    CornerRadius::same(2),
-                                    bg_active(),
-                                );
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            paint_codicon(ui.painter(), plus_rect, Codicon::Plus, success());
+                            let plus_resp = row_action_button(
+                                ui,
+                                plus_rect,
+                                Codicon::Plus,
+                                success(),
+                                "Stage",
+                                &file.path,
+                            );
                             if plus_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::StageFiles(vec![file.path.clone()]));
@@ -1545,13 +1567,10 @@ pub fn render_inspector(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
 
-                                    let unstage_all_btn = tinted_button(unstage_all_label, danger())
-                                    .stroke(Stroke::new(1.0, danger()))
-                                    .corner_radius(CornerRadius::same(3));
-
-                                    if ui
-                                        .add(unstage_all_btn)
-                                        .on_hover_text("Unstage all staged files")
+                                    // Unstaging loses nothing: the changes go back to the list
+                                    // above. Never the danger colour, which is Discard's.
+                                    if panel_kit::section_button(ui, unstage_all_label, warning(), true)
+                                        .on_hover_text("Unstage every staged file: the changes stay in the working tree")
                                         .clicked()
                                     {
                                         // Every path, made on the click, not every frame.
@@ -1589,11 +1608,15 @@ pub fn render_inspector(
                     ui.add_space(2.0);
 
                     if repo.working.staged.is_empty() {
-                        ui.label(
-                            egui::RichText::new("  (No staged changes)")
-                                .font(font_small())
-                                .color(text_dim()),
-                        );
+                        // The next step while there is something to stage; nothing to add
+                        // to "Working tree clean" above otherwise.
+                        if !repo.working.unstaged.is_empty() {
+                            panel_kit::empty_note(
+                                ui,
+                                None,
+                                "Nothing staged: + on a file adds it to the commit",
+                            );
+                        }
                     } else if state.tree_mode {
                         if state.cached_staged_files != repo.working.staged
                             || state.cached_staged_tree.is_none()
@@ -1690,6 +1713,12 @@ pub fn render_inspector(
                                     file: file.clone(),
                                     is_staged: true,
                                 });
+                            }
+
+                            // A double click is the row's − button.
+                            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+                                requested_action =
+                                    Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                             }
 
                             if resp.secondary_clicked()
@@ -1808,16 +1837,14 @@ pub fn render_inspector(
                                 pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
                                 vec2(16.0, 16.0),
                             );
-                            let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
-                            if btn_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    btn_rect,
-                                    CornerRadius::same(2),
-                                    bg_active(),
-                                );
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            paint_codicon(ui.painter(), btn_rect, Codicon::Minus, text_muted());
+                            let btn_resp = row_action_button(
+                                ui,
+                                btn_rect,
+                                Codicon::Minus,
+                                text_muted(),
+                                "Unstage",
+                                &file.path,
+                            );
                             if btn_resp.clicked() {
                                 requested_action =
                                     Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
@@ -1926,8 +1953,13 @@ pub fn render_inspector(
             // Pinned Bottom Commit Box (commit panel action area)
             ui.vertical(|commit_ui| {
                 let staged_count = repo.working.staged.len();
-                let can_commit =
-                    !state.commit_message.trim().is_empty() && (staged_count > 0 || state.amend);
+                let blocked = commit_blocked(
+                    &state.commit_message,
+                    staged_count,
+                    repo.working.unstaged.len(),
+                    state.amend,
+                );
+                let can_commit = blocked.is_none();
 
                 let full_msg =
                     panel_kit::full_message(&state.commit_message, &state.commit_description);
@@ -1941,16 +1973,27 @@ pub fn render_inspector(
                         (i.modifiers.command || i.modifiers.ctrl)
                             && i.key_pressed(egui::Key::Enter)
                     })
-                    && can_commit
                 {
-                    requested_action = Some(InspectorAction::Commit {
-                        message: full_msg.clone(),
-                        amend: state.amend,
-                        signoff: state.signoff,
-                        gpg_sign: state.gpg_sign,
-                    });
-                    state.commit_message.clear();
-                    state.commit_description.clear();
+                    match blocked {
+                        None => {
+                            requested_action = Some(InspectorAction::Commit {
+                                message: full_msg.clone(),
+                                amend: state.amend,
+                                signoff: state.signoff,
+                                gpg_sign: state.gpg_sign,
+                            });
+                            state.commit_message.clear();
+                            state.commit_description.clear();
+                            state.commit_error = None;
+                        }
+                        // The keys did nothing: say why, where the button's label may be out
+                        // of sight (the message box scrolled, the panel narrow).
+                        Some(reason) if state.message_focused => {
+                            requested_action =
+                                Some(InspectorAction::CommitBlocked(reason.explanation()));
+                        }
+                        Some(_) => {}
+                    }
                 }
 
                 // Header row: Commit Message + Amend checkbox + AI Assistant
@@ -2010,9 +2053,22 @@ pub fn render_inspector(
 
                 commit_ui.add_space(6.0);
 
+                if let Some(error) = state.commit_error.clone() {
+                    let note = commit_error_note(commit_ui, &error);
+                    state.commit_error_height = note.height;
+                    match note.clicked {
+                        Some(CommitErrorClick::ShowOutput) => {
+                            requested_action = Some(InspectorAction::ShowGitConsole);
+                        }
+                        Some(CommitErrorClick::Dismiss) => state.commit_error = None,
+                        None => {}
+                    }
+                    commit_ui.add_space(6.0);
+                }
+
                 // Full-width commit button
-                let btn_text = if !can_commit {
-                    "Type a message to commit".to_string()
+                let btn_text = if let Some(reason) = blocked {
+                    reason.label().to_string()
                 } else if state.amend {
                     "Amend Last Commit".to_string()
                 } else {
@@ -2024,7 +2080,13 @@ pub fn render_inspector(
                 };
 
                 let width = commit_ui.available_width();
-                if panel_kit::primary_button(commit_ui, &btn_text, can_commit, width).clicked() {
+                let commit_button =
+                    panel_kit::primary_button(commit_ui, &btn_text, can_commit, width);
+                let commit_button = match blocked {
+                    Some(reason) => commit_button.on_disabled_hover_text(reason.explanation()),
+                    None => commit_button.on_hover_text("Commit the staged changes (Ctrl+Enter)"),
+                };
+                if commit_button.clicked() {
                     requested_action = Some(InspectorAction::Commit {
                         message: full_msg,
                         amend: state.amend,
@@ -2033,12 +2095,241 @@ pub fn render_inspector(
                     });
                     state.commit_message.clear();
                     state.commit_description.clear();
+                    state.commit_error = None;
                 }
             });
         });
     }
 
     requested_action
+}
+
+/// What to do about a commit git refused, for the failures that have one plain answer. Git's
+/// own words (always English: `git::exec::english_messages`) follow it in the note.
+pub(crate) fn commit_failure_hint(error: &str) -> Option<&'static str> {
+    let said = |words: &[&str]| words.iter().any(|word| error.contains(word));
+    if said(&[
+        "Please tell me who you are",
+        "empty ident name",
+        "unable to auto-detect email address",
+    ]) {
+        Some(
+            "Git doesn't know who you are yet: set your name and email in Settings > Git & Identity.",
+        )
+    } else if said(&["gpg failed to sign", "No secret key", "error: gpg"]) {
+        Some(
+            "The commit could not be signed: check the signing key in Settings > Git & Identity, or untick GPG Sign.",
+        )
+    } else if said(&[
+        "nothing to commit",
+        "no changes added to commit",
+        "nothing added to commit",
+    ]) {
+        Some("Nothing was staged when git ran: stage the files again.")
+    } else if said(&["pre-commit", "commit-msg", "prepare-commit-msg", " hook "]) {
+        Some("A hook of this repository stopped the commit. Your message is back in the box.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod commit_failure_tests {
+    use super::commit_failure_hint;
+
+    #[test]
+    fn the_common_refusals_come_with_what_to_do() {
+        let identity = "Commit failed: Author identity unknown\n\n*** Please tell me who you are.";
+        assert!(commit_failure_hint(identity).is_some_and(|hint| hint.contains("Git & Identity")));
+        let signing = "Commit failed: error: gpg failed to sign the data\nfatal: failed to write commit object";
+        assert!(commit_failure_hint(signing).is_some_and(|hint| hint.contains("signed")));
+        let hook =
+            "Commit failed: subject must reference a ticket\nhint: the 'commit-msg' hook failed";
+        assert!(commit_failure_hint(hook).is_some_and(|hint| hint.contains("hook")));
+        let nothing = "Commit failed: nothing to commit, working tree clean";
+        assert!(commit_failure_hint(nothing).is_some_and(|hint| hint.contains("staged")));
+        // A path or a word that only contains "hook" is not a hook.
+        assert_eq!(
+            commit_failure_hint("Commit failed: error: unable to write src/webhooks/index.ts"),
+            None
+        );
+        // What has no plain answer is left to git's own words.
+        assert_eq!(
+            commit_failure_hint("Commit failed: fatal: unable to write new index file"),
+            None
+        );
+        // A disk failure while writing the commit is not a signing problem.
+        assert_eq!(
+            commit_failure_hint("Commit failed: fatal: failed to write commit object"),
+            None
+        );
+    }
+}
+
+enum CommitErrorClick {
+    ShowOutput,
+    Dismiss,
+}
+
+struct CommitErrorNote {
+    height: f32,
+    clicked: Option<CommitErrorClick>,
+}
+
+/// The refused commit, above the commit button: what to do when it is known, git's words
+/// (scrolling past a few lines, so a hook's long output never pushes the button away), the
+/// way to the whole output and a way to put the note away.
+fn commit_error_note(ui: &mut Ui, error: &str) -> CommitErrorNote {
+    let mut clicked = None;
+    let frame = egui::Frame::new()
+        .fill(mix(bg_primary(), danger(), 0.10))
+        .stroke(Stroke::new(1.0, mix(bg_primary(), danger(), 0.45)))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(hint) = commit_failure_hint(error) {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(hint)
+                            .font(font_small())
+                            .color(text_primary()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(2.0);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("commit_error_text")
+                .max_height(ui_px(46.0))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(error.trim())
+                                .font(font_small())
+                                .color(danger()),
+                        )
+                        .wrap(),
+                    );
+                });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button("Show Output")
+                    .on_hover_text(
+                        "Open the Git Console, with everything git and its hooks printed",
+                    )
+                    .clicked()
+                {
+                    clicked = Some(CommitErrorClick::ShowOutput);
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    clicked = Some(CommitErrorClick::Dismiss);
+                }
+            });
+        });
+    CommitErrorNote {
+        height: frame.response.rect.height(),
+        clicked,
+    }
+}
+
+/// Why the working changes can't be committed as they are, so the button and the keys can say
+/// which of the two steps is missing instead of always asking for a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitBlocked {
+    /// No change at all, staged or not.
+    NothingToCommit,
+    /// Changes, none of them staged.
+    NothingStaged,
+    /// Something to commit, no summary line.
+    NoSummary,
+}
+
+impl CommitBlocked {
+    /// The disabled button's text: the next step, in the button's own words.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::NothingToCommit => "Nothing to commit",
+            Self::NothingStaged => "Stage files to commit",
+            Self::NoSummary => "Write a summary to commit",
+        }
+    }
+
+    /// The same as a sentence, for the tooltip and the status bar.
+    pub(crate) fn explanation(self) -> &'static str {
+        match self {
+            Self::NothingToCommit => {
+                "Nothing to commit: the working tree is clean. Tick Amend to change the last commit."
+            }
+            Self::NothingStaged => {
+                "Nothing is staged: stage the files that belong in this commit (+ on a row, or Stage all)."
+            }
+            Self::NoSummary => "The commit needs a summary: write one in the first line.",
+        }
+    }
+}
+
+/// What keeps the commit box from committing, if anything. What is staged comes first: a
+/// message typed over an empty index is the case the button used to explain wrongly.
+pub(crate) fn commit_blocked(
+    summary: &str,
+    staged: usize,
+    unstaged: usize,
+    amend: bool,
+) -> Option<CommitBlocked> {
+    if staged == 0 && !amend {
+        Some(if unstaged == 0 {
+            CommitBlocked::NothingToCommit
+        } else {
+            CommitBlocked::NothingStaged
+        })
+    } else if summary.trim().is_empty() {
+        Some(CommitBlocked::NoSummary)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod commit_blocked_tests {
+    use super::*;
+
+    #[test]
+    fn the_commit_box_names_the_step_that_is_missing() {
+        // Files first: a message over an empty index is not what is missing.
+        assert_eq!(
+            commit_blocked("A message", 0, 3, false),
+            Some(CommitBlocked::NothingStaged)
+        );
+        assert_eq!(
+            commit_blocked("", 0, 3, false),
+            Some(CommitBlocked::NothingStaged)
+        );
+        assert_eq!(
+            commit_blocked("A message", 0, 0, false),
+            Some(CommitBlocked::NothingToCommit)
+        );
+        assert_eq!(
+            commit_blocked("  ", 2, 0, false),
+            Some(CommitBlocked::NoSummary)
+        );
+        assert_eq!(commit_blocked("A message", 2, 1, false), None);
+        // Amending needs nothing staged, only a message.
+        assert_eq!(commit_blocked("Reworded", 0, 0, true), None);
+        assert_eq!(
+            commit_blocked("", 0, 0, true),
+            Some(CommitBlocked::NoSummary)
+        );
+        for reason in [
+            CommitBlocked::NothingToCommit,
+            CommitBlocked::NothingStaged,
+            CommitBlocked::NoSummary,
+        ] {
+            assert!(reason.label().ends_with("commit"), "{reason:?}");
+            assert!(reason.explanation().len() > reason.label().len());
+        }
+    }
 }
 
 impl From<FileRowAction> for InspectorAction {

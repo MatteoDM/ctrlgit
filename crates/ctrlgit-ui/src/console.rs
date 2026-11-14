@@ -7,7 +7,29 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, p
 pub enum ConsoleTab {
     All,
     Errors,
+    /// What the status bar said, kept: each message shows there for a few seconds only.
+    Messages,
 }
+
+/// How a kept status message is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    Info,
+    Success,
+    Failure,
+}
+
+/// One message of the status bar, as it was said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNote {
+    /// The time of day it was said, `HH:MM:SS`.
+    pub time: String,
+    pub text: String,
+    pub kind: NoteKind,
+}
+
+/// How many status messages are kept: the oldest go first.
+pub const MESSAGES_KEPT: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct ConsoleDrawerState {
@@ -18,6 +40,8 @@ pub struct ConsoleDrawerState {
     pub selected_id: Option<u64>,
     pub auto_scroll: bool,
     pub list_ratio: f32,
+    /// The status bar's last messages, oldest first, at most [`MESSAGES_KEPT`].
+    pub messages: std::collections::VecDeque<StatusNote>,
 }
 
 impl Default for ConsoleDrawerState {
@@ -30,7 +54,33 @@ impl Default for ConsoleDrawerState {
             selected_id: None,
             auto_scroll: true,
             list_ratio: 0.45,
+            messages: std::collections::VecDeque::new(),
         }
+    }
+}
+
+impl ConsoleDrawerState {
+    /// Keeps a message of the status bar. One said again right away (a refresh's, a button
+    /// clicked twice) is kept once, with the time it was last said.
+    pub fn note(&mut self, time: String, text: &str, kind: NoteKind) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.messages.back_mut()
+            && last.text == text
+        {
+            last.time = time;
+            return;
+        }
+        if self.messages.len() >= MESSAGES_KEPT {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(StatusNote {
+            time,
+            text: text.to_string(),
+            kind,
+        });
     }
 }
 
@@ -54,6 +104,118 @@ pub fn render_console_drawer(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 /// shows on its own and the console marks as a warning.
 fn is_failure(entry: &GitCommandLogEntry) -> bool {
     !entry.success && !entry.stopped_on_conflicts()
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_kept_once_when_repeated_and_the_oldest_go_first() {
+        let mut state = ConsoleDrawerState::default();
+        state.note("10:00:00".into(), "  ", NoteKind::Info);
+        assert!(state.messages.is_empty(), "nothing said is not kept");
+
+        state.note("10:00:01".into(), "Repository refreshed", NoteKind::Info);
+        state.note("10:00:05".into(), "Repository refreshed", NoteKind::Info);
+        assert_eq!(state.messages.len(), 1);
+        assert_eq!(
+            state.messages[0].time, "10:00:05",
+            "with the time it was last said"
+        );
+
+        state.note(
+            "10:00:06".into(),
+            "Push failed: no route",
+            NoteKind::Failure,
+        );
+        state.note("10:00:07".into(), "Repository refreshed", NoteKind::Info);
+        assert_eq!(
+            state.messages.len(),
+            3,
+            "said again later, it is kept again"
+        );
+
+        for i in 0..MESSAGES_KEPT + 10 {
+            state.note("11:00:00".into(), &format!("message {i}"), NoteKind::Info);
+        }
+        assert_eq!(state.messages.len(), MESSAGES_KEPT);
+        assert_eq!(
+            state.messages.back().map(|note| note.text.as_str()),
+            Some(format!("message {}", MESSAGES_KEPT + 9).as_str())
+        );
+        assert_eq!(
+            state.messages.front().map(|note| note.text.as_str()),
+            Some("message 10")
+        );
+    }
+}
+
+/// The Messages tab: the status bar's messages, oldest first and the newest in view, each
+/// with its time and whole, however long (a failure's lines too).
+fn render_messages(ui: &mut Ui, state: &ConsoleDrawerState) {
+    let filter = state.filter.trim().to_lowercase();
+    let shown: Vec<&StatusNote> = state
+        .messages
+        .iter()
+        .filter(|note| filter.is_empty() || note.text.to_lowercase().contains(&filter))
+        .collect();
+    if shown.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                egui::RichText::new(if state.messages.is_empty() {
+                    "Nothing said yet: what the status bar tells is kept here."
+                } else {
+                    "No message matches the filter."
+                })
+                .font(font_body())
+                .color(text_muted()),
+            );
+        });
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("console_messages")
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for note in shown {
+                let (icon, color) = match note.kind {
+                    NoteKind::Failure => (Codicon::Error, danger()),
+                    NoteKind::Success => (Codicon::Check, success()),
+                    NoteKind::Info => (Codicon::Info, text_muted()),
+                };
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&note.time)
+                                .font(font_code())
+                                .color(text_muted()),
+                        )
+                        .selectable(false),
+                    );
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(vec2(ui_px(13.0), ui_px(16.0)), Sense::hover());
+                    paint_codicon(
+                        ui.painter(),
+                        Rect::from_center_size(icon_rect.center(), vec2(ui_px(13.0), ui_px(13.0))),
+                        icon,
+                        color,
+                    );
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&note.text).font(font_small()).color(
+                            if note.kind == NoteKind::Failure {
+                                danger()
+                            } else {
+                                text_primary()
+                            },
+                        ))
+                        .wrap(),
+                    );
+                });
+            }
+        });
 }
 
 fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
@@ -98,6 +260,9 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     ui.add_space(4.0);
 
     ui.vertical(|ui| {
+        // The tab as the frame started: the buttons on the right act on what it shows.
+        let on_messages = state.active_tab == ConsoleTab::Messages;
+        let mut clear_messages = false;
         // Toolbar: the buttons on the right first, the title, tabs and filter in what is left.
         crate::fit::row_with_trailing(
             ui,
@@ -125,8 +290,12 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     .button(egui::RichText::new("Clear Log").font(font_small()))
                     .clicked()
                 {
-                    clear_git_command_log();
-                    state.selected_id = None;
+                    if on_messages {
+                        clear_messages = true;
+                    } else {
+                        clear_git_command_log();
+                        state.selected_id = None;
+                    }
                 }
 
                 // Copy all button
@@ -135,7 +304,17 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     .clicked()
                 {
                     let mut full_text = String::new();
-                    for entry in &all_logs {
+                    if on_messages {
+                        for note in &state.messages {
+                            full_text.push_str(&format!("[{}] {}\n", note.time, note.text));
+                        }
+                    }
+                    let commands: &[GitCommandLogEntry] = if on_messages {
+                        &[]
+                    } else {
+                        &all_logs
+                    };
+                    for entry in commands {
                         full_text.push_str(&format!(
                             "[{}] {} ({}ms)\n",
                             entry.timestamp_str, entry.command, entry.duration_ms
@@ -218,6 +397,32 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                     state.active_tab = ConsoleTab::Errors;
                 }
 
+                // Tab 3: what the status bar said
+                let is_messages = state.active_tab == ConsoleTab::Messages;
+                let messages_btn = ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(format!("Messages ({})", state.messages.len()))
+                                .font(font_small())
+                                .color(if is_messages {
+                                    text_bright()
+                                } else {
+                                    text_muted()
+                                })
+                                .strong(),
+                        )
+                        .fill(if is_messages {
+                            bg_selected()
+                        } else {
+                            bg_tertiary()
+                        })
+                        .corner_radius(CornerRadius::same(3)),
+                    )
+                    .on_hover_text("What the status bar said, kept: each message shows there for a few seconds");
+                if messages_btn.clicked() {
+                    state.active_tab = ConsoleTab::Messages;
+                }
+
                 ui.add_space(8.0);
 
                 // Search filter with clear button
@@ -231,14 +436,23 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
             },
         );
 
+        if clear_messages {
+            state.messages.clear();
+        }
+
         ui.separator();
+
+        if state.active_tab == ConsoleTab::Messages {
+            render_messages(ui, state);
+            return;
+        }
 
         // Filter items
         let filter_lower = state.filter.trim().to_lowercase();
         let filtered_entries: Vec<GitCommandLogEntry> = all_logs
             .into_iter()
             .filter(|entry| match state.active_tab {
-                ConsoleTab::All => true,
+                ConsoleTab::All | ConsoleTab::Messages => true,
                 ConsoleTab::Errors => entry.needs_attention(),
             })
             .filter(|entry| {
@@ -779,6 +993,7 @@ mod tests {
             selected_id: None,
             auto_scroll: true,
             list_ratio: 0.45,
+            messages: Default::default(),
         };
 
         let mut output = ctx.run_ui(Default::default(), |ui| {

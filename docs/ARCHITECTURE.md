@@ -341,7 +341,47 @@ A comparison can change thousands of files, so the tab costs what is on screen:
   preference, so the operating system's mode never changes the app.
 - **Buttons**: plain buttons take egui's visuals; colored ones come from `buttons.rs`
   (`solid_button` with a `Tone` for a main action, `tinted_button` for list and section actions,
-  `segment_button` for small switches), all with `RADIUS` corners.
+  `segment_button` for small switches), all with `RADIUS` corners. The colored ones are a
+  `ToneButton`: a fill of its own turns off egui's hover and focus looks, so it paints them
+  (lighter hovered, darker pressed, `paint_focus_ring` with the keyboard). `Tone::Danger` is for
+  what throws work away and nothing else; a dialog's main action is its one solid button.
+- **States of painted controls**: a control that paints itself (`toolbar_button`, the icon
+  buttons, `row_action_button` at the end of a file's row) shows hover, pressed (`bg_active`)
+  and focus (`theme::paint_focus_ring`), and has an accessible name (`icons::accessible`).
+  `toolbar_button_with` separates the name from the text shown ("Pull ↓3" is the button named
+  "Pull") and can emphasize the step to take next.
+- **Dialogs** (`app/prompt_modal.rs`): `theme::modal_backdrop` dims the window under a dialog
+  and `theme::modal_layer` makes its window egui's modal layer, so nothing below answers the
+  pointer or takes Tab. `enter_submits` reads Enter as "do it" only from a text field or from
+  nowhere; `safe_choice` is the answer of a confirmation that keeps things as they are, focused
+  when it opens; `name_is_valid` shows what is wrong with a name being typed under its field:
+  `ops::ref_name_problem` (git's `check-ref-format` rules, no process), then a name the
+  repository already has (`name_problem`, from the `RepoState` given to the dialog); `select_all` and `stay_in_field` keep a rename's field
+  ready to type in. A new dialog uses them instead of reading keys itself.
+- **Working changes from the keyboard** (`app/working_changes.rs`): `Space`
+  (`stage_selection_and_move_on`), a double click on a row and the whole-file buttons of the
+  diff's bar stage or unstage through `move_working_files`, which also selects the file after
+  them in the list they leave (`working_file_after`, in the order the lists show). Space is
+  read only when no control has the keyboard and no caret is in the diff, like the arrows.
+- **Bars that split** (`fit::row_with_trailing`): the controls' width is remembered to choose
+  between one row and two. Split, the row follows its controls: the first split frame notes
+  how far their width on one line is from the one the joined row measured, and a later change
+  (a selection cleared takes its buttons away) moves the remembered width by as much, so the
+  row joins up again when they fit. Nothing is touched while the controls stay the same,
+  which is what keeps a bar at the threshold from flipping between its two layouts. Controls
+  that change together with the bar's width have nothing to be compared with: such a bar
+  uses one `toolbar::bar` id per set (`diff_bar` / `diff_bar_wide`).
+- **Refused commits and kept messages**: the commit box shows `InspectorState::commit_error`
+  above its button (`commit_error_note`, with `commit_failure_hint` for the failures that
+  have one answer) and sets its room aside from the height it drew last frame.
+  `CtrlGitApp::set_status` also keeps every message in `ConsoleDrawerState::messages` (the
+  last `MESSAGES_KEPT`), the console's *Messages* tab.
+- **Selected rows**: `theme::paint_row_bg(painter, rect, selected, hovered)` for a list's row
+  (the selection wins over the pointer). The file lists keep `paint_azzurrino_selection`.
+- **Elevation and outlines** (`Palette::visuals`): one shadow recipe, straight down
+  (`popup_shadow` for menus, `window_shadow` for dialogs); `control_border` outlines a control
+  at rest; `on_selection` is the colour of text over `bg_selected`. `DIALOG_MARGIN` is the room
+  between a window's edge and what it holds.
 - **Icons**: `Codicon` names an icon; `paint_codicon` draws its glyph from the bundled Phosphor
   font (`assets/fonts/Phosphor.ttf`, regular weight, MIT), centred on the glyph's drawn bounds.
   `install_icon_font` puts the font after the text font in the proportional family (it also maps

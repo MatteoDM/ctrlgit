@@ -373,7 +373,12 @@ pub fn chip_within(
 /// so the content gets only the width that remains and must shorten itself there. When that
 /// would leave the content less than `min_leading`, the row splits in two: the content on its
 /// own line, and below it the controls, right-aligned and wrapping if they are wider than the
-/// row. The controls' width is remembered between frames (under `id_salt`) to choose.
+/// row. The controls' width is remembered between frames (under `id_salt`) to choose. Split,
+/// the row follows its controls too: when they change on their one line (a selection cleared
+/// takes its buttons away), the width remembered changes by as much, and the row joins up
+/// again if they now fit. Controls that change together with the row's width (a narrower bar
+/// leaving buttons out) still need an `id_salt` per set: the first split frame has nothing to
+/// compare them with.
 pub fn row_with_trailing<R>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -390,7 +395,10 @@ pub fn row_with_trailing<R>(
             ui.ctx().request_discard("controls changed width");
         }
     };
+    let split_id = id.with("split");
     if total - remembered >= min_leading {
+        // What the controls measured while split belonged to that split.
+        ui.data_mut(|data| data.remove_temp::<SplitControls>(split_id));
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let before = ui.available_width();
@@ -417,18 +425,102 @@ pub fn row_with_trailing<R>(
             egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
             |ui| {
                 ui.set_min_width(total);
-                // Wrapped controls don't tell their single-line width: keep the one measured
-                // on one line, so the row joins up again once the window is wide enough.
+                let start = ui.cursor();
                 trailing(ui);
+                let end = ui.cursor();
+                // Wrapped controls don't tell their single-line width: the one remembered is
+                // kept, so the row joins up again once the window is wide enough. On one line
+                // they tell when they change. The width measured here is not the joined
+                // row's (taking it for that made a bar at the threshold flip between its two
+                // layouts on every frame), so only its changes count: the first split frame
+                // notes how far the two are apart, and a later change moves the remembered
+                // width by as much. With the same controls nothing is touched, which is what
+                // keeps the row from flipping.
+                if (end.top() - start.top()).abs() < 0.5 {
+                    let seen = start.right() - end.right();
+                    match ui.data(|data| data.get_temp::<SplitControls>(split_id)) {
+                        None => {
+                            let first = SplitControls {
+                                seen,
+                                apart: remembered - seen,
+                            };
+                            ui.data_mut(|data| data.insert_temp(split_id, first));
+                        }
+                        Some(last) if (seen - last.seen).abs() > 0.5 => {
+                            ui.data_mut(|data| {
+                                data.insert_temp(split_id, SplitControls { seen, ..last });
+                            });
+                            remember(ui, seen + last.apart);
+                        }
+                        Some(_) => {}
+                    }
+                }
             },
         );
         inner
     }
 }
 
+/// What a split [`row_with_trailing`] knows of its controls: how wide they were on their one
+/// line last frame, and how far that is from the width the joined row measured for them.
+#[derive(Clone, Copy, Default)]
+struct SplitControls {
+    seen: f32,
+    apart: f32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::split_path;
+
+    /// A row split for its controls joins up again when they become fewer, without the window
+    /// getting any wider: it used to stay on two lines until it did.
+    #[test]
+    fn a_split_row_joins_up_again_when_its_controls_become_fewer() {
+        let ctx = egui::Context::default();
+        // Whether the content and the controls end up on one line, with `buttons` controls.
+        let frame = |buttons: usize| {
+            let (mut content_y, mut controls_y) = (0.0, 0.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                super::row_with_trailing(
+                    ui,
+                    "a_row",
+                    150.0,
+                    |ui| {
+                        for index in 0..buttons {
+                            let button = egui::Button::new(index.to_string());
+                            controls_y =
+                                ui.add_sized(egui::vec2(40.0, 20.0), button).rect.center().y;
+                        }
+                    },
+                    |ui| content_y = ui.label("name").rect.center().y,
+                );
+            });
+            output.textures_delta.clear();
+            (content_y - controls_y).abs() < 6.0
+        };
+        let settled = |buttons: usize| {
+            for _ in 0..4 {
+                frame(buttons);
+            }
+            frame(buttons)
+        };
+        assert!(settled(2), "two controls leave the content its room");
+        assert!(!settled(5), "five take it: the row splits");
+        assert!(
+            settled(2),
+            "two again: the row joins up, the window as wide as before"
+        );
+        // And it stays put: the same controls change nothing from one frame to the next.
+        assert!(!settled(5) && !frame(5) && !frame(5));
+    }
 
     #[test]
     fn a_chip_in_a_row_too_narrow_for_its_name_shows_its_icon() {

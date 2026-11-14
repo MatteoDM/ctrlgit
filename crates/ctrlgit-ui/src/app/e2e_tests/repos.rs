@@ -772,3 +772,33 @@ fn e2e_a_repository_left_before_it_was_looked_at_does_not_open_later() {
         },
     );
 }
+
+/// With no repository the window says what to do, and its toolbar offers nothing that could
+/// only fail.
+#[test]
+fn e2e_the_window_without_a_repository_offers_to_open_one() {
+    run_isolated!(
+        "e2e_the_window_without_a_repository_offers_to_open_one",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.repo_state = None;
+            d.app.repo_root.clear();
+            d.settle();
+
+            assert!(d.has("No repository open"), "{:?}", d.visible_labels());
+            assert!(d.has("Open a Repository…"));
+            assert_eq!(d.layout_problems(), Vec::<String>::new());
+
+            // The toolbar is there, dimmed: a click on it asks for nothing.
+            d.click_label("Branch");
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "no branch without a repository"
+            );
+
+            d.click_label("Clone or Create One…");
+            assert!(d.app.clone_repo_modal.is_open);
+        }
+    );
+}

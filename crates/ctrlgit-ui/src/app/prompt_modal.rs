@@ -566,6 +566,106 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
     }
 }
 
+/// Whether Enter means "do it" this frame: pressed while a text field has the keyboard (or had
+/// it until this very key) or while nothing has. Enter on a focused button or checkbox is that
+/// control's own key: a Cancel reached with Tab cancels, it does not submit behind itself.
+fn enter_submits(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Enter))
+        && (ui.ctx().text_edit_focused() || ui.memory(|memory| memory.focused().is_none()))
+}
+
+/// The button of a confirmation that leaves things as they are. It takes the keyboard when
+/// the dialog opens (`focus`), so Enter and Space give the safe answer and Tab reaches the
+/// other one.
+fn safe_choice(ui: &mut egui::Ui, label: &str, focus: bool) -> bool {
+    let button = ui.button(label);
+    if focus {
+        button.request_focus();
+    }
+    button.clicked()
+}
+
+/// What a name being typed is for, which says which names are taken.
+#[derive(Clone, Copy)]
+enum NameOf {
+    Branch,
+    Tag,
+}
+
+/// Why `name` can't be the name of a new branch or tag: git's rules first (`check-ref-format`),
+/// then a name the repository already has. `renamed` is the branch being renamed, whose own
+/// name is not "taken" (it is refused as unchanged where that matters).
+fn name_problem(
+    name: &str,
+    of: NameOf,
+    repo: Option<&ctrlgit_core::types::RepoState>,
+    renamed: Option<&str>,
+) -> Option<String> {
+    if let Some(problem) = ctrlgit_core::ops::ref_name_problem(name) {
+        return Some(problem.to_string());
+    }
+    let repo = repo?;
+    if renamed == Some(name) {
+        return None;
+    }
+    match of {
+        NameOf::Branch if repo.branches.iter().any(|branch| branch.name == name) => {
+            Some(format!("A branch named '{name}' already exists"))
+        }
+        NameOf::Tag if repo.tags.iter().any(|tag| tag.name == name) => {
+            Some(format!("A tag named '{name}' already exists"))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the branch or tag name being typed can be used. What is wrong with it is said on
+/// a line under its field, while the text is still there to fix.
+fn name_is_valid(
+    ui: &mut egui::Ui,
+    name: &str,
+    of: NameOf,
+    repo: Option<&ctrlgit_core::types::RepoState>,
+    renamed: Option<&str>,
+) -> bool {
+    let name = name.trim();
+    match name_problem(name, of, repo, renamed) {
+        Some(problem) => {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(problem)
+                        .font(font_small())
+                        .color(warning()),
+                )
+                .wrap(),
+            );
+            false
+        }
+        None => !name.is_empty(),
+    }
+}
+
+/// Enter in a field whose text can't be sent yet leaves the keyboard there. egui takes the
+/// focus from a one-line field on Enter, and fixing the name would start with a click.
+fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
+    if !valid && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        field.request_focus();
+    }
+}
+
+/// Selects the whole text of a field as its dialog opens: a rename starts from the old name,
+/// which typing replaces and an arrow key keeps to edit.
+fn select_all(ui: &egui::Ui, field: &egui::Response, text: &str) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        )));
+    state.store(ui.ctx(), field.id);
+}
+
 pub(super) fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
@@ -573,6 +673,8 @@ pub(super) fn render_prompt_modal(
     folder_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     patch_file_pick_tx: &crossbeam_channel::Sender<PathBuf>,
     run: &mut Option<DialogRun>,
+    // The repository shown, for the names a new branch or tag can't take.
+    repo: Option<&ctrlgit_core::types::RepoState>,
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
@@ -699,7 +801,9 @@ pub(super) fn render_prompt_modal(
         } else {
             440.0
         };
-        egui::Window::new(title)
+        // Nothing behind a dialog answers while it asks.
+        modal_backdrop(ctx, egui::Id::unique(("prompt_modal", title)), focus_now);
+        let shown = egui::Window::new(title)
             .collapsible(false)
             .resizable(is_locally_ignored || is_pr_modal)
             .default_size(if is_pr_modal {
@@ -718,10 +822,10 @@ pub(super) fn render_prompt_modal(
                 match m {
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
-                        ui.label(egui::RichText::new(question).color(text_dim()));
+                        ui.label(egui::RichText::new(question).color(text_secondary()));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
+                            if safe_choice(ui, "Cancel", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(
@@ -753,11 +857,11 @@ pub(super) fn render_prompt_modal(
                             egui::RichText::new(format!(
                                 "Abort the in-progress {name}? This will discard its conflict-resolution progress."
                             ))
-                            .color(text_dim()),
+                            .color(text_secondary()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep operation").clicked() {
+                            if safe_choice(ui, "Keep operation", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(
@@ -801,7 +905,7 @@ pub(super) fn render_prompt_modal(
                                     egui::Label::new(
                                         egui::RichText::new(format!("{}   {text}", command.source))
                                             .font(font_code())
-                                            .color(text_dim()),
+                                            .color(text_secondary()),
                                     )
                                     .wrap(),
                                 );
@@ -820,7 +924,7 @@ pub(super) fn render_prompt_modal(
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Don't Open").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Don't Open", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 status_update = Some(format!("Not opened: {path}"));
                                 close = true;
                             }
@@ -848,7 +952,7 @@ pub(super) fn render_prompt_modal(
                             .wrap(),
                         );
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_code()).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_code()).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new("Remove it only if no other Git program is working on this repository right now.")
@@ -857,7 +961,7 @@ pub(super) fn render_prompt_modal(
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep it").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Keep it", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -887,7 +991,7 @@ pub(super) fn render_prompt_modal(
                             } else {
                                 "Apply what the merge brought to the parent below (git cherry-pick -m)."
                             })
-                            .color(text_dim()),
+                            .color(text_secondary()),
                         );
                         ui.add_space(8.0);
                         for (index, parent) in parents.iter().enumerate() {
@@ -901,7 +1005,7 @@ pub(super) fn render_prompt_modal(
                         }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -933,17 +1037,17 @@ pub(super) fn render_prompt_modal(
                         );
                         if paths.len() > 1 {
                             for path in paths.iter().take(8) {
-                                ui.label(egui::RichText::new(format!("• {path}")).font(font_small()).color(text_dim()));
+                                ui.label(egui::RichText::new(format!("• {path}")).font(font_small()).color(text_secondary()));
                             }
                         }
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("Stage them as they are only if those lines belong to the file; otherwise resolve them first.")
-                                .color(text_dim()),
+                                .color(text_secondary()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep resolving").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Keep resolving", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -971,7 +1075,7 @@ pub(super) fn render_prompt_modal(
                             } else {
                                 format!("{size} will leave this computer. Do this only if this file may be sent there.")
                             })
-                            .color(if send.local { text_dim() } else { warning() }),
+                            .color(if send.local { text_secondary() } else { warning() }),
                         );
                         if let Some(caution) = send.caution {
                             ui.label(egui::RichText::new(caution).color(warning()));
@@ -989,7 +1093,7 @@ pub(super) fn render_prompt_modal(
                             );
                         }
                         ui.label(
-                            egui::RichText::new("The answer goes in the Output for you to review: nothing is saved.").color(text_dim()),
+                            egui::RichText::new("The answer goes in the Output for you to review: nothing is saved.").color(text_secondary()),
                         );
                         ui.add_space(4.0);
                         ui.toggle_value(show_text, "Show exactly what is sent");
@@ -1002,7 +1106,7 @@ pub(super) fn render_prompt_modal(
                                 .show_rows(ui, row, text.len(), |ui, rows| {
                                     for line in &text[rows] {
                                         // On one row each: the view scrolls sideways, and counts rows.
-                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_dim())).extend());
+                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_secondary())).extend());
                                     }
                                 });
                         }
@@ -1032,7 +1136,7 @@ pub(super) fn render_prompt_modal(
                         );
                         if send.doubtful.len() > 1 {
                             for file in send.doubtful.iter().take(8) {
-                                ui.label(egui::RichText::new(format!("• {file}")).font(font_small()).color(text_dim()));
+                                ui.label(egui::RichText::new(format!("• {file}")).font(font_small()).color(text_secondary()));
                             }
                         }
                         ui.add_space(4.0);
@@ -1056,7 +1160,7 @@ pub(super) fn render_prompt_modal(
                                 .auto_shrink([false, true])
                                 .show_rows(ui, row, text.len(), |ui, rows| {
                                     for line in &text[rows] {
-                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_dim())).extend());
+                                        ui.add(egui::Label::new(egui::RichText::new(line).monospace().color(text_secondary())).extend());
                                     }
                                 });
                         }
@@ -1087,10 +1191,10 @@ pub(super) fn render_prompt_modal(
                             ui.label(egui::RichText::new(format!("{doubt}.")).color(warning()));
                         }
                         ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Saving writes them to the file and stages it.").color(text_dim()));
+                        ui.label(egui::RichText::new("Saving writes them to the file and stages it.").color(text_secondary()));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep reviewing").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Keep reviewing", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1111,11 +1215,11 @@ pub(super) fn render_prompt_modal(
                             egui::RichText::new(format!(
                                 "Put the conflict markers back in {what}? What you wrote or picked to resolve them, saved or marked resolved, is lost."
                             ))
-                            .color(text_dim()),
+                            .color(text_secondary()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep resolutions").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Keep resolutions", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1132,11 +1236,11 @@ pub(super) fn render_prompt_modal(
                             egui::RichText::new(format!(
                                 "Skip {what} and go on with the {operation}? Its changes, and how you resolved its conflicts, are dropped."
                             ))
-                            .color(text_dim()),
+                            .color(text_secondary()),
                         );
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Keep commit").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, "Keep commit", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1154,14 +1258,16 @@ pub(super) fn render_prompt_modal(
                     }
                     PromptModal::CreateBranch { at, name } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
-                        ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("Create new branch starting at {}", short_at)).color(text_secondary()));
                         ui.add_space(6.0);
                         ui.label("Branch name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty() {
+                        let valid = name_is_valid(ui, name, NameOf::Branch, repo, None);
+                        stay_in_field(ui, &text_resp, valid);
+                        if enter_submits(ui) && valid {
                             *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
                             close = true;
                         }
@@ -1171,8 +1277,7 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !name.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Create & Checkout")).clicked() {
+                                if ui.add_enabled(valid, solid_button("Create & Checkout", Tone::Accent)).clicked() {
                                     *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
                                     close = true;
                                 }
@@ -1181,7 +1286,7 @@ pub(super) fn render_prompt_modal(
                     }
                     PromptModal::CreateTag { at, name, message, sign } => {
                         let short_at = at.char_indices().nth(7).map(|(i, _)| &at[..i]).unwrap_or(at);
-                        ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("Create tag at {}", short_at)).color(text_secondary()));
                         ui.add_space(6.0);
                         ui.label("Tag name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. v1.0.0").desired_width(f32::INFINITY));
@@ -1201,8 +1306,9 @@ pub(super) fn render_prompt_modal(
                             .on_hover_text("Create a cryptographically signed tag using git's configured signing key.");
 
                         let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-                        let name_enter = text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && message.trim().is_empty();
-                        let can_submit = !name.trim().is_empty();
+                        let name_enter = text_resp.lost_focus() && enter_submits(ui) && message.trim().is_empty();
+                        let can_submit = name_is_valid(ui, name, NameOf::Tag, repo, None);
+                        stay_in_field(ui, &text_resp, can_submit);
                         let is_signed = *sign;
                         let is_annotated = !message.trim().is_empty();
 
@@ -1221,7 +1327,7 @@ pub(super) fn render_prompt_modal(
                                 } else {
                                     "Create Tag"
                                 };
-                                if ui.add_enabled(can_submit, egui::Button::new(btn_label)).clicked() {
+                                if ui.add_enabled(can_submit, solid_button(btn_label, Tone::Accent)).clicked() {
                                     submit_now = true;
                                 }
                             });
@@ -1253,7 +1359,7 @@ pub(super) fn render_prompt_modal(
                                 (_, SignatureStatus::Bad | SignatureStatus::RevokedKey) => (Codicon::Error, danger()),
                                 (_, SignatureStatus::Expired | SignatureStatus::ExpiredKey | SignatureStatus::Error) => (Codicon::Warning, warning()),
                                 (true, _) => (Codicon::Tag, warning()),
-                                (false, _) => (Codicon::Tag, text_dim()),
+                                (false, _) => (Codicon::Tag, text_secondary()),
                             };
                             let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                             paint_codicon(ui.painter(), rect, icon, color);
@@ -1263,12 +1369,12 @@ pub(super) fn render_prompt_modal(
                                 (true, false) => "Annotated Tag",
                                 (false, false) => "Lightweight Tag",
                             };
-                            ui.label(egui::RichText::new(format!("({kind_label})")).color(text_dim()));
+                            ui.label(egui::RichText::new(format!("({kind_label})")).color(text_secondary()));
                         });
                         ui.add_space(8.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Target Commit:").color(text_dim()));
+                            ui.label(egui::RichText::new("Target Commit:").color(text_secondary()));
                             let short_hash = d.target_commit.get(..8).unwrap_or(&d.target_commit);
                             ui.monospace(short_hash);
                         });
@@ -1276,14 +1382,14 @@ pub(super) fn render_prompt_modal(
                         if d.is_annotated {
                             if let Some(tagger) = &d.tagger_name {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Tagger:").color(text_dim()));
+                                    ui.label(egui::RichText::new("Tagger:").color(text_secondary()));
                                     let email_part = d.tagger_email.as_deref().map(|e| format!(" <{e}>")).unwrap_or_default();
                                     ui.label(format!("{tagger}{email_part}"));
                                 });
                             }
                             if let Some(date) = &d.tagger_date {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Date:").color(text_dim()));
+                                    ui.label(egui::RichText::new("Date:").color(text_secondary()));
                                     ui.label(date);
                                 });
                             }
@@ -1304,18 +1410,18 @@ pub(super) fn render_prompt_modal(
                                 SignatureStatus::None => ("Signed (Unverified)", warning()),
                             };
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Signature:").color(text_dim()));
+                                ui.label(egui::RichText::new("Signature:").color(text_secondary()));
                                 ui.label(egui::RichText::new(status_str).color(status_color));
                             });
                             if let Some(signer) = &d.signature_signer {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Signer:").color(text_dim()));
+                                    ui.label(egui::RichText::new("Signer:").color(text_secondary()));
                                     ui.label(signer);
                                 });
                             }
                             if let Some(key) = &d.signature_key {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Key ID:").color(text_dim()));
+                                    ui.label(egui::RichText::new("Key ID:").color(text_secondary()));
                                     ui.monospace(key);
                                 });
                             }
@@ -1324,7 +1430,7 @@ pub(super) fn render_prompt_modal(
                         if let Some(msg) = &d.message
                             && !msg.trim().is_empty() {
                                 ui.add_space(6.0);
-                                ui.label(egui::RichText::new("Message:").color(text_dim()));
+                                ui.label(egui::RichText::new("Message:").color(text_secondary()));
                                 egui::Frame::new()
                                     .fill(bg_hover())
                                     .corner_radius(4.0)
@@ -1347,7 +1453,7 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::AddRemote { name, url } => {
-                        ui.add(egui::Label::new(egui::RichText::new("Add a remote repository to track and sync branches.").color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new("Add a remote repository to track and sync branches.").color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("Remote name:");
                         let name_resp = ui.add(egui::TextEdit::singleline(name).hint_text("e.g. origin or upstream").desired_width(f32::INFINITY));
@@ -1359,7 +1465,7 @@ pub(super) fn render_prompt_modal(
                         ui.add(egui::TextEdit::singleline(url).hint_text("https://github.com/user/repo.git or git@...").desired_width(f32::INFINITY));
 
                         let valid = !name.trim().is_empty() && !url.trim().is_empty();
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                        if enter_submits(ui) && valid {
                             let (name, url) = (name.trim().to_string(), url.trim().to_string());
                             *run = DialogRun::job(queue(format!("Adding remote '{name}'"), None, move |root| {
                                 ctrlgit_core::ops::add_remote(root, &name, &url)
@@ -1388,7 +1494,7 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::EditRemoteUrl { name, url, push_url, separate_push } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Change repository URL for remote '{name}'")).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Change repository URL for remote '{name}'")).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("Fetch URL:");
                         let url_resp = ui.add(egui::TextEdit::singleline(url).desired_width(f32::INFINITY));
@@ -1404,7 +1510,7 @@ pub(super) fn render_prompt_modal(
                         }
 
                         let valid = !url.trim().is_empty() && (!*separate_push || !push_url.trim().is_empty());
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                        if enter_submits(ui) && valid {
                             let (name, url) = (name.clone(), url.trim().to_string());
                             let push = if *separate_push { Some(push_url.trim().to_string()) } else { None };
                             *run = DialogRun::job(queue(format!("Updating remote '{name}' URL"), None, move |root| {
@@ -1435,15 +1541,19 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::RenameRemote { old, new } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename remote '{old}' to a new name")).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename remote '{old}' to a new name")).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
+                        if focus_now {
+                            select_all(ui, &text_resp, new);
+                        }
                         let valid = !new.trim().is_empty() && new.trim() != old;
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                        stay_in_field(ui, &text_resp, valid);
+                        if enter_submits(ui) && valid {
                             let (old, new) = (old.clone(), new.trim().to_string());
                             let follow_up = Some(JobFollowUp::RenameRemote { old: old.clone(), new: new.clone() });
                             *run = DialogRun::job(queue(format!("Renaming remote '{old}'"), follow_up, move |root| {
@@ -1459,7 +1569,7 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = egui::Button::new("Rename Remote");
+                                let btn = solid_button("Rename Remote", Tone::Accent);
                                 if ui.add_enabled(valid, btn).clicked() {
                                     let (old, new) = (old.clone(), new.trim().to_string());
                                     let follow_up = Some(JobFollowUp::RenameRemote { old: old.clone(), new: new.clone() });
@@ -1491,7 +1601,7 @@ Commits on your local branches will not be affected."
                         );
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
+                            if safe_choice(ui, "Cancel", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1512,14 +1622,20 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::RenameBranch { old, new } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename branch '{}'", old)).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Rename branch '{}'", old)).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("New name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(new).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty() {
+                        if focus_now {
+                            select_all(ui, &text_resp, new);
+                        }
+                        let valid = name_is_valid(ui, new, NameOf::Branch, repo, Some(old.as_str()))
+                            && new.trim() != old.as_str();
+                        stay_in_field(ui, &text_resp, valid);
+                        if enter_submits(ui) && valid {
                             let (old, new) = (old.clone(), new.trim().to_string());
                             let follow_up = Some(JobFollowUp::RenameBranch { old: old.clone(), new: new.clone() });
                             *run = DialogRun::job(queue(format!("Renaming '{old}'"), follow_up, move |root| {
@@ -1535,8 +1651,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !new.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Rename Branch")).clicked() {
+                                if ui.add_enabled(valid, solid_button("Rename Branch", Tone::Accent)).clicked() {
                                     let (old, new) = (old.clone(), new.trim().to_string());
                                     let follow_up = Some(JobFollowUp::RenameBranch { old: old.clone(), new: new.clone() });
                                     *run = DialogRun::job(queue(format!("Renaming '{old}'"), follow_up, move |root| {
@@ -1555,7 +1670,7 @@ Commits on your local branches will not be affected."
                             RewordScope::Head => format!("Edit the message of the last commit ({short_hash})"),
                             _ => format!("Edit the message of commit {short_hash}"),
                         };
-                        ui.label(egui::RichText::new(heading).color(text_dim()));
+                        ui.label(egui::RichText::new(heading).color(text_secondary()));
                         if *impact == RewordScope::Reading {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -1602,7 +1717,7 @@ Commits on your local branches will not be affected."
                                 // Not before the dialog can say whether the commits are pushed.
                                 let valid = !message.trim().is_empty() && *impact != RewordScope::Reading;
                                 let label = if *impact == RewordScope::Head { "Save Message" } else { "Rewrite Commit" };
-                                if ui.add_enabled(valid, egui::Button::new(label)).clicked() {
+                                if ui.add_enabled(valid, solid_button(label, Tone::Accent)).clicked() {
                                     let done = match impact {
                                                 RewordScope::Older(Some(impact)) if impact.published => format!(
                                                     "Reworded {short_hash} and rewrote the {} commit(s) after it; force push to update the remote",
@@ -1651,7 +1766,7 @@ Commits on your local branches will not be affected."
                         }
                     },
                     PromptModal::LockWorktree { path, reason } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Lock worktree '{}'", path)).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("Reason (optional):");
                         let text_resp = ui.add(egui::TextEdit::singleline(reason).desired_width(f32::INFINITY));
@@ -1697,7 +1812,7 @@ Commits on your local branches will not be affected."
                         );
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1750,7 +1865,7 @@ Commits on your local branches will not be affected."
                         ui.label(egui::RichText::new(consequence).font(font_small()).color(text_muted()));
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1826,7 +1941,7 @@ Commits on your local branches will not be affected."
                         ui.checkbox(set_upstream, format!("Make it the upstream of '{branch}'"));
                         ui.add_space(12.0);
                         let ready = !remote.trim().is_empty() && !target.trim().is_empty();
-                        let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter = ready && enter_submits(ui);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel (Esc)").clicked() {
                                 close = true;
@@ -1887,7 +2002,7 @@ Commits on your local branches will not be affected."
                         });
                         ui.add_space(12.0);
                         let ready = !remote.trim().is_empty() && !branch.trim().is_empty();
-                        let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter = ready && enter_submits(ui);
                         ui.horizontal(|ui| {
                             if ui.button("Cancel (Esc)").clicked() {
                                 close = true;
@@ -1947,7 +2062,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1991,10 +2106,10 @@ Commits on your local branches will not be affected."
                                     "Save changes in {} selected file(s) into Git stash",
                                     sel.len()
                                 ))
-                                .color(text_dim()),
+                                .color(text_secondary()),
                             );
                         } else {
-                            ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_dim()));
+                            ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_secondary()));
                         }
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
@@ -2009,7 +2124,7 @@ Commits on your local branches will not be affected."
                         if !*staged_only || paths.is_some() {
                             ui.checkbox(include_untracked, "Include untracked files (--include-untracked)");
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if enter_submits(ui) {
                             *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
                             close = true;
                         }
@@ -2027,14 +2142,16 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::BranchFromStash { stash_ref, branch_name } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_dim())).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(branch_name).desired_width(f32::INFINITY));
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !branch_name.trim().is_empty() {
+                        let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None);
+                        stay_in_field(ui, &text_resp, valid);
+                        if enter_submits(ui) && valid {
                             let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
                             let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
                             *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
@@ -2050,8 +2167,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let valid = !branch_name.trim().is_empty();
-                                if ui.add_enabled(valid, egui::Button::new("Create Branch")).clicked() {
+                                if ui.add_enabled(valid, solid_button("Create Branch", Tone::Accent)).clicked() {
                                     let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
                                     let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
                                     *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
@@ -2100,7 +2216,7 @@ Commits on your local branches will not be affected."
 
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
-                                if ui.button("Cancel (Esc)").clicked() {
+                                if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                     close = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2125,7 +2241,7 @@ Commits on your local branches will not be affected."
                             );
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
-                                if ui.button("Cancel (Esc)").clicked() {
+                                if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                     close = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2171,7 +2287,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2220,7 +2336,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2239,7 +2355,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::AddSubmodule { url, path, branch } => {
-                        ui.label(egui::RichText::new("Add an external Git repository as a submodule of this repository.").color(text_dim()));
+                        ui.label(egui::RichText::new("Add an external Git repository as a submodule of this repository.").color(text_secondary()));
                         ui.add_space(6.0);
 
                         ui.label("Repository URL / Local Path:");
@@ -2268,7 +2384,7 @@ Commits on your local branches will not be affected."
 
                         let can_submit = !url.trim().is_empty() && !path.trim().is_empty();
 
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_submit {
+                        if enter_submits(ui) && can_submit {
                             let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
                             let b_opt = if b.is_empty() { None } else { Some(b) };
                             *run = DialogRun::job(queue(format!("Adding submodule '{p}'"), None, move |root| {
@@ -2285,7 +2401,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_submit, egui::Button::new("Add Submodule"));
+                                let btn = ui.add_enabled(can_submit, solid_button("Add Submodule", Tone::Accent));
                                 if btn.clicked() {
                                     let (u, p, b) = (url.trim().to_string(), path.trim().to_string(), branch.trim().to_string());
                                     let b_opt = if b.is_empty() { None } else { Some(b) };
@@ -2306,7 +2422,7 @@ Commits on your local branches will not be affected."
                                     "Deinitialize submodule '{}'?\n\n                                     This unbinds the submodule from the working tree and removes its checked-out                                      files from disk. The repository's registration in .gitmodules and history                                      in .git/modules remain intact.",
                                     path
                                 ))
-                                .color(text_dim())
+                                .color(text_secondary())
                             ).wrap()
                         );
                         ui.add_space(8.0);
@@ -2314,7 +2430,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
+                            if safe_choice(ui, "Cancel", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2343,7 +2459,7 @@ Commits on your local branches will not be affected."
                             egui::RichText::new(
                                 "Files marked as assume-unchanged or skip-worktree via git update-index. \
                                 Git ignores local modifications to these files without altering .gitignore."
-                            ).color(text_dim())
+                            ).color(text_secondary())
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -2367,7 +2483,7 @@ Commits on your local branches will not be affected."
                                 "No files are currently marked as assume-unchanged or skip-worktree."
                             } else {
                                 "No files match the search filter."
-                            }).color(text_dim()));
+                            }).color(text_secondary()));
                         } else {
                             egui::ScrollArea::vertical()
                                 .max_height(240.0)
@@ -2435,7 +2551,7 @@ Commits on your local branches will not be affected."
                     } => {
                         ui.label(egui::RichText::new("Drag & Drop Commit Melding").font(font_heading()));
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Choose how to combine the dropped commit into the target commit:").color(text_dim()));
+                        ui.label(egui::RichText::new("Choose how to combine the dropped commit into the target commit:").color(text_secondary()));
                         ui.add_space(8.0);
 
                         ui.group(|ui| {
@@ -2481,7 +2597,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::CreateSquashCommit { target, message } => {
-                        ui.label(egui::RichText::new(format!("Create squash! commit targeting {}", &target[..7.min(target.len())])).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("Create squash! commit targeting {}", &target[..7.min(target.len())])).color(text_secondary()));
                         ui.add_space(6.0);
                         ui.label("Optional commit message / details:");
                         let text_resp = ui.add(egui::TextEdit::multiline(message).desired_width(f32::INFINITY).desired_rows(4));
@@ -2508,7 +2624,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::LfsLocks { locks } => {
-                        ui.label(egui::RichText::new(format!("Files locked on the Git LFS server ({})", locks.len())).color(text_dim()));
+                        ui.label(egui::RichText::new(format!("Files locked on the Git LFS server ({})", locks.len())).color(text_secondary()));
                         ui.add_space(6.0);
                         if locks.is_empty() {
                             ui.label(egui::RichText::new("No files currently locked.").color(text_muted()));
@@ -2550,7 +2666,7 @@ Commits on your local branches will not be affected."
                         }
                     }
                     PromptModal::ExportPatch { rev, description, output_path } => {
-                        ui.label(egui::RichText::new("Export Git changeset formatted as a unified patch file.").color(text_dim()));
+                        ui.label(egui::RichText::new("Export Git changeset formatted as a unified patch file.").color(text_secondary()));
                         ui.add_space(6.0);
 
                         ui.horizontal(|ui| {
@@ -2581,7 +2697,7 @@ Commits on your local branches will not be affected."
 
                         let can_export = !output_path.trim().is_empty();
 
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_export {
+                        if enter_submits(ui) && can_export {
                             let r = rev.clone();
                             let out = output_path.trim().to_string();
                             *run = DialogRun::job(queue(format!("Exporting patch to '{out}'"), None, move |root| {
@@ -2605,7 +2721,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_export, egui::Button::new("Export Patch"));
+                                let btn = ui.add_enabled(can_export, solid_button("Export Patch", Tone::Accent));
                                 if btn.clicked() {
                                     let r = rev.clone();
                                     let out = output_path.trim().to_string();
@@ -2627,7 +2743,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::ApplyPatch { patch_path, as_commit, three_way, index, check_result } => {
-                        ui.label(egui::RichText::new("Apply a patch file generated by git format-patch or git diff.").color(text_dim()));
+                        ui.label(egui::RichText::new("Apply a patch file generated by git format-patch or git diff.").color(text_secondary()));
                         ui.add_space(6.0);
 
                         ui.label("Patch file path:");
@@ -2688,7 +2804,7 @@ Commits on your local branches will not be affected."
 
                         let can_apply = !patch_path.trim().is_empty();
 
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_apply {
+                        if enter_submits(ui) && can_apply {
                             let p = std::path::PathBuf::from(patch_path.trim());
                             let c = *as_commit;
                             let tw = *three_way;
@@ -2710,7 +2826,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_apply, egui::Button::new("Apply Patch"));
+                                let btn = ui.add_enabled(can_apply, solid_button("Apply Patch", Tone::Accent));
                                 if btn.clicked() {
                                     let p = std::path::PathBuf::from(patch_path.trim());
                                     let c = *as_commit;
@@ -2730,7 +2846,7 @@ Commits on your local branches will not be affected."
                         });
                     }
                     PromptModal::ExportArchive { tree_ish, output_path, prefix, format_is_tar_gz } => {
-                        ui.label(egui::RichText::new("Export repository tree at a specific commit or branch as a compressed archive.").color(text_dim()));
+                        ui.label(egui::RichText::new("Export repository tree at a specific commit or branch as a compressed archive.").color(text_secondary()));
                         ui.add_space(6.0);
 
                         ui.label("Revision / Tree-ish to archive:");
@@ -2780,7 +2896,7 @@ Commits on your local branches will not be affected."
 
                         let can_export = !tree_ish.trim().is_empty() && !output_path.trim().is_empty();
 
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_export {
+                        if enter_submits(ui) && can_export {
                             let t = tree_ish.trim().to_string();
                             let out = output_path.trim().to_string();
                             let pfx = prefix.trim().to_string();
@@ -2799,7 +2915,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_export, egui::Button::new("Export Archive"));
+                                let btn = ui.add_enabled(can_export, solid_button("Export Archive", Tone::Accent));
                                 if btn.clicked() {
                                     let t = tree_ish.trim().to_string();
                                     let out = output_path.trim().to_string();
@@ -2839,7 +2955,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("State:").color(text_dim()).font(font_small()));
+                            ui.label(egui::RichText::new("State:").color(text_secondary()).font(font_small()));
                             for state_opt in ["OPEN", "MERGED", "CLOSED", "ALL"] {
                                 let is_active = state_filter == state_opt;
                                 if ui.selectable_label(is_active, state_opt).clicked() {
@@ -2883,13 +2999,13 @@ Commits on your local branches will not be affected."
                             ui.add_space(20.0);
                             ui.vertical_centered(|ui| {
                                 if *provider == ctrlgit_core::ForgeProvider::None {
-                                    ui.label(egui::RichText::new("No GitHub or GitLab remote detected for this repository.").color(text_dim()));
-                                    ui.label(egui::RichText::new("Configure a GitHub or GitLab remote URL to browse and checkout Pull / Merge Requests.").font(font_small()).color(text_dim()));
+                                    ui.label(egui::RichText::new("No GitHub or GitLab remote detected for this repository.").color(text_secondary()));
+                                    ui.label(egui::RichText::new("Configure a GitHub or GitLab remote URL to browse and checkout Pull / Merge Requests.").font(font_small()).color(text_secondary()));
                                 } else if prs.is_empty() {
-                                    ui.label(egui::RichText::new(format!("No {item_title}s found for this repository.")).color(text_dim()));
-                                    ui.label(egui::RichText::new(format!("Fetched via `{cli_tool}` CLI or REST API.")).font(font_small()).color(text_dim()));
+                                    ui.label(egui::RichText::new(format!("No {item_title}s found for this repository.")).color(text_secondary()));
+                                    ui.label(egui::RichText::new(format!("Fetched via `{cli_tool}` CLI or REST API.")).font(font_small()).color(text_secondary()));
                                 } else {
-                                    ui.label(egui::RichText::new(format!("No {item_title}s match the active filter ({state_filter}).")).color(text_dim()));
+                                    ui.label(egui::RichText::new(format!("No {item_title}s match the active filter ({state_filter}).")).color(text_secondary()));
                                 }
                             });
                             ui.add_space(20.0);
@@ -2903,7 +3019,7 @@ Commits on your local branches will not be affected."
                                             let (badge_txt, badge_color) = match pr.state {
                                                 ctrlgit_core::PullRequestState::Open => {
                                                     if pr.is_draft {
-                                                        ("DRAFT", text_dim())
+                                                        ("DRAFT", text_secondary())
                                                     } else {
                                                         ("OPEN", success())
                                                     }
@@ -2961,20 +3077,20 @@ Commits on your local branches will not be affected."
                                                 egui::RichText::new(format!("{} -> {}", pr.head_ref, pr.base_ref))
                                                     .font(font_small())
                                                     .monospace()
-                                                    .color(text_dim())
+                                                    .color(text_secondary())
                                             );
                                             if !pr.author.is_empty() {
                                                 ui.label(
                                                     egui::RichText::new(format!("by {}", pr.author))
                                                         .font(font_small())
-                                                        .color(text_dim())
+                                                        .color(text_secondary())
                                                 );
                                             }
                                             if !pr.updated_at.is_empty() {
                                                 ui.label(
                                                     egui::RichText::new(format!("updated {}", pr.updated_at))
                                                         .font(font_small())
-                                                        .color(text_dim())
+                                                        .color(text_secondary())
                                                 );
                                             }
                                         });
@@ -2988,7 +3104,7 @@ Commits on your local branches will not be affected."
                             ui.label(
                                 egui::RichText::new(format!("Showing {} of {} {item_title}(s)", filtered_prs.len(), prs.len()))
                                     .font(font_small())
-                                    .color(text_dim())
+                                    .color(text_secondary())
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("Close").clicked() {
@@ -3012,7 +3128,7 @@ Commits on your local branches will not be affected."
                         }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Stay (Esc)").clicked() {
+                            if safe_choice(ui, "Stay (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3065,7 +3181,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3110,7 +3226,7 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel (Esc)").clicked() {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3130,6 +3246,9 @@ Commits on your local branches will not be affected."
                     }
                 }
             });
+        if let Some(shown) = shown {
+            modal_layer(ctx, shown.response.layer_id, focus_now);
+        }
     }
 
     if let Some(next) = next_modal {

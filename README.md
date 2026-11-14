@@ -188,6 +188,7 @@ ctrlgit-app/
 | **Toggle Reflog Timeline** | `Ctrl + H` | Global: inspect reflog history and restore |
 | **Navigate Files / Lists** | `↑` / `↓` | Inspector / Diff Viewer / Reflog / Compare / Settings |
 | **Previous / Next File** | `Alt + ↑` / `Alt + ↓` | Diff Viewer / File View / Compare |
+| **Stage / Unstage the File Shown, Then the Next** | `Space` | Working Changes |
 | **Previous / Next Change** | `Shift + F7` / `F7` | Diff Viewer, Compare; conflicts in the merge tool, also from its Output and find bar |
 | **Hide / Show Reference** | Left-Click Eye Icon on Row / Section | Sidebar (Local, Remote, Tags, Stashes) |
 | **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
@@ -204,7 +205,7 @@ ctrlgit-app/
 | **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
-| **Back to Parent Repository** | `Alt + Left` / `Alt + Up` | Submodule |
+| **Back to Parent Repository** | `Alt + Left` | Submodule |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view |

@@ -1941,3 +1941,366 @@ fn e2e_a_folder_stages_unstages_and_discards_everything_under_it() {
         }
     );
 }
+
+/// The commit button names the step that is missing. With a message typed and nothing staged
+/// it used to ask for a message all the same.
+#[test]
+fn e2e_the_commit_button_says_which_step_is_missing() {
+    run_isolated!("e2e_the_commit_button_says_which_step_is_missing", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        assert!(d.has("Stage files to commit"), "{:?}", d.visible_labels());
+
+        // A message alone does not make a commit: the button still asks for files, and
+        // Ctrl+Enter says so instead of doing nothing.
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("A message before anything is staged");
+        assert!(d.has("Stage files to commit"), "{:?}", d.visible_labels());
+        d.key(Key::Enter, Modifiers::CTRL);
+        assert!(
+            d.app
+                .status_message
+                .as_ref()
+                .is_some_and(|(message, _)| message.starts_with("Nothing is staged")),
+            "{:?}",
+            d.app.status_message
+        );
+        assert_eq!(
+            d.app.inspector_state.commit_message, "A message before anything is staged",
+            "the message stays"
+        );
+        assert_eq!(
+            git_stdout(&repo, &["log", "--format=%s"]).lines().count(),
+            2
+        );
+
+        // Staged with the message already there: the button commits.
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+        assert!(d.has("Commit changes to 1 file"));
+
+        // Staged and no message: now it is the summary that is missing.
+        d.app.inspector_state.commit_message.clear();
+        d.settle();
+        assert!(
+            d.has("Write a summary to commit"),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        d.app.inspector_state.commit_message = "Change bee".to_string();
+        d.settle();
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit", |app| {
+            app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+        });
+        // What was committed is said with its subject, as good news.
+        d.run_until("the commit to be told", |app| {
+            app.status_message
+                .as_ref()
+                .is_some_and(|(message, _)| message == "Changes committed\nChange bee")
+        });
+    });
+}
+
+/// The small buttons at the end of a file's row have a name: what they do and to which file.
+#[test]
+fn e2e_the_buttons_of_a_changed_files_row_are_named() {
+    run_isolated!("e2e_the_buttons_of_a_changed_files_row_are_named", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("edit a.txt");
+        let mut d = Driver::open(&repo);
+        d.click_label("Changes");
+        d.run_until("both changes", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.len() == 2)
+        });
+
+        // One file of two: the name tells the rows apart.
+        d.click_label("Stage dir/b.txt");
+        d.run_until("dir/b.txt to be staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.staged.iter().any(|f| f.path == "dir/b.txt")
+                    && r.working.unstaged.iter().any(|f| f.path == "a.txt")
+            })
+        });
+        assert_eq!(
+            git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+            "dir/b.txt"
+        );
+
+        d.click_label("Unstage dir/b.txt");
+        d.run_until("dir/b.txt to be unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty())
+        });
+
+        // Discarding from the row asks first, like every discard.
+        d.click_label("Discard changes… a.txt");
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { .. })
+        ));
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).expect("read a.txt"),
+            "one\ntwo\nthree\n"
+        );
+    });
+}
+
+/// A repository with two unstaged files, `a.txt` and `dir/b.txt`, on the Changes tab.
+fn two_changes(area: &Path) -> (PathBuf, Driver) {
+    let repo = fixture_repo(area);
+    fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("edit a.txt");
+    let mut d = Driver::open(&repo);
+    d.click_label("Changes");
+    d.run_until("both changes", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.unstaged.len() == 2)
+    });
+    (repo, d)
+}
+
+fn staged_names(repo: &Path) -> String {
+    git_stdout(repo, &["diff", "--cached", "--name-only"])
+        .trim()
+        .replace('\n', " ")
+}
+
+/// Space stages the file shown and shows the next one, so a review goes down the list from
+/// the keyboard; on a staged file it unstages.
+#[test]
+fn e2e_space_stages_the_file_shown_and_moves_on() {
+    run_isolated!("e2e_space_stages_the_file_shown_and_moves_on", |area| {
+        let (repo, mut d) = two_changes(area);
+        d.click_label("a.txt");
+        d.run_until("the diff of a.txt", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+
+        d.key(Key::Space, Modifiers::NONE);
+        d.run_until("a.txt to be staged", |app| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                r.working.staged.iter().any(|f| f.path == "a.txt") && r.working.unstaged.len() == 1
+            })
+        });
+        assert_eq!(staged_names(&repo), "a.txt");
+        let shown = d
+            .app
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .expect("a file shown");
+        assert_eq!(shown.path, "dir/b.txt", "the next unstaged file is shown");
+        assert!(!d.app.inspector_state.is_staged);
+
+        // The last one: staged too, and nothing is left to move on to.
+        d.key(Key::Space, Modifiers::NONE);
+        d.run_until("dir/b.txt to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.is_empty() && r.working.staged.len() == 2)
+        });
+        assert_eq!(staged_names(&repo), "a.txt dir/b.txt");
+
+        // On a staged file Space unstages it.
+        d.click_label("a.txt");
+        d.run_until("the staged diff of a.txt", |app| {
+            app.inspector_state.is_staged && app.inspector_state.diff_content.is_some()
+        });
+        d.key(Key::Space, Modifiers::NONE);
+        d.run_until("a.txt to be unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "a.txt"))
+        });
+        assert_eq!(staged_names(&repo), "dir/b.txt");
+    });
+}
+
+/// Space types a space in the commit message, and stages nothing from there.
+#[test]
+fn e2e_space_in_the_commit_message_is_a_space() {
+    run_isolated!("e2e_space_in_the_commit_message_is_a_space", |area| {
+        let (repo, mut d) = two_changes(area);
+        d.click_label("a.txt");
+        d.run_until("the diff of a.txt", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Two");
+        d.key(Key::Space, Modifiers::NONE);
+        d.type_text(" words");
+        d.settle();
+        assert_eq!(
+            staged_names(&repo),
+            "",
+            "nothing was staged from the message"
+        );
+        assert!(
+            d.app.inspector_state.commit_message.starts_with("Two"),
+            "{:?}",
+            d.app.inspector_state.commit_message
+        );
+        assert!(
+            d.app
+                .repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty())
+        );
+    });
+}
+
+/// A double click on a file's row is its + button (or its − in the staged list); two separate
+/// clicks only show its diff.
+#[test]
+fn e2e_a_double_click_on_a_changed_file_stages_it() {
+    run_isolated!("e2e_a_double_click_on_a_changed_file_stages_it", |area| {
+        let (repo, mut d) = two_changes(area);
+        let row = d.target("a.txt").expect("the row of a.txt");
+
+        // Two clicks a second apart are not a double click.
+        d.click(row);
+        d.click(row);
+        d.settle();
+        assert_eq!(staged_names(&repo), "");
+
+        d.double_click(row);
+        d.run_until("a.txt to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "a.txt"))
+        });
+        assert_eq!(staged_names(&repo), "a.txt");
+
+        // The file's name is in the open diff's bar too: the row is the one its − button is on.
+        let unstage = d.target("Unstage a.txt").expect("the staged row's button");
+        d.double_click(pos2(unstage.x - 60.0, unstage.y));
+        d.run_until("a.txt to be unstaged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.is_empty())
+        });
+        assert_eq!(staged_names(&repo), "");
+    });
+}
+
+/// With no lines selected, the open diff's header stages the whole file and shows the next.
+#[test]
+fn e2e_the_diff_header_stages_the_whole_file() {
+    run_isolated!("e2e_the_diff_header_stages_the_whole_file", |area| {
+        let (repo, mut d) = two_changes(area);
+        d.click_label("a.txt");
+        d.run_until("the diff of a.txt", |app| {
+            app.inspector_state.diff_content.is_some()
+        });
+        let stage = format!("{} Stage File", crate::icons::Codicon::Plus.glyph());
+        assert!(d.has(&stage), "{:?}", d.visible_labels());
+        d.click_label(&stage);
+        d.run_until("a.txt to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "a.txt"))
+        });
+        assert_eq!(staged_names(&repo), "a.txt");
+        assert_eq!(
+            d.app
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .map(|f| f.path.as_str()),
+            Some("dir/b.txt"),
+            "the review moves on"
+        );
+
+        // Discarding from the header asks first.
+        let discard = format!("{} Discard File…", crate::icons::Codicon::Discard.glyph());
+        d.click_label(&discard);
+        assert!(matches!(
+            d.app.prompt_modal,
+            Some(PromptModal::DestructiveConfirm { .. })
+        ));
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read dir/b.txt"),
+            "bee changed\n"
+        );
+    });
+}
+
+/// A commit git refuses is told beside the commit button, whole, until the next attempt.
+#[test]
+fn e2e_a_refused_commit_is_told_beside_the_button() {
+    run_isolated!("e2e_a_refused_commit_is_told_beside_the_button", |area| {
+        let repo = fixture_repo(area);
+        let hook = repo.join(".git/hooks/commit-msg");
+        fs::write(
+            &hook,
+            "#!/bin/sh\necho 'subject must reference a ticket' >&2\nexit 1\n",
+        )
+        .expect("write hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
+                .expect("make hook executable");
+        }
+        let mut d = Driver::open_trusted(&repo);
+        d.click_label("Changes");
+        d.click_label("Stage all");
+        d.run_until("the change to be staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+        });
+        d.click_label("Summary (Ctrl+Enter to commit)");
+        d.type_text("Update b");
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the commit to be refused", |app| {
+            app.local_jobs_pending == 0 && app.inspector_state.commit_error.is_some()
+        });
+        d.settle();
+        let error = d
+            .app
+            .inspector_state
+            .commit_error
+            .clone()
+            .expect("the refusal");
+        assert!(error.contains("subject must reference a ticket"), "{error}");
+        assert!(
+            d.has("Show Output") && d.has("Dismiss"),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(
+            d.has("Commit changes to 1 file"),
+            "the button stays in the panel under the note"
+        );
+        assert_eq!(d.layout_problems(), Vec::<String>::new());
+        // It is kept in the console's Messages too.
+        assert!(
+            d.app
+                .console_state
+                .messages
+                .iter()
+                .any(|note| note.kind == crate::console::NoteKind::Failure
+                    && note.text.contains("subject must reference a ticket")),
+            "{:?}",
+            d.app.console_state.messages
+        );
+
+        d.click_label("Show Output");
+        assert!(d.app.console_state.is_open);
+        d.click_label("Dismiss");
+        assert!(d.app.inspector_state.commit_error.is_none());
+    });
+}

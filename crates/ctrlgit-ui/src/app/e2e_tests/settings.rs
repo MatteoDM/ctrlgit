@@ -885,3 +885,25 @@ fn e2e_the_identity_applied_from_settings_says_when_git_refuses_it() {
         },
     );
 }
+
+/// A search of the settings that finds nothing says so and offers the way back.
+#[test]
+fn e2e_a_settings_search_without_results_says_so() {
+    run_isolated!("e2e_a_settings_search_without_results_says_so", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        d.key(Key::Comma, Modifiers::CTRL);
+        d.click_label("\u{E30C} Filter settings...");
+        d.type_text("font");
+        assert!(!d.has("No setting matches"), "a search with results");
+
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("zzqqxx");
+        assert!(d.has("No setting matches"), "{:?}", d.visible_labels());
+        assert_eq!(d.layout_problems(), Vec::<String>::new());
+
+        d.click_label("Clear Search");
+        assert!(d.app.settings_state.search_query.is_empty());
+        assert!(!d.has("No setting matches"));
+    });
+}

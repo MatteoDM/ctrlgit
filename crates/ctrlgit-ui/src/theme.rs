@@ -797,7 +797,9 @@ impl Palette {
             text_secondary: mix(c.text_primary, c.text_muted, 0.48),
             text_muted: c.text_muted,
             text_bright: c.text_bright,
-            text_dim: mix(c.text_muted, c.bg_primary, 0.2),
+            // A step below muted, and still readable: it is the colour of hints and
+            // secondary lines, on the hover and selection fills too.
+            text_dim: mix(c.text_muted, c.bg_primary, 0.1),
             accent: c.accent,
             accent_hover: mix(c.accent, c.text_bright, 0.2),
             focus_border: c.accent,
@@ -860,6 +862,16 @@ impl Palette {
         visuals.window_corner_radius = CornerRadius::same(WINDOW_RADIUS);
         visuals.menu_corner_radius = CornerRadius::same(WINDOW_RADIUS);
         visuals.text_cursor.stroke = Stroke::new(2.0, self.accent);
+        // One light source for everything that floats: straight down, soft, never skewed.
+        // Menus and popups sit close to the surface, windows and dialogs higher above it.
+        let shadow = |offset_y: i8, blur: u8, dark: u8, on_light: u8| egui::Shadow {
+            offset: [0, offset_y],
+            blur,
+            spread: 0,
+            color: Color32::from_black_alpha(if light { on_light } else { dark }),
+        };
+        visuals.popup_shadow = shadow(4, 16, 96, 36);
+        visuals.window_shadow = shadow(12, 32, 120, 48);
 
         let widgets = &mut visuals.widgets;
         widgets.noninteractive.bg_fill = self.bg_primary;
@@ -870,7 +882,9 @@ impl Palette {
         // `weak_bg_fill` is what buttons are filled with, `bg_fill` checkboxes and slider rails.
         widgets.inactive.bg_fill = self.bg_tertiary;
         widgets.inactive.weak_bg_fill = self.bg_tertiary;
-        widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        // The edge of a control at rest: it is all that draws an unticked checkbox, a radio
+        // button or an empty field on a panel, so it is a step stronger than a separator.
+        widgets.inactive.bg_stroke = Stroke::new(1.0, self.control_border());
         widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_primary);
 
         widgets.hovered.bg_fill = self.bg_hover;
@@ -900,8 +914,21 @@ impl Palette {
         }
 
         visuals.selection.bg_fill = self.bg_selected;
-        visuals.selection.stroke = Stroke::new(1.0, self.focus_border);
+        // egui writes selected text, and the label of a selected button, in this stroke's
+        // colour over `bg_selected`: the accent itself would be the fill's own hue.
+        visuals.selection.stroke = Stroke::new(1.0, self.on_selection());
         visuals
+    }
+
+    /// The colour of text over `bg_selected` (selected text in a field, a selected button's
+    /// label): the brightest text with a hint of the selection's blue.
+    pub const fn on_selection(&self) -> Color32 {
+        mix(self.info, self.text_bright, 0.8)
+    }
+
+    /// The outline of a control at rest (button, field, checkbox, radio button).
+    pub const fn control_border(&self) -> Color32 {
+        mix(self.border, self.text_muted, 0.4)
     }
 }
 
@@ -970,10 +997,76 @@ pub fn chrome_band<R>(
         .show(ui, add_contents)
 }
 
+/// The fill of a row of a list: the selection's when `selected`, the pointer's when only
+/// `hovered`, nothing otherwise. The selection wins, so the row that is open stays marked
+/// while the pointer is on it.
+pub fn paint_row_bg(painter: &egui::Painter, rect: egui::Rect, selected: bool, hovered: bool) {
+    let fill = if selected {
+        bg_selected()
+    } else if hovered {
+        bg_hover()
+    } else {
+        return;
+    };
+    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS), fill);
+}
+
+/// Width of the ring around the control that has the keyboard.
+pub const FOCUS_RING_WIDTH: f32 = 1.5;
+
+/// The ring around `rect` while `response` has the keyboard focus, for controls that paint
+/// themselves (icon buttons, toolbar buttons, tabs, colored buttons): egui's own widgets show
+/// focus through their visuals, these would show nothing.
+pub fn paint_focus_ring(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(RADIUS),
+            Stroke::new(FOCUS_RING_WIDTH, focus_border()),
+            egui::epaint::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Dims everything under a dialog. Call it every frame, right before showing the dialog's
+/// window, with an id of the dialog's own; `just_opened` on its first frame, which brings the
+/// backdrop above the windows already there. Then give the window to [`modal_layer`].
+pub fn modal_backdrop(ctx: &egui::Context, dialog: egui::Id, just_opened: bool) {
+    let screen = ctx.content_rect();
+    let backdrop = dialog.with("backdrop");
+    if just_opened {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, backdrop));
+    }
+    egui::Area::new(backdrop)
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(
+                screen,
+                egui::CornerRadius::ZERO,
+                Color32::from_black_alpha(if theme_is_light() { 70 } else { 110 }),
+            );
+        });
+}
+
+/// Keeps the pointer and the keyboard inside a dialog: nothing below `window`, the layer its
+/// window was shown on, answers a click or takes Tab while it shows. Call it every frame the
+/// dialog is shown, after [`modal_backdrop`]; `just_opened` brings the window above the
+/// backdrop when both were shown before.
+pub fn modal_layer(ctx: &egui::Context, window: egui::LayerId, just_opened: bool) {
+    if just_opened {
+        ctx.move_to_top(window);
+    }
+    ctx.memory_mut(|memory| memory.set_modal_layer(window));
+}
+
 /// Corner radius of buttons, inputs and other widgets.
 pub const RADIUS: u8 = 4;
 /// Corner radius of windows, menus and popups.
 pub const WINDOW_RADIUS: u8 = 6;
+/// Space between a window's edge and what it holds.
+pub const DIALOG_MARGIN: i8 = 12;
 
 pub fn paint_azzurrino_selection(painter: &egui::Painter, rect: egui::Rect) {
     painter.rect_filled(rect, egui::CornerRadius::same(2), selection_bg());
@@ -1011,6 +1104,8 @@ pub fn configure_theme(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = egui::vec2(8.0, 3.0);
         style.spacing.menu_margin = egui::Margin::same(6);
+        // A dialog's text and buttons keep their distance from its edge.
+        style.spacing.window_margin = egui::Margin::same(DIALOG_MARGIN);
     });
     // One mouse-wheel notch moves 100 points, like Chromium (and so GitKraken or VS Code):
     // egui's 40 is little more than one graph row. Trackpads report points and are unaffected.
@@ -1115,6 +1210,8 @@ pub fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
 static UI_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4180_0000); // 16.0f32
 /// The size the interface was drawn for: text and the boxes around it scale from it.
 const DESIGN_UI_FONT_SIZE: f32 = 13.0;
+/// The size of small text at the design size: `font_small` and egui's `Small` text style.
+const SMALL_TEXT_SIZE: f32 = 11.5;
 
 /// Applies the interface font size (clamped, as hand-edited values are) to the helpers below
 /// and to egui's text styles. Cheap to call every frame: it changes the style only when the
@@ -1136,7 +1233,16 @@ pub fn set_ui_font_size(ctx: &egui::Context, size: f32) {
     ctx.all_styles_mut(|style| {
         style.text_styles = egui::style::default_text_styles()
             .into_iter()
-            .map(|(text_style, font)| (text_style, FontId::new(font.size * scale, font.family)))
+            .map(|(text_style, font)| {
+                // egui's small text is 9 points, under what reads at a glance: `.small()`
+                // buttons and labels take the size of the app's own small text.
+                let size = if text_style == egui::TextStyle::Small {
+                    SMALL_TEXT_SIZE
+                } else {
+                    font.size
+                };
+                (text_style, FontId::new(size * scale, font.family))
+            })
             .collect();
     });
 }
@@ -1176,7 +1282,7 @@ pub fn font_body() -> FontId {
 }
 
 pub fn font_small() -> FontId {
-    FontId::proportional(11.5 * ui_font_scale())
+    FontId::proportional(SMALL_TEXT_SIZE * ui_font_scale())
 }
 
 #[cfg(test)]
@@ -1278,6 +1384,15 @@ mod tests {
             assert!(
                 contrast(c.text_muted, c.bg_primary) >= 3.0,
                 "{name}: muted text"
+            );
+            let palette = Palette::derive(c);
+            assert!(
+                contrast(palette.on_selection(), c.bg_selected) >= 4.5,
+                "{name}: selected text in a field"
+            );
+            assert!(
+                contrast(palette.control_border(), c.chrome) >= 1.5,
+                "{name}: the outline of an unticked checkbox on a side panel"
             );
             assert!(contrast(c.text_primary, c.code_bg) >= 4.5, "{name}: code");
             let on_accent = text_on(c.accent);

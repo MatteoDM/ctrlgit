@@ -16,8 +16,71 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Syntax colours in the conflict merge tool.** A, B and the Output are coloured by the file's
   language, as the diff and the editor are. The colours are found on the syntax thread, so a long
   file shows plain for a moment and nothing waits for them.
+- **A branch or tag name git would refuse is said while you type it**, under the field (*A name
+  can't contain spaces: use "-" or "_"*), in Create Branch, Rename Branch, Branch from Stash and
+  Create Tag. The dialog stays open with the name to fix; it used to close, fail in the status
+  bar and lose what was typed.
+- **Commits to pull show on the toolbar**: *Pull ↓3*, highlighted, as *Push ↑2* already showed
+  the ones to send (now highlighted too). A button set to *Fetch All* keeps its name, and its
+  tooltip says how many commits wait and that the pull is under the arrow beside it.
+- **A first window that says what to do**: with no repository open, *Open a Repository…* and
+  *Clone or Create One…* in the middle of the window, and a toolbar that is dimmed instead of
+  offering actions that could only fail.
+- The length of a commit summary shows beside it once it passes 50 characters, in the warning
+  colour past 72.
+- The small buttons at the end of a changed file's row say what they do on hover (*Stage*,
+  *Unstage*, *Discard changes…*) and have a name for screen readers.
+- **Review the working changes from the keyboard.** `Space` stages the file shown (or the files
+  selected) and shows the next one; on a staged file it unstages. A double click on a file's row
+  does what its + or − button does.
+- **The whole file from its diff.** With no lines selected, a wide enough bar over a working-tree
+  diff has *Stage File* and *Discard File…* (or *Unstage File*), and moves on to the next file.
+- **A refused commit is told beside the commit button**: what to do when the cause is known
+  (no identity, a signing key, a hook), git's own words in full, *Show Output* for the console.
+  It stays until the next attempt; the status bar used to show its first words for 15 seconds.
+- **Messages** tab in the Git Console: everything the status bar said, with its time, kept (the
+  last 200). A message showed for a few seconds and the next one replaced it.
+- **View menu** with what had only a key: Command Palette, Go to File, Find in Graph, the
+  panels, Word Wrap, zoom and the list of keyboard shortcuts, each with its key beside it. On a
+  narrow window it is at the end of the File menu, so the branch keeps its place on the bar.
+  *Undo* and *Redo* are in the Repository menu with their keys.
+- A name already taken (*A branch named 'topic' already exists*) is said in the dialog too.
+- An empty graph says why it is empty (*No commits to show*) instead of headers over nothing.
+- Settings: a search that finds nothing says so, with *Clear Search*.
 
 ### Changed
+- **Dialogs are modal.** The window behind a dialog is dimmed and no longer answers clicks or
+  takes Tab while it asks: a click on *Stash* under an open *Create Branch* used to stash.
+- **Enter in a dialog belongs to what has the keyboard.** On a *Cancel* reached with Tab it
+  cancels (it used to submit behind the button as well); a confirmation opens with its safe
+  answer focused, so Enter and Space keep your work; an Enter the dialog can't accept leaves the
+  keyboard in the field.
+- **Renaming a branch or a remote starts from its name**, selected: type to replace it, or press
+  an arrow key to edit it.
+- **The commit button names the step that is missing**: *Stage files to commit*, *Write a
+  summary to commit* or *Nothing to commit*, with the reason on hover. With a message typed and
+  nothing staged it used to ask for a message. `Ctrl+Enter` that can't commit says why in the
+  status bar.
+- **Red means the work is thrown away, and only that.** *Discard all* is the red button of the
+  Unstaged list (it was plain), *Unstage all* no longer is (it loses nothing).
+- A commit is told with its subject (*Changes committed · Add the parser*), and what went well
+  shows green with a check mark in the status bar; a failure gets more of the bar to be read
+  whole.
+- The main action of a dialog is its one solid button; colored buttons and the toolbar's icons
+  now show when they are hovered, pressed or have the keyboard.
+- Dialogs have more room around their text, which is no longer dimmed; menus and windows cast a
+  soft shadow straight down; unticked checkboxes, radio buttons and empty fields have a visible
+  outline; selected text in a field is readable on every theme.
+- The Repository Management window (Open, Clone, Init) is modal like the dialogs.
+- The command palette follows the interface's font size (it was fixed at 13 px in a 16 px app),
+  and so do `small` buttons, which were drawn 9 points tall.
+- One look for the selected row in the palette, the Settings categories and the stashes; the
+  stash that is open stays marked while the pointer is on it.
+- Choosing what the toolbar's Fetch button does says so in the status bar (nothing runs on the
+  choice itself, as before).
+- The *Remote* section of the sidebar shows without remotes too, with *Add* in it; a branch that
+  has both commits to push and to pull is marked in the warning colour, not the green of "only
+  to push"; a branch's tooltip says that a double-click checks it out.
 - **The edit mode starts where the caret was.** Opening a file for editing from its diff or its
   view puts the caret on the same line and column clicked there, scrolled into view, with the
   keyboard on it: typing goes there straight away. In a diff's File mode `Alt+↑`/`Alt+↓` still
@@ -32,6 +95,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   it took the focus away again on the same frame. *Edit* from the Files tree or a file list also
   no longer jumps to the line of the last diff shown, which was another file's, and neither does
   the File mode of the next diff opened.
+- **Settings said "Saved" when the file could not be written** (a read-only or locked
+  `config.json`): the changes were lost at the next start without a word. A failed save now
+  shows *Settings not saved*, with the file and the reason on hover, until a save works.
+- Wrong shortcut hints: *Return to the main repository* is `Alt+Left` (the menu and the tooltip
+  said `Alt+Up`, which goes to the previous file); the command palette showed the Git Console's
+  key for the Terminal drawer, which has none; Redo's tooltip now gives `Ctrl+Y`.
 
 ## [0.19.0] - 2026-11-13
 

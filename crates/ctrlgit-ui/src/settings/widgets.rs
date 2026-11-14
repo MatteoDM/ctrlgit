@@ -3,12 +3,18 @@
 
 use super::*;
 
+/// Where the cards drawn this frame are counted, for the search that finds none.
+pub(super) fn cards_drawn_id() -> egui::Id {
+    egui::Id::unique("ctrlgit_settings_cards_drawn")
+}
+
 pub(super) fn card_frame<R>(
     ui: &mut Ui,
     title: &str,
     subtitle: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    ui.data_mut(|data| *data.get_temp_mut_or_default::<usize>(cards_drawn_id()) += 1);
     ui.add_space(6.0);
     // Raised out of the content well: the chrome's color.
     let frame = egui::Frame::new()

@@ -105,24 +105,7 @@ impl CtrlGitApp {
                                     self.request_file_diff(diff_source, &file, true);
                                 }
                                 InspectorAction::SelectWorkingFile { file, is_staged } => {
-                                    // The other section's selection goes: one section
-                                    // at a time holds the selected files.
-                                    if is_staged {
-                                        self.inspector_state.selected_files.clear();
-                                    } else {
-                                        self.inspector_state.selected_staged_files.clear();
-                                    }
-                                    self.inspector_state.conflict_editor = None;
-                                    self.inspector_state.selected_file = Some(file.clone());
-                                    self.inspector_state.is_working_tree = true;
-                                    self.inspector_state.is_staged = is_staged;
-                                    self.inspector_state.diff_selection.clear();
-                                    let diff_source = if is_staged {
-                                        DiffSource::Staged
-                                    } else {
-                                        DiffSource::Unstaged
-                                    };
-                                    self.request_file_diff(diff_source, &file, true);
+                                    self.select_working_file(file, is_staged);
                                 }
                                 InspectorAction::SelectConflictFile(file) => {
                                     self.open_conflict_file(file);
@@ -147,22 +130,8 @@ impl CtrlGitApp {
                                 InspectorAction::RestartConflicts(paths) => {
                                     self.prompt_modal = Some(PromptModal::RestartConflictsConfirm { paths });
                                 }
-                                InspectorAction::StageFiles(paths) => {
-                                    self.queue_local_job("Staging", None, move |root| {
-                                        stage_files(root, &paths)
-                                            .map(|_| format!("Staged {} file(s)", paths.len()))
-                                            .map_err(|e| format!("Stage failed: {}", e))
-                                    });
-                                }
-                                InspectorAction::UnstageFiles(paths) => {
-                                    let count = paths.len();
-                                    let paths = self.with_renamed_from(paths);
-                                    self.queue_local_job("Unstaging", None, move |root| {
-                                        unstage_files(root, &paths)
-                                            .map(|_| format!("Unstaged {count} file(s)"))
-                                            .map_err(|e| format!("Unstage failed: {}", e))
-                                    });
-                                }
+                                InspectorAction::StageFiles(paths) => self.stage_paths(paths),
+                                InspectorAction::UnstageFiles(paths) => self.unstage_paths(paths),
                                 InspectorAction::DiscardFiles(paths) => {
                                     // From the unstaged list: what is staged stays staged,
                                     // so a staged rename's old name is left alone too.
@@ -283,6 +252,7 @@ impl CtrlGitApp {
                                         // commits exactly what was staged before the click.
                                         let (summary, description) =
                                             crate::inspector::panel_kit::split_message(&message);
+                                        let done = commit_done_message(&summary, amend);
                                         let follow_up = JobFollowUp::Commit { summary, description };
                                         let gpg_sign_opt = if gpg_sign {
                                             Some(true)
@@ -299,10 +269,15 @@ impl CtrlGitApp {
                                                 signoff,
                                                 gpg_sign_opt,
                                             )
-                                            .map(|_| "Changes committed".to_string())
+                                            .map(|_| done)
                                             .map_err(|e| format!("Commit failed: {}", e))
                                         });
                                     }
+                                }
+                                InspectorAction::CommitBlocked(reason) => self.set_status(reason),
+                                InspectorAction::ShowGitConsole => {
+                                    self.console_state.is_open = true;
+                                    self.terminal_state.is_open = false;
                                 }
                                 InspectorAction::AmendToggled(amend) => self.amend_toggled(amend),
                                 InspectorAction::RewordCommitPrompt { hash } => {
@@ -563,7 +538,18 @@ impl CtrlGitApp {
                     let editing = self.diff_file_mode && is_working_tree;
 
                     let context = self.diff_context();
-                    let (back, file_step) = toolbar::bar(ui, "diff_bar", |ui| {
+                    // The buttons for the whole file show on a wide bar only. A bar remembers
+                    // how wide its controls were to choose between one row and two, so each
+                    // set of controls is a bar of its own: the narrow one would otherwise
+                    // keep the wide one's width and stay split.
+                    let whole_file_buttons =
+                        ui.available_width() >= ui_px(WHOLE_FILE_BUTTONS_FROM);
+                    let bar_id = if whole_file_buttons {
+                        "diff_bar_wide"
+                    } else {
+                        "diff_bar"
+                    };
+                    let (back, file_step) = toolbar::bar(ui, bar_id, |ui| {
                             if toolbar::close_button(ui, "Close diff (Esc)") {
                                 close_diff = true;
                             }
@@ -741,6 +727,60 @@ impl CtrlGitApp {
                                                 .map(|_| format!("Staged {} file(s)", paths.len()))
                                                 .map_err(|e| format!("Stage failed: {}", e))
                                         });
+                                    }
+                                }
+                            } else if is_working_tree
+                                && !editing
+                                && whole_file_buttons
+                                && self.inspector_state.conflict_editor.is_none()
+                            {
+                                // No lines selected: the buttons act on the whole file, and
+                                // the review moves on to the next one of the list. Only on a
+                                // bar wide enough to hold them on its row: a narrower one would
+                                // wrap, and take a row of code away for what Space and the
+                                // file's own row do as well. Whether the file is still one
+                                // of the list's is asked on the click: a scan of the list is
+                                // not for every frame.
+                                ui.separator();
+                                if is_staged {
+                                    // The icon is part of the name: the files' menus have a
+                                    // plain "Unstage File" of their own.
+                                    let unstage_btn = tinted_button(
+                                        format!("{} Unstage File", Codicon::Minus.glyph()),
+                                        warning(),
+                                    );
+                                    if ui
+                                        .add(unstage_btn)
+                                        .on_hover_text("Unstage this file and show the next staged one (Space)")
+                                        .clicked()
+                                        && self.is_listed_change(&file.path, true)
+                                    {
+                                        self.move_working_files(vec![file.path.clone()], true);
+                                    }
+                                } else {
+                                    let discard_btn = tinted_button(
+                                        format!("{} Discard File…", Codicon::Discard.glyph()),
+                                        danger(),
+                                    );
+                                    if ui
+                                        .add(discard_btn)
+                                        .on_hover_text("Discard this file's unstaged changes…")
+                                        .clicked()
+                                        && self.is_listed_change(&file.path, false)
+                                    {
+                                        self.request_destructive(DestructiveAction::DiscardFiles(vec![file.path.clone()]));
+                                    }
+                                    let stage_btn = tinted_button(
+                                        format!("{} Stage File", Codicon::Plus.glyph()),
+                                        success(),
+                                    );
+                                    if ui
+                                        .add(stage_btn)
+                                        .on_hover_text("Stage this file and show the next unstaged one (Space)")
+                                        .clicked()
+                                        && self.is_listed_change(&file.path, false)
+                                    {
+                                        self.move_working_files(vec![file.path.clone()], false);
                                     }
                                 }
                             }
@@ -1442,10 +1482,113 @@ impl CtrlGitApp {
                     });
                 });
             } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(egui::RichText::new("Open a Git repository to start").font(font_heading()).color(text_dim()));
+                // Nothing open: what the window is for, and the two ways in.
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.3).max(16.0));
+                    crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new("No repository open")
+                            .font(font_heading())
+                            .color(text_primary()),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new("Open a folder that holds one, or clone or create one.")
+                            .font(font_small())
+                            .color(text_muted()),
+                    );
+                    ui.add_space(14.0);
+                    if ui
+                        .add(crate::buttons::solid_button(
+                            "Open a Repository…",
+                            crate::buttons::Tone::Accent,
+                        ))
+                        .on_hover_text("Choose a repository's folder (Ctrl+O)")
+                        .clicked()
+                    {
+                        self.open_repository_dialog();
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .button("Clone or Create One…")
+                        .on_hover_text("Clone from a URL or an account, or start a new repository (Ctrl+Shift+O)")
+                        .clicked()
+                    {
+                        self.open_clone_dialog();
+                    }
                 });
             }
         });
+    }
+}
+
+/// From which width (at the design font size) the bar over a diff shows the buttons that
+/// stage or discard the whole file.
+const WHOLE_FILE_BUTTONS_FROM: f32 = 840.0;
+
+/// What the status bar says after a commit: that it happened, then which one. The subject goes
+/// on a line of its own: only a status's first line is read for whether it tells of a failure,
+/// so "fix: retry when the upload failed" stays good news.
+fn commit_done_message(summary: &str, amend: bool) -> String {
+    let done = if amend {
+        "Last commit amended"
+    } else {
+        "Changes committed"
+    };
+    match summary.trim() {
+        "" => done.to_string(),
+        subject => format!("{done}\n{subject}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_is_told_with_its_subject_on_a_line_of_its_own() {
+        assert_eq!(
+            commit_done_message("Add the parser", false),
+            "Changes committed\nAdd the parser"
+        );
+        assert_eq!(
+            commit_done_message("  Add the parser ", true),
+            "Last commit amended\nAdd the parser"
+        );
+        assert_eq!(commit_done_message(" ", false), "Changes committed");
+        // A subject that tells of a failure is still a commit that worked.
+        let told = commit_done_message("fix: retry when the upload failed", false);
+        assert!(!is_failure_status(&told), "{told}");
+        assert!(is_success_status(&told), "{told}");
+    }
+
+    #[test]
+    fn good_news_and_failures_are_told_apart() {
+        for done in [
+            "Push completed",
+            "Changes committed",
+            "Last commit amended",
+            "Created tag 'v1'",
+            "Renamed 'a' to 'b'",
+        ] {
+            assert!(is_success_status(done), "{done}");
+            assert!(!is_failure_status(done), "{done}");
+        }
+        for failed in [
+            "Push failed: no route",
+            "Could not stage a.txt",
+            "Error: locked",
+        ] {
+            assert!(!is_success_status(failed), "{failed}");
+            assert!(is_failure_status(failed), "{failed}");
+        }
+        for news in ["Fetching…", "Nothing is staged: stage the files"] {
+            assert!(!is_success_status(news), "{news}");
+            assert!(!is_failure_status(news), "{news}");
+        }
+        assert_eq!(commits(1), "1 commit");
+        assert_eq!(commits(0), "0 commits");
+        assert_eq!(commits(12), "12 commits");
     }
 }

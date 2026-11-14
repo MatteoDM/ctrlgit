@@ -1423,7 +1423,22 @@ impl CtrlGitApp {
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status_message = Some((msg.into(), Instant::now()));
+        let msg = msg.into();
+        // Kept for the console's Messages tab: the bar shows a message for seconds, and the
+        // next one replaces it.
+        let kind = if is_failure_status(&msg) {
+            crate::console::NoteKind::Failure
+        } else if is_success_status(&msg) {
+            crate::console::NoteKind::Success
+        } else {
+            crate::console::NoteKind::Info
+        };
+        self.console_state.note(
+            chrono::Local::now().format("%H:%M:%S").to_string(),
+            &msg,
+            kind,
+        );
+        self.status_message = Some((msg, Instant::now()));
     }
 
     /// The pull mode, autostash and Auto-Prune chosen in Settings, used by every Pull but the
@@ -1709,7 +1724,7 @@ impl CtrlGitApp {
     pub fn open_rename_remote(&mut self, remote_name: &str) {
         self.prompt_modal = Some(PromptModal::RenameRemote {
             old: remote_name.to_string(),
-            new: String::new(),
+            new: remote_name.to_string(),
         });
     }
 
@@ -1936,13 +1951,23 @@ impl CtrlGitApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
 
-                let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", true, compact)
+                // Without a repository there is nothing these could act on.
+                let has_repo = self.repo_state.is_some();
+                // What the current branch has to push and to pull.
+                let (ahead, behind) = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.branches.iter().find(|branch| branch.current))
+                    .and_then(|branch| branch.upstream.as_ref())
+                    .map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
+
+                let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", has_repo, compact)
                     .on_hover_text("Undo the last commit, reset or checkout (Ctrl+Z)");
                 if undo_button.clicked() {
                     self.run_undo();
                 }
                 let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
-                    .on_hover_text("Redo what the last Undo reverted");
+                    .on_hover_text("Redo what the last Undo reverted (Ctrl+Y)");
                 if redo_button.clicked() {
                     self.run_redo();
                 }
@@ -1955,8 +1980,34 @@ impl CtrlGitApp {
                 } else {
                     (Codicon::RepoPull, "Pull")
                 };
-                let fetch_button = toolbar_button(ui, icon, label, true, compact)
-                    .on_hover_text(mode.menu_label());
+                // Commits waiting on the remote show on the button that brings them in, as
+                // Push shows the ones to send. A button set to Fetch All would not: there the
+                // tooltip says where the pull is.
+                let pulls = mode != ToolbarFetchMode::FetchAll;
+                let fetch_text = if behind > 0 && pulls {
+                    format!("{label} ↓{behind}")
+                } else {
+                    label.to_string()
+                };
+                let fetch_tooltip = match (behind > 0, pulls) {
+                    (true, true) => format!("{}\n{} to pull", mode.menu_label(), commits(behind)),
+                    (true, false) => format!(
+                        "{}\n{} to pull: choose a Pull from the arrow beside this button",
+                        mode.menu_label(),
+                        commits(behind)
+                    ),
+                    (false, _) => mode.menu_label().to_string(),
+                };
+                let fetch_button = toolbar_button_with(
+                    ui,
+                    icon,
+                    &fetch_text,
+                    label,
+                    has_repo,
+                    compact,
+                    behind > 0 && pulls,
+                )
+                .on_hover_text(fetch_tooltip);
                 if fetch_button.clicked() {
                     self.run_toolbar_fetch(mode);
                 }
@@ -1985,6 +2036,10 @@ impl CtrlGitApp {
                         if ui.add(egui::Button::selectable(selected, text)).clicked() {
                             self.config.toolbar_fetch_action = option.config_value().to_string();
                             let _ = ctrlgit_core::config::save_config(&self.config);
+                            self.set_status(format!(
+                                "The toolbar button now runs: {}",
+                                option.menu_label()
+                            ));
                             ui.close();
                         }
                     }
@@ -1999,8 +2054,10 @@ impl CtrlGitApp {
                         Some(upstream) if upstream.ahead > 0 => (
                             format!("Push ↑{}", upstream.ahead),
                             format!(
-                                "Push {} commit(s) to {} ({} commit(s) to pull); right-click to force push",
-                                upstream.ahead, upstream.name, upstream.behind
+                                "Push {} to {} ({} to pull); right-click to force push",
+                                commits(upstream.ahead),
+                                upstream.name,
+                                commits(upstream.behind)
                             ),
                         ),
                         Some(upstream) => (
@@ -2020,8 +2077,16 @@ impl CtrlGitApp {
                         "Push current branch; first push sets an upstream if needed".to_string(),
                     ),
                 };
-                let push_button = toolbar_button(ui, Codicon::RepoPush, &push_label, true, compact)
-                    .on_hover_text(&push_tooltip);
+                let push_button = toolbar_button_with(
+                    ui,
+                    Codicon::RepoPush,
+                    &push_label,
+                    &push_label,
+                    has_repo,
+                    compact,
+                    ahead > 0,
+                )
+                .on_hover_text(&push_tooltip);
                 if push_button.clone().clicked() {
                     self.run_git_action_async("Push", |root| {
                         push(&root, None).map_err(|error| error.to_string())
@@ -2046,7 +2111,7 @@ impl CtrlGitApp {
                     }
                 });
 
-                let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", true, compact)
+                let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", has_repo, compact)
                     .on_hover_text("Create a branch at HEAD");
                 if branch_button.clicked() {
                     self.prompt_modal = Some(PromptModal::CreateBranch {
@@ -2132,7 +2197,7 @@ impl CtrlGitApp {
                 }
 
                 ui.separator();
-                let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", true, compact)
+                let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", has_repo, compact)
                     .on_hover_text("Open a system terminal in the repository root");
                 if terminal_button.clicked()
                     && let Err(e) = open_terminal(&self.repo_root) {
@@ -2140,7 +2205,7 @@ impl CtrlGitApp {
                     }
                 if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                     let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
-                    let editor_button = toolbar_button(ui, Codicon::Code, "Editor", true, compact)
+                    let editor_button = toolbar_button(ui, Codicon::Code, "Editor", has_repo, compact)
                         .on_hover_text(format!("Open the repository in {editor_name}"));
                     if editor_button.clicked() {
                         match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
@@ -2149,7 +2214,7 @@ impl CtrlGitApp {
                         }
                     }
                 }
-                let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", true, compact)
+                let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", has_repo, compact)
                     .on_hover_text("Open the repository folder in the file manager");
                 if folder_button.clicked() {
                     self.set_status("Opened repository in file manager");
@@ -2170,7 +2235,7 @@ impl CtrlGitApp {
                     }
                     self.render_graph_search(ui);
                 } else {
-                    let search_button = toolbar_button(ui, Codicon::Search, "Search", true, compact)
+                    let search_button = toolbar_button(ui, Codicon::Search, "Search", has_repo, compact)
                         .on_hover_text("Find commits by message, author or hash (Ctrl+F)");
                     if search_button.clicked() {
                         self.graph_search_open = true;
@@ -2925,6 +2990,7 @@ impl CtrlGitApp {
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
             JobFollowUp::Commit { .. } => {
+                self.inspector_state.commit_error = None;
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
                 self.inspector_state.amend = false;
                 self.inspector_state.amend_prefill = None;
@@ -3944,15 +4010,16 @@ impl eframe::App for CtrlGitApp {
                     } else {
                         ui.vertical_centered(|ui| {
                             ui.add_space(30.0);
-                            ui.label(egui::RichText::new("No repository opened").color(text_dim()));
-                            ui.horizontal(|ui| {
-                                if ui.button("Open Repository…").clicked() {
-                                    self.open_repository_dialog();
-                                }
-                                if ui.button("Clone Repository…").clicked() {
-                                    self.open_clone_dialog();
-                                }
-                            });
+                            // The ways in are in the middle of the window (`render_graph_tab`):
+                            // two buttons side by side never fitted this panel's width.
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("Branches, tags and stashes show here")
+                                        .font(font_small())
+                                        .color(text_muted()),
+                                )
+                                .wrap(),
+                            );
                         });
                     }
                 });
@@ -4048,6 +4115,7 @@ impl eframe::App for CtrlGitApp {
             &self.clone_dest_pick_tx,
             &self.patch_file_pick_tx,
             &mut run,
+            self.repo_state.as_ref(),
         );
         match run {
             Some(DialogRun::Job(QueuedJob {
@@ -4533,6 +4601,38 @@ fn config_problem_message(problem: &ConfigProblem) -> String {
         Some(backup) => format!("{what} The file as it was is in {}.", backup.display()),
         None => what,
     }
+}
+
+/// "1 commit", "3 commits": a count said the way it is read.
+fn commits(count: i32) -> String {
+    if count == 1 {
+        "1 commit".to_string()
+    } else {
+        format!("{count} commits")
+    }
+}
+
+/// Whether a status message tells of something done, to show it as good news rather than as
+/// plain information: "Push completed", "Changes committed", "Created tag 'v1'".
+fn is_success_status(message: &str) -> bool {
+    let first = message.lines().next().unwrap_or_default();
+    !is_failure_status(message)
+        && ([" completed", " committed", " amended", " aborted"]
+            .iter()
+            .any(|end| first.ends_with(end))
+            || [
+                "Created ",
+                "Renamed ",
+                "Deleted ",
+                "Removed ",
+                "Discarded ",
+                "Reset ",
+                "Skipped ",
+                "Unlocked ",
+                "Opened in ",
+            ]
+            .iter()
+            .any(|start| first.starts_with(start)))
 }
 
 /// Whether a status-bar message says that something failed: shown in red, longer, and a click
@@ -5435,6 +5535,7 @@ mod shortcuts;
 mod status_bar;
 mod tabs;
 mod top_bar;
+mod working_changes;
 pub use prompt_modal::*;
 use ref_picker::render_ref_picker;
 pub use reflog_view::ReflogState;

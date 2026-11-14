@@ -137,6 +137,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Step through files in Inspector and Diff preview, entries in Reflog, categories in Settings, or commits in Graph",
     },
     ShortcutDef {
+        keys: "Space",
+        action: "Stage / Unstage the File Shown",
+        context: "Working Changes",
+        description: "Stage the unstaged file shown (or the files selected), or unstage a staged one, and show the next file of the list",
+    },
+    ShortcutDef {
         keys: "Alt + Up  /  Alt + Down",
         action: "Previous / Next File",
         context: "Diff / Compare / File View",
@@ -199,6 +205,14 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
 ];
 
 pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
+    // A search no shortcut matches shows no card: headers over an empty table said nothing,
+    // and kept the page from saying that the search found nothing.
+    let shows = |sc: &ShortcutDef| {
+        matches_filter(filter, &[sc.keys, sc.action, sc.context, sc.description])
+    };
+    if filter.is_some() && !SHORTCUTS.iter().any(shows) {
+        return;
+    }
     card_frame(
         ui,
         "Keyboard & Navigation Shortcuts",
@@ -232,10 +246,7 @@ pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
 
                     // Rows
                     for sc in SHORTCUTS {
-                        if !matches_filter(
-                            filter,
-                            &[sc.keys, sc.action, sc.context, sc.description],
-                        ) {
+                        if !shows(sc) {
                             continue;
                         }
 

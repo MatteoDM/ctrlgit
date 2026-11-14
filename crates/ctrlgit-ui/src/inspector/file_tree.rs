@@ -1291,19 +1291,30 @@ pub fn render_working_tree_node(
                 },
             );
 
+            // A double click on the row is its button on the right, for a hand already on it.
+            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+                let paths = vec![file.path.clone()];
+                action = Some(if is_staged {
+                    InspectorAction::UnstageFiles(paths)
+                } else {
+                    InspectorAction::StageFiles(paths)
+                });
+            }
+
             // Quick action buttons on right
             if is_staged {
                 let btn_rect = Rect::from_min_size(
                     pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
                     vec2(16.0, 16.0),
                 );
-                let btn_resp = ui.allocate_rect(btn_rect, Sense::click());
-                if btn_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(btn_rect, CornerRadius::same(2), bg_active());
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                paint_codicon(ui.painter(), btn_rect, Codicon::Minus, text_muted());
+                let btn_resp = row_action_button(
+                    ui,
+                    btn_rect,
+                    Codicon::Minus,
+                    text_muted(),
+                    "Unstage",
+                    &file.path,
+                );
                 if btn_resp.clicked() {
                     action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                 }
@@ -1312,13 +1323,14 @@ pub fn render_working_tree_node(
                     pos2(row_rect.right() - 38.0, row_rect.center().y - 8.0),
                     vec2(16.0, 16.0),
                 );
-                let disc_resp = ui.allocate_rect(disc_rect, Sense::click());
-                if disc_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(disc_rect, CornerRadius::same(2), bg_active());
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                paint_codicon(ui.painter(), disc_rect, Codicon::Discard, danger());
+                let disc_resp = row_action_button(
+                    ui,
+                    disc_rect,
+                    Codicon::Discard,
+                    danger(),
+                    "Discard changes…",
+                    &file.path,
+                );
                 if disc_resp.clicked() {
                     action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
                 }
@@ -1327,13 +1339,8 @@ pub fn render_working_tree_node(
                     pos2(row_rect.right() - 18.0, row_rect.center().y - 8.0),
                     vec2(16.0, 16.0),
                 );
-                let plus_resp = ui.allocate_rect(plus_rect, Sense::click());
-                if plus_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(plus_rect, CornerRadius::same(2), bg_active());
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                paint_codicon(ui.painter(), plus_rect, Codicon::Plus, success());
+                let plus_resp =
+                    row_action_button(ui, plus_rect, Codicon::Plus, success(), "Stage", &file.path);
                 if plus_resp.clicked() {
                     action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                 }

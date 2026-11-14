@@ -614,8 +614,8 @@ impl CtrlGitApp {
             }
             BranchAction::RenamePrompt(old) => {
                 self.prompt_modal = Some(PromptModal::RenameBranch {
+                    new: old.clone(),
                     old,
-                    new: String::new(),
                 });
             }
             BranchAction::CopyName(name) => {
