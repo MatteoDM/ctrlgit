@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-11-14
+
 ### Added
 - **Syntax colours in the conflict merge tool.** A, B and the Output are coloured by the file's
   language, as the diff and the editor are. The colours are found on the syntax thread, so a long
@@ -1808,7 +1810,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.16.0...v0.17.0
