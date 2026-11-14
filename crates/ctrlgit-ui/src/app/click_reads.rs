@@ -1,7 +1,7 @@
 //! Reads that a click asks for (a commit message, a rebase plan, the reflog, a file as
 //! committed): git runs on a thread and the answer is applied in `logic()`, so the frame of the
 //! click starts no git process and the window does not stop while git starts (100 ms to a
-//! second under an antivirus; docs/CODE_REVIEW_2026-11.md, 2.8).
+//! second under an antivirus; docs/reviews/CODE_REVIEW_2026-11.md, 2.8).
 
 use super::CtrlGitApp;
 

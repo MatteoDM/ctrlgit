@@ -70,7 +70,7 @@ fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
 fn e2e_a_rejected_push_offers_pull_before_force() {
     run_isolated!("e2e_a_rejected_push_offers_pull_before_force", |area| {
         // A colleague pushed first. The rejected push used to open the force push dialog
-        // straight away; the way forward is a pull (docs/GIT_SEMANTICS_AUDIT.md, 3).
+        // straight away; the way forward is a pull (docs/reviews/GIT_SEMANTICS_AUDIT.md, 3).
         let origin = area.join("origin.git");
         git(
             area,
@@ -166,7 +166,7 @@ fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
         "e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push",
         |area| {
             // A branch created from origin/main tracks it: `git push` refuses with
-            // push.default=simple, and used to end in an error (docs/GIT_SEMANTICS_AUDIT.md, 26).
+            // push.default=simple, and used to end in an error (docs/reviews/GIT_SEMANTICS_AUDIT.md, 26).
             let origin = area.join("origin.git");
             git(
                 area,
@@ -252,7 +252,7 @@ fn e2e_git_and_ssh_questions_are_answered_in_a_dialog() {
         "e2e_git_and_ssh_questions_are_answered_in_a_dialog",
         |area| {
             // git and ssh used to fail at once when a remote wanted a password, a key its
-            // passphrase or an unknown host a confirmation (docs/GIT_SEMANTICS_AUDIT.md, 23). The
+            // passphrase or an unknown host a confirmation (docs/reviews/GIT_SEMANTICS_AUDIT.md, 23). The
             // questions come as the askpass client sends them (apps/ctrlgit/tests/askpass.rs
             // covers git and ssh running it).
             let repo = fixture_repo(area);

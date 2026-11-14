@@ -251,7 +251,7 @@ fn pages_give_the_rows_of_a_full_read_in_process_and_with_git() {
             assert_pages_match_full_reads(&repo, limit, sizes, None, None);
             // Pages of one row ask for a full read after every row, and with git a full read
             // is a refresh of a dozen processes: with git they are checked without a filter
-            // or scope only, the other sizes with all of them (docs/CODE_REVIEW_2026-11.md, 8.6).
+            // or scope only, the other sizes with all of them (docs/reviews/CODE_REVIEW_2026-11.md, 8.6).
             if !in_process && limit == 1 {
                 continue;
             }

@@ -1264,7 +1264,7 @@ fn paint_command_row(
 /// The best 150 files for `pattern`, and every file it matches. `candidates` are the files a
 /// shorter start of `pattern` matched: a file `pattern` matches is among them (it holds the
 /// shorter pattern's characters in the same order), so typing one more letter searches what
-/// is left instead of every file of a large repository again (docs/CODE_REVIEW_2026-11.md, 6.5).
+/// is left instead of every file of a large repository again (docs/reviews/CODE_REVIEW_2026-11.md, 6.5).
 fn search_files(
     files: &[String],
     candidates: Option<Vec<usize>>,

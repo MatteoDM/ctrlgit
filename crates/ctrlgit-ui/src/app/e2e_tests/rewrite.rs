@@ -721,7 +721,7 @@ fn e2e_a_plan_made_before_the_branch_changed_is_not_applied() {
         "e2e_a_plan_made_before_the_branch_changed_is_not_applied",
         |area| {
             // The todo is the plan: a commit made after it was read would be dropped by git, and
-            // the status bar said "completed" (docs/CODE_REVIEW_2026-11.md, 5.1).
+            // the status bar said "completed" (docs/reviews/CODE_REVIEW_2026-11.md, 5.1).
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
@@ -897,7 +897,7 @@ fn e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one() {
 
 #[test]
 fn e2e_reverting_a_merge_asks_which_parent_to_keep() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 15: git refuses to revert a merge without `-m`.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 15: git refuses to revert a merge without `-m`.
     run_isolated!("e2e_reverting_a_merge_asks_which_parent_to_keep", |area| {
         // The uncommitted change to dir/b.txt comes along: no commit here touches it.
         let repo = fixture_repo(area);
@@ -1037,7 +1037,7 @@ fn e2e_instant_squash_and_autosquash() {
 
 /// What a click reads with git (the plan of a rebase, a commit message, the reflog) is read on
 /// a thread: the click returns at once, and the dialog or list comes with the answer
-/// (docs/CODE_REVIEW_2026-11.md, 2.8).
+/// (docs/reviews/CODE_REVIEW_2026-11.md, 2.8).
 #[test]
 fn e2e_clicks_read_git_on_a_thread() {
     run_isolated!("e2e_clicks_read_git_on_a_thread", |area| {

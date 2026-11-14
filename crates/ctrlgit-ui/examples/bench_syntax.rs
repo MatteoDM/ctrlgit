@@ -27,7 +27,7 @@ fn main() {
             "crates/ctrlgit-ui/src/inspector/diff_view.rs",
             "Cargo.lock",
             "scripts/bench_repos.py",
-            "docs/GIT_SEMANTICS_AUDIT.md",
+            "docs/reviews/GIT_SEMANTICS_AUDIT.md",
         ]
         .iter()
         .map(|p| root.join(p))

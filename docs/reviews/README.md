@@ -1,0 +1,29 @@
+# Revisioni e piani chiusi
+
+L'archivio delle revisioni del codice, degli audit e dei piani di lavoro di CtrlGit. Sono
+documenti chiusi: ogni punto è corretto, accettato con il motivo o rimandato. Le voci ancora
+aperte sono state raccolte in [`docs/ROADMAP.md`](../ROADMAP.md), che è l'unico posto da
+aggiornare.
+
+Restano qui perché il codice e i test li citano (per esempio
+`docs/reviews/GIT_SEMANTICS_AUDIT.md, 3` accanto al test di regressione di quel punto) e perché
+spiegano perché il codice è fatto così.
+
+| Documento | Data | Cosa contiene |
+| :--- | :--- | :--- |
+| [`CODEBASE_AUDIT_TODO.md`](CODEBASE_AUDIT_TODO.md) | 2026-10-26 | Bug interni di `ctrlgit-core` e `ctrlgit-ui` |
+| [`GIT_SEMANTICS_AUDIT.md`](GIT_SEMANTICS_AUDIT.md) | 2026-10-27 | Dove CtrlGit faceva una cosa diversa da git e dalle GUI professionali: 26 punti, tutti corretti |
+| [`UX_AUDIT.md`](UX_AUDIT.md) | 2026-10-27 | Diff, editor e cronologia dei file, con VS Code e GitKraken come riferimento |
+| [`ANALISI_COMPARATIVA_COMPLETA.md`](ANALISI_COMPARATIVA_COMPLETA.md) | 2026-10-30 | Confronto con le altre GUI Git e piano MoSCoW (v0.11), tutto fatto |
+| [`REVIEW_COMPLETA.md`](REVIEW_COMPLETA.md) | 2026-11-03 | Review funzionale nella finestra reale, sezione per sezione |
+| [`VERIFICHE_MANUALI.md`](VERIFICHE_MANUALI.md) | 2026-11-03 | I passi per le verifiche dal vivo ancora da fare (l'elenco è nella roadmap) |
+| [`PIANO_MERGE_TOOL.md`](PIANO_MERGE_TOOL.md) | 2026-11-05 | Merge tool al livello di GitKraken |
+| [`PIANO_CODE_REVIEW.md`](PIANO_CODE_REVIEW.md) | 2026-11-07 | Piano della prima code review completa |
+| [`CODE_REVIEW_2026-11.md`](CODE_REVIEW_2026-11.md) | 2026-11-07/10 | Prima code review completa (v0.14.0) |
+| [`PIANO_CLONE_SSH_INIT.md`](PIANO_CLONE_SSH_INIT.md) | 2026-11-12 | Clone per provider, SSH e Init (v0.17.0) |
+| [`CODE_REVIEW_2026-11-12.md`](CODE_REVIEW_2026-11-12.md) | 2026-11-12 | Seconda code review completa (v0.18.0) |
+| [`UX_REVIEW_2026-11-14.md`](UX_REVIEW_2026-11-14.md) | 2026-11-14 | Revisione di usabilità: commit, dialoghi, finestra, sistema visivo |
+
+Una nuova revisione va in questa cartella; le sue voci che restano aperte vanno nella roadmap.
+L'unica eccezione è `GIT_SEMANTICS_AUDIT.md`, il registro dei casi in cui CtrlGit si è
+allontanato da git: la skill `git-semantics` ci aggiunge ogni caso nuovo con la sua correzione.

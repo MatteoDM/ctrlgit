@@ -4792,7 +4792,7 @@ mod action_tests {
             "Failed to open editor: not found",
             "Background fetch failed: offline",
             "Push stopped by Git LFS locks: a.psd - Alice. Ask for them to be unlocked",
-            // Messages that did not start the usual way (docs/CODE_REVIEW_2026-11.md, 5.8).
+            // Messages that did not start the usual way (docs/reviews/CODE_REVIEW_2026-11.md, 5.8).
             "Push of 'main' to origin/main failed: ! [rejected] main -> main (fetch first)",
             "Deleted branches: 1 of 2; not done: topic: not fully merged",
             "AI generation not started: no API key",
@@ -5236,7 +5236,7 @@ mod tests {
     /// An app with no repository open whose first refresh is over. It starts on an empty
     /// folder, not on the current directory, which for a test is the developer's checkout of
     /// CtrlGit; and a test that ended while that first refresh ran left git running behind it
-    /// (docs/CODE_REVIEW_2026-11.md, 8.7).
+    /// (docs/reviews/CODE_REVIEW_2026-11.md, 8.7).
     fn app_with_no_repository(ctx: &egui::Context) -> (EmptyFolder, CtrlGitApp) {
         let folder = EmptyFolder(std::env::temp_dir().join(format!(
             "ctrlgit_no_repository_{}_{}",

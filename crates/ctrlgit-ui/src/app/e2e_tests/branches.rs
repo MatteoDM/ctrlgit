@@ -146,7 +146,7 @@ fn e2e_a_worktree_is_added_next_to_the_repository_from_a_branch() {
 fn e2e_force_removing_a_worktree_asks_first() {
     run_isolated!("e2e_force_removing_a_worktree_asks_first", |area| {
         // `git worktree remove --force` deletes what is not committed there; it ran at the first
-        // click (docs/CODE_REVIEW_2026-11.md, 5.3).
+        // click (docs/reviews/CODE_REVIEW_2026-11.md, 5.3).
         let repo = fixture_repo(area);
         let side = repo.parent().unwrap().join("side-tree");
         git(
@@ -192,7 +192,7 @@ fn e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted() {
     run_isolated!(
         "e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted",
         |area| {
-            // Only a sidebar action nobody created ran `git worktree prune` (docs/CODE_REVIEW_2026-11.md, 9.6).
+            // Only a sidebar action nobody created ran `git worktree prune` (docs/reviews/CODE_REVIEW_2026-11.md, 9.6).
             let repo = fixture_repo(area);
             let side = repo.parent().unwrap().join("gone-tree");
             git(

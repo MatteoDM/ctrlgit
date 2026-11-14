@@ -924,7 +924,7 @@ fn repo_with_markdown_conflict(extra: &str) -> TestRepo {
 
 #[test]
 fn a_heading_underline_or_an_indented_marker_is_not_a_conflict() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 17: seven `=` under a seven-letter heading, and markers
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 17: seven `=` under a seven-letter heading, and markers
     // quoted in an indented example, used to block "Mark resolved".
     let text = "Install\n=======\n\n    <<<<<<< HEAD\n    =======\n    >>>>>>> topic\n";
     let repo = repo_with_markdown_conflict(text);
@@ -1001,7 +1001,7 @@ fn markers_follow_the_conflict_marker_size_attribute() {
 
 #[test]
 fn lines_starting_with_hash_stay_in_the_messages_written_in_the_app() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 16: `## Summary` and `#123` used to be cut as comments.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 16: `## Summary` and `#123` used to be cut as comments.
     let repo = repo_with_merge_conflict();
     let root = repo.path().to_str().unwrap();
     resolve_conflict_with_side(root, "conflict.txt", false).expect("take incoming");

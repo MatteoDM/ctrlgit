@@ -29,7 +29,7 @@ fn commit(repo: &Path, file: &str, message: &str) {
 #[test]
 fn the_empty_hooks_directory_is_private() {
     // Another user of the machine creates the folder CtrlGit used to share in the temporary
-    // directory, with a hook in it (docs/GIT_SEMANTICS_AUDIT.md, 6).
+    // directory, with a hook in it (docs/reviews/GIT_SEMANTICS_AUDIT.md, 6).
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")

@@ -1,5 +1,5 @@
 //! git runs with its messages in English whatever the user's language
-//! (docs/GIT_SEMANTICS_AUDIT.md, 14). A file of its own: the test sets the locale of the whole
+//! (docs/reviews/GIT_SEMANTICS_AUDIT.md, 14). A file of its own: the test sets the locale of the whole
 //! process, which other tests running alongside in the same binary would see.
 
 use ctrlgit_core::git::exec::git_exec;

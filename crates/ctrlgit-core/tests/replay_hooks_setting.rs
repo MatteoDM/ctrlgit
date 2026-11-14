@@ -79,7 +79,7 @@ fn stopped_with_failing_hooks(area: &Area, name: &str, command: &[&str]) -> Path
 fn a_continue_with_a_typed_message_skips_the_hooks_when_the_setting_says_so() {
     // The setting was looked for in the first argument only: `-c commit.cleanup=scissors rebase
     // --continue` and the `git commit` of a continued cherry-pick ran the hooks
-    // (docs/CODE_REVIEW_2026-11.md, 4.12).
+    // (docs/reviews/CODE_REVIEW_2026-11.md, 4.12).
     let area = Area(std::env::temp_dir().join(format!(
         "ctrlgit_replay_hooks_setting_{}",
         std::process::id()

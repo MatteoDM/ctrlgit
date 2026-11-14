@@ -70,7 +70,7 @@ fn pull_follows_the_git_configuration_unless_a_mode_is_chosen() {
     );
 
     // Configured in git: left to git. `--rebase` used to turn pull.rebase=merges into a rebase
-    // that flattens the local merges (docs/GIT_SEMANTICS_AUDIT.md, 8).
+    // that flattens the local merges (docs/reviews/GIT_SEMANTICS_AUDIT.md, 8).
     git(&repo, &["config", "pull.rebase", "merges"]);
     assert_eq!(args(PullMode::GitConfig, false), "pull");
     assert_eq!(args(PullMode::Rebase, false), "pull --rebase=merges");

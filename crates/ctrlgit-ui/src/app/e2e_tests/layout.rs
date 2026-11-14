@@ -377,7 +377,7 @@ fn e2e_layout_survives_very_long_names() {
 }
 
 /// The rebase editor's buttons and the Settings sidebar's last button at common laptop sizes
-/// (docs/CODE_REVIEW_2026-11.md, notes of phase 5): the buttons covered the shortcut line, and
+/// (docs/reviews/CODE_REVIEW_2026-11.md, notes of phase 5): the buttons covered the shortcut line, and
 /// *Reset Defaults* was cut under *Import Settings…*. In a shorter window the categories come
 /// first, whole, and the footer follows them in the scrolling list.
 #[test]

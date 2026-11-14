@@ -203,7 +203,7 @@ fn a_new_worktree_gets_the_files_and_folders_named_in_settings() {
 #[test]
 fn links_inside_a_copied_folder_are_copied_as_links() {
     // `cfg/up -> ..` was followed: the main worktree was copied into itself 40 levels deep
-    // before the system said "Too many levels of symbolic links" (docs/CODE_REVIEW_2026-11.md,
+    // before the system said "Too many levels of symbolic links" (docs/reviews/CODE_REVIEW_2026-11.md,
     // 4.10).
     let base = std::env::temp_dir().join(format!("ctrlgit_copy_links_{}", std::process::id()));
     let (main, new) = (base.join("main"), base.join("new"));

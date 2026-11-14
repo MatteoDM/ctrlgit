@@ -553,7 +553,7 @@ fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
         "e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written",
         |area| {
             // The tag dialog creates its tag with Ctrl+Enter; the commit box took the same key
-            // and committed the half-written message (docs/CODE_REVIEW_2026-11.md, 5.2).
+            // and committed the half-written message (docs/reviews/CODE_REVIEW_2026-11.md, 5.2).
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             d.click_label("Changes");

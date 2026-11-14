@@ -360,7 +360,7 @@ fn e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open() {
         "e2e_alt_left_while_editing_a_file_moves_the_caret_and_keeps_it_open",
         |area| {
             // Alt+← is a word back in a text field (Option+← on macOS); it closed the file being
-            // edited (docs/CODE_REVIEW_2026-11.md, 5.7).
+            // edited (docs/reviews/CODE_REVIEW_2026-11.md, 5.7).
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             d.app.open_file_in_editor("a.txt".into());
@@ -568,7 +568,7 @@ fn e2e_rebase_editor_rewords_several_selected_commits() {
 fn e2e_rebase_editor_stops_at_a_commit_to_edit() {
     run_isolated!("e2e_rebase_editor_stops_at_a_commit_to_edit", |area| {
         // `edit` stops the rebase without an error, as git does; the status bar says so
-        // instead of "completed" (docs/GIT_SEMANTICS_AUDIT.md, 24).
+        // instead of "completed" (docs/reviews/GIT_SEMANTICS_AUDIT.md, 24).
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
@@ -1494,7 +1494,7 @@ fn e2e_file_view_selects_and_searches_text() {
 
 #[test]
 fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 20: it used to read "Binary file or no differences.".
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 20: it used to read "Binary file or no differences.".
     run_isolated!("e2e_a_diff_git_cannot_give_is_shown_as_an_error", |area| {
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
@@ -1525,7 +1525,7 @@ fn e2e_a_diff_git_cannot_give_is_shown_as_an_error() {
 fn e2e_the_sidebar_steps_aside_while_a_diff_is_open() {
     run_isolated!("e2e_the_sidebar_steps_aside_while_a_diff_is_open", |area| {
         // GitKraken hides the left panel while a file fills the centre and brings it back with
-        // the graph (docs/UX_AUDIT.md, 1).
+        // the graph (docs/reviews/UX_AUDIT.md, 1).
         let repo = fixture_repo(area);
         let mut d = Driver::open(&repo);
         assert!(d.app.is_sidebar_visible() && d.has("LOCAL"));
@@ -1662,7 +1662,7 @@ fn e2e_the_diff_keeps_its_line_through_resizes_wrap_and_the_whole_file() {
         |area| {
             // GitKraken keeps the line you are reading; CtrlGit kept the offset in points, so a new
             // width with word wrap, wrap itself or the whole file showed another part of the file
-            // (docs/UX_AUDIT.md, 3).
+            // (docs/reviews/UX_AUDIT.md, 3).
             let repo = fixture_repo(area);
             let long = "lorem ipsum dolor sit amet ".repeat(8);
             let original: String = (1..=300).map(|i| format!("line {i} {long}\n")).collect();
@@ -1852,7 +1852,7 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
         "e2e_the_file_of_a_diff_is_edited_completed_and_saved",
         |area| {
             // GitKraken shows a diff's file whole and lets you edit it; CtrlGit had only the diff
-            // (docs/UX_AUDIT.md, 5).
+            // (docs/reviews/UX_AUDIT.md, 5).
             let repo = fixture_repo(area);
             fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
             let mut d = Driver::open(&repo);
@@ -1949,7 +1949,7 @@ fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
     run_isolated!(
         "e2e_the_history_of_a_file_lists_its_commits_and_their_diffs",
         |area| {
-            // Next to Blame, GitKraken has the file's History (docs/UX_AUDIT.md, 6).
+            // Next to Blame, GitKraken has the file's History (docs/reviews/UX_AUDIT.md, 6).
             let repo = fixture_repo(area);
             git(&repo, &["mv", "a.txt", "renamed.txt"]);
             git(&repo, &["commit", "-qm", "rename a"]);

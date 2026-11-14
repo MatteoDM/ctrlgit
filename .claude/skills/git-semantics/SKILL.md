@@ -7,7 +7,7 @@ description: Check that a CtrlGit action does what git, and the git GUIs profess
 
 A git GUI is trusted with the user's work: a button that does something different from what its
 label, git, or the other GUIs do is a data-loss bug even when the code "works". These rules come
-from `docs/GIT_SEMANTICS_AUDIT.md`, where each one was a real bug reproduced against real git.
+from `docs/reviews/GIT_SEMANTICS_AUDIT.md`, where each one was a real bug reproduced against real git.
 Every rule has a regression test; keep it passing and add one for every new case.
 
 ## 1. Start from the canonical behaviour
@@ -317,5 +317,5 @@ directories) goes in a per-user location and is checked to belong to the user be
 
 ## 4. Docs
 
-Record a new canonical rule here, the case and its fix in `docs/GIT_SEMANTICS_AUDIT.md`, the
+Record a new canonical rule here, the case and its fix in `docs/reviews/GIT_SEMANTICS_AUDIT.md`, the
 behaviour in `docs/USER_GUIDE.md`, and a line under `## [Unreleased]` in `CHANGELOG.md`.

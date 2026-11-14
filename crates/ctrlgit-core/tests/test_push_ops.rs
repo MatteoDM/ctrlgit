@@ -202,7 +202,7 @@ fn remote_log(team: &Team) -> String {
 #[test]
 fn force_with_lease_refuses_after_a_background_fetch() {
     // The periodic fetch moves origin/main onto the colleague's commit, so a bare
-    // `--force-with-lease` passed and deleted it (docs/GIT_SEMANTICS_AUDIT.md, 3).
+    // `--force-with-lease` passed and deleted it (docs/reviews/GIT_SEMANTICS_AUDIT.md, 3).
     let team = team("lease_fetch");
     colleague_pushes(&team, "colleague.txt");
     amend_my_commit(&team);
@@ -259,7 +259,7 @@ fn force_with_lease_pushes_a_rewritten_branch_nobody_else_touched() {
 fn force_with_lease_protects_a_branch_without_an_upstream() {
     // A branch of mine, no upstream, while a colleague's branch of the same name is on the
     // remote and a fetch brought it: a bare `--force-with-lease` compares with that fetched
-    // branch and deleted the colleague's commit (docs/CODE_REVIEW_2026-11.md, 4.1).
+    // branch and deleted the colleague's commit (docs/reviews/CODE_REVIEW_2026-11.md, 4.1).
     let team = team("lease_no_upstream");
     git(&team.other, &["checkout", "-q", "-b", "feat"]);
     std::fs::write(team.other.join("theirs.txt"), "theirs\n").expect("write");
@@ -314,7 +314,7 @@ fn undoing_a_pushed_commit_says_it_needs_a_force_push() {
 #[test]
 fn a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says() {
     // `git push` refuses with push.default=simple (git's default): CtrlGit recognises the
-    // refusal and pushes to the branch the user picks (docs/GIT_SEMANTICS_AUDIT.md, 26).
+    // refusal and pushes to the branch the user picks (docs/reviews/GIT_SEMANTICS_AUDIT.md, 26).
     let team = team("upstream_name");
     let me = team.me.to_str().unwrap();
     git(&team.me, &["config", "push.default", "simple"]);

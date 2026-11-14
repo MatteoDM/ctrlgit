@@ -599,7 +599,7 @@ fn working_tree_status_matches_git() {
 #[test]
 fn status_follows_show_untracked_files_in_process_and_with_git() {
     // In process gix hid the untracked files under `status.showUntrackedFiles=no` while
-    // `git status --untracked-files=all` listed them (docs/CODE_REVIEW_2026-11.md, 4.7).
+    // `git status --untracked-files=all` listed them (docs/reviews/CODE_REVIEW_2026-11.md, 4.7).
     let fx = Fixture::new("show_untracked");
     fx.write("tracked.txt", "t\n");
     fx.commit("base");

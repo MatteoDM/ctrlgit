@@ -1152,7 +1152,7 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
             );
 
             // Restart conflicts on commit 1 asks first: the resolution would be lost
-            // (docs/CODE_REVIEW_2026-11.md, 5.4). Keeping it changes nothing.
+            // (docs/reviews/CODE_REVIEW_2026-11.md, 5.4). Keeping it changes nothing.
             let resolved = d
                 .app
                 .repo_state
@@ -1236,7 +1236,7 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
 
 #[test]
 fn e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 17.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 17.
     run_isolated!(
         "e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed",
         |area| {

@@ -155,7 +155,7 @@ fn the_settings_and_hooks_of_submodules_count_too() {
 
 /// git runs only the files named after a hook; every other file of the folder counted (on
 /// Windows always, there being no executable bit), and asked for trust for nothing
-/// (docs/CODE_REVIEW_2026-11.md, 7.9).
+/// (docs/reviews/CODE_REVIEW_2026-11.md, 7.9).
 #[test]
 fn only_files_named_after_a_hook_count_as_hooks() {
     let repo = repo("names");

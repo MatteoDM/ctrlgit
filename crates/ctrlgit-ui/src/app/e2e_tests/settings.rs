@@ -406,7 +406,7 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
             assert!(export_path.exists(), "settings file exported");
 
             // Reset to defaults, then import the exported settings file. The reset asks first,
-            // and keeps what belongs to the repositories (docs/CODE_REVIEW_2026-11.md, 5.5).
+            // and keeps what belongs to the repositories (docs/reviews/CODE_REVIEW_2026-11.md, 5.5).
             d.app.config.repo_groups = vec![ctrlgit_core::config::RepoGroup {
                 name: "Work".into(),
                 repos: vec![repo.to_string_lossy().into_owned()],

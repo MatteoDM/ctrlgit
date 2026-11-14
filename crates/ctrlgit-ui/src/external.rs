@@ -4,7 +4,7 @@
 //! not to PowerShell, which took 1.3 to 1.5 s to start and failed without a word where a
 //! company policy limits it. `ShellExecuteExW` returns only once the shell has the target: 0.4 s
 //! measured. So the call runs on a thread, and a failure comes back through [`take_failures`]
-//! to the status bar (docs/CODE_REVIEW_2026-11.md, 7.5).
+//! to the status bar (docs/reviews/CODE_REVIEW_2026-11.md, 7.5).
 
 use std::ffi::OsString;
 use std::sync::{Mutex, PoisonError};

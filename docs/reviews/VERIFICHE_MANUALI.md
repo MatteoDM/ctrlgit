@@ -2,8 +2,9 @@
 
 Quello che la review completa (`REVIEW_COMPLETA.md`) non ha potuto provare dal vivo: servono
 account, token o sistemi che la macchina della review non aveva. Per ogni voce: cosa serve,
-come provarla e cosa ci si aspetta. Quando una voce è provata, annotare l'esito e spostarla in
-`REVIEW_COMPLETA.md`.
+come provarla e cosa ci si aspetta. L'elenco delle verifiche ancora aperte è in
+`docs/ROADMAP.md` (sezione 2): quando una voce è provata, annotare qui l'esito e toglierla dalla
+roadmap.
 
 ## 1. Test Connection con un token valido
 

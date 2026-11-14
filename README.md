@@ -172,7 +172,9 @@ ctrlgit-app/
 └── docs/                         # Detailed architectural & user guides
     ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model
     ├── DEVELOPMENT.md            # Building, running, testing and packaging; the VS Code tasks
-    └── USER_GUIDE.md             # Complete user guide and workflow tutorials
+    ├── ROADMAP.md                # What is still open: features, live checks, known limits
+    ├── USER_GUIDE.md             # Complete user guide and workflow tutorials
+    └── reviews/                  # Closed code reviews, audits and plans, cited by the tests
 ```
 
 ---

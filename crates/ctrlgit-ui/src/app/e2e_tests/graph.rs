@@ -36,7 +36,7 @@ fn e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive() {
         "e2e_shift_click_starts_from_the_commit_clicked_after_new_commits_arrive",
         |area| {
             // The range started from a row number: a commit added on top moved it to another
-            // commit (docs/CODE_REVIEW_2026-11.md, 5.6).
+            // commit (docs/reviews/CODE_REVIEW_2026-11.md, 5.6).
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             let base = d.target("base").expect("the root commit");

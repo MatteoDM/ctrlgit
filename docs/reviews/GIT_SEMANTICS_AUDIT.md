@@ -5,7 +5,7 @@ Stato delle correzioni aggiornato dopo il commit `140c02e` (punti 1–6), `5acad
 18, 22), `8da65cc` (punto 7), `e259a38` (punti 14–17 e 19–21), `601a53e` (punto 23) e il
 successivo (punti 24–26, le *altre funzioni attese* trasformate in punti). Tutti i punti sono
 corretti. Le richieste di interfaccia (diff, editor, cronologia dei file) sono in
-`docs/UX_AUDIT.md`.
+`docs/reviews/UX_AUDIT.md`.
 
 Lo scopo è diverso da `CODEBASE_AUDIT_TODO.md`: non cerca bug interni, ma i punti in cui CtrlGit
 **fa una cosa diversa da quella che farebbe `git`** o da quella che un utente abituato a VS Code,

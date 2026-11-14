@@ -1,4 +1,4 @@
-//! What depends on Windows or macOS, checked on every platform (docs/CODE_REVIEW_2026-11.md,
+//! What depends on Windows or macOS, checked on every platform (docs/reviews/CODE_REVIEW_2026-11.md,
 //! phase 7).
 use super::*;
 

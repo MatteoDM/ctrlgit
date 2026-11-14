@@ -1,6 +1,6 @@
 # Audit dell'interfaccia del codice: diff, file e cronologia
 
-Richieste del 2026-10-27, dopo `docs/GIT_SEMANTICS_AUDIT.md` (che riguarda cosa fa git; questo
+Richieste del 2026-10-27, dopo `docs/reviews/GIT_SEMANTICS_AUDIT.md` (che riguarda cosa fa git; questo
 documento riguarda come si legge e si modifica il codice in CtrlGit). Il riferimento è quello
 indicato dall'utente: VS Code per il diff, GitKraken per il resto.
 

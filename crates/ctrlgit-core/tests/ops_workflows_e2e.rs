@@ -1246,7 +1246,7 @@ fn redo_restores_what_undo_reverted() {
 #[test]
 fn undo_refuses_during_a_merge_stopped_at_a_conflict() {
     // `reset HEAD@{1}` here used to delete MERGE_HEAD, drop the resolved files from the index
-    // and move the branch one commit back (docs/GIT_SEMANTICS_AUDIT.md, 2).
+    // and move the branch one commit back (docs/reviews/GIT_SEMANTICS_AUDIT.md, 2).
     let area = TestArea::new("undo_in_merge");
     let repo = area.repo("repo");
     commit_file(&repo, "c.txt", "base\n", "base");
@@ -1350,7 +1350,7 @@ fn undo_of_a_commit_keeps_the_staging_area() {
 #[test]
 fn undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was() {
     // Each writes `reset: moving to HEAD` without moving HEAD: Undo said "Undid the reset",
-    // changed nothing and then refused to undo the commit (docs/CODE_REVIEW_2026-11.md, 4.3).
+    // changed nothing and then refused to undo the commit (docs/reviews/CODE_REVIEW_2026-11.md, 4.3).
     type Step = fn(&Path);
     let steps: [(&str, Step); 3] = [
         ("unstage all", |repo| {
@@ -1392,7 +1392,7 @@ fn undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was(
 
 #[test]
 fn reword_of_the_last_commit_changes_only_its_message() {
-    // `commit --amend` alone also took what was staged (docs/CODE_REVIEW_2026-11.md, 4.2).
+    // `commit --amend` alone also took what was staged (docs/reviews/CODE_REVIEW_2026-11.md, 4.2).
     let area = TestArea::new("reword_head_staged");
     let repo = area.repo("repo");
     let head = commit_file(&repo, "a.txt", "a\n", "first");
@@ -1413,7 +1413,7 @@ fn reword_of_the_last_commit_changes_only_its_message() {
 
 #[test]
 fn commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection() {
-    // Dates alone left the order to the selection, a HashSet (docs/CODE_REVIEW_2026-11.md, 4.4).
+    // Dates alone left the order to the selection, a HashSet (docs/reviews/CODE_REVIEW_2026-11.md, 4.4).
     let area = TestArea::new("revert_same_date");
     let repo = area.repo("repo");
     commit_file(&repo, "a.txt", "1\n", "base");
@@ -1453,7 +1453,7 @@ fn commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selec
 #[test]
 fn stashing_selected_files_takes_exactly_those_files() {
     // Paths went to git as patterns: `a[1].txt` stashed `a1.txt` too
-    // (docs/CODE_REVIEW_2026-11.md, 4.5).
+    // (docs/reviews/CODE_REVIEW_2026-11.md, 4.5).
     let area = TestArea::new("stash_literal");
     let repo = area.repo("repo");
     fs::write(repo.join("a[1].txt"), "x\n").expect("write");
@@ -1481,7 +1481,7 @@ fn stashing_selected_files_takes_exactly_those_files() {
 #[test]
 fn ignoring_a_file_ignores_that_file_and_no_other() {
     // `/pages/[id].tsx` ignored `pages/i.tsx` and `pages/d.tsx` and not the file itself
-    // (docs/CODE_REVIEW_2026-11.md, 4.6).
+    // (docs/reviews/CODE_REVIEW_2026-11.md, 4.6).
     let area = TestArea::new("gitignore_literal");
     let repo = area.repo("repo");
     let mut names = vec!["pages/[id].tsx", "pages/i.tsx", "pages/d.tsx", "trailing"];
@@ -1512,7 +1512,7 @@ fn ignoring_a_file_ignores_that_file_and_no_other() {
 fn the_merge_tool_gets_the_versions_through_the_filters_and_sees_markers_in_any_encoding() {
     // The versions were the raw blobs: LF where the merged file has CRLF, an LFS pointer
     // instead of the content; a merged file not in UTF-8 read as empty, "no markers left"
-    // (docs/CODE_REVIEW_2026-11.md, 4.9).
+    // (docs/reviews/CODE_REVIEW_2026-11.md, 4.9).
     // Here, not in test_conflict_ops.rs: a test there counts the merge folders of this process.
     let area = TestArea::new("merge_tool_filters");
     let repo = area.repo("repo");
@@ -1717,7 +1717,7 @@ fn reword_rewrites_an_older_commit_keeping_content_author_and_merges() {
 #[test]
 fn reword_keeps_every_tree_across_an_ours_merge() {
     // The reword replayed the later commits with `rebase --rebase-merges`, which merges again:
-    // a `-s ours` merge came out with the other side's changes (docs/GIT_SEMANTICS_AUDIT.md, 5).
+    // a `-s ours` merge came out with the other side's changes (docs/reviews/GIT_SEMANTICS_AUDIT.md, 5).
     let area = TestArea::new("reword_ours");
     let repo = area.repo("repo");
     commit_file(&repo, "f.txt", "base\n", "base");
@@ -1965,7 +1965,7 @@ fn replaying_commits_runs_the_hooks_as_git_does_and_can_skip_them() {
     assert_eq!(git(&repo, &["branch", "--show-current"]), "feature/GEN-1");
 
     // As with git, a rebase runs prepare-commit-msg, which fails on the detached HEAD. They used
-    // to be skipped for every rebase (docs/GIT_SEMANTICS_AUDIT.md, 7).
+    // to be skipped for every rebase (docs/reviews/GIT_SEMANTICS_AUDIT.md, 7).
     rebase(root(&repo), "main", None).expect_err("the hook stops the rebase");
     assert!(
         ctrlgit_core::git::gitdir::detect_operation(&repo).is_some(),
@@ -2498,7 +2498,7 @@ fn discarding_many_files_runs_a_few_git_commands() {
 #[test]
 fn discard_unstaged_keeps_the_staged_part() {
     // Discard from the unstaged list used to run `restore --source=HEAD --staged --worktree`,
-    // throwing away what was staged as well (docs/GIT_SEMANTICS_AUDIT.md, 4).
+    // throwing away what was staged as well (docs/reviews/GIT_SEMANTICS_AUDIT.md, 4).
     let area = TestArea::new("discard_unstaged");
     let repo = area.repo("repo");
     let root = root(&repo);
@@ -2559,7 +2559,7 @@ fn unstaged_list(repo: &Path) -> Vec<ctrlgit_core::types::FileChange> {
 #[test]
 fn discard_all_of_the_unstaged_list_keeps_what_is_staged() {
     // It used to run `reset HEAD`, `checkout -- .` and `clean -fd`, which threw the staged
-    // changes away too (docs/GIT_SEMANTICS_AUDIT.md, 4b).
+    // changes away too (docs/reviews/GIT_SEMANTICS_AUDIT.md, 4b).
     let area = TestArea::new("discard_all_unstaged");
     let repo = area.repo("repo");
     commit_file(
@@ -3408,7 +3408,7 @@ fn repo_with_a_merge(area: &TestArea) -> (PathBuf, String) {
 
 #[test]
 fn a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 15: git refuses a merge without -m.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 15: git refuses a merge without -m.
     let area = TestArea::new("merge_mainline");
     let (repo, merge) = repo_with_a_merge(&area);
     let root = root(&repo);
@@ -3458,7 +3458,7 @@ fn a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent() {
 
 #[test]
 fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 16, with a commit.cleanup meant for the editor.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 16, with a commit.cleanup meant for the editor.
     let area = TestArea::new("hash_lines");
     let repo = area.repo("repo");
     let root = root(&repo);
@@ -3502,7 +3502,7 @@ fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
 
 #[test]
 fn tags_go_to_the_remote_the_branch_pushes_to() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 19: a fork with no `origin`.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 19: a fork with no `origin`.
     let area = TestArea::new("tag_remote");
     let repo = area.repo("repo");
     let root = root(&repo);
@@ -3542,7 +3542,7 @@ fn tags_go_to_the_remote_the_branch_pushes_to() {
 
 #[test]
 fn a_diff_git_cannot_give_is_an_error_not_an_empty_diff() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 20.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 20.
     let area = TestArea::new("diff_error");
     let repo = area.repo("repo");
     let root = root(&repo);
@@ -3557,7 +3557,7 @@ fn a_diff_git_cannot_give_is_an_error_not_an_empty_diff() {
 #[cfg(unix)]
 #[test]
 fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
-    // docs/GIT_SEMANTICS_AUDIT.md, 21: git reads an unquoted name only up to a tab.
+    // docs/reviews/GIT_SEMANTICS_AUDIT.md, 21: git reads an unquoted name only up to a tab.
     use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
     let area = TestArea::new("tab_path");
     let repo = area.repo("repo");
@@ -3582,7 +3582,7 @@ fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
 #[test]
 fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
     // `fixup`, `edit` and `exec` were missing from the rebase editor
-    // (docs/GIT_SEMANTICS_AUDIT.md, 24). git's own todo list is the reference.
+    // (docs/reviews/GIT_SEMANTICS_AUDIT.md, 24). git's own todo list is the reference.
     let area = TestArea::new("interactive_fixup_edit_exec");
     let repo = area.repo("steps");
     let root_commit = commit_file(&repo, "a.txt", "a\n", "root");
@@ -3662,7 +3662,7 @@ fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
 
 #[test]
 fn file_history_follows_the_file_across_a_rename() {
-    // The History of a file next to its Blame, as GitKraken has it (docs/UX_AUDIT.md, 6).
+    // The History of a file next to its Blame, as GitKraken has it (docs/reviews/UX_AUDIT.md, 6).
     let area = TestArea::new("file_history");
     let repo = area.repo("history");
     commit_file(&repo, "other.txt", "x\n", "unrelated");

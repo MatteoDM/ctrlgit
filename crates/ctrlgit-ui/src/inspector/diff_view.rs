@@ -4082,7 +4082,7 @@ mod tests {
     #[test]
     fn side_by_side_lines_up_a_modified_block_as_vs_code_does() {
         // A parameter added and a comment inserted: paired by position, the `let` lines ended
-        // up on different rows (docs/UX_AUDIT.md, 2).
+        // up on different rows (docs/reviews/UX_AUDIT.md, 2).
         let text: Arc<str> = "@@ -1,3 +1,4 @@\n-fn foo(a: i32) {\n-    let x = a + 1;\n+fn foo(a: i32, b: i32) {\n+    // add b\n+    let x = a + b;\n     x\n".into();
         let rows: Vec<[Option<String>; 2]> = split_sides(&text)
             .into_iter()
@@ -4170,7 +4170,7 @@ mod tests {
     #[test]
     fn the_line_at_the_top_stays_there_when_the_layout_changes() {
         // Resizing with word wrap, toggling wrap or the whole file moved the view to another
-        // line: the offset was kept in points (docs/UX_AUDIT.md, 3).
+        // line: the offset was kept in points (docs/reviews/UX_AUDIT.md, 3).
         let long = "word ".repeat(30);
         let mut changes = String::from("@@ -1,400 +1,400 @@\n");
         let mut whole = String::from("@@ -1,600 +1,600 @@\n");

@@ -1,7 +1,7 @@
 # Piano della code review completa (2026-11-07)
 
 Piano scritto sul commit `11e4652` (dopo la v0.14.0). I risultati andranno in
-`docs/CODE_REVIEW_2026-11.md`.
+`docs/reviews/CODE_REVIEW_2026-11.md`.
 
 ## Perché un'altra review
 
