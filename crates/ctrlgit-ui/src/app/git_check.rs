@@ -49,6 +49,10 @@ impl CtrlGitApp {
         {
             self.git_check.installation = Some(installation);
             self.git_check.answer = None;
+            // The menus grey out what this git can't do, before it is tried.
+            crate::branch_menu::set_conflict_preview_unavailable(
+                self.conflict_preview_unavailable(),
+            );
         }
     }
 

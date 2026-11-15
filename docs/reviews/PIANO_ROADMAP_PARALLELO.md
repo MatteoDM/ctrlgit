@@ -71,6 +71,16 @@ scelta (roadmap).
   nella todo, perché la sostituisce a quella di git. Con git < 2.38 si comporta come prima,
   senza avviso (il banner di git vecchio c'è già per < 2.35). Registrato come punto 34 di
   `GIT_SEMANTICS_AUDIT.md`.
+- Filone C, anteprima dei conflitti (15/11/2026): una voce *Preview Merge and Rebase
+  Conflicts...* nei menu dei branch (locali e remoti) che il branch corrente non contiene, e un
+  comando di palette con il branch come secondo passo; apre una finestra con merge e rebase e i
+  pulsanti *Merge* / *Rebase*. Non si calcola a ogni apertura di menu o ogni drop: costerebbe
+  processi git per niente sui PC con antivirus. Il rebase si simula commit per commit
+  (`merge-tree --merge-base=<parent>` con alberi, git 2.40), fino ai primi 20 commit (un
+  processo l'uno); con git 2.38–2.39 si mostra solo il merge come guida. La versione di git si
+  legge dal controllo all'avvio (nessun processo dal menu); prima di 2.38 la voce è grigia con il
+  motivo. `merge-tree` che esce con 1 e ha scritto l'albero è una risposta, non un errore, anche
+  nella console di git.
 
 ## 4. Merge su main
 

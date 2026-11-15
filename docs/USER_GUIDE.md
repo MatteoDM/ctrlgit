@@ -138,6 +138,13 @@ For branches that already track a remote, the row shows `↑N` commits to push a
 
 **Set Upstream...** in a local branch's menu (its sidebar row or graph label) makes it track a remote branch without pushing anything (`git branch --set-upstream-to=<remote branch> <branch>`), as Fork, Tower and GitKraken do: the remote branches are listed in the palette, searchable, the one with the branch's name first and the current upstream marked *upstream now*. A branch never pushed has no remote branch to track yet: push it with *Push and set upstream*. **Unset Upstream** stops it tracking one (`git branch --unset-upstream`); both branches stay where they are. The palette has both for the branch checked out: *Git: Set Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
 
+### Previewing Conflicts Before a Merge or a Rebase
+Right-click a branch (local or remote, in the sidebar or the graph) that the checked-out branch does not contain for **Preview Merge and Rebase Conflicts...** (in the palette: *Git: Preview Merge and Rebase Conflicts with Branch…*, then the branch), as GitKraken and Tower offer. Without touching your files, the index or any branch (`git merge-tree --write-tree`), the window says:
+- **Merge '\<branch\>' into '\<current\>'**: *No conflicts*, or the files the merge would leave in conflict;
+- **Rebase '\<current\>' onto '\<branch\>'**: the commits git would replay (merges and those the branch already has left out), replayed one by one as the rebase does, and the first that would stop on a conflict with its files; the first 20 commits are checked.
+
+**Merge** and **Rebase** run them from there, as the branch's menu does. Uncommitted changes are not counted. It needs Git 2.38 or newer, and 2.40 to replay a rebase commit by commit (with 2.38 and 2.39 the merge is shown as a guide); with an older git the menu entry is greyed out and says so.
+
 ### Cleaning Up Branches
 Right-click the **LOCAL** section's title for **Clean Up Branches...** (in the palette: *Git: Clean Up Merged and Gone Branches…*), as in Tower, SmartGit and GitKraken. It lists the local branches merged into the branch checked out (`git branch --merged`) and those whose branch on the remote is gone (*GONE* in the sidebar, after a fetch with prune), each with why, to tick:
 - the merged ones are ticked and deleted with `git branch -d`, which keeps a branch whose commits are found nowhere else and says why;

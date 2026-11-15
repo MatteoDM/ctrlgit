@@ -4251,6 +4251,7 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
+            Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
@@ -5655,6 +5656,7 @@ mod branch_tools;
 mod ci_status;
 mod click_reads;
 mod compare_view;
+mod conflict_preview;
 mod conflicts;
 mod create_pull_request;
 mod diffs;

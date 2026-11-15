@@ -13,13 +13,24 @@ pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
 /// `update-ref` command.
 pub const UPDATE_REFS_GIT: (u32, u32) = (2, 38);
 
-/// The version of the git CtrlGit runs, asked once per executable (`git --version`).
+/// The version of each git executable CtrlGit ran, by its path: one entry per executable
+/// chosen in Settings (the one on PATH, a custom one), so a handful at most.
+type GitVersions = std::sync::Mutex<std::collections::HashMap<PathBuf, Option<(u32, u32, u32)>>>;
+static GIT_VERSIONS: std::sync::OnceLock<GitVersions> = std::sync::OnceLock::new();
+
+/// Remembers the version of `git` the window's git check read, so [`git_version`] starts no
+/// process for it.
+pub(crate) fn remember_git_version(git: PathBuf, version: Option<(u32, u32, u32)>) {
+    if let Ok(mut versions) = GIT_VERSIONS.get_or_init(Default::default).lock() {
+        versions.insert(git, version);
+    }
+}
+
+/// The version of the git CtrlGit runs, asked once per executable (`git --version`, or the
+/// window's git check).
 pub fn git_version(root: &str) -> Option<(u32, u32, u32)> {
-    static VERSIONS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, Option<(u32, u32, u32)>>>,
-    > = std::sync::OnceLock::new();
     let git = crate::git::exec::find_git().ok()?;
-    let versions = VERSIONS.get_or_init(Default::default);
+    let versions = GIT_VERSIONS.get_or_init(Default::default);
     if let Some(known) = versions.lock().ok()?.get(&git) {
         return *known;
     }

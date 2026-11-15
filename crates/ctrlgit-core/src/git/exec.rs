@@ -1127,8 +1127,14 @@ fn git_exec_raw<S: AsRef<str>>(
     let stderr = String::from_utf8_lossy(&output.stderr);
     let duration_ms = start_time.elapsed().as_millis() as u64;
 
+    // `git diff` exits 1 when it shows a difference, `git merge-tree` when the merge it
+    // computed has conflicts (it wrote the tree, but also when it can't read a branch: then it
+    // wrote nothing): both answered.
     let success = output.status.success()
         || (str_args.first() == Some(&"diff")
+            && output.status.code() == Some(1)
+            && !stdout.is_empty())
+        || (str_args.first() == Some(&"merge-tree")
             && output.status.code() == Some(1)
             && !stdout.is_empty());
 

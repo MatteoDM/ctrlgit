@@ -56,6 +56,9 @@ pub enum BranchAction {
     SetUpstreamPrompt(String),
     /// Stop the local branch tracking its upstream (`git branch --unset-upstream`).
     UnsetUpstream(String),
+    /// Show what merging the branch into the checked-out one, or rebasing onto it, would
+    /// leave in conflict (`git merge-tree --write-tree`), then offer to run either.
+    PreviewConflicts(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
     Dropped {
         source: BranchDragPayload,
@@ -256,6 +259,7 @@ pub fn remote_branch_menu(
             ui.close();
         }
     };
+    let mut preview_action = None;
     let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
     let local_exists = repo.branches.iter().any(|b| b.name == local);
     let checkout_label = if local_exists {
@@ -305,6 +309,7 @@ pub fn remote_branch_menu(
                     BranchAction::RebaseCurrentOnto(name.to_string()),
                 );
             }
+            preview_action = preview_conflicts_item(ui, name);
         }
         if head != hash {
             item(
@@ -370,7 +375,7 @@ pub fn remote_branch_menu(
         "",
         BranchAction::CopyName(name.to_string()),
     );
-    action
+    action.or(preview_action)
 }
 
 fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&'a str> {
@@ -942,6 +947,7 @@ pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bo
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
 pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
     let mut action = None;
+    let mut preview_action = None;
     let name = &branch.name;
     let mut item = |ui: &mut Ui, text: egui::WidgetText, chosen: BranchAction| {
         if ui.button(text).clicked() {
@@ -1017,6 +1023,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                         BranchAction::RebaseCurrentOnto(name.clone()),
                     );
                 }
+                preview_action = preview_conflicts_item(ui, name);
             } else {
                 ui.label(
                     egui::RichText::new(format!("'{current}' already contains '{name}'"))
@@ -1117,7 +1124,41 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             BranchAction::ForceDeletePrompt(name.clone()),
         );
     }
-    action.or(upstream_action)
+    action.or(upstream_action).or(preview_action)
+}
+
+/// The menu entry that previews the conflicts of a merge or a rebase with a branch.
+pub const PREVIEW_CONFLICTS: &str = "\u{E0A0} Preview Merge and Rebase Conflicts...";
+
+/// Why the conflict preview can't run with the git CtrlGit runs (older than 2.38), set by the
+/// window once its git check has read the version, so a menu says it before anything runs.
+static CONFLICT_PREVIEW_UNAVAILABLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_conflict_preview_unavailable(reason: Option<String>) {
+    if let Ok(mut unavailable) = CONFLICT_PREVIEW_UNAVAILABLE.lock() {
+        *unavailable = reason;
+    }
+}
+
+/// *Preview Merge and Rebase Conflicts...* of `branch` against the one checked out: greyed out,
+/// saying why, when git is too old for it.
+fn preview_conflicts_item(ui: &mut Ui, branch: &str) -> Option<BranchAction> {
+    let unavailable = CONFLICT_PREVIEW_UNAVAILABLE
+        .lock()
+        .ok()
+        .and_then(|reason| reason.clone());
+    let button = ui.add_enabled(unavailable.is_none(), egui::Button::new(PREVIEW_CONFLICTS));
+    let button = match unavailable {
+        Some(reason) => button.on_disabled_hover_text(reason),
+        None => button.on_hover_text(
+            "What a merge or a rebase would leave in conflict (git merge-tree), without touching your files",
+        ),
+    };
+    if button.clicked() {
+        ui.close();
+        return Some(BranchAction::PreviewConflicts(branch.to_string()));
+    }
+    None
 }
 
 /// The menu entry that sets or changes the upstream of a local branch.

@@ -118,6 +118,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Rebase*, for the repository or every repository. Not the branch checked out elsewhere, which
   git refuses to move, nor commits picked onto HEAD from another branch. Needs Git 2.38 or newer;
   an older git rebases as before.
+- **Preview the conflicts of a merge or a rebase** (GitKraken, Tower). *Preview Merge and
+  Rebase Conflicts...* in the menu of a branch or remote branch the checked-out one does not
+  contain, and *Git: Preview Merge and Rebase Conflicts with Branch…* in the palette, say
+  without touching the working tree, the index or a branch (`git merge-tree --write-tree`)
+  which files merging it would leave in conflict, and at which commit, on which files, rebasing
+  onto it would stop (its commits replayed one by one, the first 20). **Merge** and **Rebase**
+  in the window run them. Needs Git 2.38 or newer (2.40 to replay a rebase): with an older git
+  the entry is greyed out and says why.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

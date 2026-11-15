@@ -36,6 +36,8 @@ pub enum PickKind {
     TakeFileFrom,
     /// The remote branch a local branch tracks (*Set Upstream…*).
     SetUpstream,
+    /// The branch whose merge and rebase conflicts are previewed.
+    PreviewConflicts,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -100,6 +102,8 @@ pub struct PaletteContext {
     pub has_remote_branches: bool,
     /// The branch checked out tracks an upstream.
     pub has_upstream: bool,
+    /// Why the conflict preview can't run with this git (older than 2.38).
+    pub conflict_preview_unavailable: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +125,7 @@ pub enum PaletteCommand {
     SetUpstream,
     UnsetUpstream,
     CleanUpBranches,
+    PreviewConflicts,
     CreateTag,
     Commit,
     CommitAndPush,
@@ -254,6 +259,7 @@ impl PaletteCommand {
         PaletteCommand::SetUpstream,
         PaletteCommand::UnsetUpstream,
         PaletteCommand::CleanUpBranches,
+        PaletteCommand::PreviewConflicts,
         PaletteCommand::ContinueOperation,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
@@ -371,6 +377,9 @@ impl PaletteCommand {
             PaletteCommand::SetUpstream => "Git: Set Upstream of Current Branch (no push)…",
             PaletteCommand::UnsetUpstream => "Git: Unset Upstream of Current Branch",
             PaletteCommand::CleanUpBranches => "Git: Clean Up Merged and Gone Branches…",
+            PaletteCommand::PreviewConflicts => {
+                "Git: Preview Merge and Rebase Conflicts with Branch…"
+            }
             PaletteCommand::CreateTag => "Git: Create New Tag…",
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
@@ -604,6 +613,12 @@ impl PaletteCommand {
             }
             UnsetUpstream if !c.has_upstream => Some("The current branch has no upstream"),
             CleanUpBranches if !c.has_commits => Some(NO_COMMITS),
+            PreviewConflicts if !c.has_commits => Some(NO_COMMITS),
+            PreviewConflicts if !c.on_branch => Some(DETACHED),
+            PreviewConflicts if c.conflict_preview_unavailable.is_some() => {
+                c.conflict_preview_unavailable
+            }
+            PreviewConflicts if !c.other_refs => Some("No other branch"),
             CleanUpBranches if c.local_branches < 2 => {
                 Some("No branch to delete but the current one")
             }
@@ -697,6 +712,7 @@ impl PaletteCommand {
             RebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
             CleanUpBranches => Codicon::Trash,
+            PreviewConflicts => Codicon::GitMerge,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
             StashSave | StashStaged => Codicon::Stash,
@@ -1471,6 +1487,7 @@ mod tests {
             fsmonitor_unavailable: None,
             has_remote_branches: true,
             has_upstream: true,
+            conflict_preview_unavailable: None,
         }
     }
 

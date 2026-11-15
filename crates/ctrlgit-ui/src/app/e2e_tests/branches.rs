@@ -2534,3 +2534,38 @@ fn e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation() {
         }
     );
 }
+/// *Preview Merge and Rebase Conflicts...* in a branch's menu says what a merge or a rebase
+/// would leave in conflict, without touching the files, and its buttons run either.
+#[test]
+fn e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there() {
+    run_isolated!(
+        "e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            let head = head_hash(&repo);
+            let other = "incoming";
+            fs::write(repo.join("scratch.txt"), "untracked\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label(&format!("Local branch {other}"));
+            d.click_label(crate::branch_menu::PREVIEW_CONFLICTS);
+            d.run_until("the preview", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ConflictPreview(_)))
+            });
+            assert!(d.has("1 file(s) in conflict:"), "{:?}", d.visible_labels());
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Stops at commit 1 of 1")),
+                "the rebase too: {:?}",
+                d.visible_labels()
+            );
+            assert_eq!(head_hash(&repo), head, "nothing ran");
+            assert!(!has_unmerged_files(&repo));
+
+            d.click_label(&format!("Merge '{other}'"));
+            d.run_until("the merge to stop on its conflict", in_merge_with_conflicts);
+        }
+    );
+}

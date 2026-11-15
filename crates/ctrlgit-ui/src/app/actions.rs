@@ -653,6 +653,7 @@ impl CtrlGitApp {
             }
             BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
             BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
+            BranchAction::PreviewConflicts(branch) => self.open_conflict_preview(branch),
             BranchAction::Dropped { source, target } => {
                 if let Some(repo) = self.repo_state.as_ref() {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
@@ -799,6 +800,9 @@ impl CtrlGitApp {
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
             has_remote_branches: repo
                 .is_some_and(|r| r.remote_branches.iter().any(|b| !b.name.ends_with("/HEAD"))),
+            conflict_preview_unavailable: self
+                .conflict_preview_unavailable()
+                .map(|_| "Needs Git 2.38 or newer (git merge-tree --write-tree)"),
             has_upstream: repo
                 .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
         }
@@ -918,6 +922,7 @@ impl CtrlGitApp {
                 }
             }
             PickKind::SetUpstream => self.set_upstream_to(value),
+            PickKind::PreviewConflicts => self.open_conflict_preview(value),
         }
     }
 
@@ -987,6 +992,15 @@ impl CtrlGitApp {
                 self.unset_upstream_of(branch);
             }
             PaletteCommand::CleanUpBranches => self.open_branch_cleanup(),
+            PaletteCommand::PreviewConflicts => {
+                let items = self.branch_pick_items(true, true);
+                let title = format!(
+                    "Conflicts of a merge or a rebase of '{}' with",
+                    self.current_branch_name()
+                );
+                self.command_palette
+                    .open_pick(PickKind::PreviewConflicts, title, items);
+            }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
