@@ -34,6 +34,8 @@ pub enum PickKind {
     OpenRecent,
     /// The branch or tag a file is taken from (*Take File from Branch…*).
     TakeFileFrom,
+    /// A message written before in the commit box (*Use a Previous Commit Message…*).
+    PreviousCommitMessage,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -94,6 +96,8 @@ pub struct PaletteContext {
     pub maintenance_unavailable: Option<&'static str>,
     pub fsmonitor_on: bool,
     pub fsmonitor_unavailable: Option<&'static str>,
+    /// Messages were written in this repository's commit box before.
+    pub has_message_history: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +120,7 @@ pub enum PaletteCommand {
     Commit,
     CommitAndPush,
     AmendLastCommit,
+    UsePreviousCommitMessage,
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -233,6 +238,7 @@ impl PaletteCommand {
         PaletteCommand::Commit,
         PaletteCommand::CommitAndPush,
         PaletteCommand::AmendLastCommit,
+        PaletteCommand::UsePreviousCommitMessage,
         PaletteCommand::StageAll,
         PaletteCommand::UnstageAll,
         PaletteCommand::DiscardAll,
@@ -360,6 +366,7 @@ impl PaletteCommand {
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
             PaletteCommand::AmendLastCommit => "Git: Amend Last Commit…",
+            PaletteCommand::UsePreviousCommitMessage => "Git: Use a Previous Commit Message…",
             PaletteCommand::StageAll => "Git: Stage All Changes",
             PaletteCommand::UnstageAll => "Git: Unstage All Changes",
             PaletteCommand::DiscardAll => "Git: Discard All Changes…",
@@ -568,6 +575,9 @@ impl PaletteCommand {
             }
             CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
             Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
+            UsePreviousCommitMessage if !c.has_message_history => {
+                Some("No commit message written in this repository yet")
+            }
             StageAll if !c.has_unstaged => Some("Every change is staged"),
             UnstageAll | StashStaged if !c.has_staged => Some("Nothing is staged"),
             DiscardAll | StashSave | AiGenerateCommitMessage | ExportWorkingPatch
@@ -674,6 +684,7 @@ impl PaletteCommand {
             RebaseCurrentOnto => Codicon::GitCommit,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
+            UsePreviousCommitMessage => Codicon::History,
             StashSave | StashStaged => Codicon::Stash,
             StashPop | StashApplyLatest => Codicon::StashPop,
             ClearStashes => Codicon::Trash,
@@ -1208,6 +1219,7 @@ impl CommandPaletteModal {
                                 let item = &self.pick_items[self.matching_picks[idx]];
                                 let icon = match self.pick_kind {
                                     Some(PickKind::OpenRecent) => Codicon::Repo,
+                                    Some(PickKind::PreviousCommitMessage) => Codicon::History,
                                     _ => Codicon::GitBranch,
                                 };
                                 paint_codicon(ui.painter(), icon_rect, icon, icon_color);
@@ -1444,6 +1456,7 @@ mod tests {
             maintenance_unavailable: None,
             fsmonitor_on: false,
             fsmonitor_unavailable: None,
+            has_message_history: true,
         }
     }
 

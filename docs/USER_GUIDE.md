@@ -231,6 +231,8 @@ In the tree view (**Tree View** in the lists' header), right-click a folder of t
 
 **Commit template.** When git has a message template (`commit.template`), the box starts from it, as `git commit` starts its editor from it: when the repository opens, after each commit and when you untick *Amend*. A relative path is a file of the repository, `~/` your home folder, and a path starting with `:(optional)` may be missing; lines starting with the comment character (`#`, or `core.commentChar`) are left out. Until you change it the template counts as an empty box: *Amend* replaces it with the last commit's message, a refused commit puts your message back in its place, and the button reads *Edit the template to commit*, since git refuses a message that is still the template. A template that can't be read is said above the button, with **Commit Template Settings…**. Set it in *Settings → Git & Identity → Commit Template*.
 
+**Previous messages.** `↑` and `↓` in the summary bring back the messages written before in this repository, the newest first (summary and description), as in VS Code's message box; `↓` past the newest gives back what you were writing, and a message brought back and edited becomes the one you are writing. A message is kept as soon as you ask for the commit, so the message of a commit git refused, or of one you cancelled, is there too. The clock button beside *Amend* lists them (hover for the whole message) and has **Clear History**; *Git: Use a Previous Commit Message…* in the command palette does the same. They are kept for each repository in `commit-messages.json`, beside `config.json`: up to 64 KB for a repository and 1 MB in all, the oldest going first.
+
 ---
 
 ## 5. Stash Operations & Management

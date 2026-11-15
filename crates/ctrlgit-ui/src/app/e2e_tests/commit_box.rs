@@ -1,4 +1,4 @@
-//! The commit box's message: the commit template.
+//! The commit box's message: the commit template, the messages written before.
 
 use super::*;
 
@@ -12,6 +12,12 @@ fn template_repo(area: &Path) -> PathBuf {
     )
     .expect("write the template");
     git(&repo, &["config", "commit.template", ".git/gitmessage"]);
+    add_blocking_hook(&repo);
+    repo
+}
+
+/// A `commit-msg` hook that refuses commits while `.git/block` exists.
+fn add_blocking_hook(repo: &Path) {
     let hook = repo.join(".git/hooks/commit-msg");
     fs::write(
         &hook,
@@ -23,7 +29,6 @@ fn template_repo(area: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make executable");
     }
-    repo
 }
 
 fn message(app: &CtrlGitApp) -> (String, String) {
@@ -155,4 +160,132 @@ fn e2e_the_commit_template_is_set_up_in_settings() {
         d.settle();
         assert_eq!(d.app.inspector_state.commit_message, "feat:");
     });
+}
+
+/// Stages every change with git and commits it with `message`, typed in the box; waits until
+/// git answered.
+fn commit_typed(d: &mut Driver, repo: &Path, file: &str, message: &str) {
+    fs::write(
+        repo.join(file),
+        format!(
+            "{message}
+"
+        ),
+    )
+    .expect("change a file");
+    git(repo, &["add", "-A"]);
+    d.app.refresh_incremental();
+    d.run_until("the change to be staged", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.staged.iter().any(|f| f.path == file))
+    });
+    let staged = d
+        .app
+        .repo_state
+        .as_ref()
+        .map_or(0, |r| r.working.staged.len());
+    open_working_changes(&mut d.app);
+    d.app.inspector_state.commit_message = message.into();
+    d.settle();
+    let s = if staged == 1 { "" } else { "s" };
+    d.click_label(&format!("Commit changes to {staged} file{s}"));
+    d.run_until("git to answer", |app| app.local_jobs_pending == 0);
+    d.settle();
+}
+
+/// As VS Code's message box: ↑ / ↓ in the summary bring back the messages written before in this
+/// repository, also one git refused, and ↓ past the newest gives back the one being written. The
+/// box's clock menu and the palette bring one back too; the history outlives CtrlGit.
+#[test]
+fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette() {
+    run_isolated!(
+        "e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette",
+        |area| {
+            let repo = fixture_repo(area);
+            add_blocking_hook(&repo);
+            let mut d = Driver::open_trusted(&repo);
+            d.click_label("Changes");
+            commit_typed(&mut d, &repo, "one.txt", "First message");
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "First message"
+            );
+            // Refused by the hook: kept all the same.
+            fs::write(repo.join(".git/block"), "").expect("block commits");
+            commit_typed(
+                &mut d,
+                &repo,
+                "two.txt",
+                "Second, refused
+
+Its body",
+            );
+            assert!(d.app.inspector_state.commit_error.is_some());
+            let file = ctrlgit_core::commit_message::MessageHistory::default_path();
+            d.run_until("the history to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| text.contains("Second, refused"))
+            });
+
+            // ↑ from a message being written, and back with ↓.
+            d.app.inspector_state.commit_message = "draft".into();
+            d.app.inspector_state.commit_description.clear();
+            d.app.inspector_state.focus_message = true;
+            d.settle();
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+            assert_eq!(d.app.inspector_state.commit_description, "Its body");
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "First message");
+            assert!(d.app.inspector_state.commit_description.is_empty());
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(
+                d.app.inspector_state.commit_message, "First message",
+                "the oldest"
+            );
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "draft");
+            assert!(d.app.inspector_state.commit_description.is_empty());
+
+            // The palette's second step, the newest first.
+            d.app
+                .execute_palette_command(PaletteCommand::UsePreviousCommitMessage);
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+
+            // The clock menu of the box.
+            d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");
+            d.click_label("First message");
+            assert_eq!(d.app.inspector_state.commit_message, "First message");
+
+            // Kept for the next start of CtrlGit.
+            let saved = ctrlgit_core::commit_message::MessageHistory::load(&file);
+            assert_eq!(
+                saved.messages(&d.app.repo_root),
+                [
+                    "Second, refused
+
+Its body",
+                    "First message"
+                ]
+            );
+
+            d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");
+            d.click_label("Clear History");
+            assert!(
+                d.app
+                    .inspector_state
+                    .message_history
+                    .messages(&d.app.repo_root)
+                    .is_empty()
+            );
+            d.run_until("the cleared history to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| !text.contains("First message"))
+            });
+        }
+    );
 }

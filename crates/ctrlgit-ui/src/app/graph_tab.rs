@@ -256,6 +256,7 @@ impl CtrlGitApp {
                                     self.open_settings_page(crate::settings::SettingsCategory::GitIdentity);
                                 }
                                 InspectorAction::CommitBlocked(reason) => self.set_status(reason),
+                                InspectorAction::ClearMessageHistory => self.clear_message_history(),
                                 InspectorAction::ShowGitConsole => {
                                     self.console_state.is_open = true;
                                     self.terminal_state.is_open = false;
@@ -1594,6 +1595,7 @@ impl CtrlGitApp {
             self.set_status(refusal);
             return;
         }
+        self.record_commit_message(&message);
         let (summary, description) = crate::inspector::panel_kit::split_message(&message);
         let mut done = commit_done_message(&summary, amend);
         // An amended commit that was pushed needs a force push, which is never automatic; and

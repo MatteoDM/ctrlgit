@@ -787,6 +787,11 @@ impl CtrlGitApp {
             maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
+            has_message_history: !self
+                .inspector_state
+                .message_history
+                .messages(&self.repo_root)
+                .is_empty(),
         }
     }
 
@@ -904,6 +909,7 @@ impl CtrlGitApp {
                     self.restore_file_version(value, path, false);
                 }
             }
+            PickKind::PreviousCommitMessage => self.use_previous_message(&value),
         }
     }
 
@@ -965,6 +971,7 @@ impl CtrlGitApp {
                 self.open_create_pull_request(&head, None);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
+            PaletteCommand::UsePreviousCommitMessage => self.open_previous_messages_pick(),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
                 self.show_working_changes();

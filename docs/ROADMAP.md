@@ -37,8 +37,6 @@ Le tre voci di questa sezione sono in corso con il piano
 ### Media priorità
 
 Box di commit:
-- [ ] **Cronologia dei messaggi** (VS Code con ↑ / ↓, Sublime Merge, Fork): riprendere un
-  messaggio scritto prima, anche quello di un commit fallito o annullato.
 - [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
   completati mentre si scrive.
 

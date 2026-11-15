@@ -104,6 +104,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   A template that can't be read is said above the commit button. *Settings → Git & Identity →
   Commit Template* sets it for the repository or globally, with *Browse…*; the palette's
   *Preferences: Git Identity, Commit Signing and Template* opens the page.
+- **Previous commit messages**: `↑` / `↓` in the commit summary bring back the messages written
+  before in the repository, the newest first, as in VS Code's message box; `↓` past the newest
+  gives back the message being written. A message is kept when the commit is asked for, so one
+  git refused (a hook) or a commit cancelled can be brought back too. Also from the clock button
+  beside *Amend* (with *Clear History*) and *Git: Use a Previous Commit Message…* in the palette.
+  Kept for each repository in `commit-messages.json` beside `config.json` (up to 64 KB a
+  repository, 1 MB in all, the oldest going first), written on a thread after each commit.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

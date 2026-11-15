@@ -1196,7 +1196,10 @@ impl CtrlGitApp {
 
             graph_state,
             sidebar_state,
-            inspector_state: InspectorState::default(),
+            inspector_state: InspectorState {
+                message_history: message_history::load_message_history(),
+                ..InspectorState::default()
+            },
             inspector_hovered: false,
             rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
@@ -5706,6 +5709,7 @@ mod graph_search;
 mod graph_tab;
 mod large_repo;
 mod latest;
+mod message_history;
 mod messages;
 mod prompt_modal;
 mod ref_picker;

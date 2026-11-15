@@ -1877,7 +1877,7 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
     (config, problem)
 }
 
-fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
+pub(crate) fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }

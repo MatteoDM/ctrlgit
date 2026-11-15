@@ -85,6 +85,14 @@ pub fn danger_button(ui: &mut Ui, label: &str, width: f32) -> Response {
 /// "Commit Message" with a one-line summary and a multi-line description, shared by the
 /// working-changes commit box and the merge commit of the conflicts panel. Returns whether
 /// either field has the keyboard.
+/// What the message editor did this frame.
+pub struct MessageEditor {
+    /// The summary or the description has the keyboard.
+    pub focused: bool,
+    /// ↑ (`true`, an older message) or ↓ pressed in the summary, for the box's history.
+    pub history_step: Option<bool>,
+}
+
 pub fn message_editor(
     ui: &mut Ui,
     id: &str,
@@ -92,7 +100,7 @@ pub fn message_editor(
     description: &mut String,
     summary_hint: &str,
     focus: bool,
-) -> bool {
+) -> MessageEditor {
     // A summary getting long shows its length beside the field, which makes room for it:
     // nothing is ever drawn over the text.
     let note = summary_length_note(summary.chars().count());
@@ -135,7 +143,27 @@ pub fn message_editor(
             .desired_width(f32::INFINITY)
             .hint_text("Description"),
     );
-    summary.has_focus() || description.has_focus()
+    // In the one-line summary ↑ and ↓ would only go to its ends: they go through the history,
+    // as in VS Code's message box.
+    let history_step = if summary.has_focus() {
+        ui.input(|i| {
+            if !i.modifiers.is_none() {
+                None
+            } else if i.key_pressed(egui::Key::ArrowUp) {
+                Some(true)
+            } else if i.key_pressed(egui::Key::ArrowDown) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    MessageEditor {
+        focused: summary.has_focus() || description.has_focus(),
+        history_step,
+    }
 }
 
 /// From how many characters a summary shows its length, and past how many it is long: the 50

@@ -62,6 +62,17 @@ scelta (roadmap).
   ogni worktree, quindi una sessione può compilare e testare il codice di un'altra. Il filone A
   compila con `--config 'profile.dev.package.<pacchetto>.codegen-units=251'` per i tre pacchetti
   (prima di `--`), che separa solo i loro artefatti; nota nella cartella condivisa delle sessioni.
+- **Filone A, cronologia dei messaggi** (15/11/2026): un file a sé, `commit-messages.json` accanto
+  a `config.json`, non un'impostazione: è un dato scritto a ogni commit, può contenere testo
+  riservato e non deve finire nell'export delle impostazioni. Per repository (la radice del
+  working tree, quindi ogni worktree ha la sua), il più recente prima, un messaggio ripetuto
+  sale invece di comparire due volte; 64 KB per repository e 1 MB in tutto, via i più vecchi.
+  Letto una volta all'avvio, scritto da un thread suo (solo la copia più recente) dopo ogni
+  commit chiesto, mai nel frame. Il messaggio si salva quando si chiede il commit, prima di git:
+  così ci sono anche quelli rifiutati da un hook o annullati. ↑ / ↓ solo nel summary (una riga,
+  dove le frecce non servono ad altro), come VS Code; nella descrizione restano per muoversi tra
+  le righe. Menu con il pulsante orologio accanto ad *Amend* (con *Clear History*) e il comando
+  *Git: Use a Previous Commit Message…* con il secondo passo della palette.
 
 ## 4. Merge su main
 

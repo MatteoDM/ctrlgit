@@ -177,6 +177,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Commit the staged changes with the message typed, from the message or when no other field has the keys",
     },
     ShortcutDef {
+        keys: Keys::Text("↑ / ↓"),
+        action: "Previous Commit Messages",
+        context: "Commit Summary",
+        description: "Bring back the messages written before in this repository, the newest first, also those of a commit git refused; ↓ past the newest gives back the message being written",
+    },
+    ShortcutDef {
         keys: Keys::Of(&[Shortcut::Save]),
         action: "Save the File",
         context: "File / Compare / Merge Tool",

@@ -93,6 +93,8 @@ impl CtrlGitApp {
         let inspector = &mut self.inspector_state;
         // A refused commit was this repository's: it does not follow to the next one.
         inspector.commit_error = None;
+        // Nor does the place in the history of its messages.
+        inspector.history_pos = None;
         let sidebar = &mut self.sidebar_state;
         RepoView {
             active_tab: self.active_tab,
