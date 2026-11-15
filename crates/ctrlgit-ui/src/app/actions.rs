@@ -787,6 +787,7 @@ impl CtrlGitApp {
             maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
+            first_parent: self.first_parent_history(),
         }
     }
 
@@ -1411,6 +1412,9 @@ impl CtrlGitApp {
             }
             PaletteCommand::EnableFsMonitor => self.enable_fsmonitor(),
             PaletteCommand::OpenLargeRepoSettings => self.open_large_repo_settings(),
+            PaletteCommand::ToggleFirstParent => {
+                self.set_first_parent_history(!self.first_parent_history());
+            }
             PaletteCommand::RerereToggle => {
                 self.queue_local_job("Toggling rerere", None, |root| {
                     let next = !ctrlgit_core::ops::get_rerere_info(root).enabled;

@@ -1427,3 +1427,69 @@ fn e2e_shift_arrows_select_a_range_and_enter_opens_the_commit() {
         },
     );
 }
+
+/// The first-parent history (`git log --first-parent`) from the View menu and the palette:
+/// what a merge brought in leaves the graph, a bar above it says so, and the choice is kept
+/// for the repository.
+#[test]
+fn e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette() {
+    run_isolated!(
+        "e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+            fs::write(repo.join("side.txt"), "side\n").expect("write side.txt");
+            git(&repo, &["add", "side.txt"]);
+            git(&repo, &["commit", "-qm", "side work"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(
+                &repo,
+                &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+            );
+            git(&repo, &["branch", "-q", "-D", "side"]);
+            let shows = |app: &CtrlGitApp, subject: &str| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.iter().any(|row| row.subject == subject))
+            };
+            let mut d = Driver::open(&repo);
+            d.run_until("the merged commit in the graph", |app| {
+                shows(app, "side work") && shows(app, "merge side")
+            });
+            assert!(!d.has("First-parent history:"));
+
+            d.click_label("View");
+            d.click_label("First-Parent History");
+            d.run_until("the first-parent history", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.first_parent)
+                    && !shows(app, "side work")
+                    && shows(app, "merge side")
+            });
+            assert!(d.has("First-parent history:"), "{:?}", d.visible_labels());
+            let root = d.app.repo_root.clone();
+            assert!(d.app.config.graph_first_parent.contains(&root));
+            assert_eq!(
+                crate::modals::PaletteCommand::ToggleFirstParent.state(&d.app.palette_context()),
+                Some(true)
+            );
+
+            // The palette turns it off again: the whole history.
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("first-parent history");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the whole history", |app| {
+                app.repo_state.as_ref().is_some_and(|r| !r.first_parent) && shows(app, "side work")
+            });
+            assert!(!d.app.config.graph_first_parent.contains(&root));
+            assert!(!d.has("First-parent history:"));
+        }
+    );
+}

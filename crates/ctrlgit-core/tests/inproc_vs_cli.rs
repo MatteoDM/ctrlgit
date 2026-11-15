@@ -1015,9 +1015,24 @@ fn logs_match_git(fx: &Fixture, max_count: usize) {
             vec![LogTip::Required("side")],
         ),
     ];
-    for (what, args, tips) in cases {
+    // Each case also with `--first-parent` (the graph's first-parent history).
+    let cases = cases.into_iter().flat_map(|(what, args, tips)| {
+        let mut first_parent = args.clone();
+        first_parent.insert(1, "--first-parent");
+        [
+            (what.to_string(), args, tips.clone(), false),
+            (format!("{what}, first parent"), first_parent, tips, true),
+        ]
+    });
+    for (what, args, tips, first_parent) in cases {
         let git = parse_log(&git_exec(fx.root(), &args).unwrap_or_default());
-        let ours = log(fx.root(), &tips, max_count).expect("in-process log");
+        let ours = if first_parent {
+            ctrlgit_core::git::inproc_state::LogWalk::start_with(fx.root(), &tips, true)
+                .and_then(|mut walk| walk.next(fx.root(), max_count))
+        } else {
+            log(fx.root(), &tips, max_count)
+        }
+        .expect("in-process log");
         let line = |c: &ctrlgit_core::Commit| {
             format!(
                 "{} {:?} {} <{}> {} {:?} {:?}",

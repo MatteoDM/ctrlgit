@@ -1,7 +1,7 @@
 use crate::error::{AppError, AppResult};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -836,6 +836,16 @@ pub struct AppConfig {
     )]
     pub graph_hidden_refs: BTreeMap<String, HiddenRefs>,
 
+    /// The repositories, by folder, whose graph follows only each commit's first parent
+    /// (`git log --first-parent`): the line of each branch and its merges, without the commits
+    /// the merges brought in.
+    #[serde(
+        rename = "ctrlgit.graph.firstParent",
+        default,
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub graph_first_parent: BTreeSet<String>,
+
     #[serde(rename = "ctrlgit.inspectorWidth", default = "default_inspector_width")]
     pub inspector_width: f32,
 
@@ -1489,6 +1499,7 @@ impl Default for AppConfig {
             show_sidebar: default_true(),
             sidebar_open_sections: BTreeMap::new(),
             graph_hidden_refs: BTreeMap::new(),
+            graph_first_parent: BTreeSet::new(),
             ai_repository_instructions: BTreeMap::new(),
             inspector_width: default_inspector_width(),
             commit_message_height: default_commit_message_height(),
@@ -1983,6 +1994,7 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         trusted_repositories: current.trusted_repositories.clone(),
         speedup_note_dismissed: current.speedup_note_dismissed.clone(),
         graph_hidden_refs: current.graph_hidden_refs.clone(),
+        graph_first_parent: current.graph_first_parent.clone(),
         ai_repository_instructions: current.ai_repository_instructions.clone(),
         integrations: current.integrations.clone(),
         ..AppConfig::default()

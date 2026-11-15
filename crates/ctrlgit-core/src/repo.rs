@@ -384,6 +384,9 @@ fn assemble_repo_state_with_status(
     let chosen_scope = scope;
     let current_scope = scope_on_current_refs(scope, &parsed_refs);
     let scope = current_scope.as_ref();
+    // A message search lists what it found in the whole history, as without first parent.
+    let first_parent =
+        config.graph_first_parent.contains(root) && !matches!(filter, Some(Filter::Message { .. }));
     let (commits, has_more, history) = if let Some(Filter::Message { query }) = filter {
         let search_cap = limit.max(2000);
         let mut matched =
@@ -396,6 +399,9 @@ fn assemble_repo_state_with_status(
     } else {
         let start = |scope: Option<&Scope>| -> HistoryWalk {
             let mut log_args: Vec<String> = Vec::new();
+            if first_parent {
+                log_args.push("--first-parent".to_string());
+            }
             // Stashes and solo tips go through standard input: a repository can have more
             // of them than a command line holds (32 767 characters on Windows).
             let mut stdin_tips: Vec<String> = Vec::new();
@@ -485,7 +491,14 @@ fn assemble_repo_state_with_status(
                 log_args.push(p);
             }
 
-            let source = match graph_walk_inproc(root, filter, scope, &stashes, &parsed_refs.tags) {
+            let source = match graph_walk_inproc(
+                root,
+                filter,
+                scope,
+                &stashes,
+                &parsed_refs.tags,
+                first_parent,
+            ) {
                 Some(walk) => WalkSource::InProcess(walk),
                 None => WalkSource::Git {
                     shown_hashes: HashSet::new(),
@@ -565,6 +578,7 @@ fn assemble_repo_state_with_status(
         identity,
         filter: filter.cloned(),
         scope: chosen_scope.cloned(),
+        first_parent,
         favorites: Vec::new(),
         default_pull: config.pull_mode.clone(),
         repos: Vec::new(),
@@ -918,13 +932,15 @@ fn scope_on_current_refs(scope: Option<&Scope>, refs: &ParsedRefs) -> Option<Sco
 }
 
 /// The graph's `git log` walked in process, for the filters and scopes it reproduces: the same
-/// start points as the arguments built in [`assemble_repo_state`]. `None` runs git.
+/// start points as the arguments built in [`assemble_repo_state`], following only first parents
+/// with `first_parent` (`--first-parent`). `None` runs git.
 fn graph_walk_inproc(
     root: &str,
     filter: Option<&Filter>,
     scope: Option<&Scope>,
     stashes: &[Stash],
     tags: &[NamedRef],
+    first_parent: bool,
 ) -> Option<LogWalk> {
     use crate::git::inproc_state::LogTip;
     if !crate::git::inproc::enabled() {
@@ -983,7 +999,7 @@ fn graph_walk_inproc(
             tips
         }
     };
-    match LogWalk::start(root, &tips) {
+    match LogWalk::start_with(root, &tips, first_parent) {
         Ok(walk) => Some(walk),
         Err(e) => {
             log::debug!("in-process log fell back to git: {e}");

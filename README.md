@@ -92,6 +92,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Top Toolbar**:
   - **Integrated Commit Search**: Instant filtering by commit subject, author, or SHA directly from the top bar.
   - **Solo Branch View**: Restrict graph view to show only commits reachable from the selected branch.
+  - **First-Parent History**: *View → First-Parent History* shows only each branch's own line and its merges (`git log --first-parent`, as Sublime Merge), kept for each repository.
   - **Fast Actions**: Undo, Redo, Fetch (its arrow picks Fetch All or a Pull variant as the default), Push, Branch, Stash, Pop, Terminal, Editor, Folder and Search stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
   - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
@@ -353,6 +354,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.toolbar.fetchAction": "fetchAll",
   "ctrlgit.sidebar.openSections": { "local": true, "tags": false, "stashes": false },
   "ctrlgit.graph.hiddenRefs": { "/path/to/repo": { "branches": ["origin/old"], "all_tags": true } },
+  "ctrlgit.graph.firstParent": ["/path/to/repo"],
   "ctrlgit.ai.repositoryInstructions": { "/path/to/repo": "Keep imports sorted." },
   "ctrlgit.graph.initialLoadCommits": 1000,
   "ctrlgit.graph.showRefs": true,

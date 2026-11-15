@@ -42,6 +42,76 @@ impl CtrlGitApp {
         }
     }
 
+    /// Whether the open repository's graph follows only first parents (`git log
+    /// --first-parent`), as kept for it in `ctrlgit.graph.firstParent`.
+    pub(crate) fn first_parent_history(&self) -> bool {
+        !self.repo_root.is_empty() && self.config.graph_first_parent.contains(&self.repo_root)
+    }
+
+    /// Shows in the graph only the first-parent history of the open repository (`on`), or the
+    /// whole history again; kept for the repository, and read again at once.
+    pub(crate) fn set_first_parent_history(&mut self, on: bool) {
+        if self.repo_root.is_empty() || self.first_parent_history() == on {
+            return;
+        }
+        if on {
+            self.config
+                .graph_first_parent
+                .insert(self.repo_root.clone());
+        } else {
+            self.config.graph_first_parent.remove(&self.repo_root);
+        }
+        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.set_status(if on {
+            "The graph shows the first-parent history: each branch's line and its merges"
+        } else {
+            "The graph shows the whole history"
+        });
+        self.refresh_state();
+    }
+
+    /// While the graph follows only first parents, a bar under the toolbar says so, with the
+    /// button that shows the whole history again.
+    pub(super) fn render_first_parent_banner(&mut self, ui: &mut egui::Ui) {
+        if !self.first_parent_history() {
+            return;
+        }
+        let mut whole = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let banner_frame = egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(Stroke::new(1.0, info()))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 3));
+            banner_frame.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (ic_rect, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                    paint_codicon(ui.painter(), ic_rect, Codicon::GitMerge, info());
+                    ui.label(
+                        egui::RichText::new("First-parent history:")
+                            .font(font_small())
+                            .color(text_dim()),
+                    );
+                    ui.label(
+                        egui::RichText::new("each branch's line and its merges")
+                            .font(font_small())
+                            .color(info()),
+                    );
+                    if codicon_icon_button(ui, Codicon::Close, 11.0, "Show the whole history")
+                        .clicked()
+                    {
+                        whole = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(2.0);
+        if whole {
+            self.set_first_parent_history(false);
+        }
+    }
+
     /// What the history is read through: the path filter, or the search filtering it.
     pub(super) fn history_filter(&self) -> Option<Filter> {
         if let Some(path) = &self.graph_path_filter {

@@ -49,8 +49,6 @@ Storia e ricerca:
   da una selezione nel diff, nel file o nel blame.
 - [ ] **Cercare nel codice a una revisione** (`git grep`; Sublime Merge, lazygit): oggi c'è il
   pickaxe (`-S` / `-G`) sui commit, non la ricerca nei file di un commit.
-- [ ] **Vista first-parent del grafo** (Sublime Merge, `git log --first-parent`): solo i commit
-  del ramo principale e i merge, utile su repository con molti branch.
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
 Branch e remoti:

@@ -94,6 +94,8 @@ pub struct PaletteContext {
     pub maintenance_unavailable: Option<&'static str>,
     pub fsmonitor_on: bool,
     pub fsmonitor_unavailable: Option<&'static str>,
+    /// The graph follows only first parents (`ctrlgit.graph.firstParent`).
+    pub first_parent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -209,6 +211,7 @@ pub enum PaletteCommand {
     StartMaintenance,
     EnableFsMonitor,
     OpenLargeRepoSettings,
+    ToggleFirstParent,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -308,6 +311,7 @@ impl PaletteCommand {
         PaletteCommand::BisectShow,
         PaletteCommand::ClearPathFilter,
         PaletteCommand::UnmuteAllBranches,
+        PaletteCommand::ToggleFirstParent,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
@@ -476,6 +480,9 @@ impl PaletteCommand {
             }
             PaletteCommand::OpenLargeRepoSettings => {
                 "Preferences: Large Repositories (Speed-Ups, Sparse Checkout)"
+            }
+            PaletteCommand::ToggleFirstParent => {
+                "View: Toggle First-Parent History (git log --first-parent)"
             }
         }
     }
@@ -646,6 +653,7 @@ impl PaletteCommand {
             EnableFsMonitor if c.fsmonitor_on => {
                 Some("The file system monitor and the untracked cache are on")
             }
+            ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             _ => None,
         }
     }
@@ -657,6 +665,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
             PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
             PaletteCommand::ToggleCiStatus => Some(c.ci_status),
+            PaletteCommand::ToggleFirstParent => Some(c.first_parent),
             _ => None,
         }
     }
@@ -731,6 +740,7 @@ impl PaletteCommand {
             FetchFullHistory => Codicon::RepoFetch,
             WriteCommitGraph | StartMaintenance | EnableFsMonitor => Codicon::Refresh,
             OpenLargeRepoSettings => Codicon::Settings,
+            ToggleFirstParent => Codicon::GitMerge,
         }
     }
 }
@@ -1442,6 +1452,7 @@ mod tests {
             maintenance_unavailable: None,
             fsmonitor_on: false,
             fsmonitor_unavailable: None,
+            first_parent: false,
         }
     }
 

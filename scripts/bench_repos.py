@@ -15,6 +15,9 @@ skill), with `git fast-import`, in a few seconds:
   conflicts-code <dir> [files] [hunks]
                                    the same with `large/conflict_00000.rs`, a file of Rust the
                                    editor colours, to measure the merge output in colour
+  merges   <dir> [merges] [side]   a history of `merges` merges (default 6000), each bringing in a
+                                   branch of `side` commits (default 4): 30 000 commits, of which
+                                   the first-parent history (`--first-parent`) shows 6 000
   sparse   <dir> [files] [kept] [sparse_index]
                                    a sparse checkout in cone mode: `files` files (default 100000)
                                    in 50 top folders, `kept` of them checked out (default 2), 40
@@ -96,6 +99,41 @@ def history(repo, commits=30000, wide=5000):
     with open(os.path.join(repo, "huge.txt"), "w", newline="\n") as f:
         f.write("".join(f"\tline {i} CHANGED text {i}\n" if i % 3 == 0
                         else f"\tline {i} original text here {i * 7}\n" for i in range(100000)))
+
+
+def merges(repo, merges=6000, side=4):
+    """`merges` merges on `main`, each of a branch of `side` commits made from the merge before:
+    what a pull-request workflow leaves, and what the graph's first-parent history is for."""
+    importer = init(repo)
+    write = importer.stdin.write
+    mark = 0
+    date = 1600000000
+
+    def commit(ref, parents, message, path):
+        nonlocal mark, date
+        mark += 1
+        date += 60
+        data = f"{message}\n".encode()
+        write(f"commit {ref}\nmark :{mark}\ncommitter Bench <bench@example.invalid> {date} +0000\n"
+              f"data {len(data)}\n".encode())
+        write(data)
+        if parents:
+            write(f"from :{parents[0]}\n".encode())
+        for parent in parents[1:]:
+            write(f"merge :{parent}\n".encode())
+        blob(write, path, f"{message}\n".encode() * 20)
+        return mark
+
+    main = commit("refs/heads/main", [], "root", "README.md")
+    for m in range(merges):
+        tip = main
+        for s in range(side):
+            tip = commit(f"refs/heads/topic/{m % 50}", [tip], f"Topic {m} change {s}",
+                         f"src/m{m % 97}/t{s}.txt")
+        main = commit("refs/heads/main", [main, tip], f"Merge topic {m}", f"merged/{m % 211}.txt")
+        if m % 150 == 0:
+            write(f"reset refs/tags/v{m}\nfrom :{main}\n\n".encode())
+    finish(importer, repo)
 
 
 def sparse(repo, files=100000, kept=2, sparse_index=0):
@@ -180,6 +218,7 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False
 
 if __name__ == "__main__":
     kinds = {"compare": compare, "history": history, "conflicts": conflicts, "sparse": sparse,
+             "merges": merges,
              "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)

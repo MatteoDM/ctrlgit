@@ -497,6 +497,10 @@ pub struct RepoState {
     pub identity: Identity,
     pub filter: Option<Filter>,
     pub scope: Option<Scope>,
+    /// `rows` follow only each commit's first parent (`git log --first-parent`,
+    /// `ctrlgit.graph.firstParent`); a merge's other parents are not walked.
+    #[serde(rename = "firstParent", default)]
+    pub first_parent: bool,
     pub favorites: Vec<String>,
     #[serde(rename = "defaultPull")]
     pub default_pull: String,

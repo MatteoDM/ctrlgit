@@ -48,12 +48,21 @@ pub struct LogWalk {
     arrival: u64,
     /// The repository was just checked by [`LogWalk::start`]; later reads check it again.
     checked: bool,
+    /// Only each commit's first parent is walked (`--first-parent`).
+    first_parent: bool,
 }
 
 impl LogWalk {
     /// The walk of `git log <tips>`, before its first commit. A [`LogTip::Required`] that
     /// doesn't exist gives a walk with no commits, as git gives no output.
     pub fn start(root: &str, tips: &[LogTip<'_>]) -> InprocResult<Self> {
+        Self::start_with(root, tips, false)
+    }
+
+    /// [`LogWalk::start`], and with `first_parent` the walk of `git log --first-parent <tips>`:
+    /// a merge's other parents are not walked (they are still listed in its `parents`, as
+    /// `%P` lists them).
+    pub fn start_with(root: &str, tips: &[LogTip<'_>], first_parent: bool) -> InprocResult<Self> {
         let repo = open(root)?;
         walk_supported(&repo)?;
         let refs = repo.references().map_err(err)?;
@@ -82,6 +91,7 @@ impl LogWalk {
                     Err(_) => {
                         return Ok(Self {
                             checked: true,
+                            first_parent,
                             ..Self::default()
                         });
                     }
@@ -91,6 +101,7 @@ impl LogWalk {
 
         let mut walk = Self {
             checked: true,
+            first_parent,
             ..Self::default()
         };
         for id in starts {
@@ -130,7 +141,8 @@ impl LogWalk {
                 subject: subject(decoded.message),
                 description: crate::git::parse::description_preview(&lossy(body(decoded.message))),
             });
-            for parent in parents {
+            let walked = if self.first_parent { 1 } else { parents.len() };
+            for parent in parents.into_iter().take(walked) {
                 self.push(&repo, parent)?;
             }
         }
