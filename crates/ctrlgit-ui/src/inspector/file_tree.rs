@@ -300,7 +300,27 @@ pub enum RepoTreeAction {
     FilterGraph(String),
     /// Lock (`true`) or unlock the file on the Git LFS server.
     LfsLock(String, bool),
+    /// Replace the file with its version on a branch or tag chosen next.
+    TakeFromBranch(String),
 }
+
+/// The menu entry that replaces a file of the working tree with its version on a branch or tag,
+/// chosen in a second step: the file's menus in Changes and in the Files explorer.
+pub(crate) fn take_from_branch_entry(ui: &mut Ui) -> bool {
+    let clicked = ui
+        .button(TAKE_FROM_BRANCH)
+        .on_hover_text(
+            "Replace this file with its version on another branch or tag, staged; its uncommitted changes are replaced",
+        )
+        .clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// The label of [`take_from_branch_entry`].
+pub(crate) const TAKE_FROM_BRANCH: &str = "Take File from Branch…";
 
 pub fn render_repo_tree_node(
     ui: &mut Ui,
@@ -537,6 +557,9 @@ pub fn render_repo_tree_node_actions(
                     ui.close();
                 }
                 ui.separator();
+                if take_from_branch_entry(ui) {
+                    selected = Some(RepoTreeAction::TakeFromBranch(f_path.clone()));
+                }
                 if ui.button(format!("Filter Graph by '{}'", f_path)).clicked() {
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     ui.close();
@@ -614,15 +637,36 @@ pub enum FileRowAction {
     ApplyFromStash(FileChange),
     /// Filter commit graph by path.
     FilterGraph(String),
+    /// Bring the file back as the commit has it (`before`: as it was before the commit).
+    RestoreVersion {
+        file: FileChange,
+        before: bool,
+    },
+    /// Save the file as the commit has it somewhere else.
+    SaveVersionAs(FileChange),
 }
 
-/// The right-click menu of a file in a commit's list; `stash` adds what applies to a stash.
+/// What a list of files belongs to, for what its menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesOf {
+    /// One commit, and whether it has a parent (a version before it).
+    Commit {
+        has_parent: bool,
+    },
+    Stash,
+    /// Several commits together: no one version of a file to restore.
+    Range,
+}
+
+/// The right-click menu of a file in a commit's list; what it offers depends on what the list
+/// belongs to (`of`).
 pub(crate) fn commit_file_menu(
     ui: &mut Ui,
     file: &FileChange,
-    stash: bool,
+    of: FilesOf,
     action: &mut Option<FileRowAction>,
 ) {
+    let stash = of == FilesOf::Stash;
     if ui.button("Open in CtrlGit").clicked() {
         *action = Some(FileRowAction::Open(file.clone()));
         ui.close();
@@ -644,6 +688,9 @@ pub(crate) fn commit_file_menu(
         *action = Some(FileRowAction::ApplyFromStash(file.clone()));
         ui.close();
     }
+    if let FilesOf::Commit { has_parent } = of {
+        restore_entries(ui, file, has_parent, action);
+    }
     ui.separator();
     if ui
         .button(format!("Filter Graph by '{}'", file.path))
@@ -660,6 +707,70 @@ pub(crate) fn commit_file_menu(
     }
 }
 
+/// The labels of the entries that bring a commit's file back or save it.
+pub(crate) const RESTORE_VERSION: &str = "Restore This Version";
+pub(crate) const RESTORE_BEFORE: &str = "Restore Version Before This Commit";
+pub(crate) const REMOVE_AS_BEFORE: &str = "Remove File, as Before This Commit";
+pub(crate) const SAVE_VERSION_AS: &str = "Save This Version As…";
+
+/// What a file of one commit can be brought back to: the commit's version (not for a file the
+/// commit deleted), the version before it (not for a rename or a copy, whose earlier version
+/// has another name, nor in a first commit), and a copy of the commit's version saved elsewhere.
+fn restore_entries(
+    ui: &mut Ui,
+    file: &FileChange,
+    has_parent: bool,
+    action: &mut Option<FileRowAction>,
+) {
+    ui.separator();
+    let deleted = file.status.starts_with('D');
+    let added = file.status.starts_with('A');
+    let moved = file.status.starts_with('R') || file.status.starts_with('C');
+    if !deleted
+        && ui
+            .button(RESTORE_VERSION)
+            .on_hover_text(
+                "Bring the file back as this commit has it, staged; its uncommitted changes are replaced",
+            )
+            .clicked()
+    {
+        *action = Some(FileRowAction::RestoreVersion {
+            file: file.clone(),
+            before: false,
+        });
+        ui.close();
+    }
+    if has_parent && !moved {
+        let (label, hint) = if added {
+            (
+                REMOVE_AS_BEFORE,
+                "This commit added the file: remove it from the working tree and the index",
+            )
+        } else {
+            (
+                RESTORE_BEFORE,
+                "Bring the file back as it was before this commit, staged; its uncommitted changes are replaced",
+            )
+        };
+        if ui.button(label).on_hover_text(hint).clicked() {
+            *action = Some(FileRowAction::RestoreVersion {
+                file: file.clone(),
+                before: true,
+            });
+            ui.close();
+        }
+    }
+    if !deleted
+        && ui
+            .button(SAVE_VERSION_AS)
+            .on_hover_text("Save the file as this commit has it to another place; nothing in the repository changes")
+            .clicked()
+    {
+        *action = Some(FileRowAction::SaveVersionAs(file.clone()));
+        ui.close();
+    }
+}
+
 pub fn render_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
@@ -667,19 +778,26 @@ pub fn render_tree_node(
 ) -> Option<FileChange> {
     let mut scroll = false;
     let mut fold = FolderFold::default();
-    match render_commit_tree_node(ui, node, selected_file_path, false, &mut fold, &mut scroll) {
+    match render_commit_tree_node(
+        ui,
+        node,
+        selected_file_path,
+        FilesOf::Range,
+        &mut fold,
+        &mut scroll,
+    ) {
         Some(FileRowAction::Open(file)) => Some(file),
         _ => None,
     }
 }
 
-/// [`render_tree_node`] for a commit's files, `stash` when the commit is a stash, its folders
-/// open as `fold` says.
+/// [`render_tree_node`] for a commit's files, what they belong to in `of`, its folders open as
+/// `fold` says.
 pub fn render_commit_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
     selected_file_path: Option<&str>,
-    stash: bool,
+    of: FilesOf,
     fold: &mut FolderFold,
     scroll_to_selected: &mut bool,
 ) -> Option<FileRowAction> {
@@ -787,7 +905,7 @@ pub fn render_commit_tree_node(
                             ui,
                             child,
                             selected_file_path,
-                            stash,
+                            of,
                             fold,
                             scroll_to_selected,
                         ) {
@@ -866,7 +984,7 @@ pub fn render_commit_tree_node(
             if resp.clicked() {
                 selected = Some(FileRowAction::Open(file.clone()));
             }
-            resp.context_menu(|ui| commit_file_menu(ui, file, stash, &mut selected));
+            resp.context_menu(|ui| commit_file_menu(ui, file, of, &mut selected));
         }
     }
 
@@ -1223,6 +1341,9 @@ pub fn render_working_tree_node(
                 if ui.button(quick_stash_label).clicked() {
                     action = Some(InspectorAction::QuickStashFiles(stash_targets));
                     ui.close();
+                }
+                if !multi && take_from_branch_entry(ui) {
+                    action = Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
                 }
                 ui.separator();
                 if ui.button("Open in Editor").clicked() {

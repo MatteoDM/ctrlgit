@@ -1,0 +1,223 @@
+//! A file brought back as a commit or a branch has it, and a version of a file saved elsewhere:
+//! the menus of a commit's files, of a file's history, of Changes and of the Files explorer,
+//! and the palette's `File:` commands, all through the same methods.
+
+use super::*;
+
+/// A *Save This Version As…* waiting for the place the dialog gives.
+pub(crate) struct SaveVersionPick {
+    pub rx: crossbeam_channel::Receiver<std::path::PathBuf>,
+    pub rev: String,
+    pub path: String,
+}
+
+/// `rev` as the status bar names it: a commit by its short hash, a branch or tag by its name.
+pub(super) fn short_rev(rev: &str) -> &str {
+    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &rev[..7]
+    } else {
+        rev
+    }
+}
+
+/// The name a saved version is offered under: the file's name with the revision before its
+/// extension (`notes.1a2b3c4.txt`), so it never lands on the working file by default.
+pub(super) fn saved_version_name(path: &str, rev: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let rev = short_rev(rev).replace(['/', '\\'], "-");
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}.{rev}.{ext}"),
+        _ => format!("{name}.{rev}"),
+    }
+}
+
+impl CtrlGitApp {
+    /// Brings `path` back as `rev` has it, staged (`ops::restore_file_from`); with
+    /// `remove_if_absent`, a `rev` without the file removes it. A file with uncommitted changes,
+    /// which this replaces, is asked about first (*Confirm before discarding changes of files*);
+    /// one without is restored at once: what it was is in the history.
+    pub(crate) fn restore_file_version(
+        &mut self,
+        rev: String,
+        path: String,
+        remove_if_absent: bool,
+    ) {
+        let changed = self.repo_state.as_ref().is_some_and(|repo| {
+            let working = &repo.working;
+            working
+                .staged
+                .iter()
+                .chain(&working.unstaged)
+                .chain(&working.conflicts)
+                .any(|file| file.path == path)
+        });
+        let action = DestructiveAction::RestoreFile {
+            rev,
+            path,
+            remove_if_absent,
+        };
+        if changed {
+            self.request_destructive(action);
+        } else {
+            self.queue_destructive(action);
+        }
+    }
+
+    /// A file of the commit shown, back as the commit has it or, `before`, as its first parent
+    /// had it (removed, for a file the commit added).
+    pub(super) fn restore_commit_file(&mut self, file: FileChange, before: bool) {
+        let Some(detail) = self.commit_detail.as_ref() else {
+            return;
+        };
+        let rev = if before {
+            match detail.parents.first() {
+                Some(parent) => parent.clone(),
+                None => return,
+            }
+        } else {
+            detail.hash.clone()
+        };
+        self.restore_file_version(rev, file.path, before);
+    }
+
+    /// Asks where to save `path` as `rev` has it; the answer arrives in
+    /// [`Self::poll_save_version_pick`].
+    pub(crate) fn save_file_version_as(&mut self, rev: String, path: String) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let folder = std::path::Path::new(&self.repo_root)
+            .join(path.rsplit_once('/').map_or("", |(folder, _)| folder));
+        let start = folder.is_dir().then_some(folder);
+        crate::dialog::spawn_safe_save_file_dialog(
+            tx,
+            start,
+            &saved_version_name(&path, &rev),
+            "Save This Version As",
+        );
+        self.save_version_pick = Some(SaveVersionPick { rx, rev, path });
+    }
+
+    /// Each frame: the place chosen for a *Save This Version As…*, written off the window's
+    /// thread. A dialog closed without a place ends it.
+    pub(super) fn poll_save_version_pick(&mut self) {
+        let Some(pick) = self.save_version_pick.as_ref() else {
+            return;
+        };
+        match pick.rx.try_recv() {
+            Ok(destination) => {
+                if let Some(pick) = self.save_version_pick.take() {
+                    self.save_file_version_to(pick.rev, pick.path, destination);
+                }
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => self.save_version_pick = None,
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Writes `path` as `rev` has it to `destination` (`ops::save_file_at_revision`).
+    pub(crate) fn save_file_version_to(
+        &mut self,
+        rev: String,
+        path: String,
+        destination: std::path::PathBuf,
+    ) {
+        let label = format!("Saving '{path}' as {} has it", short_rev(&rev));
+        self.queue_local_job(&label, None, move |root| {
+            ctrlgit_core::ops::save_file_at_revision(root, &rev, &path, &destination)
+                .map(|()| {
+                    format!(
+                        "Saved '{path}' as {} has it to {}",
+                        short_rev(&rev),
+                        destination.display()
+                    )
+                })
+                .map_err(|e| format!("Could not save '{path}': {e}"))
+        });
+    }
+
+    /// The branches and tags a file can be taken from: every local and remote branch but the
+    /// one checked out, then the tags.
+    pub(super) fn take_file_pick_items(&self) -> Vec<PickItem> {
+        let mut items = self.branch_pick_items(true, true);
+        if let Some(repo) = self.repo_state.as_ref() {
+            items.extend(repo.tags.iter().map(|tag| PickItem {
+                label: tag.name.clone(),
+                detail: "tag".to_string(),
+                value: tag.name.clone(),
+            }));
+        }
+        items
+    }
+
+    /// *Take File from Branch…*: the branch or tag is the palette's second step, answered in
+    /// `handle_palette_pick`.
+    pub(crate) fn take_file_from_branch(&mut self, path: String) {
+        let items = self.take_file_pick_items();
+        if items.is_empty() {
+            self.set_status("There is no other branch or tag to take the file from");
+            return;
+        }
+        let title = format!("Take '{path}' from");
+        self.take_file_path = Some(path);
+        self.command_palette
+            .open_pick(PickKind::TakeFileFrom, title, items);
+    }
+
+    /// The version of a file on screen that can be restored or saved, `(revision, path)`: the
+    /// commit selected in a file's history, or a file of the commit shown (not a stash's, nor
+    /// the working tree's). None for a file its commit deleted.
+    pub(super) fn shown_file_version(&self) -> Option<(String, String)> {
+        if self.diff_history_active || self.editor_history_active {
+            let entry = self.file_history.as_ref()?.selected_entry()?;
+            return (!entry.status.starts_with('D'))
+                .then(|| (entry.hash.clone(), entry.path.clone()));
+        }
+        if self.inspector_state.is_working_tree {
+            return None;
+        }
+        let detail = self.commit_detail.as_ref()?;
+        let file = self.inspector_state.selected_file.as_ref()?;
+        let stash = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.stashes.iter().any(|stash| stash.hash == detail.hash));
+        (!stash && !file.status.starts_with('D')).then(|| (detail.hash.clone(), file.path.clone()))
+    }
+
+    /// The file on screen, whatever shows it (a diff, the file view, its history): what
+    /// *Take File from Branch…* acts on from the palette.
+    pub(super) fn shown_file_path(&self) -> Option<String> {
+        if (self.diff_history_active || self.editor_history_active)
+            && let Some(history) = self.file_history.as_ref()
+        {
+            return Some(history.path.clone());
+        }
+        self.editor_file_path.clone().or_else(|| {
+            self.inspector_state
+                .selected_file
+                .as_ref()
+                .map(|f| f.path.clone())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_version_is_offered_under_a_name_that_says_the_revision() {
+        let hash = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        assert_eq!(
+            saved_version_name("src/notes.txt", hash),
+            "notes.1a2b3c4.txt"
+        );
+        assert_eq!(saved_version_name("Makefile", hash), "Makefile.1a2b3c4");
+        assert_eq!(saved_version_name(".gitignore", hash), ".gitignore.1a2b3c4");
+        assert_eq!(
+            saved_version_name("a.tar.gz", "feature/x"),
+            "a.tar.feature-x.gz"
+        );
+        assert_eq!(short_rev(hash), "1a2b3c4");
+        assert_eq!(short_rev("main"), "main");
+    }
+}

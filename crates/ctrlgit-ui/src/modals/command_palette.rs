@@ -34,6 +34,8 @@ pub enum PickKind {
     /// The branch a pull request of the current branch goes into.
     PullRequestBase,
     OpenRecent,
+    /// The branch or tag a file is taken from (*Take File from Branch…*).
+    TakeFileFrom,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -76,6 +78,13 @@ pub struct PaletteContext {
     pub signoff: bool,
     pub sign_commits: bool,
     pub word_wrap: bool,
+    /// A file is on screen (a diff, the file view, its history).
+    pub file_shown: bool,
+    /// A version of a file on screen can be restored or saved: a file of the commit shown,
+    /// or the commit selected in a file's history.
+    pub version_shown: bool,
+    /// A branch other than the one checked out, or a tag, to take a file from.
+    pub other_refs: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -178,6 +187,9 @@ pub enum PaletteCommand {
     NextRepoTab,
     PrevRepoTab,
     OpenCompare,
+    TakeFileFromBranch,
+    RestoreShownVersion,
+    SaveShownVersionAs,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -284,6 +296,9 @@ impl PaletteCommand {
         PaletteCommand::ManageLocallyIgnored,
         PaletteCommand::ClearAssumeUnchanged,
         PaletteCommand::ClearSkipWorktree,
+        PaletteCommand::TakeFileFromBranch,
+        PaletteCommand::RestoreShownVersion,
+        PaletteCommand::SaveShownVersionAs,
         PaletteCommand::ApplyPatch,
         PaletteCommand::ExportWorkingPatch,
         PaletteCommand::ExportArchive,
@@ -387,6 +402,9 @@ impl PaletteCommand {
             PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
             PaletteCommand::ApplyPatch => "Git: Apply Patch from File… (git apply / git am)",
             PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch…",
+            PaletteCommand::TakeFileFromBranch => "File: Take File Shown from Branch…",
+            PaletteCommand::RestoreShownVersion => "File: Restore Version Shown…",
+            PaletteCommand::SaveShownVersionAs => "File: Save Version Shown As…",
             PaletteCommand::ExportArchive => {
                 "Git: Export Repository / Commit as Archive (.zip / .tar.gz)…"
             }
@@ -546,6 +564,11 @@ impl PaletteCommand {
             ClearPathFilter if !c.path_filter => Some("The graph is not filtered by a path"),
             UnmuteAllBranches if !c.anything_hidden => Some("Nothing is hidden in the graph"),
             ToggleHexDiff if !c.diff_shown => Some("Open a file's diff first"),
+            TakeFileFromBranch if !c.file_shown => Some("Open a file first"),
+            TakeFileFromBranch if !c.other_refs => Some("No other branch or tag"),
+            RestoreShownVersion | SaveShownVersionAs if !c.version_shown => {
+                Some("Open a file of a commit, or a commit of a file's history, first")
+            }
             CloseRepoTab | NextRepoTab | PrevRepoTab if c.repo_tabs < 2 => {
                 Some("Only one repository is open")
             }
@@ -623,6 +646,9 @@ impl PaletteCommand {
             OpenCompare => Codicon::GitCompare,
             ApplyPatch => Codicon::DiffUnified,
             ExportWorkingPatch => Codicon::DiffSplit,
+            TakeFileFromBranch => Codicon::GitBranch,
+            RestoreShownVersion => Codicon::History,
+            SaveShownVersionAs => Codicon::File,
             CreatePullRequest | CheckoutPullRequest => Codicon::GitFork,
             LfsPull => Codicon::ArrowDown,
             NewRepoTab => Codicon::Add,
@@ -1308,6 +1334,9 @@ mod tests {
     fn everything() -> PaletteContext {
         PaletteContext {
             has_repo: true,
+            file_shown: true,
+            version_shown: true,
+            other_refs: true,
             has_commits: true,
             on_branch: true,
             has_remotes: true,

@@ -468,6 +468,7 @@ impl CtrlGitApp {
                 self.editor_from_files = true;
             }
             SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
+            SidebarAction::TakeFileFromBranch(path) => self.take_file_from_branch(path),
             SidebarAction::FilterGraphByPath(path) => {
                 self.set_graph_path_filter(Some(path));
                 self.active_tab = AppTab::Graph;
@@ -763,6 +764,13 @@ impl CtrlGitApp {
             signoff: self.inspector_state.signoff,
             sign_commits: self.inspector_state.gpg_sign,
             word_wrap: self.config.diff_word_wrap,
+            file_shown: repo.is_some() && self.shown_file_path().is_some(),
+            version_shown: repo.is_some() && self.shown_file_version().is_some(),
+            other_refs: repo.is_some_and(|r| {
+                !r.tags.is_empty()
+                    || !r.remote_branches.is_empty()
+                    || r.branches.iter().any(|b| !b.current)
+            }),
         }
     }
 
@@ -783,7 +791,7 @@ impl CtrlGitApp {
 
     /// The branches a command picks from: the local ones but the checked-out one, then the
     /// remote ones when `remote` (without `origin/HEAD`).
-    fn branch_pick_items(&self, local: bool, remote: bool) -> Vec<PickItem> {
+    pub(super) fn branch_pick_items(&self, local: bool, remote: bool) -> Vec<PickItem> {
         let Some(repo) = self.repo_state.as_ref() else {
             return Vec::new();
         };
@@ -923,6 +931,11 @@ impl CtrlGitApp {
                 self.create_pull_request_web(&head, &value);
             }
             PickKind::OpenRecent => self.open_repository(value),
+            PickKind::TakeFileFrom => {
+                if let Some(path) = self.take_file_path.take() {
+                    self.restore_file_version(value, path, false);
+                }
+            }
         }
     }
 
@@ -1343,6 +1356,21 @@ impl CtrlGitApp {
             }
             PaletteCommand::ApplyPatch => {
                 self.open_apply_patch_prompt();
+            }
+            PaletteCommand::TakeFileFromBranch => {
+                if let Some(path) = self.shown_file_path() {
+                    self.take_file_from_branch(path);
+                }
+            }
+            PaletteCommand::RestoreShownVersion => {
+                if let Some((rev, path)) = self.shown_file_version() {
+                    self.restore_file_version(rev, path, false);
+                }
+            }
+            PaletteCommand::SaveShownVersionAs => {
+                if let Some((rev, path)) = self.shown_file_version() {
+                    self.save_file_version_as(rev, path);
+                }
             }
             PaletteCommand::ExportWorkingPatch => {
                 self.open_export_working_patch_prompt(false);

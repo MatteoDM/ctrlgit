@@ -14,6 +14,8 @@ pub mod keys;
 
 pub enum SidebarAction {
     SelectCommit(String),
+    /// Replace this file with its version on a branch or tag chosen next.
+    TakeFileFromBranch(String),
     /// Lock (`lock`) or unlock a file on the Git LFS server.
     LfsLock {
         path: String,
@@ -1734,6 +1736,10 @@ pub fn render_sidebar(
                                     RepoTreeAction::LfsLock(path, lock) => {
                                         requested_action =
                                             Some(SidebarAction::LfsLock { path, lock });
+                                    }
+                                    RepoTreeAction::TakeFromBranch(path) => {
+                                        requested_action =
+                                            Some(SidebarAction::TakeFileFromBranch(path));
                                     }
                                 }
                             }

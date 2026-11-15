@@ -218,6 +218,17 @@ diff panel, never an empty diff. Tests: `checkout_of_a_remote_branch_*`,
 `git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`),
 `a_diff_git_cannot_give_is_an_error_not_an_empty_diff`.
 
+**Restoring a file.** *Restore This Version*, *Restore Version Before This Commit* and *Take
+File from Branch…* do what `git checkout <rev> -- <path>` does: `git restore --source=<rev>
+--staged --worktree` with a `:(literal)` pathspec (`ops::restore_file_from`), so filters, line
+endings and the mode are git's and the file is staged. Checked first with one `git ls-tree`: a
+path `rev` lacks is refused (never a silent deletion), unless removing it is what was asked (the
+version before the commit that added it); a folder, a submodule and a file in conflict are
+refused. Asked only when the file has uncommitted changes. *Save This Version As…* goes through
+`git cat-file --filters`, never the raw blob. Tests: `tests/restore_file.rs`,
+`e2e_restoring_a_file_with_uncommitted_changes_asks_first` and its neighbours in
+`app/e2e_tests/restore.rs`.
+
 **Searching and comparing.** A query typed by the user is text (`--fixed-strings`), not a
 pattern, unless the UI says *regex*. Two commits compared go from the older to the newer, as
 `git diff old new`. Tests: `searching_commits_matches_the_text_not_a_pattern`,

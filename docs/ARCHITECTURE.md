@@ -70,6 +70,7 @@ ctrlgit/
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
     │   │   │   ├── remote.rs     # Fetch, pull, push (with its lease), the remotes
     │   │   │   ├── replay.rs     # Merge, rebase, reset, cherry-pick, revert
+    │   │   │   ├── restore.rs    # A file restored as a revision has it, or saved elsewhere
     │   │   │   ├── reword.rs     # Rewording a commit and rewriting the commits after it
     │   │   │   ├── stash.rs      # The stash
     │   │   │   ├── submodule.rs  # Submodules

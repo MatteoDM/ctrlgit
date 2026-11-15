@@ -267,6 +267,18 @@ impl CtrlGitApp {
                                     self.select_commit_in_graph(hash);
                                 }
                                 InspectorAction::ApplyStashFile(file) => self.apply_stash_file(file),
+                                InspectorAction::RestoreFileVersion { file, before } => {
+                                    self.restore_commit_file(file, before)
+                                }
+                                InspectorAction::SaveFileVersionAs(file) => {
+                                    if let Some(detail) = self.commit_detail.as_ref() {
+                                        let rev = detail.hash.clone();
+                                        self.save_file_version_as(rev, file.path);
+                                    }
+                                }
+                                InspectorAction::TakeFileFromBranch(path) => {
+                                    self.take_file_from_branch(path)
+                                }
                                 InspectorAction::ApplyStash(r) => {
                                     self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
                                 }

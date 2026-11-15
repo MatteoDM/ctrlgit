@@ -24,11 +24,6 @@ Tra parentesi, i client che ce l'hanno.
   Oggi le PR si elencano e si fa il checkout, ma lo stato delle build non si vede.
 - [ ] **Creare la PR dentro l'app** (GitKraken, GitHub Desktop, Tower). Titolo, descrizione,
   base, bozza; oggi `create_pull_request_web` apre il browser.
-- [ ] **Ripristinare un file a una revisione** (Fork, GitKraken, Tower, SmartGit). Dal menu di
-  un file in un commit, in Compare o nella History: *Restore This Version* (`git restore
-  --source=<rev> -- <path>`), *Take File from Branch…*, *Save This Version As…*. Oggi in
-  `ops` non c'è nessun `restore --source` né `checkout <rev> -- <path>`, salvo i lati di un
-  conflitto.
 - [ ] **Repository enormi: sparse-checkout e partial clone** (GitKraken, Tower, VS Code).
   `--filter=blob:none` e `sparse-checkout` nel Clone, e una pagina per cambiare le cartelle di
   un repository già clonato. Oggi CtrlGit legge un indice sparse (la lettura in process ripiega
@@ -94,6 +89,8 @@ Sicurezza e flusso:
 ### Bassa priorità
 
 - [ ] Clone superficiale (`--depth`, `--single-branch`) e *Fetch Full History* (`--unshallow`).
+- [ ] Ripristino di un file da Compare (i due lati di un confronto) e da più file insieme: oggi
+  *Restore This Version* c'è per un file alla volta nei file di un commit e nella History.
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
 - [ ] AI oltre al messaggio di commit e ai conflitti: spiegare un commit, scrivere la
   descrizione di una PR (GitKraken AI).

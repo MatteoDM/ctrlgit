@@ -12,6 +12,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Restore a file as a commit or a branch has it.** *Restore This Version* and *Restore Version
+  Before This Commit* (*Remove File, as Before This Commit* for a file the commit added) in the
+  menu of a commit's files, *Restore This Version* in a file's History, *Take File from
+  Branch…* in the menus of Changes and of the Files explorer (the branch or tag in a second
+  step), as `git checkout <rev> -- <file>` does: the file staged, its filters, line endings and
+  mode applied. Asked first only when the file has uncommitted changes; a file in conflict is
+  refused. *Save This Version As…* writes a version elsewhere through the same filters (an LFS
+  file with its content). In the palette: *File: Take File Shown from Branch…*, *File: Restore
+  Version Shown…*, *File: Save Version Shown As…*.
+
 ## [0.21.0] - 2026-11-14
 
 ### Added

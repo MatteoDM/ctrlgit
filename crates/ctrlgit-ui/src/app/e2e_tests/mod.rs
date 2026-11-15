@@ -1534,6 +1534,7 @@ mod palette;
 mod remotes;
 mod repo_management;
 mod repos;
+mod restore;
 mod rewrite;
 mod settings;
 mod ssh;

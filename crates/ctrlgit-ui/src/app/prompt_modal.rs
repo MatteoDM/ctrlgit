@@ -52,6 +52,13 @@ pub enum DestructiveAction {
     ForceRemoveWorktree {
         path: String,
     },
+    /// A file brought back as `rev` has it, staged, over its uncommitted changes
+    /// (`ops::restore_file_from`); removed when `rev` lacks it and `remove_if_absent`.
+    RestoreFile {
+        rev: String,
+        path: String,
+        remove_if_absent: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +480,25 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             ),
             "Force remove worktree",
         ),
+        DestructiveAction::RestoreFile {
+            rev,
+            path,
+            remove_if_absent,
+        } => (
+            if *remove_if_absent {
+                format!(
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it. This cannot be undone.",
+                    super::restore_file::short_rev(rev),
+                    super::restore_file::short_rev(rev)
+                )
+            } else {
+                format!(
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced. This cannot be undone.",
+                    super::restore_file::short_rev(rev)
+                )
+            },
+            "Restore file",
+        ),
     }
 }
 
@@ -578,6 +604,22 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
             match worktree_remove(repo_root, path, true) {
                 Ok(()) => format!("Removed worktree '{path}'"),
                 Err(e) => format!("Error removing worktree: {e}"),
+            }
+        }
+        DestructiveAction::RestoreFile {
+            rev,
+            path,
+            remove_if_absent,
+        } => {
+            let short = super::restore_file::short_rev(rev);
+            match ctrlgit_core::ops::restore_file_from(repo_root, rev, path, *remove_if_absent) {
+                Ok(ctrlgit_core::ops::RestoredFile::Written) => {
+                    format!("Restored '{path}' as {short} has it")
+                }
+                Ok(ctrlgit_core::ops::RestoredFile::Removed) => {
+                    format!("Removed '{path}', as {short} has no such file")
+                }
+                Err(e) => format!("Restore of '{path}' failed: {e}"),
             }
         }
     }
@@ -749,6 +791,7 @@ pub(super) fn render_prompt_modal(
                 DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
                 DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
                 DestructiveAction::ForceRemoveWorktree { .. } => "Force Remove Worktree",
+                DestructiveAction::RestoreFile { .. } => "Restore File",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",

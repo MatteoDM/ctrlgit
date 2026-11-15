@@ -784,6 +784,10 @@ pub struct CtrlGitApp {
     /// The branch whose pull request waits for the branch it goes into (the palette's second
     /// step, from a branch's menu or the palette).
     pull_request_head: Option<String>,
+    /// The file *Take File from Branch…* replaces, while the palette asks the branch.
+    take_file_path: Option<String>,
+    /// A *Save This Version As…* waiting for its place (`app/restore_file.rs`).
+    save_version_pick: Option<restore_file::SaveVersionPick>,
     /// The git CtrlGit runs: missing or too old, the graph says so in a banner.
     git_check: git_check::GitCheck,
     /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
@@ -1237,6 +1241,8 @@ impl CtrlGitApp {
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
             pull_request_head: None,
+            take_file_path: None,
+            save_version_pick: None,
             git_check: git_check::GitCheck::default(),
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
@@ -1901,7 +1907,9 @@ impl CtrlGitApp {
             DestructiveAction::DiscardAll | DestructiveAction::DiscardUnstaged(_) => {
                 self.config.confirm_discard_all
             }
-            DestructiveAction::DiscardFiles(_) => self.config.confirm_discard_files,
+            DestructiveAction::DiscardFiles(_) | DestructiveAction::RestoreFile { .. } => {
+                self.config.confirm_discard_files
+            }
             DestructiveAction::DiscardSelectedPatch { .. }
             | DestructiveAction::DiscardHunkPatch { .. } => {
                 self.config.confirm_discard_selected_lines
@@ -1937,6 +1945,8 @@ impl CtrlGitApp {
             }),
             // On the server: nothing shown here changes.
             DestructiveAction::ForceUnlockLfs { .. } => None,
+            // From a commit or a file's history, which stay on screen.
+            DestructiveAction::RestoreFile { .. } => None,
             _ => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
@@ -5607,6 +5617,7 @@ mod refresh;
 mod repo_tabs;
 mod repo_view;
 mod repo_work;
+mod restore_file;
 pub(crate) use repo_work::run_caught;
 mod shortcuts;
 mod status_bar;

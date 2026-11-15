@@ -18,7 +18,7 @@ use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
 use crate::inspector::file_tree::{
-    FileRowAction, FolderFold, TreeNode, fold_all_button, render_commit_tree_node,
+    FileRowAction, FilesOf, FolderFold, TreeNode, fold_all_button, render_commit_tree_node,
     render_working_tree_node,
 };
 use crate::theme::*;
@@ -86,6 +86,16 @@ pub enum InspectorAction {
     },
     /// Bring one file of the stash shown back into the working tree, the stash kept.
     ApplyStashFile(FileChange),
+    /// Bring a file of the commit shown back as the commit has it (`before`: as it was before
+    /// the commit), staged.
+    RestoreFileVersion {
+        file: FileChange,
+        before: bool,
+    },
+    /// Save a file of the commit shown, as the commit has it, somewhere else.
+    SaveFileVersionAs(FileChange),
+    /// Replace this file of the working tree with its version on a branch or tag chosen next.
+    TakeFileFromBranch(String),
     CopyHash(String),
     /// Select this commit in the graph (a parent clicked in the commit details).
     SelectCommit(String),
@@ -486,7 +496,7 @@ pub fn render_inspector(
                                     ui,
                                     node,
                                     selected_path,
-                                    false,
+                                    FilesOf::Range,
                                     &mut state.commit_folders,
                                     &mut state.scroll_to_selected,
                                 ) {
@@ -808,7 +818,13 @@ pub fn render_inspector(
             ui.add_space(4.0);
 
             let selected_path = state.selected_file.as_ref().map(|f| f.path.as_str());
-            let is_stash = repo.stashes.iter().any(|stash| stash.hash == d.hash);
+            let files_of = if repo.stashes.iter().any(|stash| stash.hash == d.hash) {
+                FilesOf::Stash
+            } else {
+                FilesOf::Commit {
+                    has_parent: !d.parents.is_empty(),
+                }
+            };
 
             // Files display (takes full available vertical space in right inspector)
             egui::ScrollArea::vertical()
@@ -829,7 +845,7 @@ pub fn render_inspector(
                                     ui,
                                     node,
                                     selected_path,
-                                    is_stash,
+                                    files_of,
                                     &mut state.commit_folders,
                                     &mut state.scroll_to_selected,
                                 ) {
@@ -846,7 +862,7 @@ pub fn render_inspector(
                                         ui,
                                         node,
                                         selected_path,
-                                        is_stash,
+                                        files_of,
                                         &mut state.untracked_folders,
                                         &mut state.scroll_to_selected,
                                     ) {
@@ -872,7 +888,7 @@ pub fn render_inspector(
                                         ui,
                                         &files[index],
                                         selected,
-                                        is_stash,
+                                        files_of,
                                         &mut state.scroll_to_selected,
                                     ) {
                                         requested_action = Some(action.into());
@@ -1441,6 +1457,10 @@ pub fn render_inspector(
                                     requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
                                     ui.close();
                                 }
+                                if !multi && file_tree::take_from_branch_entry(ui) {
+                                    requested_action =
+                                        Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
+                                }
                                 ui.separator();
                                 if ui.button("Open in Editor").clicked() {
                                     requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
@@ -1822,6 +1842,10 @@ pub fn render_inspector(
                                 if ui.button(quick_stash_label).clicked() {
                                     requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
                                     ui.close();
+                                }
+                                if !multi && file_tree::take_from_branch_entry(ui) {
+                                    requested_action =
+                                        Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
                                 }
                                 ui.separator();
                                 if ui.button("Open in Editor").clicked() {
@@ -2488,6 +2512,10 @@ impl From<FileRowAction> for InspectorAction {
             FileRowAction::RevealInFolder(path) => InspectorAction::RevealInFolder(path),
             FileRowAction::ApplyFromStash(file) => InspectorAction::ApplyStashFile(file),
             FileRowAction::FilterGraph(path) => InspectorAction::FilterGraphByPath(path),
+            FileRowAction::RestoreVersion { file, before } => {
+                InspectorAction::RestoreFileVersion { file, before }
+            }
+            FileRowAction::SaveVersionAs(file) => InspectorAction::SaveFileVersionAs(file),
         }
     }
 }
@@ -2529,14 +2557,14 @@ fn is_file(selected: Option<&FileChange>, file: &FileChange) -> bool {
     selected.is_some_and(|s| s.path == file.path && s.status == file.status)
 }
 
-/// One file of the commit details' flat list, `stash` when the commit is a stash; returns what
+/// One file of the commit details' flat list, what the list belongs to in `of`; returns what
 /// a click or its menu asked for. Drawn by `panel_kit::rows_in_view`, which leaves out the rows
 /// out of view.
 fn commit_file_row(
     ui: &mut Ui,
     file: &FileChange,
     selected: Option<&FileChange>,
-    stash: bool,
+    of: FilesOf,
     scroll_to_selected: &mut bool,
 ) -> Option<FileRowAction> {
     let is_selected = is_file(selected, file);
@@ -2565,7 +2593,7 @@ fn commit_file_row(
 
     paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
     let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
-    resp.context_menu(|ui| file_tree::commit_file_menu(ui, file, stash, &mut action));
+    resp.context_menu(|ui| file_tree::commit_file_menu(ui, file, of, &mut action));
     action
 }
 

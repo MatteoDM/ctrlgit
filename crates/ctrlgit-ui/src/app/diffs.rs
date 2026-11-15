@@ -526,6 +526,12 @@ impl CtrlGitApp {
                     .map_or_else(Vec::new, |s| s.branches.clone());
                 self.read_file_history(&path, at, Some(FileHistoryStart { rev, branches }));
             }
+            Some(HistoryAction::RestoreVersion { rev, path }) => {
+                self.restore_file_version(rev, path, false);
+            }
+            Some(HistoryAction::SaveVersionAs { rev, path }) => {
+                self.save_file_version_as(rev, path);
+            }
             None => {}
         }
     }

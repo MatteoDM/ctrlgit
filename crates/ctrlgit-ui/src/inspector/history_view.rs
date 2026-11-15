@@ -3,6 +3,7 @@
 
 use super::commit_info::avatar;
 use super::diff_view::{DiffMode, DiffSelectionState, DiffViewOptions, render_diff_viewer};
+use super::file_tree::{RESTORE_VERSION, SAVE_VERSION_AS};
 use super::image_diff::is_image_path;
 use crate::theme::*;
 use ctrlgit_core::types::{FileHistoryEntry, FileHistoryStart};
@@ -170,6 +171,62 @@ pub enum HistoryAction {
     ShowCommit(String),
     /// Read the history from this reference instead.
     ReadFrom(String),
+    /// Bring the file back as this commit has it, at its path then.
+    RestoreVersion { rev: String, path: String },
+    /// Save the file as this commit has it somewhere else.
+    SaveVersionAs { rev: String, path: String },
+}
+
+/// The menu of a commit in a file's history: show it, bring the file back as it has it (not
+/// when the commit deleted the file), save that version elsewhere. A commit from before a
+/// rename has the file under its name then, which the entries say: git restores it there.
+fn history_row_menu(
+    ui: &mut Ui,
+    entry: &FileHistoryEntry,
+    path_now: &str,
+) -> Option<HistoryAction> {
+    let mut action = None;
+    if ui.button("Show in Graph").clicked() {
+        action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
+        ui.close();
+    }
+    // A merge lists no change of its own (empty status), but has the file all the same.
+    if entry.status.starts_with('D') {
+        return action;
+    }
+    ui.separator();
+    let restore = if entry.path == path_now {
+        RESTORE_VERSION.to_string()
+    } else {
+        format!("{RESTORE_VERSION} as '{}'", entry.path)
+    };
+    if ui
+        .button(restore)
+        .on_hover_text("Bring the file back as this commit has it, staged; its uncommitted changes are replaced")
+        .clicked()
+    {
+        action = Some(HistoryAction::RestoreVersion {
+            rev: entry.hash.clone(),
+            path: entry.path.clone(),
+        });
+        ui.close();
+    }
+    if ui
+        .button(SAVE_VERSION_AS)
+        .on_hover_text("Save the file as this commit has it to another place; nothing in the repository changes")
+        .clicked()
+    {
+        action = Some(HistoryAction::SaveVersionAs {
+            rev: entry.hash.clone(),
+            path: entry.path.clone(),
+        });
+        ui.close();
+    }
+    if ui.button("Copy Commit Hash").clicked() {
+        ui.ctx().copy_text(entry.hash.clone());
+        ui.close();
+    }
+    action
 }
 
 /// A reference's name as the graph shows it.
@@ -435,6 +492,11 @@ pub fn render_file_history(
                 if response.double_clicked() {
                     action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
                 }
+                response.context_menu(|ui| {
+                    if let Some(chosen) = history_row_menu(ui, entry, &state.path) {
+                        action = Some(chosen);
+                    }
+                });
             }
         });
         // egui can still move an offset set this frame: a scroll animation running toward
