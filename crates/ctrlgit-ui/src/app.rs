@@ -793,6 +793,8 @@ pub struct CtrlGitApp {
     pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
     /// *Search Code* (`git grep` at a commit), while open (`app/code_search.rs`).
     pub(crate) code_search: Option<code_search::CodeSearch>,
+    /// *Range-Diff* (`git range-diff`), while open (`app/range_diff.rs`).
+    pub(crate) range_diff: Option<range_diff::RangeDiff>,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
     /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
@@ -1260,6 +1262,7 @@ impl CtrlGitApp {
             repaint: ctx.clone(),
             create_pr: None,
             code_search: None,
+            range_diff: None,
             take_file_path: None,
             upstream_of: None,
             save_version_pick: None,
@@ -4143,6 +4146,7 @@ impl eframe::App for CtrlGitApp {
                             && self.large_repo.sparse_window.is_none()
                             && self.create_pr.is_none()
                             && self.code_search.is_none()
+                            && self.range_diff.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) =
                             render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
@@ -4402,6 +4406,7 @@ impl eframe::App for CtrlGitApp {
         self.render_sparse_window(&ctx);
         self.render_create_pr_window(&ctx);
         self.render_code_search(&ctx);
+        self.render_range_diff(&ctx);
         let repo_action =
             self.clone_repo_modal
                 .render(&ctx, &mut self.config, &mut self.settings_state);
@@ -5743,6 +5748,7 @@ mod restore_file;
 pub(crate) use repo_work::run_caught;
 mod code_search;
 mod line_history;
+mod range_diff;
 mod shortcuts;
 mod status_bar;
 mod tabs;

@@ -50,6 +50,11 @@ pub enum BranchAction {
     },
     /// Open a pull request of the branch on its service, into a branch picked next.
     CreatePullRequest(String),
+    /// Compare two versions of a branch commit by commit (`git range-diff`).
+    RangeDiff {
+        old: String,
+        new: String,
+    },
     Delete(String),
     ForceDeletePrompt(String),
     /// Pick the remote branch the local branch tracks (`git branch --set-upstream-to`).
@@ -1051,6 +1056,26 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
         );
     }
     let upstream_action = upstream_items(ui, repo, branch);
+    // The branch before its last rewrite (a rebase, an amend), or as its remote has it,
+    // commit by commit.
+    item(
+        ui,
+        "\u{E0A0} Range-Diff with Previous Version…".into(),
+        BranchAction::RangeDiff {
+            old: format!("{name}@{{1}}"),
+            new: name.clone(),
+        },
+    );
+    if let Some(upstream) = branch.upstream.as_ref().filter(|u| !u.gone) {
+        item(
+            ui,
+            format!("\u{E0A0} Range-Diff with '{}'…", upstream.name).into(),
+            BranchAction::RangeDiff {
+                old: upstream.name.clone(),
+                new: name.clone(),
+            },
+        );
+    }
     ui.separator();
     item(
         ui,

@@ -167,6 +167,13 @@ scelta (roadmap).
   staged, o unstaged di un file senza nulla in stage), altrimenti il motivo detto prima. Blame:
   per riga, solo nel blame di un commit. La "funzione" è la selezione delle sue righe (niente
   `-L :funzione:`, che dipende dalle regole `diff=` di git per ogni linguaggio).
+- Filone B, range-diff (15/11/2026): una finestra con le coppie a sinistra e l'interdiff a
+  destra. Dal menu del branch locale (versione precedente `<branch>@{1}`, e upstream se c'è) e
+  dalla palette (branch corrente). Base predefinita: la linea principale del repository (`main`,
+  `master`, `trunk`, `develop`, locale poi remota), con la forma a tre argomenti `git range-diff
+  <base> <vecchia> <nuova>`: con la forma simmetrica `vecchia...nuova` un rebase su un `main`
+  avanzato mostrerebbe come "nuovi" tutti i commit di `main` saltati. Base vuota: forma
+  simmetrica. I tre campi si possono cambiare. Il `creation-factor` resta quello di git.
 - Filone B, build (15/11/2026): numeri assegnati dalla principale (B 252); clippy in
   `target/clippy-filone-b`, perché con clippy gli override di profilo non cambiano l'hash.
 

@@ -639,6 +639,10 @@ impl CtrlGitApp {
             }
             BranchAction::Delete(name) => self.delete_local_branch(name),
             BranchAction::CreatePullRequest(head) => self.open_create_pull_request(&head, None),
+            BranchAction::RangeDiff { old, new } => {
+                let base = self.range_diff_base(&new);
+                self.open_range_diff(old, new, base);
+            }
             BranchAction::Compare { base, head } => {
                 self.compare_base = base;
                 self.compare_target = head;
@@ -1476,6 +1480,11 @@ impl CtrlGitApp {
                 self.set_first_parent_history(!self.first_parent_history());
             }
             PaletteCommand::ShowLineHistory => self.show_selected_lines_history(),
+            PaletteCommand::RangeDiffPrevious => {
+                if let Some(branch) = self.repo_state.as_ref().and_then(|r| r.branch.clone()) {
+                    self.open_range_diff_of_previous_version(&branch);
+                }
+            }
             PaletteCommand::SearchCode => {
                 if let Some(commit) = self.code_search_target() {
                     self.open_code_search(commit);

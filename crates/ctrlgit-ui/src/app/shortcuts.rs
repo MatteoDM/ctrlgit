@@ -20,6 +20,7 @@ impl CtrlGitApp {
             && self.large_repo.sparse_window.is_none()
             && self.create_pr.is_none()
             && self.code_search.is_none()
+            && self.range_diff.is_none()
             && !egui::Popup::is_any_open(&ctx);
         let lists_have_keys = !typing && nothing_on_top;
         // F7 types nothing, so the merge tool takes it from its output and its find bar too.

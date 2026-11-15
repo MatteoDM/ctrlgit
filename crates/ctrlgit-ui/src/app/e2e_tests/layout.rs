@@ -281,6 +281,27 @@ fn e2e_layout_survives_very_long_names() {
                 d.key(Key::Escape, Modifiers::NONE);
                 d.settle();
             }
+            // *Range-Diff*: the long subject of the last commit, compared with the one before.
+            {
+                d.settle_until_still();
+                let before = d.texts.clone();
+                d.app
+                    .open_range_diff("HEAD~1".to_string(), "HEAD".to_string(), String::new());
+                d.run_until("the comparison", |app| {
+                    app.range_diff
+                        .as_ref()
+                        .is_some_and(|r| r.window.pairs.is_some())
+                });
+                d.settle();
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!(
+                        "[{}x{} font {ui_font} range-diff] {problem}",
+                        size.x, size.y
+                    ));
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
             d.click_label("Changes");
             d.settle();
             check(&d, "changes", &mut problems);

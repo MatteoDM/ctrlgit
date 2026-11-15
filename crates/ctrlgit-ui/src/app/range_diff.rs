@@ -1,0 +1,122 @@
+//! *Range-Diff* (`git range-diff`): two versions of a branch compared commit by commit, opened
+//! from a branch's menu (its previous version, its upstream) or the palette.
+
+use super::*;
+use crate::modals::range_diff::{RangeDiffAction, RangeDiffWindow};
+
+/// The window, the repository it is for and the comparison it waits for.
+pub(crate) struct RangeDiff {
+    pub root: String,
+    pub window: RangeDiffWindow,
+    /// The comparison asked last: an older answer is dropped.
+    request: u64,
+}
+
+impl CtrlGitApp {
+    /// What two versions of a branch are compared since, when not chosen: the repository's main
+    /// line (a local `main`, `master`, `trunk` or `develop`, else the same on a remote), so the
+    /// commits a rebase went over are not counted as new. Empty when there is none, or the branch
+    /// is that line itself: then since where the two versions part.
+    pub(crate) fn range_diff_base(&self, branch: &str) -> String {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return String::new();
+        };
+        let short = branch.rsplit('/').next().unwrap_or(branch);
+        for name in ["main", "master", "trunk", "develop"] {
+            if name != branch && repo.branches.iter().any(|b| b.name == name) {
+                return name.to_string();
+            }
+        }
+        for name in ["main", "master", "trunk", "develop"] {
+            if name == short {
+                continue;
+            }
+            if let Some(remote) = repo
+                .remote_branches
+                .iter()
+                .find(|b| b.name.split_once('/').is_some_and(|(_, n)| n == name))
+            {
+                return remote.name.clone();
+            }
+        }
+        String::new()
+    }
+
+    /// Opens *Range-Diff* on `old` and `new` (revisions) since `base`, and compares them.
+    pub(crate) fn open_range_diff(&mut self, old: String, new: String, base: String) {
+        self.range_diff = Some(RangeDiff {
+            root: self.repo_root.clone(),
+            window: RangeDiffWindow::new(old, new, base),
+            request: 0,
+        });
+        self.compare_range_diff();
+    }
+
+    /// The branch checked out against its version before the last change of its tip
+    /// (`<branch>@{1}`: before a rebase, an amend, a reset or a pull).
+    pub(crate) fn open_range_diff_of_previous_version(&mut self, branch: &str) {
+        let base = self.range_diff_base(branch);
+        self.open_range_diff(format!("{branch}@{{1}}"), branch.to_string(), base);
+    }
+
+    /// Draws *Range-Diff* when it is open.
+    pub(super) fn render_range_diff(&mut self, ctx: &egui::Context) {
+        let Some(range) = self.range_diff.as_mut() else {
+            return;
+        };
+        if range.root != self.repo_root {
+            self.range_diff = None;
+            return;
+        }
+        let (action, close) = range.window.render(ctx);
+        match action {
+            Some(RangeDiffAction::Compare) => self.compare_range_diff(),
+            Some(RangeDiffAction::ShowCommit(hash)) => {
+                self.range_diff = None;
+                self.select_commit_in_graph(hash.clone());
+                self.graph_state.scroll_to_hash = Some(hash);
+                self.active_tab = AppTab::Graph;
+                return;
+            }
+            None => {}
+        }
+        if close {
+            self.range_diff = None;
+        }
+    }
+
+    /// Reads the comparison the window asks for, on a thread.
+    fn compare_range_diff(&mut self) {
+        let Some(range) = self.range_diff.as_mut() else {
+            return;
+        };
+        range.request += 1;
+        range.window.reading = true;
+        let request = range.request;
+        let old = range.window.old.trim().to_string();
+        let new = range.window.new.trim().to_string();
+        let base = range.window.base.trim().to_string();
+        self.read_then(
+            "range-diff",
+            move |root| {
+                let base = (!base.is_empty()).then_some(base.as_str());
+                ctrlgit_core::ops::range_diff(root, base, &old, &new).map_err(|e| {
+                    // A branch nothing moved here yet has no `@{1}`: say so before git's words.
+                    match old.strip_suffix("@{1}") {
+                        Some(branch) => {
+                            format!("'{branch}' has no earlier version in its reflog here ({e})")
+                        }
+                        None => e.to_string(),
+                    }
+                })
+            },
+            move |app, pairs| {
+                if let Some(range) = app.range_diff.as_mut()
+                    && range.request == request
+                {
+                    range.window.set_pairs(pairs);
+                }
+            },
+        );
+    }
+}
