@@ -2534,6 +2534,7 @@ fn e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation() {
         }
     );
 }
+
 /// *Preview Merge and Rebase Conflicts...* in a branch's menu says what a merge or a rebase
 /// would leave in conflict, without touching the files, and its buttons run either.
 #[test]
@@ -2566,6 +2567,10 @@ fn e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there() {
 
             d.click_label(&format!("Merge '{other}'"));
             d.run_until("the merge to stop on its conflict", in_merge_with_conflicts);
+        }
+    );
+}
+
 /// *Range-Diff* (`git range-diff`) of a branch with its version before its last rewrite: from
 /// the branch's menu and from the palette (the branch checked out).
 #[test]
