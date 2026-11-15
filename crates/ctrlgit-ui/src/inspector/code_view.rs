@@ -1594,7 +1594,7 @@ pub enum FindAction {
     Close,
 }
 
-fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tooltip: &str) -> bool {
+pub(crate) fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tooltip: &str) -> bool {
     let fill = if active {
         bg_selected()
     } else {

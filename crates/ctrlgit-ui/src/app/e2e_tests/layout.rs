@@ -255,6 +255,32 @@ fn e2e_layout_survives_very_long_names() {
                     size.x, size.y
                 ));
             }
+            // *Search Code*: the line of the file with the long path, and that file shown.
+            if let Some(commit) = d.app.code_search_target() {
+                d.settle_until_still();
+                let before = d.texts.clone();
+                d.app.open_code_search(commit);
+                d.settle();
+                if let Some(search) = d.app.code_search.as_mut() {
+                    search.modal.query.clear();
+                }
+                d.type_text("int a");
+                d.key(Key::Enter, Modifiers::NONE);
+                d.run_until("the line found in the long path", |app| {
+                    app.code_search
+                        .as_ref()
+                        .is_some_and(|s| s.modal.preview.is_some())
+                });
+                d.settle();
+                for problem in d.overlay_problems(&before) {
+                    problems.push(format!(
+                        "[{}x{} font {ui_font} search code] {problem}",
+                        size.x, size.y
+                    ));
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
             d.click_label("Changes");
             d.settle();
             check(&d, "changes", &mut problems);

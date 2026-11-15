@@ -56,6 +56,7 @@ impl CtrlGitApp {
                             && !self.clone_repo_modal.is_open
                             && self.large_repo.sparse_window.is_none()
                             && self.create_pr.is_none()
+                            && self.code_search.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         let action = render_inspector(
                             ui,
@@ -377,6 +378,7 @@ impl CtrlGitApp {
                     && !self.clone_repo_modal.is_open
                     && self.large_repo.sparse_window.is_none()
                             && self.create_pr.is_none()
+                            && self.code_search.is_none()
                     && !egui::Popup::is_any_open(ui.ctx());
                 if let Some(action) = crate::bisect_panel::render_bisect_view(
                     ui,
@@ -1177,6 +1179,7 @@ impl CtrlGitApp {
                     && !self.clone_repo_modal.is_open
                     && self.large_repo.sparse_window.is_none()
                             && self.create_pr.is_none()
+                            && self.code_search.is_none()
                     && !self.command_palette.is_open;
                 self.graph_state.show_avatars = self.config.graph_avatars;
                 if let Some(action) = render_graph_canvas(
@@ -1443,6 +1446,7 @@ impl CtrlGitApp {
                             ui.ctx().copy_text(subject);
                             self.set_status("Copied commit message");
                         }
+                        GraphAction::SearchCode(hash) => self.open_code_search(hash),
                         GraphAction::CopySha(hash) => {
                             ui.ctx().copy_text(hash.clone());
                             self.set_status(format!("Copied {}", hash));

@@ -1493,3 +1493,77 @@ fn e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palet
         }
     );
 }
+
+/// *Search Code* (`git grep` at a commit) from the palette (on HEAD) and from a commit's menu:
+/// the lines of the commit's files that match, and the file of the line picked as that commit
+/// has it.
+#[test]
+fn e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu() {
+    run_isolated!(
+        "e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu",
+        |area| {
+            let repo = fixture_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("search code at");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                d.app.code_search.as_ref().map(|s| s.modal.commit.clone()),
+                Some(head.clone())
+            );
+            assert!(d.has("Search Code"), "{:?}", d.visible_labels());
+            // The field has the keys when the window opens.
+            d.type_text("TWO");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the line found and its file shown", |app| {
+                app.code_search.as_ref().is_some_and(|s| {
+                    !s.modal.searching
+                        && s.modal
+                            .preview
+                            .as_ref()
+                            .is_some_and(|p| p.contents.as_deref().is_ok_and(|c| c == "one\ntwo\n"))
+                })
+            });
+            let modal = &d.app.code_search.as_ref().unwrap().modal;
+            assert_eq!(modal.hits.len(), 1);
+            assert_eq!(
+                (modal.hits[0].path.as_str(), modal.hits[0].line),
+                ("a.txt", 2)
+            );
+            assert!(d.has("1 line in 1 file"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.code_search.is_none());
+
+            // The older commit, from its menu: the line isn't there yet. The last query stays.
+            d.context_click_label("base");
+            d.click_label("\u{E30C} Search Code at This Commit…");
+            d.settle();
+            assert_eq!(
+                d.app.code_search.as_ref().map(|s| s.modal.commit.clone()),
+                Some(base)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the search to end", |app| {
+                app.code_search
+                    .as_ref()
+                    .is_some_and(|s| s.modal.searched.is_some() && !s.modal.searching)
+            });
+            assert!(d.has("No line matches"), "{:?}", d.visible_labels());
+        }
+    );
+}

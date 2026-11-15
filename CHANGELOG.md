@@ -102,6 +102,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   shows the whole history again; the choice is kept for each repository
   (`ctrlgit.graph.firstParent`). Read in process like the whole history, page after page; a
   message search still lists what it finds anywhere.
+- **Search Code at a commit** (`git grep`, as Sublime Merge and lazygit): *Search Code at This
+  Commit…* in a commit's menu, or *Git: Search Code at a Commit… (git grep)* in the palette (the
+  commit selected, else HEAD), finds text in every file as that commit has them, not as they are
+  on disk: *Match Case*, *Match Whole Word*, *Use Regular Expression*, binary files left out.
+  The lines found fill in as git finds them (up to 20 000, *Stop* to end sooner); picking one,
+  with a click or ↑ / ↓, shows its file as the commit has it, scrolled to the match.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

@@ -212,6 +212,7 @@ pub enum PaletteCommand {
     EnableFsMonitor,
     OpenLargeRepoSettings,
     ToggleFirstParent,
+    SearchCode,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -312,6 +313,7 @@ impl PaletteCommand {
         PaletteCommand::ClearPathFilter,
         PaletteCommand::UnmuteAllBranches,
         PaletteCommand::ToggleFirstParent,
+        PaletteCommand::SearchCode,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
@@ -484,6 +486,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleFirstParent => {
                 "View: Toggle First-Parent History (git log --first-parent)"
             }
+            PaletteCommand::SearchCode => "Git: Search Code at a Commit… (git grep)",
         }
     }
 
@@ -654,6 +657,7 @@ impl PaletteCommand {
                 Some("The file system monitor and the untracked cache are on")
             }
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
+            SearchCode if !c.has_commits => Some(NO_COMMITS),
             _ => None,
         }
     }
@@ -741,6 +745,7 @@ impl PaletteCommand {
             WriteCommitGraph | StartMaintenance | EnableFsMonitor => Codicon::Refresh,
             OpenLargeRepoSettings => Codicon::Settings,
             ToggleFirstParent => Codicon::GitMerge,
+            SearchCode => Codicon::Search,
         }
     }
 }

@@ -1283,6 +1283,7 @@ fn is_read_only(cmd: &str) -> bool {
             | "worktree"
             | "reflog"
             | "cat-file"
+            | "grep"
     )
 }
 
