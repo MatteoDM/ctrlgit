@@ -52,6 +52,10 @@ pub enum BranchAction {
     CreatePullRequest(String),
     Delete(String),
     ForceDeletePrompt(String),
+    /// Pick the remote branch the local branch tracks (`git branch --set-upstream-to`).
+    SetUpstreamPrompt(String),
+    /// Stop the local branch tracking its upstream (`git branch --unset-upstream`).
+    UnsetUpstream(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
     Dropped {
         source: BranchDragPayload,
@@ -1039,6 +1043,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             BranchAction::CreatePullRequest(name.clone()),
         );
     }
+    let upstream_action = upstream_items(ui, repo, branch);
     ui.separator();
     item(
         ui,
@@ -1111,6 +1116,43 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                 .into(),
             BranchAction::ForceDeletePrompt(name.clone()),
         );
+    }
+    action.or(upstream_action)
+}
+
+/// The menu entry that sets or changes the upstream of a local branch.
+pub const SET_UPSTREAM: &str = "\u{E2E2} Set Upstream...";
+/// The menu entry that stops a local branch tracking its upstream.
+pub const UNSET_UPSTREAM: &str = "\u{E4F6} Unset Upstream";
+
+/// The upstream of `branch`, set or changed without a push, and taken away (Fork, Tower,
+/// GitKraken): *Set Upstream...* when the repository has a remote, *Unset Upstream* when the
+/// branch tracks one.
+fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
+    let mut action = None;
+    if !repo.remotes.is_empty() {
+        let hover = match &branch.upstream {
+            Some(upstream) => format!(
+                "Track another remote branch instead of '{}' (git branch --set-upstream-to); nothing is pushed",
+                upstream.name
+            ),
+            None => "Track a remote branch (git branch --set-upstream-to); nothing is pushed"
+                .to_string(),
+        };
+        if ui.button(SET_UPSTREAM).on_hover_text(hover).clicked() {
+            action = Some(BranchAction::SetUpstreamPrompt(branch.name.clone()));
+            ui.close();
+        }
+    }
+    if let Some(upstream) = &branch.upstream {
+        let hover = format!(
+            "Stop tracking '{}' (git branch --unset-upstream); both branches stay",
+            upstream.name
+        );
+        if ui.button(UNSET_UPSTREAM).on_hover_text(hover).clicked() {
+            action = Some(BranchAction::UnsetUpstream(branch.name.clone()));
+            ui.close();
+        }
     }
     action
 }

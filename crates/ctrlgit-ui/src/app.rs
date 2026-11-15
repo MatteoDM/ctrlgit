@@ -788,6 +788,8 @@ pub struct CtrlGitApp {
     pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
+    /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
+    upstream_of: Option<String>,
     /// A *Save This Version As…* waiting for its place (`app/restore_file.rs`).
     save_version_pick: Option<restore_file::SaveVersionPick>,
     /// The git CtrlGit runs: missing or too old, the graph says so in a banner.
@@ -1248,6 +1250,7 @@ impl CtrlGitApp {
             repaint: ctx.clone(),
             create_pr: None,
             take_file_path: None,
+            upstream_of: None,
             save_version_pick: None,
             git_check: git_check::GitCheck::default(),
             large_repo: large_repo::LargeRepo::default(),
@@ -5645,6 +5648,7 @@ mod tests {
 
 mod actions;
 mod bisect;
+mod branch_tools;
 mod ci_status;
 mod click_reads;
 mod compare_view;

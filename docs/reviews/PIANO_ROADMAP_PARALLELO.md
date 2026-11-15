@@ -48,6 +48,14 @@ scelta (roadmap).
 
 (Ogni filone aggiunge qui "Filone X, voce: …" con la data.)
 
+- Filone C, upstream senza push (15/11/2026): *Set Upstream...* e *Unset Upstream* nel menu
+  del branch locale (sidebar e grafo, lo stesso menu) e nella palette per il branch corrente. Il
+  branch remoto si sceglie nel secondo passo della palette, come *Take File from Branch…*:
+  si cerca per nome e la lista è virtualizzata, quindi regge migliaia di branch remoti; quello
+  con lo stesso nome viene per primo, l'upstream attuale è segnato *upstream now*. Solo branch
+  remoti (Fork e Tower fanno così; un upstream locale resta possibile con git). *Unset* non
+  chiede conferma: non perde lavoro e si rimette in due clic, come in Fork e Tower.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |

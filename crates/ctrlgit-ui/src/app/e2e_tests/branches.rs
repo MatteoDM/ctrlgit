@@ -1,6 +1,7 @@
 //! Branches, tags, worktrees, submodules and the sidebar.
 
 use super::*;
+use crate::modals::command_palette::{PaletteCommand, PickKind};
 
 #[test]
 fn e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch() {
@@ -2371,5 +2372,111 @@ fn e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out() {
             d.settle();
             assert!(!d.app.sidebar_state.keys.active);
         },
+    );
+}
+
+/// The upstream of `branch` in the loaded state, as the sidebar shows it.
+fn upstream_in_app(app: &CtrlGitApp, branch: &str) -> Option<String> {
+    app.repo_state
+        .as_ref()?
+        .branches
+        .iter()
+        .find(|b| b.name == branch)?
+        .upstream
+        .as_ref()
+        .map(|u| u.name.clone())
+}
+
+/// *Set Upstream...* in a branch's menu, and the palette for the branch checked out, track a
+/// remote branch without pushing anything; *Unset Upstream* stops it (Fork, Tower, GitKraken).
+#[test]
+fn e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push() {
+    run_isolated!(
+        "e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            // 'topic' is on the remote, but was pushed without -u: it tracks nothing.
+            git(&me, &["checkout", "-q", "-b", "topic"]);
+            fs::write(me.join("t.txt"), "topic\n").expect("write t.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "topic work"]);
+            git(&me, &["push", "-q", "origin", "topic"]);
+            git(&me, &["checkout", "-q", "main"]);
+            let on_origin = git_stdout(&origin, &["for-each-ref"]);
+            // Driver::open waits for a change to show.
+            fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+            d.run_until("the remote branches", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_branches.iter().any(|b| b.name == "origin/topic"))
+            });
+
+            // The sidebar's row: the same menu as the graph's label.
+            d.context_click_label("Local branch topic");
+            assert!(
+                !d.has(crate::branch_menu::UNSET_UPSTREAM),
+                "nothing to unset: {:?}",
+                d.visible_labels()
+            );
+            d.click_label(crate::branch_menu::SET_UPSTREAM);
+            assert_eq!(d.app.command_palette.pick_kind, Some(PickKind::SetUpstream));
+            assert!(d.has("Upstream of 'topic' (nothing is pushed)"));
+            let offered: Vec<&str> = d
+                .app
+                .command_palette
+                .pick_items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect();
+            assert_eq!(
+                offered,
+                ["origin/topic", "origin/main"],
+                "its own name first"
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("'topic' to track 'origin/topic'", |app| {
+                upstream_in_app(app, "topic").as_deref() == Some("origin/topic")
+            });
+            assert_eq!(
+                git_stdout(&me, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).trim(),
+                "origin/topic"
+            );
+
+            d.context_click_label("Local branch topic");
+            d.click_label(crate::branch_menu::UNSET_UPSTREAM);
+            d.run_until("'topic' to track nothing", |app| {
+                upstream_in_app(app, "topic").is_none()
+            });
+            assert!(!git_output_ok(
+                &me,
+                &["config", "--get", "branch.topic.merge"]
+            ));
+
+            // The palette works on the branch checked out.
+            let context = d.app.palette_context();
+            assert_eq!(PaletteCommand::UnsetUpstream.unavailable(&context), None);
+            d.app.execute_palette_command(PaletteCommand::UnsetUpstream);
+            d.run_until("'main' to track nothing", |app| {
+                upstream_in_app(app, "main").is_none()
+            });
+            assert_eq!(
+                PaletteCommand::UnsetUpstream.unavailable(&d.app.palette_context()),
+                Some("The current branch has no upstream")
+            );
+            d.app.execute_palette_command(PaletteCommand::SetUpstream);
+            d.settle();
+            d.type_text("origin/main");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("'main' to track 'origin/main' again", |app| {
+                upstream_in_app(app, "main").as_deref() == Some("origin/main")
+            });
+            assert_eq!(
+                git_stdout(&origin, &["for-each-ref"]),
+                on_origin,
+                "nothing was pushed"
+            );
+        }
     );
 }

@@ -1,4 +1,4 @@
-//! Branches: checkout (with autostash), fast-forward, create, rename and delete.
+//! Branches: checkout (with autostash), fast-forward, create, rename, delete and their upstream.
 
 use super::*;
 
@@ -291,6 +291,27 @@ pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()
     not_an_option(old_name, "branch name")?;
     not_an_option(new_name, "branch name")?;
     git_exec(root, &["branch", "-m", old_name, new_name])?;
+    Ok(())
+}
+
+/// Makes local `branch` track `upstream` (a remote branch, `origin/feat`) without pushing
+/// anything: `git branch --set-upstream-to=<upstream> <branch>`, Fork's, Tower's and
+/// GitKraken's *Set Upstream*. Pull, push and the ahead / behind counts follow it from then on.
+pub fn set_upstream(root: &str, branch: &str, upstream: &str) -> AppResult<()> {
+    not_an_option(branch, "branch name")?;
+    not_an_option(upstream, "upstream")?;
+    git_exec(
+        root,
+        &["branch", &format!("--set-upstream-to={upstream}"), branch],
+    )?;
+    Ok(())
+}
+
+/// Stops local `branch` tracking its upstream: `git branch --unset-upstream <branch>`. Both
+/// branches stay as they are; only `branch.<name>.remote` and `.merge` go.
+pub fn unset_upstream(root: &str, branch: &str) -> AppResult<()> {
+    not_an_option(branch, "branch name")?;
+    git_exec(root, &["branch", "--unset-upstream", branch])?;
     Ok(())
 }
 

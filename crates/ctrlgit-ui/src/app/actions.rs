@@ -648,6 +648,8 @@ impl CtrlGitApp {
                     unmerged: true,
                 });
             }
+            BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
+            BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
             BranchAction::Dropped { source, target } => {
                 if let Some(repo) = self.repo_state.as_ref() {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
@@ -787,6 +789,10 @@ impl CtrlGitApp {
             maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
+            has_remote_branches: repo
+                .is_some_and(|r| r.remote_branches.iter().any(|b| !b.name.ends_with("/HEAD"))),
+            has_upstream: repo
+                .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
         }
     }
 
@@ -903,6 +909,7 @@ impl CtrlGitApp {
                     self.restore_file_version(value, path, false);
                 }
             }
+            PickKind::SetUpstream => self.set_upstream_to(value),
         }
     }
 
@@ -962,6 +969,14 @@ impl CtrlGitApp {
             PaletteCommand::CreatePullRequest => {
                 let head = self.current_branch_name();
                 self.open_create_pull_request(&head, None);
+            }
+            PaletteCommand::SetUpstream => {
+                let branch = self.current_branch_name();
+                self.set_upstream_prompt(branch);
+            }
+            PaletteCommand::UnsetUpstream => {
+                let branch = self.current_branch_name();
+                self.unset_upstream_of(branch);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),

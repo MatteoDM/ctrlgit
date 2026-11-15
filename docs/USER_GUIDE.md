@@ -136,6 +136,8 @@ git push --set-upstream origin <branch>
 ```
 For branches that already track a remote, the row shows `↑N` commits to push and `↓N` commits to pull; hover the badge to see the upstream and both counts. A `SYNC` badge means the local and remote branches are aligned.
 
+**Set Upstream...** in a local branch's menu (its sidebar row or graph label) makes it track a remote branch without pushing anything (`git branch --set-upstream-to=<remote branch> <branch>`), as Fork, Tower and GitKraken do: the remote branches are listed in the palette, searchable, the one with the branch's name first and the current upstream marked *upstream now*. A branch never pushed has no remote branch to track yet: push it with *Push and set upstream*. **Unset Upstream** stops it tracking one (`git branch --unset-upstream`); both branches stay where they are. The palette has both for the branch checked out: *Git: Set Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
+
 ### Local Branch Actions
 Right-click a local branch — its row in the sidebar or its label in the graph — for the actions that apply to it right now: checkout (or pull/push for the current branch), merge into / fast-forward / rebase the current branch, create a branch or tag there, solo, **rename**, copy the name and delete. Actions that would do nothing are hidden: fast-forward only appears when it is possible, and merge/rebase disappear when the current branch already contains the branch. The right-click menu of a commit also lists *Rename branch* for every local branch on it.
 

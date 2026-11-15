@@ -95,6 +95,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dropped stash goes back in the list with *Restore to Stash List* (`git stash store`); any lost
   commit can get a branch again. Also from *Find dropped stashes* in the sidebar's Stashes
   section and *Git: Find Lost Commits and Dropped Stashes* in the palette.
+- **Set or unset a branch's upstream without pushing** (Fork, Tower, GitKraken). *Set
+  Upstream...* in a local branch's menu (sidebar and graph) picks the remote branch it tracks
+  from a searchable list, the one with its name first (`git branch --set-upstream-to`); *Unset
+  Upstream* stops it tracking (`git branch --unset-upstream`). Nothing is pushed; pull, push and
+  the ↑ / ↓ counts follow the new upstream. In the palette for the branch checked out: *Git: Set
+  Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`
