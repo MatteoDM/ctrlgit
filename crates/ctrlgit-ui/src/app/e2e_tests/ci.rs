@@ -199,6 +199,13 @@ fn e2e_ci_status_says_what_is_missing_and_follows_its_setting_and_the_palette() 
                 d.app.settings_state.active_category,
                 crate::settings::SettingsCategory::Integrations
             );
+            // Whether Git Credential Manager is installed is asked on a thread, and where it is
+            // not (Linux without it) its answer adds a line to the accounts card, above CI Status:
+            // a late answer would move the toggle between finding it and clicking it.
+            d.run_until("the Git Credential Manager check", |app| {
+                app.settings_state.gcm.installed.is_some()
+            });
+            d.settle();
             // The accounts are at the top; the setting is found by its name.
             assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
             d.app.settings_state.search_query = "ci status".to_string();
