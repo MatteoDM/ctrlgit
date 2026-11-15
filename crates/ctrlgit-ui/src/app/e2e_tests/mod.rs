@@ -312,13 +312,35 @@ impl Driver {
     }
 
     fn step(&mut self, events: Vec<Event>) {
-        let input = RawInput {
+        self.step_with(events, |_| {});
+    }
+
+    /// Drags `paths` over the window for a frame, then drops them, as the system does.
+    fn drop_paths(&mut self, paths: &[PathBuf]) {
+        let hovered: Vec<egui::HoveredFile> = paths
+            .iter()
+            .map(|path| egui::HoveredFile {
+                path: Some(path.clone()),
+                ..Default::default()
+            })
+            .collect();
+        self.step_with(Vec::new(), |input| input.hovered_files = hovered);
+        let dropped: Vec<egui::DroppedFileHandle> = paths
+            .iter()
+            .map(|path| std::sync::Arc::new(DroppedPath(path.clone())) as egui::DroppedFileHandle)
+            .collect();
+        self.step_with(Vec::new(), |input| input.dropped_files = dropped);
+    }
+
+    fn step_with(&mut self, events: Vec<Event>, change: impl FnOnce(&mut RawInput)) {
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.viewport)),
             focused: true,
             events,
             time: Some(self.clock),
             ..Default::default()
         };
+        change(&mut input);
         self.clock += 1.0 / 60.0;
         let app = &mut self.app;
         let frame = &mut self.frame;
@@ -1523,6 +1545,20 @@ fn is_staged(repo: &Path, path: &str) -> bool {
         .any(|line| line == path)
 }
 
+/// A file or folder dropped on the window by [`Driver::drop_paths`]: only its path is read.
+#[derive(Debug)]
+struct DroppedPath(PathBuf);
+
+impl egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
+    }
+}
+
 mod bench;
 mod branches;
 mod changes;
@@ -1547,3 +1583,4 @@ mod settings;
 mod ssh;
 mod stash;
 mod tools;
+mod updates;

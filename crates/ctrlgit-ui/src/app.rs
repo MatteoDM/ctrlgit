@@ -941,6 +941,8 @@ pub struct CtrlGitApp {
     read_answers_rx: crossbeam_channel::Receiver<click_reads::ReadAnswer>,
     /// How many of them are still reading.
     pub(crate) reads_pending: usize,
+    /// The latest release of CtrlGit, looked for once a day (`app/update_check.rs`).
+    pub(crate) update_check: update_check::UpdateCheck,
 }
 
 type SignatureAnswer = (
@@ -963,6 +965,8 @@ impl CtrlGitApp {
         if let Some(server) = app.askpass.as_ref() {
             server.set_program(std::env::current_exe().ok());
         }
+        // Only the window looks for new versions by itself: tests never reach GitHub.
+        app.update_check.automatic = true;
         app
     }
 
@@ -993,23 +997,38 @@ impl CtrlGitApp {
         crate::theme::apply_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;
 
-        let root_str = initial_repo
+        // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the
+        // repository: a probe when it is the repository's own folder, else one git.
+        let given = initial_repo
             .as_ref()
             .and_then(|p| canonical_path(p).ok())
-            .map(|p| p.to_string_lossy().to_string())
-            .or_else(|| last_opened_repo(&config))
-            .unwrap_or_else(|| {
-                std::env::current_dir()
-                    .map(|d| d.to_string_lossy().to_string())
-                    .unwrap_or_default()
+            .map(|p| {
+                let root = ctrlgit_core::git::discover::find_repo_root(&p)
+                    .and_then(|root| canonical_path(&root).ok())
+                    .unwrap_or(p);
+                root.to_string_lossy().to_string()
             });
+        let startup = repo_tabs::startup_tabs(given, &config, |repo| {
+            std::path::Path::new(repo).join(".git").exists()
+        });
+        let root_str = startup.active.unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|d| d.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
 
-        let open_repo_tabs = if !root_str.is_empty() {
-            vec![root_str.clone()]
-        } else {
-            Vec::new()
-        };
+        let mut open_repo_tabs = startup.tabs;
+        if open_repo_tabs.is_empty() && !root_str.is_empty() {
+            open_repo_tabs.push(root_str.clone());
+        }
+        let not_reopened = (!startup.skipped.is_empty()).then(|| {
+            format!(
+                "Not reopened, no longer a Git repository: {}",
+                startup.skipped.join(", ")
+            )
+        });
         let mut config = config;
+        config.open_repo_tabs = open_repo_tabs.clone();
         let blame_options = (
             config.blame_enabled,
             config.blame_ignore_whitespace_and_moves,
@@ -1090,6 +1109,7 @@ impl CtrlGitApp {
 
         let sidebar_state = SidebarState::with_saved_sections(&config);
         let initial_refresh_interval = config.repository_refresh_interval_seconds;
+        let update_check = update_check::UpdateCheck::from_config(&config);
         let mut app = Self {
             repo_root: root_str.clone(),
             repo_state: None,
@@ -1337,16 +1357,24 @@ impl CtrlGitApp {
             read_answers_tx,
             read_answers_rx,
             reads_pending: 0,
+            update_check,
         };
         app.inspector_state.push_after_commit = app.config.commit_push_after;
+        if let Some(message) = not_reopened {
+            // Shown once the repository has loaded, instead of "Repository refreshed".
+            app.status_after_refresh = Some(message.clone());
+            app.set_status(message);
+        }
 
         // A repository that runs commands of its own opens once the user trusts it; one not
-        // known yet opens once its commands are looked at, on a thread.
+        // known yet opens once its commands are looked at, on a thread. The other tabs stay.
         if !root_str.is_empty()
             && let Some((key, false)) = app.trust_known(&root_str)
         {
             app.repo_root.clear();
-            app.open_repo_tabs.clear();
+            if app.open_repo_tabs == [root_str.clone()] {
+                app.open_repo_tabs.clear();
+            }
             app.start_trust_check(root_str.clone(), key);
             app.trust_at_startup = true;
         } else if !root_str.is_empty() {
@@ -1363,7 +1391,9 @@ impl CtrlGitApp {
         self.inspector_state.gpg_sign_toggled = false;
         if self.repo_root.is_empty() {
             self.repo_root = root.clone();
-            self.open_repo_tabs = vec![root];
+            if !self.open_repo_tabs.contains(&root) {
+                self.open_repo_tabs.push(root);
+            }
         }
         self.restore_hidden_refs();
         self.refresh_state();
@@ -3953,6 +3983,8 @@ impl eframe::App for CtrlGitApp {
             ctx.set_cursor_icon(egui::CursorIcon::Progress);
         }
 
+        self.paint_drop_hint(&ctx);
+
         // Keyboard Shortcuts
         self.handle_shortcuts(ui, &mut next_open_repo, &mut next_close_tab);
 
@@ -4691,15 +4723,6 @@ fn repo_display_name(root: &str) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| root.to_string())
-}
-
-/// The repository to reopen at startup when none is given: the last one opened, if it is still
-/// a Git repository.
-fn last_opened_repo(config: &CtrlGitConfig) -> Option<String> {
-    config
-        .last_opened_repo
-        .clone()
-        .filter(|repo| std::path::Path::new(repo).join(".git").exists())
 }
 
 fn new_conflict_editor(
@@ -5754,6 +5777,7 @@ mod shortcuts;
 mod status_bar;
 mod tabs;
 mod top_bar;
+mod update_check;
 mod working_changes;
 pub use prompt_modal::*;
 use ref_picker::render_ref_picker;

@@ -13,7 +13,7 @@ principale finisce su `main` nel frattempo.
 | A. Box di commit | `commit.template` → cronologia dei messaggi (↑ / ↓, anche di un commit fallito o annullato) → trailer `Co-authored-by` con gli autori completati | box di commit dell'inspector, `config.rs`, core per leggere template e autori | fatto |
 | B. Storia e ricerca | vista first-parent del grafo → cercare nel codice a una revisione (`git grep`) → storia di una riga o funzione (`git log -L`) → `range-diff` | `ops/history.rs`, `graph/`, `app/graph_tab.rs`, `app/compare_view.rs`, letture in process | fatto |
 | C. Branch e remoti | upstream senza push (`--set-upstream-to` / `--unset-upstream`) → pulizia dei branch (uniti, *GONE*) → `rebase --update-refs` → anteprima dei conflitti (`merge-tree --write-tree`) → commit sul servizio e link automatici (`#123`, `!45`, chiavi Jira) | `ops/branch.rs`, `ops/replay.rs`, `branch_menu.rs`, `sidebar/`, `forge.rs` (solo URL dei commit) | fatto |
-| D. Finestra e sistema | riaprire le schede all'avvio → avviso di nuova versione → cartella trascinata sulla finestra e *Open in CtrlGit* in Esplora risorse → Discard nel cestino | `app/repo_tabs.rs`, `app/latest.rs`, `app/status_bar.rs`, `scripts/package.ps1` e installer, `ops/index.rs`, `ops/undo.rs` | ondata 2, quando uno dei primi tre finisce |
+| D. Finestra e sistema | riaprire le schede all'avvio → avviso di nuova versione → cartella trascinata sulla finestra e *Open in CtrlGit* in Esplora risorse → Discard nel cestino | `app/repo_tabs.rs`, `app/latest.rs`, `app/status_bar.rs`, `scripts/package.ps1` e installer, `ops/index.rs`, `ops/undo.rs` | fatto |
 
 Dopo: comandi personalizzati e più repository insieme (toccano menu e sidebar di tutti: da soli),
 le voci di bassa priorità (ripristino da Compare, AI, dividere un commit e `amend!`, `git notes`
@@ -195,6 +195,76 @@ scelta (roadmap).
   risolti dall'AI); comandi personalizzati, più repository insieme, `git notes` e `subtree` esclusi.
   Prima della prossima ondata: una revisione completa con la skill `revisione-completa`, poi una
   release.
+- Filone D, riaprire le schede all'avvio (15/11/2026): le schede si salvano in
+  `ctrlgit.openRepoTabs` a ogni apertura o chiusura (non al frame, non all'uscita: un crash non le
+  perde), quella attiva resta `ctrlgit.lastOpenedRepo`. Un repository dato da riga di comando si
+  aggiunge alle schede e diventa quella attiva, come Fork e GitKraken che lo aprono in una scheda
+  della finestra. Un repository sparito si salta e la barra di stato lo nomina, senza toglierlo
+  da *Recent* (un disco di rete può tornare); la lista salvata si ripulisce alla prossima
+  scheda aperta o chiusa. Un repository da fidare all'avvio lascia le altre schede al loro posto.
+  Impostazione `ctrlgit.startup.reopenTabs` (accesa) in *Settings → General → Startup*; spenta,
+  come prima, solo l'ultimo repository. Nessun comando di palette: è una preferenza, e
+  *Preferences: Open Settings* porta alla pagina General.
+- Filone D, avviso di nuova versione (15/11/2026): `GET /repos/MatteoDM/ctrlgit/releases/latest`
+  con `curl` (`forge::curl_request`) su un thread, quando la finestra si apre se l'ultimo
+  controllo ha più di un giorno e poi ogni 24 ore mentre resta aperta (un `Instant` confrontato
+  nel frame, nessun disco né rete). Il repository è **privato**: senza token GitHub risponde 404,
+  quindi la richiesta porta il token di github.com che CtrlGit usa già (account di Settings,
+  `GH_TOKEN`, la CLI `gh`, come lo stato della CI); senza token il 404 dice di aggiungere
+  l'account. Anche un controllo fallito conta per "una volta al giorno" (`ctrlgit.updates.lastCheck`);
+  l'ultima versione letta resta in `ctrlgit.updates.latest`, così dopo un riavvio lo stesso
+  giorno l'avviso c'è senza chiedere di nuovo. Avviso: *CtrlGit X.Y.Z* in blu a destra della barra
+  di stato (solo la freccia se stretta), il clic apre la pagina della release; niente
+  aggiornamento automatico né "salta questa versione". *File → Check for Updates* e *File: Check
+  for Updates* in palette controllano subito anche con l'impostazione spenta e dicono il
+  risultato. Solo la finestra di `CtrlGitApp::new` controlla da sé: i test mai (lettura
+  sostituibile, `UpdateCheck::fetch`). Impostazione `ctrlgit.updates.check` (accesa) nella scheda
+  *Startup & Updates* di *General*.
+- Filone D, integrazione col sistema (15/11/2026): una cartella trascinata sulla finestra apre il
+  repository in cui sta (anche da una sottocartella, come il selettore di cartelle), in una
+  scheda; con più cartelle tutte diventano schede e si mostra la prima (le altre si aprono al
+  clic, con il controllo di fiducia); un file o una cartella fuori da un repository si nominano
+  nella barra di stato. Mentre si trascina, un velo dice *Drop a folder to open it as a
+  repository*. Le cartelle si guardano solo nel frame del drop. Su Linux solo X11: winit 0.30 non
+  riceve drop sotto Wayland (scritto nella guida). `ctrlgit <cartella>` apre ora il repository
+  della cartella (prima la sottocartella stessa). Installer Windows: compito *Open in CtrlGit*
+  spuntato di default, `Directory\shell\CtrlGit` ("%1") e `Directory\Background\shell\CtrlGit`
+  ("%V") sotto la radice **`HKA`** di Inno (decisione di Matteo: HKCU con l'installazione per
+  l'utente, HKLM con quella per tutti), tolti con `uninsdeletekey`; su Windows 11 sotto *Mostra
+  altre opzioni* (il menu nuovo vuole un pacchetto MSIX firmato). Script compilato con ISCC; non
+  installato qui per non toccare il CtrlGit installato di Matteo (stesso AppId). macOS e Linux:
+  nessuna voce di menu, una nota nella guida (riga di comando, script di Nautilus, service menu di
+  Dolphin); niente `MimeType=inode/directory` nel `.desktop`, che farebbe aprire le cartelle con
+  CtrlGit in alcuni desktop. Resta aperto (roadmap): con CtrlGit già aperto si apre una seconda
+  finestra.
+- Filone D, Discard nel cestino (15/11/2026): come GitHub Desktop, ogni Discard di file (la ✕,
+  *Discard Changes...*, la selezione, *Discard* della lista Unstaged, *Discard all changes...*)
+  sposta prima nel Cestino del sistema i file come sono adesso, poi git li ripristina; il
+  Discard di righe o di un hunk no (GitHub Desktop fa lo stesso). Nel cestino va solo ciò che git
+  butterebbe: i file diversi da ciò a cui tornano (`git diff --name-only -z --no-renames
+  --ignore-submodules=all --diff-filter=d`, contro `HEAD` o l'indice; prima del primo commit i file
+  dell'indice) e i non tracciati che `git clean -fd` cancella (`ls-files --others
+  --exclude-standard`, file per file: i file ignorati e i repository annidati restano, come con
+  `clean`). Una cartella non tracciata finisce nel cestino file per file, non come cartella.
+  Un'operazione sola del sistema, in process (crate `trash` 5.3: `IFileOperation` su Windows,
+  `NSFileManager` su macOS, freedesktop su Linux), su un thread suo per il COM; al più 2 processi
+  git in più per azione. Se il cestino rifiuta, git non parte (quelli già spostati restano nel
+  cestino). Impostazione `ctrlgit.discard.moveToTrash` (accesa) in *Settings → Confirmations*: la
+  domanda e il messaggio dicono dove vanno i file; spenta, "This cannot be undone." come prima.
+  *Undo* resta senza Discard. Il cestino vero lo usa solo `main` (`trash::use_system_trash`): i
+  test usano una cartella sostituta; un test `#[ignore]` prova il Cestino di Windows e toglie il
+  suo file (eseguito qui: verde). Non provati: il Cestino di macOS e quello di Linux.
+- Filone D, Open in CtrlGit su Linux e macOS (15/11/2026, voce 5 decisa da Matteo, rischio
+  basso): Linux, `MimeType=inode/directory;` nel `.desktop` dei pacchetti (deb, rpm, Arch,
+  AppImage: lo stesso file) ed `Exec=ctrlgit %f` (una cartella per processo, l'app ne apre una;
+  prima `%F`). Questo supera la nota della voce 3 ("niente MimeType"): il rischio che un desktop
+  senza predefinito per le cartelle scelga CtrlGit è scritto nella guida con il comando
+  `xdg-mime` per rimediare. macOS, solo la parte dichiarativa nell'`Info.plist` di
+  `scripts/package.sh`: `CFBundleDocumentTypes` per `public.folder`, ruolo Viewer, rango
+  `Alternate` (il Finder resta il predefinito). winit 0.30.13 non espone l'apertura da Apple
+  Event (serve un `NSApplicationDelegate` in Objective-C, non scritto): l'app si apre senza la
+  cartella. Niente `NSServices`. Plist controllato con `plistlib`; prove dal vivo nella sezione 2
+  della roadmap.
 
 ## 4. Merge su main
 
@@ -226,3 +296,5 @@ Lezione per i prossimi merge: quando entrambi i lati aggiungono un blocco in cod
 funzione, un test) "tenere entrambi" può spezzare la chiusura in comune; e un branch che non ha
 mai preso `main` riporta in roadmap le voci tolte dagli altri. Dopo ogni merge: compilare e
 rileggere la roadmap.
+
+| D (voci 1–5) | `claude/friendly-bartik-5e4793` a `3f55fad` | questo merge | conflitti in roadmap (le voci fatte da D e quelle escluse da Matteo tolte, tenuta la nuova *Una sola finestra*) e nel piano |

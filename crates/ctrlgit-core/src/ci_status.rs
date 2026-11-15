@@ -971,7 +971,7 @@ pub fn forget_cli_tokens() {
 
 /// The token of the GitHub CLI for `host`, as `gh auth token --hostname` gives it; one process
 /// per server and session.
-fn gh_cli_token(host: &str) -> Option<String> {
+pub(crate) fn gh_cli_token(host: &str) -> Option<String> {
     let name = crate::config::forge_host_name(host);
     if name.is_empty() {
         return None;

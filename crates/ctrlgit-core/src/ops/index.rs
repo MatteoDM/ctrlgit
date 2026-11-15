@@ -190,6 +190,14 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     // A path removed from the index but still in `HEAD` (the old name of a staged rename)
     // counts as tracked: it is restored.
     let (tracked, untracked) = split_tracked(root, paths, has_head)?;
+    if crate::trash::discards_go_to_trash() {
+        let changed = if has_head {
+            changed_files(root, Some("HEAD"), &tracked)?
+        } else {
+            index_files(root, &tracked)?
+        };
+        trash_before_discarding(root, changed, &untracked)?;
+    }
 
     if !tracked.is_empty() {
         if has_head {
@@ -264,6 +272,10 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
         return Ok(());
     }
     let (tracked, untracked) = split_tracked(root, paths, false)?;
+    if crate::trash::discards_go_to_trash() {
+        let changed = changed_files(root, None, &tracked)?;
+        trash_before_discarding(root, changed, &untracked)?;
+    }
     if !tracked.is_empty() {
         run_or_one_by_one(root, &["restore", "--worktree"], &tracked)?;
     }
@@ -288,6 +300,16 @@ pub fn discard_unstaged_changes(
     root: &str,
     unstaged: &[crate::types::FileChange],
 ) -> AppResult<()> {
+    if crate::trash::discards_go_to_trash() {
+        let whole_tree = [".".to_string()];
+        let changed = changed_files(root, None, &whole_tree)?;
+        let untracked: &[String] = if unstaged.iter().any(|f| f.status == "?") {
+            &whole_tree
+        } else {
+            &[]
+        };
+        trash_before_discarding(root, changed, untracked)?;
+    }
     let added = |status: &str| matches!(status, "A" | "R" | "C");
     let intent_to_add: Vec<String> = unstaged
         .iter()
@@ -325,6 +347,100 @@ pub fn discard_unstaged_changes(
     Ok(())
 }
 
+/// The files under `pathspecs` whose content in the working tree differs from `base` (`HEAD`),
+/// or from the index without one, and still exists there: what restoring them throws away.
+/// Submodules are left out (their folder is never moved), and so are deletions.
+fn changed_files(root: &str, base: Option<&str>, pathspecs: &[String]) -> AppResult<Vec<String>> {
+    let mut files = Vec::new();
+    for batch in command_line_batches(pathspecs) {
+        let mut args = vec![
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "--diff-filter=d",
+        ];
+        args.extend(base);
+        args.push("--");
+        args.extend(batch.iter().map(String::as_str));
+        files.extend(nul_separated(&git_exec(root, &args)?));
+    }
+    Ok(files)
+}
+
+/// The files of the index under `pathspecs`, submodules aside: before the first commit, what
+/// a discard takes out of the index and deletes.
+fn index_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
+    let mut files = Vec::new();
+    for batch in command_line_batches(pathspecs) {
+        let mut args = vec!["ls-files", "-z", "--stage", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        let output = git_exec(root, &args)?;
+        files.extend(
+            output
+                .split('\0')
+                .filter_map(|entry| entry.split_once('\t'))
+                .filter(|(mode, _)| !mode.starts_with("160000"))
+                .map(|(_, path)| path.to_string()),
+        );
+    }
+    files.dedup();
+    Ok(files)
+}
+
+/// The untracked files under `pathspecs` that `git clean -fd` deletes: not the ignored ones,
+/// nor a repository nested in a folder (`clean -fd` keeps both).
+fn untracked_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
+    let mut files = Vec::new();
+    for batch in command_line_batches(pathspecs) {
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        files.extend(
+            nul_separated(&git_exec(root, &args)?)
+                .into_iter()
+                .filter(|path| !path.ends_with('/')),
+        );
+    }
+    Ok(files)
+}
+
+fn nul_separated(output: &str) -> Vec<String> {
+    output
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Moves to the system's bin, in one operation, what a discard is about to throw away: the
+/// `changed` files as they are in the working tree, and the untracked files under `untracked`
+/// (as GitHub Desktop does). Git then restores the tracked ones and the folders left empty go
+/// with `git clean`. When the bin refuses them git does not run: the files still in the working
+/// tree stay as they were (any the bin took are there).
+fn trash_before_discarding(
+    root: &str,
+    changed: Vec<String>,
+    untracked: &[String],
+) -> AppResult<()> {
+    let mut files = changed;
+    if !untracked.is_empty() {
+        files.extend(untracked_files(root, untracked)?);
+    }
+    files.sort_unstable();
+    files.dedup();
+    let paths: Vec<std::path::PathBuf> = files
+        .iter()
+        .map(|file| std::path::Path::new(root).join(file))
+        .collect();
+    crate::trash::move_to_trash(&paths).map_err(|error| {
+        crate::error::AppError::General(format!(
+            "Discard stopped before git ran: the files could not be moved to the {}: {error}",
+            crate::trash::bin_name()
+        ))
+    })
+}
+
 /// Runs `git <command> -- <paths>` in as few commands as fit; when one fails (a path vanished
 /// meanwhile, say) its paths are tried one at a time, so the others are still handled and
 /// the error is the failing path's.
@@ -340,7 +456,17 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
 }
 
 pub fn discard_all(root: &str) -> AppResult<()> {
-    if git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+    let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    if crate::trash::discards_go_to_trash() {
+        let whole_tree = [".".to_string()];
+        let changed = if has_head {
+            changed_files(root, Some("HEAD"), &whole_tree)?
+        } else {
+            index_files(root, &whole_tree)?
+        };
+        trash_before_discarding(root, changed, &whole_tree)?;
+    }
+    if has_head {
         git_exec(root, &["reset", "HEAD"])?;
         git_exec(root, &["checkout", "--", "."])?;
     } else {

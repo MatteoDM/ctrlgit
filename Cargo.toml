@@ -70,6 +70,10 @@ sha1 = "0.11"
 base64ct = { version = "1", features = ["alloc"] }
 # Decoding the authors' pictures (ctrlgit-ui avatars.rs); eframe already builds it with PNG
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Discarded files go to the system's bin, in process and in one operation (trash.rs): Windows'
+# IFileOperation (on the `windows` 0.62 already built for wgpu), macOS' NSFileManager, the
+# freedesktop.org trash on Linux. Without `chrono`, only needed to list the bin.
+trash = { version = "5.3", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 # setsid for git commands that must not reach the terminal (askpass.rs)
 libc = "0.2"
 # In-process reads of commits, trees and blobs: no git process per click (see git/inproc.rs)

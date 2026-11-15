@@ -45,17 +45,10 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 Sicurezza e flusso:
-- [ ] **Discard nel cestino** (GitHub Desktop): le modifiche scartate vanno nel Cestino del
-  sistema, così si possono riprendere. Oggi *Undo* non copre il Discard: il reflog non tiene i
-  file (`ops/undo.rs`).
-- [ ] **Riaprire le schede all'avvio**: oggi torna solo l'ultimo repository
-  (`last_opened_repo`), non le schede aperte.
-- [ ] **Avviso di nuova versione**: leggere l'ultima release su GitHub e dirlo nella barra di
-  stato (senza aggiornarsi da sola).
-- [ ] **Integrazione col sistema**: *Open in CtrlGit* nel menu contestuale di Esplora risorse
-  (l'installer oggi non scrive nulla nel registro per questo) e una cartella trascinata sulla
-  finestra che si apre come repository (Fork, GitKraken). Da riga di comando `ctrlgit <cartella>`
-  c'è già.
+- [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
+  CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
+  Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
+  processi: named pipe o socket).
 
 ### Bassa priorità
 
@@ -103,6 +96,17 @@ sistemi che mancavano. I passi dettagliati sono in
 - [ ] **macOS** (CtrlGit.app aperta dal Dock): trova git-lfs e `node` di Homebrew per gli hook;
   `echo $LANG` nel terminale integrato non è vuoto; selettore di cartelle, portachiavi,
   scorciatoie con `Cmd`.
+- [ ] **macOS, cartelle sull'icona del Dock e *Apri con*** (filone D, voce 5): con
+  `CFBundleDocumentTypes` per `public.folder` (ruolo Viewer, rango Alternate) CtrlGit deve
+  comparire per le cartelle senza diventare l'app predefinita del Finder. Da provare su un Mac
+  vero: che compaia, e cosa succede all'apertura. winit 0.30 non passa l'Apple Event che nomina la
+  cartella (servirebbe un `NSApplicationDelegate` con `application:openURLs:`), quindi l'app si
+  apre senza; AppKit potrebbe anche mostrare "impossibile aprire documenti di questo tipo". Poi:
+  aprirla davvero (delegate) e il *Servizio del Finder* (`NSServices`), entrambi codice
+  Objective-C da provare su un Mac.
+- [ ] **Linux, *Apri con → CtrlGit*** (filone D, voce 5): `MimeType=inode/directory` nel
+  `.desktop`; da provare su omarchy e su un GNOME che CtrlGit compaia e che i file manager restino
+  i predefiniti per le cartelle.
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
   (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11).
 

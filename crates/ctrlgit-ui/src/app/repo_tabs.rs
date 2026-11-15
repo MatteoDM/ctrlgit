@@ -84,6 +84,11 @@ impl CtrlGitApp {
         self.repo_work.forget(&removed);
         ctrlgit_core::git::inproc::forget_repository(&removed);
         self.repo_views.remove(&removed);
+        if !is_active {
+            // Opening the next tab saves them otherwise.
+            self.remember_open_tabs();
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
         if is_active {
             let next_index = if index >= self.open_repo_tabs.len() {
                 self.open_repo_tabs.len().saturating_sub(1)
@@ -342,6 +347,103 @@ impl CtrlGitApp {
         }
     }
 
+    /// Folders dropped on the window open as repositories, as in Fork and GitKraken: the
+    /// repository each is in becomes a tab, and the first one is shown (the others open when
+    /// their tab is clicked). A file, or a folder in no repository, is named in the status bar.
+    /// Runs only on the frame of a drop: the folders are looked at then, never per frame.
+    pub(super) fn open_dropped_folders(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut repositories: Vec<String> = Vec::new();
+        let mut refused = Vec::new();
+        for path in dropped {
+            let root = path
+                .is_dir()
+                .then(|| ctrlgit_core::git::discover::find_repo_root(&path))
+                .flatten()
+                .map(|root| {
+                    canonical_path(&root)
+                        .unwrap_or(root)
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            match root {
+                Some(root) if !repositories.contains(&root) => repositories.push(root),
+                Some(_) => {}
+                None => refused.push(path.display().to_string()),
+            }
+        }
+        let refused = (!refused.is_empty()).then(|| {
+            format!(
+                "Not opened: {} (drop the folder of a Git repository)",
+                refused.join(", ")
+            )
+        });
+        let Some((first, others)) = repositories.split_first() else {
+            if let Some(message) = refused {
+                self.set_status(message);
+            }
+            return;
+        };
+        for other in others {
+            if !self.open_repo_tabs.contains(other) {
+                self.open_repo_tabs.push(other.clone());
+            }
+        }
+        self.open_repository(first.clone());
+        if let Some(message) = refused {
+            self.status_after_refresh = Some(message.clone());
+            self.set_status(message);
+        }
+    }
+
+    /// While files are dragged over the window: says what dropping them does.
+    pub(super) fn paint_drop_hint(&self, ctx: &egui::Context) {
+        if ctx.input(|input| input.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("ctrlgit_drop_hint"),
+        ));
+        painter.rect_filled(rect, 0.0, bg_primary().gamma_multiply(0.85));
+        painter.rect_stroke(
+            rect.shrink(6.0),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Drop a folder to open it as a repository",
+            font_body(),
+            text_bright(),
+        );
+    }
+
+    /// Keeps the open tabs in the settings, in order, for the next start: only the repositories
+    /// (a folder opened at startup that is not one shows the first screen, and is not reopened).
+    /// A probe per tab, on opening or closing one, never per frame.
+    fn remember_open_tabs(&mut self) {
+        self.config.open_repo_tabs = self
+            .open_repo_tabs
+            .iter()
+            .filter(|tab| std::path::Path::new(tab).join(".git").exists())
+            .cloned()
+            .collect();
+    }
+
     pub(super) fn open_repository_now(&mut self, path: String) {
         // Another repository asked for since: the one still being looked at won't open later,
         // unasked, when its answer comes.
@@ -592,6 +694,7 @@ impl CtrlGitApp {
         // Track in recent_repos & repo_groups
         self.config.ensure_repo_in_group(&path, None);
         self.config.last_opened_repo = Some(path.clone());
+        self.remember_open_tabs();
         if self.config.recent_repos.len() > 15 {
             self.config.recent_repos.truncate(15);
         }
@@ -602,5 +705,126 @@ impl CtrlGitApp {
         {
             let _ = ctrlgit_core::open_in_editor(&path, &self.config.editor_command);
         }
+    }
+}
+
+/// The repository tabs to open at startup and the one to show.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct StartupTabs {
+    /// The tabs, in the order they were left.
+    pub tabs: Vec<String>,
+    /// The repository shown: the one given on the command line, otherwise the last one shown
+    /// if it still exists, otherwise the first tab. `None` when there is none of them.
+    pub active: Option<String>,
+    /// The saved tabs not reopened because they are no longer repositories, to say so.
+    pub skipped: Vec<String>,
+}
+
+/// What opens at startup: the tabs of the last session (with `reopen_tabs_at_startup`) that are
+/// still repositories, and a repository given on the command line added to them and shown, as
+/// Fork and GitKraken open it in a tab of their window. Off, only the given or last repository.
+pub(super) fn startup_tabs(
+    given: Option<String>,
+    config: &CtrlGitConfig,
+    is_repository: impl Fn(&str) -> bool,
+) -> StartupTabs {
+    let mut startup = StartupTabs::default();
+    if config.reopen_tabs_at_startup {
+        for tab in &config.open_repo_tabs {
+            if startup.tabs.contains(tab) || startup.skipped.contains(tab) {
+                continue;
+            }
+            if is_repository(tab) {
+                startup.tabs.push(tab.clone());
+            } else {
+                startup.skipped.push(tab.clone());
+            }
+        }
+    }
+    let last = || {
+        config
+            .last_opened_repo
+            .clone()
+            .filter(|repo| !startup.skipped.contains(repo) && is_repository(repo))
+    };
+    startup.active = given
+        .or_else(last)
+        .or_else(|| startup.tabs.first().cloned());
+    if let Some(active) = &startup.active
+        && !startup.tabs.is_empty()
+        && !startup.tabs.contains(active)
+    {
+        startup.tabs.push(active.clone());
+    }
+    startup
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(tabs: &[&str], last: Option<&str>, reopen: bool) -> CtrlGitConfig {
+        CtrlGitConfig {
+            open_repo_tabs: tabs.iter().map(|tab| tab.to_string()).collect(),
+            last_opened_repo: last.map(str::to_string),
+            reopen_tabs_at_startup: reopen,
+            ..CtrlGitConfig::default()
+        }
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn the_tabs_come_back_in_order_with_the_last_one_shown() {
+        let startup = startup_tabs(None, &config(&["/a", "/b", "/c"], Some("/b"), true), |_| {
+            true
+        });
+        assert_eq!(startup.tabs, strings(&["/a", "/b", "/c"]));
+        assert_eq!(startup.active.as_deref(), Some("/b"));
+        assert!(startup.skipped.is_empty());
+    }
+
+    #[test]
+    fn a_repository_that_is_gone_is_skipped_and_named() {
+        let gone = |repo: &str| repo != "/b";
+        let startup = startup_tabs(None, &config(&["/a", "/b", "/c"], Some("/b"), true), gone);
+        assert_eq!(startup.tabs, strings(&["/a", "/c"]));
+        assert_eq!(startup.active.as_deref(), Some("/a"), "the first one left");
+        assert_eq!(startup.skipped, strings(&["/b"]));
+    }
+
+    #[test]
+    fn a_repository_given_on_the_command_line_joins_the_tabs_and_is_shown() {
+        let saved = config(&["/a", "/b"], Some("/a"), true);
+        let startup = startup_tabs(Some("/new".into()), &saved, |_| true);
+        assert_eq!(startup.tabs, strings(&["/a", "/b", "/new"]));
+        assert_eq!(startup.active.as_deref(), Some("/new"));
+        let startup = startup_tabs(Some("/b".into()), &saved, |_| true);
+        assert_eq!(startup.tabs, strings(&["/a", "/b"]), "not twice");
+        assert_eq!(startup.active.as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn turned_off_only_the_last_repository_opens() {
+        let startup = startup_tabs(None, &config(&["/a", "/b"], Some("/b"), false), |_| true);
+        assert!(
+            startup.tabs.is_empty(),
+            "the caller opens the active one alone"
+        );
+        assert_eq!(startup.active.as_deref(), Some("/b"));
+        assert!(
+            startup.skipped.is_empty(),
+            "nothing said about tabs not asked for"
+        );
+    }
+
+    #[test]
+    fn with_nothing_saved_nothing_is_chosen() {
+        let startup = startup_tabs(None, &config(&[], None, true), |_| true);
+        assert_eq!(startup, StartupTabs::default());
+        let startup = startup_tabs(None, &config(&[], Some("/gone"), true), |_| false);
+        assert_eq!(startup.active, None, "the last repository is gone too");
     }
 }

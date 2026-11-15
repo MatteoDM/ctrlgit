@@ -7,6 +7,10 @@
 ; %LOCALAPPDATA%\Programs\CtrlGit, Start menu and uninstall entry in the user's profile and HKCU)
 ; or "Install for all users" (Program Files and HKLM, asks for administrator rights). From the
 ; command line, /CURRENTUSER or /ALLUSERS skip the question.
+;
+; "Open in CtrlGit" in Explorer's context menu of a folder and of a folder's background is a task,
+; ticked by default, written under HKA: the user's HKCU for an install for me only, HKLM for an
+; install for all users. The uninstaller removes it.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -53,10 +57,25 @@ Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
 
 [CustomMessages]
 english.GitMissing=Git for Windows was not found in PATH.%n%nCtrlGit runs the git command for every operation: install Git for Windows (https://git-scm.com/download/win) before using it.
+english.ExplorerMenuGroup=Explorer integration:
+italian.ExplorerMenuGroup=Integrazione con Esplora file:
+english.ExplorerMenu=Add "Open in CtrlGit" to the context menu of folders
+italian.ExplorerMenu=Aggiungi "Open in CtrlGit" al menu contestuale delle cartelle
 italian.GitMissing=Git per Windows non è stato trovato nel PATH.%n%nCtrlGit usa il comando git per ogni operazione: installa Git per Windows (https://git-scm.com/download/win) prima di usarlo.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "explorermenu"; Description: "{cm:ExplorerMenu}"; GroupDescription: "{cm:ExplorerMenuGroup}"
+
+[Registry]
+; Right-click on a folder (%1), and on the background of an open folder (%V). CtrlGit opens the
+; repository the folder is in. On Windows 11 the entries are under "Show more options".
+Root: HKA; Subkey: "Software\Classes\Directory\shell\CtrlGit"; ValueType: string; ValueName: ""; ValueData: "Open in CtrlGit"; Flags: uninsdeletekey; Tasks: explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\CtrlGit"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\ctrlgit.exe"",0"; Tasks: explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\CtrlGit\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ctrlgit.exe"" ""%1"""; Tasks: explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit"; ValueType: string; ValueName: ""; ValueData: "Open in CtrlGit"; Flags: uninsdeletekey; Tasks: explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\ctrlgit.exe"",0"; Tasks: explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ctrlgit.exe"" ""%V"""; Tasks: explorermenu
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ctrlgit.exe"; Flags: ignoreversion

@@ -1,0 +1,245 @@
+//! Discards that move what they throw away to the bin first (`ctrlgit.discard.moveToTrash`, as
+//! GitHub Desktop does). Tests never reach the system's bin: `ctrlgit_core::trash` gives them a
+//! folder of their own, [`ctrlgit_core::trash::stand_in_folder`], which is read here.
+
+use ctrlgit_core::ops::{discard_all, discard_files, discard_unstaged_files};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestRepo(PathBuf);
+
+impl TestRepo {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_discard_trash_{}_{}",
+            std::process::id(),
+            nonce
+        ));
+        fs::create_dir_all(&root).expect("create temporary repository");
+        let root = ctrlgit_core::git::discover::canonical_path(&root).expect("canonical path");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "CtrlGit Tests"]);
+        git(&root, &["config", "user.email", "tests@example.invalid"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
+        Self(root)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn root(&self) -> &str {
+        self.0.to_str().expect("UTF-8 path")
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().expect("parent")).expect("create folders");
+        fs::write(file, content).expect("write file");
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        fs::read_to_string(self.0.join(path)).ok()
+    }
+}
+
+impl Drop for TestRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// What the tests' bin holds of the files named `name` (`<n>-<name>` in a numbered folder), by
+/// content. A unique name per test keeps the tests, which share the bin, apart.
+fn in_the_bin(name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(operations) = fs::read_dir(ctrlgit_core::trash::stand_in_folder()) else {
+        return found;
+    };
+    for operation in operations.flatten() {
+        for item in fs::read_dir(operation.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = item.file_name().to_string_lossy().into_owned();
+            if file.split_once('-').is_some_and(|(_, rest)| rest == name) {
+                found.push(fs::read_to_string(item.path()).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+fn last_command_id() -> u64 {
+    ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id)
+}
+
+fn commands_since(repo: &Path, after: u64) -> Vec<String> {
+    ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path) == repo)
+        .map(|entry| entry.command)
+        .collect()
+}
+
+#[test]
+fn discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("tracked-a1.txt", "committed\n");
+    repo.write("dir/tracked-a2.txt", "committed\n");
+    repo.write(".gitignore", "*.log\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+
+    repo.write("tracked-a1.txt", "edited a1\n");
+    repo.write("dir/tracked-a2.txt", "edited a2\n");
+    repo.write("dir/new-a3.txt", "new a3\n");
+    repo.write("dir/kept-a4.log", "ignored a4\n");
+    repo.write("staged-a5.txt", "staged a5\n");
+    git(repo.path(), &["add", "--", "staged-a5.txt"]);
+
+    let before = last_command_id();
+    discard_files(
+        repo.root(),
+        &[
+            "tracked-a1.txt".to_string(),
+            "dir/".to_string(),
+            "dir/new-a3.txt".to_string(),
+            "staged-a5.txt".to_string(),
+        ],
+    )
+    .expect("discard");
+    let commands = commands_since(repo.path(), before);
+    assert!(commands.len() <= 7, "{commands:?}");
+
+    assert_eq!(repo.read("tracked-a1.txt").as_deref(), Some("committed\n"));
+    assert_eq!(
+        repo.read("dir/tracked-a2.txt").as_deref(),
+        Some("committed\n")
+    );
+    assert_eq!(repo.read("dir/new-a3.txt"), None);
+    assert_eq!(repo.read("staged-a5.txt"), None);
+    assert_eq!(
+        repo.read("dir/kept-a4.log").as_deref(),
+        Some("ignored a4\n"),
+        "an ignored file stays where it is, as with git clean -fd"
+    );
+    assert_eq!(in_the_bin("tracked-a1.txt"), ["edited a1\n"]);
+    assert_eq!(in_the_bin("tracked-a2.txt"), ["edited a2\n"]);
+    assert_eq!(in_the_bin("new-a3.txt"), ["new a3\n"]);
+    assert_eq!(in_the_bin("staged-a5.txt"), ["staged a5\n"]);
+    assert!(in_the_bin("kept-a4.log").is_empty());
+}
+
+#[test]
+fn a_discard_of_unstaged_changes_bins_only_the_unstaged_version() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("both-b1.txt", "committed\n");
+    repo.write("same-b2.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    repo.write("both-b1.txt", "staged\n");
+    git(repo.path(), &["add", "--", "both-b1.txt"]);
+    repo.write("both-b1.txt", "staged then edited\n");
+
+    discard_unstaged_files(
+        repo.root(),
+        &["both-b1.txt".to_string(), "same-b2.txt".to_string()],
+    )
+    .expect("discard");
+
+    assert_eq!(repo.read("both-b1.txt").as_deref(), Some("staged\n"));
+    assert_eq!(in_the_bin("both-b1.txt"), ["staged then edited\n"]);
+    assert!(
+        in_the_bin("same-b2.txt").is_empty(),
+        "an unchanged file is not binned"
+    );
+}
+
+#[test]
+fn discard_all_bins_every_change_and_a_deleted_file_is_just_restored() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("edited-c1.txt", "committed\n");
+    repo.write("deleted-c2.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    repo.write("edited-c1.txt", "edited c1\n");
+    fs::remove_file(repo.path().join("deleted-c2.txt")).expect("delete");
+    repo.write("untracked/new-c3.txt", "new c3\n");
+
+    discard_all(repo.root()).expect("discard all");
+
+    assert_eq!(repo.read("edited-c1.txt").as_deref(), Some("committed\n"));
+    assert_eq!(repo.read("deleted-c2.txt").as_deref(), Some("committed\n"));
+    assert!(
+        !repo.path().join("untracked").exists(),
+        "git clean took the empty folder"
+    );
+    assert_eq!(in_the_bin("edited-c1.txt"), ["edited c1\n"]);
+    assert_eq!(in_the_bin("new-c3.txt"), ["new c3\n"]);
+    assert!(in_the_bin("deleted-c2.txt").is_empty());
+}
+
+#[test]
+fn before_the_first_commit_the_files_leaving_the_index_go_to_the_bin() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("first-d1.txt", "first d1\n");
+    git(repo.path(), &["add", "--", "first-d1.txt"]);
+
+    discard_files(repo.root(), &["first-d1.txt".to_string()]).expect("discard");
+
+    assert_eq!(repo.read("first-d1.txt"), None);
+    assert_eq!(in_the_bin("first-d1.txt"), ["first d1\n"]);
+}
+
+/// The system's bin itself, run by hand (`--ignored`): a file of the temp folder goes there and
+/// is purged from it right after, so the user's bin keeps nothing of it.
+#[cfg(windows)]
+#[test]
+#[ignore = "uses the Recycle Bin of the user running it"]
+fn the_system_bin_takes_a_file() {
+    let name = format!("ctrlgit-bin-check-{}.txt", std::process::id());
+    let file = std::env::temp_dir().join(&name);
+    fs::write(&file, "bin check\n").expect("write");
+    ctrlgit_core::trash::use_system_trash();
+    ctrlgit_core::trash::move_to_trash(std::slice::from_ref(&file)).expect("to the bin");
+    assert!(!file.exists());
+    let items: Vec<_> = trash::os_limited::list()
+        .expect("list the bin")
+        .into_iter()
+        .filter(|item| item.name.to_string_lossy() == name)
+        .collect();
+    assert_eq!(items.len(), 1, "the file is in the bin");
+    trash::os_limited::purge_all(items).expect("purge it");
+}

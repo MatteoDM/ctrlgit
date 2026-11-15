@@ -1480,6 +1480,7 @@ impl CtrlGitApp {
                 self.set_first_parent_history(!self.first_parent_history());
             }
             PaletteCommand::ShowLineHistory => self.show_selected_lines_history(),
+            PaletteCommand::CheckForUpdates => self.check_for_updates(),
             PaletteCommand::RangeDiffPrevious => {
                 if let Some(branch) = self.repo_state.as_ref().and_then(|r| r.branch.clone()) {
                     self.open_range_diff_of_previous_version(&branch);

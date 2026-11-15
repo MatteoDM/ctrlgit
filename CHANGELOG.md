@@ -198,6 +198,42 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with Its Previous Version…* in the palette. Both versions are compared since the repository's
   main line (`main`, `master`, `trunk` or `develop`), so the commits a rebase went over don't
   count as new; the window lets you change the two versions and that base.
+- **The tabs come back at startup.** The repository tabs open when CtrlGit closed open again, in
+  their order, with the same one shown; a repository given on the command line joins them and is
+  shown. A repository that is gone since is skipped, and the status bar names it. *Settings →
+  General → Startup → Reopen tabs at startup* (`ctrlgit.startup.reopenTabs`, on by default)
+  turns it off: then only the last repository opens, as before.
+- **A new version is said in the status bar.** Once a day, on a thread, CtrlGit reads its latest
+  release on GitHub (with the github.com token it already has, from Settings, `GH_TOKEN` or the
+  GitHub CLI, since the repository may be private) and, when it is newer, shows *CtrlGit X.Y.Z* at
+  the right of the status bar: a click opens the release's page. It never updates itself.
+  *File → Check for Updates* (and *File: Check for Updates* in the palette) looks at once and says
+  what it found. *Settings → General → Startup & Updates → Check for new versions*
+  (`ctrlgit.updates.check`, on by default) turns the daily look off.
+- **Folders dropped on the window open as repositories**, as in Fork and GitKraken: the
+  repository each folder is in becomes a tab, and the first one is shown; a file, or a folder in
+  no repository, is named in the status bar. On Linux this needs X11 (the windowing library
+  receives no drops under Wayland).
+- **Open in CtrlGit in Explorer.** The Windows installer adds *Open in CtrlGit* to the context menu
+  of a folder and of a folder's background (on Windows 11 under *Show more options*), ticked by
+  default; it is the current user's for an install for me only, every user's for an install for
+  all users, and the uninstaller removes it. A folder inside a repository, given there or on the
+  command line (`ctrlgit <folder>`), opens that repository.
+- **Discarded files go to the Recycle Bin** (Trash on macOS and Linux), as in GitHub Desktop, so
+  they can be taken back: every discard of files (a file, a selection, the unstaged list's
+  *Discard*, *Discard all changes...*) first moves the changed and untracked files it would throw
+  away, as they are, to the system's bin, in one operation and without a process per file; then
+  git restores the tracked ones. Ignored files, submodules and deleted files are not touched, as
+  before; a discard of selected lines or of a hunk still is not kept. The confirmation and the
+  status bar say where the files went; if the bin refuses them, git does not run. *Settings →
+  Confirmations → Move discarded files to the Recycle Bin* (`ctrlgit.discard.moveToTrash`, on by
+  default) turns it off.
+- **CtrlGit in the file managers of Linux and macOS.** On Linux the menu entry declares folders
+  (`MimeType=inode/directory`): *Open With → CtrlGit* opens the repository a folder is in.
+  On macOS the app declares folders too (`CFBundleDocumentTypes`, as an alternate handler, so
+  Finder stays the default): CtrlGit is offered for a folder dropped on its Dock icon and in
+  *Open With*, but for now it opens without that folder (the windowing library does not pass the
+  folder macOS names). No Finder service yet.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

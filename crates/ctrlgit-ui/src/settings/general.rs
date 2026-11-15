@@ -18,6 +18,8 @@ pub(super) fn render_confirmations_section(
             "stash",
             "destructive",
             "ask",
+            "trash",
+            "recycle bin",
         ],
     ) {
         card_frame(
@@ -60,6 +62,15 @@ pub(super) fn render_confirmations_section(
                     "Clear all stashes",
                     "Confirm before removing every stash entry",
                     &mut config.confirm_clear_stashes,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    &format!(
+                        "Move discarded files to the {}",
+                        ctrlgit_core::trash::bin_name()
+                    ),
+                    "A discard of files puts what it throws away (the changed and untracked files) in the system's bin first, where you can restore them. A discard of selected lines does not",
+                    &mut config.discard_to_trash,
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -466,6 +477,42 @@ pub(super) fn render_general_section(
                     "Prompt before cherry-pick",
                     "Review the commits in the interactive cherry-pick editor before applying them; off applies them right away",
                     &mut config.cherry_pick_prompt_confirmation,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "startup",
+            "start",
+            "tabs",
+            "reopen",
+            "restore",
+            "session",
+            "update",
+            "version",
+            "release",
+            "new version",
+        ],
+    ) {
+        card_frame(
+            ui,
+            "Startup & Updates",
+            "What CtrlGit opens when it starts, and the news of a new version",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Reopen tabs at startup",
+                    "Open the repository tabs of the last session again, in their order, with the same one shown. Off, only the last repository opens",
+                    &mut config.reopen_tabs_at_startup,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Check for new versions",
+                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; File > Check for Updates looks now",
+                    &mut config.update_check,
                 );
             },
         );

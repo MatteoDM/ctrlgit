@@ -53,6 +53,16 @@ refuses one with staged content; the full discard is the graph's *Discard all ch
 Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbours in
 `tests/ops_workflows_e2e.rs`.
 
+**Discard to the bin.** With `ctrlgit.discard.moveToTrash` (on by default, as GitHub Desktop
+always does) every discard of files first moves to the system's bin exactly what git is about to
+throw away, and nothing else: the files that differ from what they go back to (`git diff
+--name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
+untracked files `git clean -fd` deletes (`ls-files --others --exclude-standard`, no ignored file,
+no nested repository). In one operation of the system (`ctrlgit_core::trash`), never a process
+per file; if the bin refuses, git does not run. Partial discards (lines, hunks) are not binned,
+as in GitHub Desktop. Tests never reach the user's bin (a stand-in folder):
+`tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
+
 **Force push.** Never force automatically. A rejected push first offers *Pull*; force is a
 second, explicit choice (`PromptModal::PushRejected`). "Force with lease" never relies on a bare
 `--force-with-lease`: the background fetch updates `origin/*`, which makes it always pass.
