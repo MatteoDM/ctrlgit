@@ -820,6 +820,17 @@ impl CtrlGitApp {
         if entry(ui, "Find in Graph", Some(crate::keys::Shortcut::Find)) {
             self.execute_palette_command(PaletteCommand::FindInGraph);
         }
+        if !self.repo_root.is_empty() {
+            let mut first_parent = self.first_parent_history();
+            if ui
+                .checkbox(&mut first_parent, "First-Parent History")
+                .on_hover_text("Only each branch's line and its merges (git log --first-parent)")
+                .clicked()
+            {
+                ui.close();
+                self.set_first_parent_history(first_parent);
+            }
+        }
         ui.separator();
         if entry(
             ui,

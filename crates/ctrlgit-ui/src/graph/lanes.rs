@@ -29,6 +29,18 @@ pub struct GraphLayout {
     wip_lanes: Vec<bool>,
     next_color: usize,
     pub is_path_filtered: bool,
+    /// The rows follow only first parents (`git log --first-parent`): a merge's other parents
+    /// are not among them, so no line goes to them (the merge is still drawn as one).
+    pub first_parent: bool,
+}
+
+/// How the rows given to [`GraphLanes`] were read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaneOptions {
+    /// The history of a path: every line dashed.
+    pub path_filtered: bool,
+    /// `--first-parent`: see [`GraphLayout::first_parent`].
+    pub first_parent: bool,
 }
 
 impl Default for GraphLayout {
@@ -50,6 +62,7 @@ impl GraphLayout {
             wip_lanes: Vec::new(),
             next_color: 0,
             is_path_filtered,
+            first_parent: false,
         }
     }
 
@@ -113,8 +126,9 @@ impl GraphLayout {
 
         // Process parents
         for (index, parent) in parents.iter().enumerate() {
-            if is_stash && index > 0 {
-                // Stash commits branch solely off their base commit (parent 0)
+            if (is_stash || self.first_parent) && index > 0 {
+                // Stash commits branch solely off their base commit (parent 0); a first-parent
+                // history never walks the other parents.
                 continue;
             }
 
@@ -239,8 +253,25 @@ impl GraphLanes {
         stash_hashes: &HashSet<String>,
         is_path_filtered: bool,
     ) -> (Self, Vec<GraphRowLayout>) {
+        let options = LaneOptions {
+            path_filtered: is_path_filtered,
+            first_parent: false,
+        };
+        Self::lay_out_with_options(rows, head, has_wip, stash_hashes, options)
+    }
+
+    /// The layouts of `rows`, after the working-tree row when `has_wip`, read as `options` say.
+    pub fn lay_out_with_options(
+        rows: &[Row],
+        head: Option<&str>,
+        has_wip: bool,
+        stash_hashes: &HashSet<String>,
+        options: LaneOptions,
+    ) -> (Self, Vec<GraphRowLayout>) {
+        let mut layout = GraphLayout::with_options(options.path_filtered);
+        layout.first_parent = options.first_parent;
         let mut lanes = Self {
-            layout: GraphLayout::with_options(is_path_filtered),
+            layout,
             wip_waits_for: None,
         };
         let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
@@ -521,5 +552,31 @@ mod tests {
         // c2 bottom line to c1 must be dashed
         assert!(layouts[1].bottom[0].is_dashed);
         assert!(!layouts[1].bottom[0].is_stash);
+    }
+
+    #[test]
+    fn a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged() {
+        // `git log --first-parent`: the merge m lists f1 as its second parent, never walked.
+        let rows = vec![row("m", &["b", "f1"]), row("b", &["a"]), row("a", &[])];
+        let options = LaneOptions {
+            path_filtered: false,
+            first_parent: true,
+        };
+        let (_lanes, layouts) =
+            GraphLanes::lay_out_with_options(&rows, None, false, &HashSet::new(), options);
+        assert!(layouts[0].is_merge, "the merge is still drawn as one");
+        assert_eq!(layouts[0].bottom.len(), 1, "{:?}", layouts[0]);
+        assert_eq!(max_lane_count(&layouts), 1, "no lane waits for f1");
+        assert!(layouts.iter().all(|l| l.col == 0));
+
+        // Without the option, f1 gets a lane of its own that stays open to the bottom.
+        let (_lanes, layouts) = GraphLanes::lay_out_with_options(
+            &rows,
+            None,
+            false,
+            &HashSet::new(),
+            LaneOptions::default(),
+        );
+        assert_eq!(max_lane_count(&layouts), 2);
     }
 }

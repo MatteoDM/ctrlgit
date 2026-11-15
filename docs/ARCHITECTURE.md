@@ -223,7 +223,8 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   (`show :N:path`) and the side labels (`rev-parse --short`, `symbolic-ref --short HEAD`,
   `for-each-ref --points-at`), also used by the refresh's operation details.
 - Every read of a full refresh, in `git/inproc_state.rs`: the graph's `git log` (git's default
-  order: committer date, ties in arrival order), `for-each-ref` with upstreams and
+  order: committer date, ties in arrival order; `--first-parent` too, `LogWalk::start_with`),
+  `for-each-ref` with upstreams and
   ahead/behind, `stash list`, remotes, identity, bisect refs, and
   `worktree list` when there are no linked worktrees. A refresh after an operation in an ordinary
   repository starts no `git` process (`refresh_ops.rs` checks it).

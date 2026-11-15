@@ -810,6 +810,7 @@ impl CtrlGitApp {
                 .message_history
                 .messages(&self.repo_root)
                 .is_empty(),
+            first_parent: self.first_parent_history(),
         }
     }
 
@@ -1457,6 +1458,9 @@ impl CtrlGitApp {
             }
             PaletteCommand::EnableFsMonitor => self.enable_fsmonitor(),
             PaletteCommand::OpenLargeRepoSettings => self.open_large_repo_settings(),
+            PaletteCommand::ToggleFirstParent => {
+                self.set_first_parent_history(!self.first_parent_history());
+            }
             PaletteCommand::RerereToggle => {
                 self.queue_local_job("Toggling rerere", None, |root| {
                     let next = !ctrlgit_core::ops::get_rerere_info(root).enabled;

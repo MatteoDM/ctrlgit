@@ -366,6 +366,7 @@ impl CtrlGitApp {
             self.render_operation_banner(ui);
             self.render_bisect_banner(ui);
             self.render_path_filter_banner(ui);
+            self.render_first_parent_banner(ui);
             ui.add_space(6.0);
             if self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
                 let busy = self.repo_busy(&self.repo_root);

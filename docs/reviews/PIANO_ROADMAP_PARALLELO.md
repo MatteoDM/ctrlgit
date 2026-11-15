@@ -119,6 +119,20 @@ scelta (roadmap).
   dove le frecce non servono ad altro), come VS Code; nella descrizione restano per muoversi tra
   le righe. Menu con il pulsante orologio accanto ad *Amend* (con *Clear History*) e il comando
   *Git: Use a Previous Commit Message…* con il secondo passo della palette.
+- Filone B, vista first-parent (15/11/2026): `--first-parent` si applica ai punti di partenza
+  che il grafo ha già (tutti i ref, *Solo*, i ref nascosti), come `git log --first-parent --all`
+  e gitk: con tutti i branch si vede anche la linea propria di un branch non ancora unito; con
+  *Solo* sul ramo principale resta solo quella. La scelta è per repository
+  (`ctrlgit.graph.firstParent`, come `ctrlgit.graph.hiddenRefs`), dal menu *View* e dalla
+  palette, con una barra sopra il grafo mentre è attiva. I merge restano disegnati come merge, senza
+  linea verso il secondo genitore (non letto); `parents` della riga resta completo (`%P` lo
+  stampa così). La ricerca per messaggio cerca in tutta la storia; il filtro per percorso segue
+  i primi genitori.
+- Filone B, build (15/11/2026): con la `target` condivisa cargo usa per `ctrlgit-core` /
+  `ctrlgit-ui` lo stesso hash in ogni worktree e può linkare il codice di un'altra sessione
+  (visto qui). Il filone B compila con `--config profile.<dev|release>.package.<crate>.codegen-units=251`
+  sui tre crate del workspace: stessa cartella, nomi suoi. Nota per tutte le sessioni nelle note
+  condivise (`target-condivisa-collisione.md`).
 
 ## 4. Merge su main
 

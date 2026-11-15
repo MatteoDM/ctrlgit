@@ -13,7 +13,13 @@ fn bench_graph_navigation() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    // `CTRLGIT_BENCH_FIRST_PARENT=1`: the graph follows only first parents (`--first-parent`).
+    if std::env::var_os("CTRLGIT_BENCH_FIRST_PARENT").is_some() {
+        let root = app.repo_root.clone();
+        app.config.graph_first_parent.insert(root);
+        app.refresh_state();
+    }
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),
@@ -26,8 +32,12 @@ fn bench_graph_navigation() {
         clock: 0.0,
     };
     let started = std::time::Instant::now();
+    let first_parent = d.app.first_parent_history();
     d.run_until("the history", |app| {
-        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| !r.rows.is_empty() && r.first_parent == first_parent)
+            && !app.is_refreshing
     });
     eprintln!(
         "open: {:.0?}, {} rows",

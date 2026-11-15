@@ -142,6 +142,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   beside *Amend* (with *Clear History*) and *Git: Use a Previous Commit Message…* in the palette.
   Kept for each repository in `commit-messages.json` beside `config.json` (up to 64 KB a
   repository, 1 MB in all, the oldest going first), written on a thread after each commit.
+- **First-parent history** (`git log --first-parent`, as Sublime Merge): *View → First-Parent
+  History* or *View: Toggle First-Parent History* in the palette shows in the graph only each
+  branch's own line and its merges, without the commits the merges brought in; with *Solo* on
+  a branch, just that branch's line. A bar above the graph says it is on, with the button that
+  shows the whole history again; the choice is kept for each repository
+  (`ctrlgit.graph.firstParent`). Read in process like the whole history, page after page; a
+  message search still lists what it finds anywhere.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

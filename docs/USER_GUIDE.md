@@ -96,6 +96,9 @@ A commit's branches and tags are in the **Branch / Tag** column, left of the gra
 ### Interactive Column Splitters
 Hover between the column headers (**Branch / Tag**, **Commit Graph**, **Author**, **Date**, **SHA**) in the graph to see the resize cursor. Click and drag left/right to resize columns. Widths are automatically remembered in configuration.
 
+### First-Parent History
+*View → First-Parent History* (or *View: Toggle First-Parent History* in the command palette) shows only the first-parent history, as `git log --first-parent` and Sublime Merge do: from each branch, its own line and its merges, without the commits a merge brought in. On a repository where everything arrives through pull requests, the main branch reads as one merge per pull request. The merges are still drawn as merges, with no line to what they merged; their files and parents are in the inspector as always. A branch not merged yet still shows its own line: *Solo this Branch in Graph* on the main branch leaves just that line. A bar above the graph says the first-parent history is on, and its × shows the whole history again. The choice is kept for each repository (`ctrlgit.graph.firstParent`, by repository folder). The history of a path (the path filter) follows first parents too; a search that filters the graph lists what it finds in the whole history.
+
 ---
 
 ## 3. Branching, Tracking & Fast-Forward

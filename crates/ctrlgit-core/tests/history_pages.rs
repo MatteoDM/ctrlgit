@@ -137,8 +137,24 @@ fn full_read(
     filter: Option<&Filter>,
     scope: Option<&Scope>,
 ) -> RepoState {
-    assemble_repo_state(repo.root(), limit, filter, scope, &CtrlGitConfig::default())
-        .expect("read the repository")
+    full_read_with(repo, limit, filter, scope, &CtrlGitConfig::default())
+}
+
+fn full_read_with(
+    repo: &TestRepo,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+) -> RepoState {
+    assemble_repo_state(repo.root(), limit, filter, scope, config).expect("read the repository")
+}
+
+/// The settings with the graph of `repo` following only first parents.
+fn first_parent_config(repo: &TestRepo) -> CtrlGitConfig {
+    let mut config = CtrlGitConfig::default();
+    config.graph_first_parent.insert(repo.root().to_string());
+    config
 }
 
 type Rows = (Vec<(String, Vec<String>, String)>, bool);
@@ -157,16 +173,18 @@ fn full_read_rows(
     limit: usize,
     filter: Option<&Filter>,
     scope: Option<&Scope>,
+    config: &CtrlGitConfig,
 ) -> Rows {
     let key = format!(
-        "{:?} {} {limit} {filter:?} {scope:?}",
+        "{:?} {} {limit} {filter:?} {scope:?} {:?}",
         repo.root(),
-        inproc::enabled()
+        inproc::enabled(),
+        config.graph_first_parent
     );
     if let Some(rows) = FULL_READS.with(|reads| reads.borrow().get(&key).cloned()) {
         return rows;
     }
-    let read = rows(&full_read(repo, limit, filter, scope));
+    let read = rows(&full_read_with(repo, limit, filter, scope, config));
     FULL_READS.with(|reads| reads.borrow_mut().insert(key, read.clone()));
     read
 }
@@ -180,7 +198,19 @@ fn assert_pages_match_full_reads(
     filter: Option<&Filter>,
     scope: Option<&Scope>,
 ) {
-    let mut state = full_read(repo, limit, filter, scope);
+    let config = CtrlGitConfig::default();
+    assert_pages_match_full_reads_with(repo, limit, sizes, filter, scope, &config);
+}
+
+fn assert_pages_match_full_reads_with(
+    repo: &TestRepo,
+    limit: usize,
+    sizes: &[usize],
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+) {
+    let mut state = full_read_with(repo, limit, filter, scope, config);
     let mut loaded = limit;
     for &size in sizes.iter().cycle() {
         if !state.has_more {
@@ -207,7 +237,7 @@ fn assert_pages_match_full_reads(
         loaded += size;
         assert_eq!(
             rows(&state),
-            full_read_rows(repo, loaded, filter, scope),
+            full_read_rows(repo, loaded, filter, scope, config),
             "{loaded} rows loaded in pages ({filter:?}, {scope:?})"
         );
         assert_eq!(state.history.is_some(), state.has_more);
@@ -264,6 +294,97 @@ fn pages_give_the_rows_of_a_full_read_in_process_and_with_git() {
         }
     }
     inproc::set_enabled(true);
+}
+
+#[test]
+fn a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = branchy_history("first_parent");
+    let config = first_parent_config(&repo);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    let merge = repo.git(&["log", "--merges", "-1", "--format=%H", "main"]);
+    let merged: Vec<String> = repo
+        .git(&[
+            "log",
+            "--format=%H",
+            &format!("{merge}^2"),
+            "--not",
+            &format!("{merge}^1"),
+        ])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        merged.len(),
+        5,
+        "feature/a's commits came in with the merge"
+    );
+    let hashes =
+        |state: &RepoState| -> Vec<String> { state.rows.iter().map(|r| r.hash.clone()).collect() };
+    let git_log = |revs: &[&str]| -> Vec<String> {
+        let mut args = vec!["log", "--first-parent", "--format=%H"];
+        args.extend(revs);
+        repo.git(&args).lines().map(str::to_string).collect()
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        // HEAD's line: the merge, without what it merged.
+        let current = full_read_with(&repo, 1000, None, Some(&Scope::Current), &config);
+        assert!(current.first_parent);
+        assert_eq!(hashes(&current), git_log(&["HEAD", &stash]));
+        assert!(current.rows.iter().all(|r| !merged.contains(&r.hash)));
+        let merge = current.rows.iter().find(|r| r.subject == "merge a");
+        assert_eq!(
+            merge.map(|r| r.parents.len()),
+            Some(2),
+            "a merge still lists both parents, as %P does"
+        );
+        // Every ref: each branch's own line, so feature/a's commits are back as its line.
+        let all = full_read_with(&repo, 1000, None, None, &config);
+        assert_eq!(
+            hashes(&all),
+            git_log(&[
+                "--branches",
+                "--remotes",
+                "--tags",
+                "--ignore-missing",
+                "HEAD",
+                &stash
+            ])
+        );
+        // A message search lists what it finds in the whole history.
+        let search = Filter::Message {
+            query: "feature/a 2".to_string(),
+        };
+        let found = full_read_with(&repo, 1000, Some(&search), Some(&Scope::Current), &config);
+        assert!(!found.first_parent);
+        // With git each full read compared is a refresh of a dozen processes: one size there.
+        let pages: &[(usize, &[usize])] = if in_process {
+            &[(3, &[2, 5]), (7, &[4])]
+        } else {
+            &[(7, &[9])]
+        };
+        for &(limit, sizes) in pages {
+            assert_pages_match_full_reads_with(&repo, limit, sizes, None, None, &config);
+            assert_pages_match_full_reads_with(
+                &repo,
+                limit,
+                sizes,
+                None,
+                Some(&Scope::Current),
+                &config,
+            );
+        }
+    }
+    inproc::set_enabled(true);
+    // Without the setting for this repository, the whole history.
+    let whole = full_read(&repo, 1000, None, Some(&Scope::Current));
+    assert!(!whole.first_parent);
+    assert!(
+        merged
+            .iter()
+            .all(|m| whole.rows.iter().any(|r| &r.hash == m))
+    );
 }
 
 #[test]

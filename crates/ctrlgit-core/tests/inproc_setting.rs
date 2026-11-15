@@ -274,6 +274,33 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
     assert_eq!(in_process.4, with_git.4, "side labels");
     assert_eq!(in_process.5, with_git.5, "operation detail");
     assert_eq!(in_process.6, with_git.6, "resolved commit");
+    // The first-parent history: `git log --first-parent` with the reads off, the same state.
+    let mut first_parent = CtrlGitConfig::default();
+    first_parent.graph_first_parent.insert(root.to_string());
+    let first_parent_reads = |in_process: bool| {
+        inproc::set_enabled(in_process);
+        clear_git_command_log();
+        let state = assemble_repo_state(root, 100, None, None, &first_parent).unwrap();
+        assert!(state.first_parent);
+        serde_json::to_value(&state).unwrap()
+    };
+    let first_parent_in_process = first_parent_reads(true);
+    assert!(
+        !ran(&["log"]),
+        "the first-parent log ran in process ({:?}): {:?}",
+        fallbacks(),
+        get_git_command_log()
+    );
+    let first_parent_with_git = first_parent_reads(false);
+    assert!(
+        ran(&["log", "--first-parent"]),
+        "{:?}",
+        get_git_command_log()
+    );
+    assert_eq!(
+        first_parent_in_process, first_parent_with_git,
+        "first-parent refresh"
+    );
     // A caller that forgets to check the setting still gets git: the reads decline.
     assert!(inproc::status_porcelain(root).is_err());
     assert!(inproc::unmerged_paths(root).is_err());
