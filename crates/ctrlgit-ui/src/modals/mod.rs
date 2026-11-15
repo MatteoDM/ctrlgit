@@ -4,6 +4,7 @@ pub mod command_palette;
 pub mod hosting_browser;
 pub mod init_repo;
 pub mod preferences;
+pub mod sparse_checkout;
 
 pub use add_worktree::*;
 pub use clone_repo::*;

@@ -142,6 +142,9 @@ pub enum JobFollowUp {
     LfsSettings(crate::settings::LfsAction),
     /// The identity of the Settings page written: the page says how it went.
     IdentitySettings,
+    /// The sparse checkout or a speed-up of a large repository changed: its health and the
+    /// files list are read again.
+    RepoLayout,
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -790,6 +793,8 @@ pub struct CtrlGitApp {
     save_version_pick: Option<restore_file::SaveVersionPick>,
     /// The git CtrlGit runs: missing or too old, the graph says so in a banner.
     git_check: git_check::GitCheck,
+    /// A large repository: its health, the note above the graph, the Sparse Checkout window.
+    pub(crate) large_repo: large_repo::LargeRepo,
     /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
     askpass: Option<ctrlgit_core::askpass::AskpassServer>,
     /// The question on screen.
@@ -1246,6 +1251,7 @@ impl CtrlGitApp {
             take_file_path: None,
             save_version_pick: None,
             git_check: git_check::GitCheck::default(),
+            large_repo: large_repo::LargeRepo::default(),
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
             window_focused: true,
@@ -3071,6 +3077,7 @@ impl CtrlGitApp {
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
+            JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
             JobFollowUp::Commit {
                 push: then_push, ..
             } => {
@@ -4083,9 +4090,12 @@ impl eframe::App for CtrlGitApp {
                         if self.sidebar_state.selected_hashes != self.selected_hashes {
                             self.sidebar_state.selected_hashes = self.selected_hashes.clone();
                         }
+                        self.sidebar_state.sparse_checkout =
+                            self.repo_health().is_some_and(|health| health.sparse);
                         self.sidebar_state.keys_free = self.prompt_modal.is_none()
                             && !self.command_palette.is_open
                             && !self.clone_repo_modal.is_open
+                            && self.large_repo.sparse_window.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) =
                             render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
@@ -4341,6 +4351,7 @@ impl eframe::App for CtrlGitApp {
             }
         }
 
+        self.render_sparse_window(&ctx);
         let repo_action =
             self.clone_repo_modal
                 .render(&ctx, &mut self.config, &mut self.settings_state);
@@ -4375,10 +4386,14 @@ impl eframe::App for CtrlGitApp {
         if let Some(RepoManagementAction::Clone {
             url,
             target: target_path,
-            recurse,
+            options,
         }) = repo_action
         {
             let (cancel, progress) = self.clone_repo_modal.begin_clone();
+            // A sparse clone has only the files at the top: its folders are chosen next.
+            self.large_repo.sparse_after_clone = options
+                .sparse
+                .then(|| target_path.to_string_lossy().to_string());
             self.set_status(format!("Cloning {}...", url));
 
             let tx = self.clone_res_tx.clone();
@@ -4391,10 +4406,10 @@ impl eframe::App for CtrlGitApp {
                 .name("ctrlgit-bg-clone".into())
                 .spawn(move || {
                     let res = repo_work::run_caught(|| {
-                        ctrlgit_core::clone_repository_with_progress(
+                        ctrlgit_core::clone_repository_with_options(
                             &url,
                             &target,
-                            recurse,
+                            &options,
                             &cancel,
                             |line| {
                                 if let Ok(mut last) = progress.lock() {
@@ -4443,6 +4458,15 @@ impl eframe::App for CtrlGitApp {
                 "ctrlgit-settings.json",
                 "Export CtrlGit Settings",
             );
+        }
+        if let Some(action) = self.settings_state.request_speedup.take() {
+            self.run_speedup(action);
+        }
+        if std::mem::take(&mut self.settings_state.request_open_sparse) {
+            self.open_sparse_checkout();
+        }
+        if std::mem::take(&mut self.settings_state.request_fetch_full_history) {
+            self.fetch_full_history();
         }
         if let Some(action) = self.settings_state.request_lfs_action.take() {
             self.queue_lfs_action(action.clone(), Some(JobFollowUp::LfsSettings(action)));
@@ -5635,6 +5659,7 @@ mod diffs;
 mod git_check;
 mod graph_search;
 mod graph_tab;
+mod large_repo;
 mod latest;
 mod messages;
 mod prompt_modal;

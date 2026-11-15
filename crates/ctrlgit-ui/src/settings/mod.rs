@@ -20,6 +20,7 @@ mod appearance;
 mod general;
 mod git;
 mod integrations;
+mod large_repos;
 mod lfs;
 mod shortcuts;
 mod ssh;
@@ -33,6 +34,7 @@ use general::*;
 use git::*;
 use integrations::*;
 pub(crate) use integrations::{connect_account_form, receive_sign_in};
+use large_repos::*;
 pub(crate) use lfs::*;
 use shortcuts::*;
 pub use ssh::SshPageState;
@@ -104,7 +106,7 @@ impl SettingsCategory {
                 "Visual theme, panel dimensions, and layout configurations"
             }
             SettingsCategory::GitIdentity => {
-                "Git author signatures, email identity, and branch naming conventions"
+                "Git author signatures, email identity, branch naming conventions, and large repositories"
             }
             SettingsCategory::Integrations => {
                 "Connect GitHub, GitLab, Bitbucket and Azure DevOps accounts and self-hosted servers, manage their tokens, and test connections"
@@ -382,6 +384,20 @@ pub struct SettingsState {
     pub lfs_state_rx: Option<crossbeam_channel::Receiver<(String, ctrlgit_core::ops::LfsState)>>,
     /// An LFS command clicked on the page, for the app to queue ([`LfsAction`]).
     pub request_lfs_action: Option<LfsAction>,
+    /// The health of the repository open, as the app read it on a thread: the Large
+    /// Repositories page shows it.
+    pub repo_health: Option<ctrlgit_core::ops::RepoHealth>,
+    /// A speed-up clicked on the Large Repositories section, for the app to queue.
+    pub request_speedup: Option<ctrlgit_core::ops::SpeedupAction>,
+    /// *Choose Folders…* of the Large Repositories section: the app opens the Sparse Checkout window.
+    pub request_open_sparse: bool,
+    /// *Fetch Full History* of the Large Repositories section.
+    pub request_fetch_full_history: bool,
+    /// The Large Repositories section was asked for (the note, a menu, the palette): the
+    /// Git & Identity page scrolls to it once.
+    pub scroll_to_large_repos: bool,
+    /// Where that section starts in the Git & Identity page, as last drawn.
+    pub large_repos_at: Option<f32>,
     /// *Apply* of the identity clicked, for the app to queue: `git config` writes, so it runs
     /// in the repository's queue, never on the UI thread.
     pub request_identity_apply: Option<IdentityScope>,
@@ -447,6 +463,12 @@ impl Default for SettingsState {
             cached_lfs_state: None,
             lfs_state_rx: None,
             request_lfs_action: None,
+            repo_health: None,
+            request_speedup: None,
+            request_open_sparse: false,
+            request_fetch_full_history: false,
+            scroll_to_large_repos: false,
+            large_repos_at: None,
             request_identity_apply: None,
             lfs_actions_pending: 0,
             lfs_force_unlock_confirm: None,
@@ -996,6 +1018,15 @@ pub fn render_settings_content(
         if state.body_shown_for.replace(page) != Some(page) {
             body = body.vertical_scroll_offset(0.0);
         }
+        // Asked for its Large Repositories section (the note, a menu, the palette): the page
+        // goes there once it was drawn and knows where the section starts.
+        if state.scroll_to_large_repos
+            && state.active_category == SettingsCategory::GitIdentity
+            && let Some(at) = state.large_repos_at
+        {
+            state.scroll_to_large_repos = false;
+            body = body.vertical_scroll_offset(at.max(0.0));
+        }
         body.show(ui, |ui| {
             ui.add_space(6.0);
 
@@ -1032,6 +1063,7 @@ pub fn render_settings_content(
                     render_diff_blame_section(&mut hidden, &mut scratch, None);
                     render_editor_section(&mut hidden, &mut scratch, state, repo_root, None);
                     render_confirmations_section(&mut hidden, &mut scratch, None);
+                    render_large_repos_section(&mut hidden, state, repo_root, None);
                     render_ai_assistant_section(&mut hidden, &mut scratch, state, repo_root, None);
                 }
                 widgets::begin_row_search(ui, Some(&filter_str));
@@ -1049,6 +1081,7 @@ pub fn render_settings_content(
                 changed |= render_graph_view_section(ui, config, Some(&filter_str));
                 changed |= render_submodules_worktrees_section(ui, config, Some(&filter_str));
                 changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
+                render_large_repos_section(ui, state, repo_root, Some(&filter_str));
                 changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                 changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                 changed |= render_confirmations_section(ui, config, Some(&filter_str));
@@ -1090,6 +1123,7 @@ pub fn render_settings_content(
                     }
                     SettingsCategory::GitIdentity => {
                         changed |= render_git_identity_section(ui, config, state, repo_root, None);
+                        render_large_repos_section(ui, state, repo_root, None);
                     }
                     SettingsCategory::Integrations => {
                         changed |= render_integrations_section(ui, config, state, None);

@@ -802,6 +802,47 @@ pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
         .map(|value| lossy(value.as_ref())))
 }
 
+/// The keys [`crate::ops::repo_health`] reads, as its `git config -z --get-regexp` gives them
+/// to it: `(key in lowercase, value)`, the last value of a key set more than once, every
+/// `maintenance.repo`, and `remote.<name>.promisor` of each remote. The booleans as `true` /
+/// `false`, as `ops::is_true` reads them. A string key set without a value (git reads it as
+/// `true`, gitoxide gives no text) is left to git.
+pub fn speedup_config(root: &str) -> InprocResult<Vec<(String, String)>> {
+    let repo = open(root)?;
+    let snapshot = repo.config_snapshot();
+    let mut out = Vec::new();
+    for key in ["core.commitGraph", "core.fsmonitor", "core.untrackedCache"] {
+        if let Some(value) = snapshot.string(key) {
+            if value.is_empty() {
+                return Err(format!("{key} without a value"));
+            }
+            out.push((key.to_ascii_lowercase(), lossy(value.as_ref())));
+        }
+    }
+    for key in ["core.sparseCheckout", "feature.manyFiles"] {
+        if let Some(value) = snapshot.try_boolean(key).map_err(err)? {
+            out.push((key.to_ascii_lowercase(), value.to_string()));
+        }
+    }
+    for value in snapshot
+        .plumbing()
+        .strings("maintenance.repo")
+        .unwrap_or_default()
+    {
+        if value.is_empty() {
+            return Err("maintenance.repo without a value".into());
+        }
+        out.push(("maintenance.repo".to_string(), lossy(value.as_ref())));
+    }
+    for name in repo.remote_names() {
+        let key = format!("remote.{}.promisor", lossy(name.as_ref()));
+        if let Some(value) = snapshot.try_boolean(key.as_str()).map_err(err)? {
+            out.push((key.to_ascii_lowercase(), value.to_string()));
+        }
+    }
+    Ok(out)
+}
+
 /// `git symbolic-ref --quiet --short HEAD`: the checked-out branch, `None` when HEAD is
 /// detached. A name git would shorten differently (to stay unambiguous) is left to git.
 pub fn head_branch(root: &str) -> InprocResult<Option<String>> {

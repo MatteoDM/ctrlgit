@@ -1530,6 +1530,7 @@ mod dialogs;
 mod diffs;
 mod graph;
 mod jobs;
+mod large_repos;
 mod layout;
 mod palette;
 mod remotes;

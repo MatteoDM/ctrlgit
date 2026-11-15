@@ -267,6 +267,43 @@ impl CtrlGitApp {
                                         ui.close();
                                     }
                                     ui.separator();
+                                    let has_commits =
+                                        self.repo_state.as_ref().is_some_and(|r| r.head.is_some());
+                                    if ui
+                                        .add_enabled(
+                                            has_commits,
+                                            egui::Button::new("Sparse Checkout…"),
+                                        )
+                                        .on_hover_text(
+                                            "Choose the folders in the working tree (git sparse-checkout)",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_sparse_checkout();
+                                        ui.close();
+                                    }
+                                    if self.repo_health().is_some_and(|h| h.shallow)
+                                        && ui
+                                            .button("Fetch Full History")
+                                            .on_hover_text(
+                                                "A shallow clone: fetch the rest of its history (git fetch --unshallow)",
+                                            )
+                                            .clicked()
+                                    {
+                                        self.fetch_full_history();
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .button("Large Repository Settings…")
+                                        .on_hover_text(
+                                            "Commit-graph, git maintenance, file system monitor and untracked cache",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_large_repo_settings();
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     if ui.button("Reveal in File Manager").clicked() {
                                         let root = self.repo_root.clone();
                                         self.set_status(format!("Opened '{root}' in file manager"));

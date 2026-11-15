@@ -205,6 +205,9 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
   clean filters).
 - `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`).
+- The configuration `ops::repo_health` reads when a repository opens (`speedup_config`: the
+  speed-ups of large repositories, sparse checkout, promisor remotes), compared with `git config
+  --get-regexp` in `tests/speedups.rs`; a string key set without a value is left to git.
 - What opening a conflict reads: its index stages (`ls-files --unmerged`), the three versions
   (`show :N:path`) and the side labels (`rev-parse --short`, `symbolic-ref --short HEAD`,
   `for-each-ref --points-at`), also used by the refresh's operation details.
@@ -227,7 +230,7 @@ the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`, binary detec
 attributes. Whatever is not reproduced faithfully (`patience`, which gitoxide would quietly
 replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers, textconv,
 `diff.interHunkContext`, non-UTF-8 commit encodings, type changes, mode-only changes, staged
-renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, sparse checkouts, shallow clones, replace refs, CRLF already
+renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, sparse checkouts (any `skip-worktree` entry, and a sparse index: tested in `tests/large_repos.rs`), shallow clones, replace refs, CRLF already
 in the index under `autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
 turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: callers check
 `inproc::enabled()`, and every read declines on its own when it is off (`open` /

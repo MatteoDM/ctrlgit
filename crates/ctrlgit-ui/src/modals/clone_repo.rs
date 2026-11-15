@@ -11,6 +11,7 @@ use crate::icons::*;
 use crate::settings::SettingsState;
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::ops::{CloneFilter, CloneOptions};
 use ctrlgit_core::{clone_progress_percent, extract_repo_name_from_url};
 use egui::{Key, Rect, Sense, pos2, vec2};
 use std::path::PathBuf;
@@ -28,11 +29,11 @@ pub enum RepoTab {
 /// What the window asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoManagementAction {
-    /// Clone `url` into `target`, with its submodules when `recurse`.
+    /// Clone `url` into `target`, as `options` say (submodules, partial, sparse, shallow).
     Clone {
         url: String,
         target: PathBuf,
-        recurse: bool,
+        options: CloneOptions,
     },
     /// Open the repository at this path.
     Open(String),
@@ -54,6 +55,13 @@ pub struct CloneRepoModal {
     pub parent_dir_input: String,
     pub folder_name_input: String,
     pub recurse_submodules: bool,
+    /// The options for very large repositories: a partial clone, a sparse checkout, a
+    /// shallow history (`depth`, when `shallow`) and one branch.
+    pub filter: CloneFilter,
+    pub sparse: bool,
+    pub shallow: bool,
+    pub depth: u32,
+    pub single_branch: bool,
     pub is_cloning: bool,
     pub error_msg: Option<String>,
     pub request_system_picker: bool,
@@ -95,6 +103,11 @@ impl CloneRepoModal {
             parent_dir_input: dir.to_string_lossy().to_string(),
             folder_name_input: String::new(),
             recurse_submodules,
+            filter: CloneFilter::Everything,
+            sparse: false,
+            shallow: false,
+            depth: 1,
+            single_branch: true,
             is_cloning: false,
             error_msg: None,
             request_system_picker: false,
@@ -160,6 +173,17 @@ impl CloneRepoModal {
     pub fn set_destination_dir(&mut self, dir: PathBuf) {
         if dir.is_dir() {
             self.parent_dir_input = dir.to_string_lossy().to_string();
+        }
+    }
+
+    /// The options the clone runs with.
+    pub fn clone_options(&self) -> CloneOptions {
+        CloneOptions {
+            recurse_submodules: self.recurse_submodules,
+            filter: self.filter,
+            sparse: self.sparse,
+            depth: self.shallow.then_some(self.depth.max(1)),
+            single_branch: self.shallow && self.single_branch,
         }
     }
 
@@ -695,6 +719,7 @@ impl CloneRepoModal {
                 "Clone submodules too (--recurse-submodules)",
             )
             .on_hover_text("Clone and check out the submodules the repository has, and theirs");
+            self.render_large_repository_options(ui, label_w);
         });
 
         // Progress, or why the last attempt failed.
@@ -796,7 +821,7 @@ impl CloneRepoModal {
                 action = Some(RepoManagementAction::Clone {
                     url,
                     target: target_path.clone(),
-                    recurse: self.recurse_submodules,
+                    options: self.clone_options(),
                 });
             }
 
@@ -805,6 +830,74 @@ impl CloneRepoModal {
             }
         });
         action
+    }
+}
+
+impl CloneRepoModal {
+    /// The options for very large repositories: what to download (`--filter`), which folders
+    /// to check out (`--sparse`), how much history (`--depth`, `--single-branch`).
+    fn render_large_repository_options(&mut self, ui: &mut egui::Ui, label_w: f32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized(
+                vec2(label_w, ui.spacing().interact_size.y),
+                egui::Label::new(
+                    egui::RichText::new("Download")
+                        .font(font_body())
+                        .color(text_primary()),
+                ),
+            );
+            for (filter, label, hint) in [
+                (
+                    CloneFilter::Everything,
+                    "Everything",
+                    "A full clone: every commit, folder and file",
+                ),
+                (
+                    CloneFilter::BlobNone,
+                    "Without file contents",
+                    "A partial clone (--filter=blob:none): the commits and folders now, a file's                      content the first time a checkout, a diff or a blame needs it",
+                ),
+                (
+                    CloneFilter::TreeZero,
+                    "Commits only",
+                    "A partial clone (--filter=tree:0): folders are downloaded when needed too.                      The smallest download, but slow to browse old commits: best for builds",
+                ),
+            ] {
+                if ui
+                    .add(segment_button(label, self.filter == filter))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.filter = filter;
+                }
+            }
+        });
+        ui.checkbox(
+            &mut self.sparse,
+            "Sparse checkout: only the files at the top, then choose the folders (--sparse)",
+        )
+        .on_hover_text(
+            "Cone mode: the folders to check out are chosen in the Sparse Checkout window, which              opens once the clone is done",
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.shallow, "Shallow: only the last")
+                .on_hover_text(
+                    "--depth: the history stops there; Fetch Full History brings the rest later",
+                );
+            let depth = ui.add_enabled(
+                self.shallow,
+                egui::DragValue::new(&mut self.depth).range(1..=100_000),
+            );
+            crate::icons::name_field(ui, &depth, "Commits of a shallow clone");
+            ui.label(egui::RichText::new("commits").font(font_body()));
+            ui.add_enabled(
+                self.shallow,
+                egui::Checkbox::new(&mut self.single_branch, "One branch (--single-branch)"),
+            )
+            .on_hover_text(
+                "Only the branch checked out, as git clones with --depth; off, every branch                  with the same depth (--no-single-branch)",
+            );
+        });
     }
 }
 
@@ -960,7 +1053,10 @@ mod tests {
             Some(RepoManagementAction::Clone {
                 url: "https://example.test/owner/project.git".into(),
                 target: root.0.join("project"),
-                recurse: true
+                options: CloneOptions {
+                    recurse_submodules: true,
+                    ..CloneOptions::default()
+                }
             })
         );
 

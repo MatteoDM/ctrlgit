@@ -205,8 +205,11 @@ followed by both status reads: `repo::working_status_with_git` and `inproc::stat
 CtrlGit and the label says it. Every pull goes through `ops::pull_args` / `PullMode` (default:
 what git is configured to do); its label comes from `PullMode::label`. Submodules are left to
 git's `submodule.recurse` unless *Update submodules after checkout* is on, and even then never
-`--init`. Tests: `pull_follows_the_git_configuration_unless_a_mode_is_chosen`
-(`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`.
+`--init`. The speed-ups of large repositories (`ops::RepoHealth::suggestions`) never propose a
+key the user set, to any value (`core.fsmonitor=false`, `core.commitGraph=false`, a Watchman
+hook, `feature.manyFiles`). Tests: `pull_follows_the_git_configuration_unless_a_mode_is_chosen`
+(`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`,
+`what_the_user_configured_is_never_proposed` (`tests/speedups.rs`).
 
 **Errors.** Never `let _ =` the result of a step the user believes happened (a fast-forward, a
 submodule update): report it — `ops::checkout` returns the status line, saying when the local

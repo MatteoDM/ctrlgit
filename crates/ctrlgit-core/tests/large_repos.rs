@@ -1,0 +1,428 @@
+//! Very large repositories: partial, sparse and shallow clones, the folders of a sparse
+//! checkout changed afterwards, and the reads (status, the file list, diffs) that must stay
+//! right in a sparse checkout, with or without a sparse index.
+
+use ctrlgit_core::ops::{
+    CloneFilter, CloneOptions, clone_repository_with_options, fetch_full_history, get_file_diff,
+    get_repo_files, is_shallow, sparse_checkout, sparse_checkout_add, sparse_checkout_disable,
+    sparse_checkout_set, tree_folders,
+};
+use ctrlgit_core::types::DiffSource;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A temporary folder, removed at the end.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ctrlgit_large_{name}_{}_{nanos}_{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+fn write(dir: &Path, path: &str, content: &str) {
+    let file = dir.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, content).unwrap();
+}
+
+/// A repository with folders at several depths, a file at the top and three commits.
+fn source_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "CtrlGit"]);
+    git(dir, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+    // A partial clone needs the server's leave to filter.
+    git(dir, &["config", "uploadpack.allowFilter", "true"]);
+    write(dir, "README.md", "top\n");
+    write(dir, "app/src/main.rs", "fn main() {}\n");
+    write(dir, "app/docs/guide.md", "guide\n");
+    write(dir, "lib/core.rs", "pub fn core() {}\n");
+    write(dir, "tools/build.sh", "echo build\n");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "first"]);
+    write(dir, "lib/core.rs", "pub fn core() { 1 }\n");
+    git(dir, &["commit", "-q", "-am", "second"]);
+    write(dir, "app/src/main.rs", "fn main() { 2 }\n");
+    git(dir, &["commit", "-q", "-am", "third"]);
+    git(dir, &["branch", "topic"]);
+}
+
+fn file_url(dir: &Path) -> String {
+    let path = dir.canonicalize().unwrap();
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.trim_start_matches("//?/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
+fn clone(url: &str, target: &Path, options: &CloneOptions) {
+    let never = AtomicBool::new(false);
+    clone_repository_with_options(url, target.to_str().unwrap(), options, &never, |_| {})
+        .unwrap_or_else(|e| panic!("clone {options:?}: {e}"));
+}
+
+#[test]
+fn the_clone_options_are_the_flags_git_documents() {
+    let args = |options: CloneOptions| options.args();
+    assert!(args(CloneOptions::default()).is_empty());
+    assert_eq!(
+        args(CloneOptions {
+            recurse_submodules: true,
+            filter: CloneFilter::BlobNone,
+            sparse: true,
+            ..CloneOptions::default()
+        }),
+        ["--recurse-submodules", "--filter=blob:none", "--sparse"]
+    );
+    assert_eq!(
+        args(CloneOptions {
+            filter: CloneFilter::TreeZero,
+            ..CloneOptions::default()
+        }),
+        ["--filter=tree:0"]
+    );
+    // `--depth` makes git clone one branch: the option off says so.
+    assert_eq!(
+        args(CloneOptions {
+            depth: Some(1),
+            single_branch: true,
+            ..CloneOptions::default()
+        }),
+        ["--depth=1"]
+    );
+    assert_eq!(
+        args(CloneOptions {
+            depth: Some(5),
+            ..CloneOptions::default()
+        }),
+        ["--depth=5", "--no-single-branch"]
+    );
+    assert_eq!(
+        args(CloneOptions {
+            single_branch: true,
+            ..CloneOptions::default()
+        }),
+        ["--single-branch"]
+    );
+    assert!(
+        args(CloneOptions {
+            depth: Some(0),
+            ..CloneOptions::default()
+        })
+        .is_empty(),
+        "a depth of 0 is no depth"
+    );
+}
+
+#[test]
+fn a_partial_sparse_clone_leaves_the_contents_and_the_folders_out() {
+    let scratch = Scratch::new("partial");
+    let source = scratch.0.join("source");
+    fs::create_dir_all(&source).unwrap();
+    source_repo(&source);
+    let target = scratch.0.join("clone");
+    clone(
+        &file_url(&source),
+        &target,
+        &CloneOptions {
+            filter: CloneFilter::BlobNone,
+            sparse: true,
+            ..CloneOptions::default()
+        },
+    );
+
+    // A partial clone: the remote promises the contents left out.
+    assert_eq!(
+        git(&target, &["config", "remote.origin.partialclonefilter"]).trim(),
+        "blob:none"
+    );
+    assert_eq!(
+        git(&target, &["config", "remote.origin.promisor"]).trim(),
+        "true"
+    );
+    // Sparse, in cone mode: the files at the top only.
+    assert!(target.join("README.md").is_file());
+    assert!(!target.join("app").exists() && !target.join("lib").exists());
+    let state = sparse_checkout(target.to_str().unwrap()).unwrap();
+    assert!(state.enabled && state.cone, "{state:?}");
+    assert!(state.patterns.is_empty(), "{state:?}");
+    // The folders to choose from come from the tree, not the disk.
+    assert_eq!(
+        tree_folders(target.to_str().unwrap(), "HEAD").unwrap(),
+        ["app", "app/docs", "app/src", "lib", "tools"]
+    );
+    // Choosing one downloads its files' contents then.
+    sparse_checkout_set(target.to_str().unwrap(), &["app/src".to_string()]).unwrap();
+    assert_eq!(
+        fs::read_to_string(target.join("app/src/main.rs"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "fn main() { 2 }\n"
+    );
+    assert!(!target.join("app/docs").exists());
+}
+
+#[test]
+fn a_shallow_clone_has_its_last_commits_until_the_full_history_is_fetched() {
+    let scratch = Scratch::new("shallow");
+    let source = scratch.0.join("source");
+    fs::create_dir_all(&source).unwrap();
+    source_repo(&source);
+    let target = scratch.0.join("clone");
+    clone(
+        &file_url(&source),
+        &target,
+        &CloneOptions {
+            depth: Some(1),
+            single_branch: true,
+            ..CloneOptions::default()
+        },
+    );
+    let root = target.to_str().unwrap();
+    assert!(is_shallow(root));
+    assert_eq!(git(&target, &["rev-list", "--count", "HEAD"]).trim(), "1");
+    // One branch, as `--depth` clones.
+    let remote = git(&target, &["branch", "-r"]);
+    assert!(
+        remote.contains("origin/main") && !remote.contains("origin/topic"),
+        "{remote}"
+    );
+
+    fetch_full_history(root).unwrap();
+    assert!(!is_shallow(root));
+    assert_eq!(git(&target, &["rev-list", "--count", "HEAD"]).trim(), "3");
+    assert!(
+        fetch_full_history(root).is_err(),
+        "a whole history has nothing more to fetch"
+    );
+
+    // Without one branch only, every branch comes, each shallow.
+    let all = scratch.0.join("all");
+    clone(
+        &file_url(&source),
+        &all,
+        &CloneOptions {
+            depth: Some(2),
+            ..CloneOptions::default()
+        },
+    );
+    assert!(git(&all, &["branch", "-r"]).contains("origin/topic"));
+    assert_eq!(git(&all, &["rev-list", "--count", "HEAD"]).trim(), "2");
+}
+
+/// A working repository, three commits, with its sparse checkout on: `app` only.
+fn sparse_repo(scratch: &Scratch, sparse_index: bool) -> PathBuf {
+    let dir = scratch.0.join("repo");
+    fs::create_dir_all(&dir).unwrap();
+    source_repo(&dir);
+    sparse_checkout_set(dir.to_str().unwrap(), &["app".to_string()]).unwrap();
+    if sparse_index {
+        git(
+            &dir,
+            &["sparse-checkout", "init", "--cone", "--sparse-index"],
+        );
+        // Written sparse: the folders left out are one entry each.
+        git(&dir, &["update-index", "--index-version", "4"]);
+    }
+    dir
+}
+
+#[test]
+fn the_folders_of_a_sparse_checkout_are_read_set_added_and_disabled() {
+    let scratch = Scratch::new("sparse");
+    let dir = scratch.0.join("repo");
+    fs::create_dir_all(&dir).unwrap();
+    source_repo(&dir);
+    let root = dir.to_str().unwrap();
+
+    let state = sparse_checkout(root).unwrap();
+    assert!(!state.enabled, "{state:?}");
+    assert_eq!(get_repo_files(root).unwrap().len(), 5);
+
+    // `\`, slashes around and repeated folders are written as git writes a cone.
+    sparse_checkout_set(
+        root,
+        &[
+            "app\\src".to_string(),
+            "/tools/".to_string(),
+            "tools".to_string(),
+        ],
+    )
+    .unwrap();
+    let state = sparse_checkout(root).unwrap();
+    assert!(state.enabled && state.cone, "{state:?}");
+    assert_eq!(state.patterns, ["app/src", "tools"]);
+    assert!(!dir.join("lib").exists() && !dir.join("app/docs").exists());
+    // The files list has what is on disk.
+    assert_eq!(
+        get_repo_files(root).unwrap(),
+        ["README.md", "app/src/main.rs", "tools/build.sh"]
+    );
+
+    sparse_checkout_add(root, &["lib".to_string()]).unwrap();
+    assert_eq!(
+        sparse_checkout(root).unwrap().patterns,
+        ["app/src", "lib", "tools"]
+    );
+    assert!(dir.join("lib/core.rs").is_file());
+
+    // A folder whose name starts with `-` is a folder, not an option.
+    write(&dir, "-odd/file", "x\n");
+    git(&dir, &["add", "--sparse", "--", "-odd/file"]);
+    git(&dir, &["commit", "-q", "-m", "odd"]);
+    sparse_checkout_set(root, &["-odd".to_string()]).unwrap();
+    assert_eq!(sparse_checkout(root).unwrap().patterns, ["-odd"]);
+
+    // No folder: the files at the top only.
+    sparse_checkout_set(root, &[]).unwrap();
+    assert_eq!(get_repo_files(root).unwrap(), ["README.md"]);
+
+    sparse_checkout_disable(root).unwrap();
+    assert!(!sparse_checkout(root).unwrap().enabled);
+    assert!(dir.join("lib/core.rs").is_file() && dir.join("app/docs/guide.md").is_file());
+}
+
+#[test]
+fn a_folder_with_changes_git_would_remove_is_refused_and_kept() {
+    let scratch = Scratch::new("sparse_dirty");
+    let dir = sparse_repo(&scratch, false);
+    let root = dir.to_str().unwrap();
+    write(&dir, "app/src/main.rs", "changed\n");
+    // git keeps a changed file in place rather than removing it with its folder.
+    let _ = sparse_checkout_set(root, &["lib".to_string()]);
+    assert_eq!(
+        fs::read_to_string(dir.join("app/src/main.rs")).unwrap(),
+        "changed\n"
+    );
+}
+
+/// Status, the files list and diffs in a sparse checkout, with and without a sparse index:
+/// the in-process reads leave what they can't read the same way to git.
+fn reads_stay_right(sparse_index: bool) {
+    let scratch = Scratch::new(if sparse_index { "reads_index" } else { "reads" });
+    let dir = sparse_repo(&scratch, sparse_index);
+    let root = dir.to_str().unwrap();
+    assert_eq!(sparse_checkout(root).unwrap().sparse_index, sparse_index);
+
+    write(&dir, "app/src/main.rs", "fn main() { 3 }\n");
+    write(&dir, "app/docs/guide.md", "guide, staged\n");
+    git(&dir, &["add", "app/docs/guide.md"]);
+    write(&dir, "app/new.txt", "new\n");
+
+    // Status: what `git status` says, the folders left out not deleted.
+    let status = ctrlgit_core::repo::working_status(root).unwrap();
+    let expected = git(
+        &dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+    );
+    assert_eq!(status, expected);
+    let working = ctrlgit_core::git::parse::parse_status(&status);
+    let unstaged: Vec<&str> = working.unstaged.iter().map(|f| f.path.as_str()).collect();
+    let staged: Vec<&str> = working.staged.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(staged, ["app/docs/guide.md"]);
+    assert!(
+        unstaged.contains(&"app/src/main.rs") && unstaged.contains(&"app/new.txt"),
+        "{unstaged:?}"
+    );
+    assert!(
+        !unstaged
+            .iter()
+            .any(|p| p.starts_with("lib") || p.starts_with("tools")),
+        "the folders left out are not deleted: {unstaged:?}"
+    );
+    assert!(
+        ctrlgit_core::git::inproc::status_porcelain(root).is_err(),
+        "the in-process status leaves a sparse checkout to git"
+    );
+
+    // The files list: what is on disk.
+    assert_eq!(
+        get_repo_files(root).unwrap(),
+        ["README.md", "app/docs/guide.md", "app/src/main.rs"]
+    );
+
+    // Diffs, from the first hunk on, as git gives them.
+    let hunks = |text: &str| text[text.find("@@").unwrap_or(text.len())..].to_string();
+    let unstaged_diff = get_file_diff(root, &DiffSource::Unstaged, "app/src/main.rs", "M").unwrap();
+    assert_eq!(
+        hunks(&unstaged_diff),
+        hunks(&git(&dir, &["diff", "--", "app/src/main.rs"]))
+    );
+    assert!(unstaged_diff.contains("+fn main() { 3 }"));
+    let staged_diff = get_file_diff(root, &DiffSource::Staged, "app/docs/guide.md", "M").unwrap();
+    assert_eq!(
+        hunks(&staged_diff),
+        hunks(&git(&dir, &["diff", "--cached", "--", "app/docs/guide.md"]))
+    );
+    // A commit's change to a folder left out reads from the trees.
+    let second = git(&dir, &["rev-parse", "HEAD~1"]).trim().to_string();
+    let commit_diff = get_file_diff(
+        root,
+        &DiffSource::Commit {
+            hash: second.clone(),
+            parent: None,
+        },
+        "lib/core.rs",
+        "M",
+    )
+    .unwrap();
+    assert!(
+        commit_diff.contains("+pub fn core() { 1 }"),
+        "{commit_diff}"
+    );
+}
+
+#[test]
+fn status_files_and_diffs_stay_right_in_a_sparse_checkout() {
+    reads_stay_right(false);
+}
+
+#[test]
+fn status_files_and_diffs_stay_right_with_a_sparse_index() {
+    reads_stay_right(true);
+}

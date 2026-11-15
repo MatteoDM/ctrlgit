@@ -24,6 +24,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   without an account stops the reads and says so with **Add Account…**. *Git: Refresh CI
   Status*, *View: Toggle CI Status of Commits and Pull Requests*, and **CI Status**
   (`ctrlgit.forge.ciStatus`) in Settings → Cloud & Forge Integrations.
+- **Very large repositories: partial, sparse and shallow clones, and the folders of a sparse
+  checkout.** The Clone tab clones *Without file contents* (`--filter=blob:none`) or *Commits
+  only* (`--filter=tree:0`), with a sparse checkout (`--sparse`) and a shallow history
+  (`--depth`, *One branch*). The new **Sparse Checkout** window (*Repository → Sparse
+  Checkout…*, the palette, the Files tab, Settings) chooses the folders from the tree of `HEAD`
+  and applies them in cone mode (`git sparse-checkout set --cone`), or turns it off; it opens
+  by itself after a sparse clone. *Fetch Full History* (`git fetch --unshallow`) completes a
+  shallow clone. In a sparse checkout the Files tab and Quick Open list the files on disk, and
+  status and diffs stay git's, with or without a sparse index.
+- **Git's speed-ups for large repositories.** A large repository without a commit-graph,
+  background maintenance, the file system monitor or the untracked cache gets one note above
+  the graph, *Speed Up* or *Dismiss*; a new *Large Repositories* section of *Settings → Git & Identity* shows what it
+  has and turns each on or off, naming the git keys (`git commit-graph write --reachable
+  --changed-paths`, `git maintenance start` / `unregister`, `core.fsmonitor`,
+  `core.untrackedCache`, for the repository or globally). What you configured is never
+  proposed again. Palette: *Git: Write Commit-Graph*, *Git: Start Background Maintenance*, *Git:
+  Turn On File System Monitor and Untracked Cache*, *Preferences: Large Repositories*.
 - **Restore a file as a commit or a branch has it.** *Restore This Version* and *Restore Version
   Before This Commit* (*Remove File, as Before This Commit* for a file the commit added) in the
   menu of a commit's files, *Restore This Version* in a file's History, *Take File from

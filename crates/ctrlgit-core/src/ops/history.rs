@@ -155,14 +155,17 @@ fn read_file_blame_at(
 
 /// The files git tracks, as they are named on disk: not quoted (`-z`), each once (a file in
 /// conflict has several stages), and without submodules, which are folders of their own
-/// repository (mode `160000`).
+/// repository (mode `160000`). In a sparse checkout, only those in the working tree: the files
+/// left out (`skip-worktree`, tagged `S` by `-t`) are not on disk.
 pub fn get_repo_files(root: &str) -> AppResult<Vec<String>> {
-    let output = git_exec(root, &["ls-files", "--stage", "-z"])?;
+    let output = git_exec(root, &["ls-files", "--stage", "-t", "-z"])?;
     let mut files: Vec<String> = output
         .split('\0')
         .filter_map(|entry| {
             let (meta, path) = entry.split_once('\t')?;
-            (!meta.starts_with("160000") && !path.is_empty()).then(|| path.to_string())
+            let (tag, meta) = meta.split_once(' ')?;
+            (tag != "S" && !meta.starts_with("160000") && !path.is_empty())
+                .then(|| path.to_string())
         })
         .collect();
     files.dedup();

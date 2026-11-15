@@ -22,6 +22,75 @@ pub fn extract_repo_name_from_url(url: &str) -> String {
     name.to_string()
 }
 
+/// What a partial clone leaves on the server until it is needed (`git clone --filter`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CloneFilter {
+    /// Everything: a normal clone.
+    #[default]
+    Everything,
+    /// The commits and folders, without the files' contents (`--filter=blob:none`): git
+    /// downloads a file's content the first time a checkout, a diff or a blame needs it.
+    BlobNone,
+    /// The commits only (`--filter=tree:0`): folders are downloaded when needed too. The
+    /// smallest download, but every walk of an old commit's folders asks the server.
+    TreeZero,
+}
+
+impl CloneFilter {
+    /// The `--filter` argument, `None` for a full clone.
+    pub fn arg(self) -> Option<&'static str> {
+        match self {
+            CloneFilter::Everything => None,
+            CloneFilter::BlobNone => Some("--filter=blob:none"),
+            CloneFilter::TreeZero => Some("--filter=tree:0"),
+        }
+    }
+}
+
+/// How a repository is cloned: the options of the Clone tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloneOptions {
+    /// `--recurse-submodules`.
+    pub recurse_submodules: bool,
+    /// A partial clone: what stays on the server until needed.
+    pub filter: CloneFilter,
+    /// `--sparse`: only the files at the top of the repository are checked out; the folders
+    /// are chosen afterwards (`git sparse-checkout set`, cone mode).
+    pub sparse: bool,
+    /// `--depth <n>`: a shallow clone of the last `n` commits. git then clones one branch,
+    /// as with `--single-branch`, unless `single_branch` is off (`--no-single-branch`).
+    pub depth: Option<u32>,
+    /// `--single-branch`: only the branch checked out (with `depth`, git's default).
+    pub single_branch: bool,
+}
+
+impl CloneOptions {
+    /// The options git gets, between `git clone --progress` and `-- <url> <folder>`.
+    pub fn args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.recurse_submodules {
+            args.push("--recurse-submodules".to_string());
+        }
+        if let Some(filter) = self.filter.arg() {
+            args.push(filter.to_string());
+        }
+        if self.sparse {
+            args.push("--sparse".to_string());
+        }
+        match self.depth.filter(|depth| *depth > 0) {
+            Some(depth) => {
+                args.push(format!("--depth={depth}"));
+                if !self.single_branch {
+                    args.push("--no-single-branch".to_string());
+                }
+            }
+            None if self.single_branch => args.push("--single-branch".to_string()),
+            None => {}
+        }
+        args
+    }
+}
+
 /// Clones a remote repository into `target_dir`.
 /// If `recurse_submodules` is true, `--recurse-submodules` is passed to git clone.
 pub fn clone_repository(
@@ -64,6 +133,22 @@ pub fn clone_repository_with_progress(
     url: &str,
     target_dir: &str,
     recurse_submodules: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: impl FnMut(&str),
+) -> AppResult<String> {
+    let options = CloneOptions {
+        recurse_submodules,
+        ..CloneOptions::default()
+    };
+    clone_repository_with_options(url, target_dir, &options, cancel, on_progress)
+}
+
+/// Clones like [`clone_repository_with_progress`], with the Clone tab's options: a partial,
+/// sparse or shallow clone ([`CloneOptions`]).
+pub fn clone_repository_with_options(
+    url: &str,
+    target_dir: &str,
+    options: &CloneOptions,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_progress: impl FnMut(&str),
 ) -> AppResult<String> {
@@ -112,9 +197,7 @@ pub fn clone_repository_with_progress(
         .unwrap_or_else(|| Path::new("."));
 
     let mut args = vec!["clone".to_string(), "--progress".to_string()];
-    if recurse_submodules {
-        args.push("--recurse-submodules".to_string());
-    }
+    args.extend(options.args());
     // `--`: a URL that starts with `-` (`--upload-pack=<command>`) is not an option.
     args.push("--".to_string());
     args.push(clean_url.to_string());

@@ -644,6 +644,13 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.security.trustedRepositories", default)]
     pub trusted_repositories: Vec<String>,
 
+    /// The repositories whose note "Git can be faster here" (a large repository without a
+    /// commit-graph, background maintenance or the file system monitor) was dismissed: their
+    /// working tree, as the app opened it. The note shows once; Settings → Git & Identity → Large Repositories
+    /// still has every action.
+    #[serde(rename = "ctrlgit.repo.speedupNoteDismissed", default)]
+    pub speedup_note_dismissed: Vec<String>,
+
     /// Run the `git` at `git_executable_path` instead of the one found on PATH.
     #[serde(rename = "ctrlgit.git.useCustomExecutable", default = "default_false")]
     pub git_use_custom_executable: bool,
@@ -1425,6 +1432,7 @@ impl Default for AppConfig {
             git_skip_hooks_when_replaying: default_false(),
             git_save_credentials: default_true(),
             trusted_repositories: Vec::new(),
+            speedup_note_dismissed: Vec::new(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
             clone_recurse_submodules: default_true(),
@@ -1941,6 +1949,7 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         repo_groups: current.repo_groups.clone(),
         last_opened_repo: current.last_opened_repo.clone(),
         trusted_repositories: current.trusted_repositories.clone(),
+        speedup_note_dismissed: current.speedup_note_dismissed.clone(),
         graph_hidden_refs: current.graph_hidden_refs.clone(),
         ai_repository_instructions: current.ai_repository_instructions.clone(),
         integrations: current.integrations.clone(),
@@ -2286,6 +2295,10 @@ mod tests {
         assert!(
             config.trusted_repositories.is_empty(),
             "no repository trusted before asking"
+        );
+        assert!(
+            config.speedup_note_dismissed.is_empty(),
+            "the note of a large repository shows until dismissed"
         );
         // The old updateOnCheckout default (true) no longer turns submodule updates on.
         assert!(!config.submodules_update_after_checkout);

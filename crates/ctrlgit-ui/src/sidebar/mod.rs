@@ -19,6 +19,8 @@ pub enum SidebarAction {
     SelectCommit(String),
     /// Open the Reflog Explorer on the commits nothing reaches any more.
     FindLostCommits,
+    /// The Sparse Checkout window, from the Files tab.
+    OpenSparseCheckout,
     /// Replace this file with its version on a branch or tag chosen next.
     TakeFileFromBranch(String),
     /// Lock (`lock`) or unlock a file on the Git LFS server.
@@ -471,6 +473,9 @@ pub struct SidebarState {
     pub keys_free: bool,
     /// The commits selected in the graph, to show which stash is open.
     pub selected_hashes: HashSet<String>,
+    /// The sparse checkout is on: the Files tab says only some folders are there. Set by the
+    /// app every frame from its health read.
+    pub sparse_checkout: bool,
 }
 
 impl Default for SidebarState {
@@ -525,6 +530,7 @@ impl Default for SidebarState {
             keys: keys::RowKeys::default(),
             keys_free: true,
             selected_hashes: HashSet::new(),
+            sparse_checkout: false,
         }
     }
 }
@@ -1662,6 +1668,27 @@ pub fn render_sidebar(
                     .into_iter()
                     .collect();
             }
+        }
+        if state.sparse_checkout {
+            // Wrapped: in a narrow sidebar the button goes under the words, never out of sight.
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(6.0);
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
+                paint_codicon(ui.painter(), icon_rect, Codicon::ListTree, text_muted());
+                ui.label(
+                    egui::RichText::new("Sparse checkout: some folders only")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+                if ui
+                    .small_button("Choose Folders…")
+                    .on_hover_text("Which folders are in the working tree (git sparse-checkout)")
+                    .clicked()
+                {
+                    requested_action = Some(SidebarAction::OpenSparseCheckout);
+                }
+            });
         }
         if reload_clicked {
             state.files_loaded = false;

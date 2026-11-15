@@ -87,6 +87,15 @@ pub struct PaletteContext {
     pub other_refs: bool,
     /// The CI status is shown (`ctrlgit.forge.ciStatus`).
     pub ci_status: bool,
+    /// What the repository's health read said (`app/large_repo.rs`): its sparse checkout is
+    /// on, it is a shallow clone, background maintenance runs on it, the file system monitor
+    /// and the untracked cache are both on, and why maintenance or the monitor can't run.
+    pub sparse_checkout: bool,
+    pub shallow: bool,
+    pub maintenance_on: bool,
+    pub maintenance_unavailable: Option<&'static str>,
+    pub fsmonitor_on: bool,
+    pub fsmonitor_unavailable: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -195,6 +204,13 @@ pub enum PaletteCommand {
     RestoreShownVersion,
     SaveShownVersionAs,
     FindLostCommits,
+    ChooseSparseFolders,
+    DisableSparseCheckout,
+    FetchFullHistory,
+    WriteCommitGraph,
+    StartMaintenance,
+    EnableFsMonitor,
+    OpenLargeRepoSettings,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -310,6 +326,13 @@ impl PaletteCommand {
         PaletteCommand::ApplyPatch,
         PaletteCommand::ExportWorkingPatch,
         PaletteCommand::ExportArchive,
+        PaletteCommand::ChooseSparseFolders,
+        PaletteCommand::DisableSparseCheckout,
+        PaletteCommand::FetchFullHistory,
+        PaletteCommand::WriteCommitGraph,
+        PaletteCommand::StartMaintenance,
+        PaletteCommand::EnableFsMonitor,
+        PaletteCommand::OpenLargeRepoSettings,
         PaletteCommand::RerereRun,
         PaletteCommand::RerereToggle,
         PaletteCommand::ViewLfsLocks,
@@ -439,6 +462,23 @@ impl PaletteCommand {
             PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
             PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
+            PaletteCommand::ChooseSparseFolders => "Git: Choose Sparse-Checkout Folders…",
+            PaletteCommand::DisableSparseCheckout => {
+                "Git: Turn Off Sparse Checkout (git sparse-checkout disable)"
+            }
+            PaletteCommand::FetchFullHistory => "Git: Fetch Full History (git fetch --unshallow)",
+            PaletteCommand::WriteCommitGraph => {
+                "Git: Write Commit-Graph (git commit-graph write --reachable)"
+            }
+            PaletteCommand::StartMaintenance => {
+                "Git: Start Background Maintenance (git maintenance start)"
+            }
+            PaletteCommand::EnableFsMonitor => {
+                "Git: Turn On File System Monitor and Untracked Cache"
+            }
+            PaletteCommand::OpenLargeRepoSettings => {
+                "Preferences: Large Repositories (Speed-Ups, Sparse Checkout)"
+            }
         }
     }
 
@@ -494,6 +534,7 @@ impl PaletteCommand {
                 | OpenAiSettings
                 | OpenShortcuts
                 | LfsOpenSettings
+                | OpenLargeRepoSettings
                 | ToggleSidebar
                 | ToggleInspector
                 | ToggleConsole
@@ -593,6 +634,18 @@ impl PaletteCommand {
             OpenInEditor if !c.editor_available => {
                 Some("No external editor found: choose one in Settings → Editor")
             }
+            ChooseSparseFolders | WriteCommitGraph if !c.has_commits => Some(NO_COMMITS),
+            DisableSparseCheckout if !c.sparse_checkout => Some("The sparse checkout is off"),
+            FetchFullHistory if !c.shallow => Some("This repository has its whole history"),
+            FetchFullHistory if !c.has_remotes => Some(NO_REMOTE),
+            StartMaintenance if c.maintenance_unavailable.is_some() => c.maintenance_unavailable,
+            StartMaintenance if c.maintenance_on => {
+                Some("Background maintenance already runs on this repository")
+            }
+            EnableFsMonitor if c.fsmonitor_unavailable.is_some() => c.fsmonitor_unavailable,
+            EnableFsMonitor if c.fsmonitor_on => {
+                Some("The file system monitor and the untracked cache are on")
+            }
             _ => None,
         }
     }
@@ -674,6 +727,10 @@ impl PaletteCommand {
             CloseRepoTab => Codicon::Close,
             NextRepoTab => Codicon::ChevronRight,
             PrevRepoTab => Codicon::ArrowLeft,
+            ChooseSparseFolders | DisableSparseCheckout => Codicon::ListTree,
+            FetchFullHistory => Codicon::RepoFetch,
+            WriteCommitGraph | StartMaintenance | EnableFsMonitor => Codicon::Refresh,
+            OpenLargeRepoSettings => Codicon::Settings,
         }
     }
 }
@@ -1379,6 +1436,12 @@ mod tests {
             signoff: false,
             sign_commits: false,
             word_wrap: false,
+            sparse_checkout: true,
+            shallow: true,
+            maintenance_on: false,
+            maintenance_unavailable: None,
+            fsmonitor_on: false,
+            fsmonitor_unavailable: None,
         }
     }
 

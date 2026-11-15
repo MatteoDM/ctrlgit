@@ -470,6 +470,7 @@ impl CtrlGitApp {
             }
             SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
             SidebarAction::TakeFileFromBranch(path) => self.take_file_from_branch(path),
+            SidebarAction::OpenSparseCheckout => self.open_sparse_checkout(),
             SidebarAction::FilterGraphByPath(path) => {
                 self.set_graph_path_filter(Some(path));
                 self.active_tab = AppTab::Graph;
@@ -730,6 +731,7 @@ impl CtrlGitApp {
     pub(crate) fn palette_context(&self) -> PaletteContext {
         let repo = self.repo_state.as_ref();
         let forge_remote = repo.is_some_and(crate::branch_menu::has_forge_remote);
+        let health = self.repo_health();
         PaletteContext {
             has_repo: repo.is_some(),
             has_commits: repo.is_some_and(|r| r.head.is_some()),
@@ -773,6 +775,12 @@ impl CtrlGitApp {
                     || r.branches.iter().any(|b| !b.current)
             }),
             ci_status: self.config.forge_ci_status,
+            sparse_checkout: health.is_some_and(|h| h.sparse),
+            shallow: health.is_some_and(|h| h.shallow),
+            maintenance_on: health.is_some_and(|h| h.maintenance),
+            maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
+            fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
+            fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
         }
     }
 
@@ -1435,6 +1443,17 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Rerere failed: {e}"))
                 });
             }
+            PaletteCommand::ChooseSparseFolders => self.open_sparse_checkout(),
+            PaletteCommand::DisableSparseCheckout => self.disable_sparse_checkout(),
+            PaletteCommand::FetchFullHistory => self.fetch_full_history(),
+            PaletteCommand::WriteCommitGraph => {
+                self.run_speedup(ctrlgit_core::ops::SpeedupAction::WriteCommitGraph)
+            }
+            PaletteCommand::StartMaintenance => {
+                self.run_speedup(ctrlgit_core::ops::SpeedupAction::StartMaintenance)
+            }
+            PaletteCommand::EnableFsMonitor => self.enable_fsmonitor(),
+            PaletteCommand::OpenLargeRepoSettings => self.open_large_repo_settings(),
             PaletteCommand::RerereToggle => {
                 self.queue_local_job("Toggling rerere", None, |root| {
                     let next = !ctrlgit_core::ops::get_rerere_info(root).enabled;

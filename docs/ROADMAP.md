@@ -25,13 +25,11 @@ Tra parentesi, i client che ce l'hanno.
   request. Va aggiunto il provider, poi la lettura degli status.
 - [ ] **Creare la PR dentro l'app** (GitKraken, GitHub Desktop, Tower). Titolo, descrizione,
   base, bozza; oggi `create_pull_request_web` apre il browser.
-- [ ] **Repository enormi: sparse-checkout e partial clone** (GitKraken, Tower, VS Code).
-  `--filter=blob:none` e `sparse-checkout` nel Clone, e una pagina per cambiare le cartelle di
-  un repository già clonato. Oggi CtrlGit legge un indice sparse (la lettura in process ripiega
-  su git) ma non lo gestisce.
-- [ ] **Repository enormi: `git maintenance`, commit-graph e fsmonitor** (Scalar, GitHub
-  Desktop per il fsmonitor). Proporli quando un repository grande non li ha (rendono `git log` e
-  `git status` molto più veloci) e un'azione per attivarli.
+- [ ] **Repository enormi: letture in process con fsmonitor e indice sparse.** Il partial,
+  sparse e shallow clone, la finestra *Sparse Checkout*, il commit-graph, `git maintenance` e il
+  fsmonitor ci sono (`[Unreleased]` nel `CHANGELOG.md`). Resta che lo stato letto in process (gix) non usa il fsmonitor né
+  l'untracked cache, e in un checkout sparse ripiega su `git status`: su un repository enorme e
+  sparse ogni refresh avvia git. Servirebbe che gix legga l'indice sparse e i `skip-worktree`.
 
 ### Media priorità
 
@@ -85,7 +83,6 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
-- [ ] Clone superficiale (`--depth`, `--single-branch`) e *Fetch Full History* (`--unshallow`).
 - [ ] Ripristino di un file da Compare (i due lati di un confronto) e da più file insieme: oggi
   *Restore This Version* c'è per un file alla volta nei file di un commit e nella History.
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.

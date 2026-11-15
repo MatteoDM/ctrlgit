@@ -21,6 +21,7 @@ impl CtrlGitApp {
         }
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         self.keep_git_checked();
+        self.keep_repo_health_checked();
         self.poll_save_version_pick();
         // Three string comparisons a frame; only a change rebuilds `GIT_SSH_COMMAND`.
         ctrlgit_core::ssh::set_ssh(
@@ -711,6 +712,10 @@ impl CtrlGitApp {
                     if label.starts_with("Pull") || label.starts_with("Fetch") {
                         self.lfs_auto_prune();
                     }
+                    if label == "Fetch full history" {
+                        // No longer shallow: its command and banner go.
+                        self.after_repo_layout_changed();
+                    }
                     Some(format!("{} completed", label))
                 }
                 Err(error) if label == "Push" && lfs_locked_push_message(&error).is_some() => {
@@ -810,10 +815,12 @@ impl CtrlGitApp {
                     self.open_repository(target_path);
                 }
                 Err(err) if err == ctrlgit_core::CLONE_CANCELLED => {
+                    self.large_repo.sparse_after_clone = None;
                     self.clone_repo_modal.finish_error(None);
                     self.set_status("Clone cancelled".to_string());
                 }
                 Err(err) => {
+                    self.large_repo.sparse_after_clone = None;
                     self.clone_repo_modal.finish_error(Some(err.clone()));
                     self.set_status(format!("Clone failed: {}", err));
                 }
