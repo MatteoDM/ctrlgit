@@ -63,6 +63,14 @@ scelta (roadmap).
   chiusa con squash) richiede `-D`: si spunta solo dopo la casella esplicita *Also delete the …
   not merged*, che li spunta tutti. I branch di altri worktree sono nominati a parte. Nessuna
   conferma ulteriore: il dialogo con l'elenco è la conferma.
+- Filone C, `rebase --update-refs` (15/11/2026): attivo per ogni rebase (menu, trascinamento,
+  grafo, palette, editor interattivo) quando `rebase.updateRefs` non è impostato; se è
+  impostato decide lui (`false` li lascia fermi). Impostabile in *Settings → Git & Identity*, nel
+  repository o globale, come `core.autocrlf`. Niente casella per singolo rebase: Tower e
+  GitKraken non chiedono ogni volta. Il rebase interattivo scrive da sé le righe `update-ref`
+  nella todo, perché la sostituisce a quella di git. Con git < 2.38 si comporta come prima,
+  senza avviso (il banner di git vecchio c'è già per < 2.35). Registrato come punto 34 di
+  `GIT_SEMANTICS_AUDIT.md`.
 
 ## 4. Merge su main
 

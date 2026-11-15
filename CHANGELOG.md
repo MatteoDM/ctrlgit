@@ -109,6 +109,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   listed unticked; a branch not merged goes only with *Also delete the … not merged (git branch
   -D)* ticked. Never the branch checked out, nor one checked out in another worktree (named
   apart). What git kept is said with its reason.
+- **Stacked branches move with a rebase** (`git rebase --update-refs`, GitKraken, Tower). A
+  rebase (from a branch's menu, by dropping a branch on another, from the graph or the palette)
+  and an interactive rebase move the local branches that point at the commits they replay, so
+  a branch stacked under the one rebased stays under it; the status bar names them. A fixup or
+  squash melded into a stacked branch's commit stays in it. `rebase.updateRefs` decides when it
+  is set (`false` keeps them where they are), in *Settings → Git & Identity → Stacked Branches on
+  Rebase*, for the repository or every repository. Not the branch checked out elsewhere, which
+  git refuses to move, nor commits picked onto HEAD from another branch. Needs Git 2.38 or newer;
+  an older git rebases as before.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

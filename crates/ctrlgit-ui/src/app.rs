@@ -2670,7 +2670,10 @@ impl CtrlGitApp {
             RebaseEditorKind::Branch { .. } => "Interactive rebase",
         };
         self.queue_local_job(label, None, move |root| match run_interactive_rebase(root, &target, &steps) {
-            Ok(RebaseOutcome::Finished) => Ok(format!("{label} completed")),
+            Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
+                "{label} completed.{}",
+                branch_tools::stacked_note(&moved)
+            )),
             Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                 "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
             )),

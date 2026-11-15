@@ -8,6 +8,7 @@
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_env};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What happens to one commit of an interactive rebase.
@@ -61,7 +62,9 @@ impl RebaseAction {
 /// How an interactive rebase that ran without an error ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RebaseOutcome {
-    Finished,
+    /// Done; `moved` are the branches stacked on its commits that moved with them
+    /// (`update-ref`), sorted.
+    Finished { moved: Vec<String> },
     /// Stopped at an `edit` step: the commit (short hash) can be amended, then continued.
     StoppedToEdit(String),
 }
@@ -261,10 +264,25 @@ fn shell_quote(path: &Path) -> String {
 }
 
 /// The todo list for `steps`, writing each new message to a file in `message_dir` that the
-/// `exec` line after its pick amends the commit with.
-fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
+/// `exec` line after its pick amends the commit with. A branch of `stacked` (commit → its
+/// `refs/heads/…`) gets an `update-ref` once its commit and the fixups and squashes melded into
+/// it are done, as `git rebase --update-refs` places them.
+fn build_todo(
+    steps: &[PlanStep],
+    message_dir: &Path,
+    stacked: &HashMap<String, Vec<String>>,
+) -> AppResult<String> {
     let mut todo = String::new();
+    let mut pending: Vec<&str> = Vec::new();
+    let flush = |todo: &mut String, pending: &mut Vec<&str>| {
+        for reference in pending.drain(..) {
+            todo.push_str(&format!("update-ref {reference}\n"));
+        }
+    };
     for (index, step) in steps.iter().enumerate() {
+        if !step.action.melds() {
+            flush(&mut todo, &mut pending);
+        }
         match step.action {
             RebaseAction::Pick => todo.push_str(&format!("pick {}\n", step.hash)),
             RebaseAction::Squash => todo.push_str(&format!("squash {}\n", step.hash)),
@@ -291,7 +309,11 @@ fn build_todo(steps: &[PlanStep], message_dir: &Path) -> AppResult<String> {
         {
             todo.push_str(&format!("exec {command}\n"));
         }
+        if let Some(references) = stacked.get(&step.hash) {
+            pending.extend(references.iter().map(String::as_str));
+        }
     }
+    flush(&mut todo, &mut pending);
     if todo.is_empty() {
         todo.push_str("noop\n");
     }
@@ -389,11 +411,30 @@ pub fn run_interactive_rebase(
         }
     }
 
+    // The branches stacked on the commits move with them (`update-ref`), as `--update-refs`
+    // does, unless `rebase.updateRefs=false` or git predates it; never for commits picked onto
+    // HEAD from elsewhere.
+    let stacked_branches = match target {
+        RebaseTarget::OntoHead => crate::ops::StackedBranches::StayAsConfigured,
+        RebaseTarget::Branch { .. } => crate::ops::StackedBranches::read(root),
+    };
+    let (stacked, before) = if stacked_branches.moves() {
+        (
+            stacked_branch_refs(root, steps)?,
+            Some(crate::ops::local_branch_tips(root)?),
+        )
+    } else {
+        (HashMap::new(), None)
+    };
+    if let Some(option) = stacked_branches.option() {
+        args.insert(2, option);
+    }
+
     let work_dir = rebase_work_dir(root)?;
     let _ = std::fs::remove_dir_all(&work_dir);
     std::fs::create_dir_all(&work_dir)?;
     let todo_file = work_dir.join("todo");
-    std::fs::write(&todo_file, build_todo(steps, &work_dir)?)?;
+    std::fs::write(&todo_file, build_todo(steps, &work_dir, &stacked)?)?;
     let sequence_editor = format!("cp {}", shell_quote(&todo_file));
 
     let result = git_exec_env(
@@ -417,7 +458,18 @@ pub fn run_interactive_rebase(
         }
         Ok(_) => {
             let _ = std::fs::remove_dir_all(&work_dir);
-            Ok(RebaseOutcome::Finished)
+            let moved = match before {
+                Some(before) => {
+                    let rebased = current_branch(root).unwrap_or_default();
+                    crate::ops::moved_branches(
+                        &before,
+                        &crate::ops::local_branch_tips(root)?,
+                        &rebased,
+                    )
+                }
+                None => Vec::new(),
+            };
+            Ok(RebaseOutcome::Finished { moved })
         }
         // The message files stay: the remaining `exec` lines read them on continue.
         Err(error) if in_progress() => {
@@ -436,6 +488,37 @@ pub fn run_interactive_rebase(
             Err(error)
         }
     }
+}
+
+/// The local branches pointing at commits of `steps`, commit → `refs/heads/…`: those an
+/// interactive rebase moves with their commits. Not the branch checked out, nor one checked
+/// out in another worktree, which git refuses to move (`--update-refs` leaves them out too).
+fn stacked_branch_refs(root: &str, steps: &[PlanStep]) -> AppResult<HashMap<String, Vec<String>>> {
+    let planned: std::collections::HashSet<&str> =
+        steps.iter().map(|step| step.hash.as_str()).collect();
+    let mut stacked: HashMap<String, Vec<String>> = HashMap::new();
+    let output = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)%00%(refname)%00%(HEAD)%00%(worktreepath)",
+            "refs/heads",
+        ],
+    )?;
+    for line in output.lines() {
+        let fields: Vec<&str> = line.split('\0').collect();
+        let [hash, reference, head, worktree] = fields[..] else {
+            continue;
+        };
+        if head == "*" || !worktree.is_empty() || !planned.contains(hash) {
+            continue;
+        }
+        stacked
+            .entry(hash.to_string())
+            .or_default()
+            .push(reference.to_string());
+    }
+    Ok(stacked)
 }
 
 /// Strips repeated `fixup!` or `squash!` prefixes from a commit subject, returning the target
@@ -660,6 +743,7 @@ mod tests {
                 step("ddd", RebaseAction::Drop, None),
             ],
             &dir,
+            &HashMap::new(),
         )
         .unwrap();
         let lines: Vec<&str> = todo.lines().collect();
@@ -675,6 +759,50 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(shell_quote(Path::new("/a/it's")), r"'/a/it'\''s'");
+    }
+
+    /// A stacked branch moves once its commit and what is melded into it are done, as
+    /// `git rebase --update-refs` writes the todo; a dropped commit's branch goes where the
+    /// commit was.
+    #[test]
+    fn stacked_branches_get_an_update_ref_after_their_commit_and_its_fixups() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_todo_refs_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stacked = HashMap::from([
+            ("aaa".to_string(), vec!["refs/heads/one".to_string()]),
+            (
+                "ccc".to_string(),
+                vec!["refs/heads/two".to_string(), "refs/heads/three".to_string()],
+            ),
+            ("eee".to_string(), vec!["refs/heads/last".to_string()]),
+        ]);
+        let todo = build_todo(
+            &[
+                step("aaa", RebaseAction::Pick, None),
+                step("bbb", RebaseAction::Fixup, None),
+                step("ccc", RebaseAction::Drop, None),
+                step("ddd", RebaseAction::Pick, None),
+                step("eee", RebaseAction::Pick, None),
+            ],
+            &dir,
+            &stacked,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            todo.lines().collect::<Vec<_>>(),
+            [
+                "pick aaa",
+                "fixup bbb",
+                "update-ref refs/heads/one",
+                "drop ccc",
+                "update-ref refs/heads/two",
+                "update-ref refs/heads/three",
+                "pick ddd",
+                "pick eee",
+                "update-ref refs/heads/last",
+            ]
+        );
     }
 
     #[test]

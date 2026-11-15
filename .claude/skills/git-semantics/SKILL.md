@@ -171,6 +171,15 @@ for secrets. Tests: `every_provider_has_one_recipient_with_and_without_a_key`,
 (`tests/ai_recipient.rs`), `e2e_a_commit_message_names_who_gets_the_diff`,
 `e2e_antigravity_is_named_with_its_tools_on_before_anything_goes`.
 
+**Stacked branches.** Every rebase moves the local branches stacked on the commits it replays
+(`--update-refs`) through `ops::StackedBranches`: `rebase.updateRefs` wins when set (`false`
+keeps them), not set CtrlGit passes `--update-refs`, and a git older than 2.38 rebases as
+before. The interactive todo, which replaces git's, writes the `update-ref` lines itself, after
+a commit and what is melded into it (`build_todo`); never for commits picked onto HEAD, the
+branch checked out or one checked out in another worktree. Tests: `tests/stacked_branches.rs`,
+`stacked_branches_get_an_update_ref_after_their_commit_and_its_fixups`,
+`e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`.
+
 **Branch clean-up.** Deleting branches together lists them first, with why, and goes through
 `git branch -d` (`ops::delete_branches`), which keeps a branch with commits found nowhere else;
 `-D` only for the branches ticked after an explicit *Also delete the … not merged*. Never the

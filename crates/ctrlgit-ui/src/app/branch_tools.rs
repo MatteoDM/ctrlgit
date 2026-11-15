@@ -358,3 +358,20 @@ impl CtrlGitApp {
         );
     }
 }
+
+/// What the status line of a rebase adds about the branches stacked on its commits that moved
+/// with them (`--update-refs`): nothing when none did.
+pub(crate) fn stacked_note(moved: &[String]) -> String {
+    match moved {
+        [] => String::new(),
+        [one] => format!(" '{one}', stacked on its commits, moved with them."),
+        many => format!(
+            " {} branches stacked on its commits moved with them: {}.",
+            many.len(),
+            many.iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}

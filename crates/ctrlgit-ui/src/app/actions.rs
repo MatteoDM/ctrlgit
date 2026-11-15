@@ -353,9 +353,10 @@ impl CtrlGitApp {
             SidebarAction::RebaseOnto(branch) => {
                 self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
                     rebase(root, &branch, None)
-                        .map(|_| {
+                        .map(|moved| {
                             format!(
-                                "Rebased onto '{branch}'. Remote branch may require force-push."
+                                "Rebased onto '{branch}'.{} Remote branch may require force-push.",
+                                super::branch_tools::stacked_note(&moved)
                             )
                         })
                         .map_err(|e| format!("Rebase failed: {e}"))
@@ -573,9 +574,10 @@ impl CtrlGitApp {
             BranchAction::RebaseCurrentOnto(name) => {
                 self.queue_local_job(&format!("Rebasing onto '{name}'"), None, move |root| {
                     rebase(root, &name, None)
-                        .map(|_| {
+                        .map(|moved| {
                             format!(
-                                "Rebased onto '{name}'. The remote branch may need a force push."
+                                "Rebased onto '{name}'.{} The remote branch may need a force push.",
+                                super::branch_tools::stacked_note(&moved)
                             )
                         })
                         .map_err(|e| format!("Rebase failed: {e}"))
@@ -693,7 +695,12 @@ impl CtrlGitApp {
                             .map_err(|e| format!("Could not check out '{branch}': {e}"))?;
                     }
                     rebase(root, &onto, None)
-                        .map(|_| format!("Rebased '{branch}' onto '{onto}'"))
+                        .map(|moved| {
+                            format!(
+                                "Rebased '{branch}' onto '{onto}'.{}",
+                                super::branch_tools::stacked_note(&moved)
+                            )
+                        })
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
             }
