@@ -25,10 +25,6 @@ nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella 
 
 ### Media priorità
 
-Box di commit:
-- [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
-  completati mentre si scrive.
-
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [ ] **Client fsmonitor in process**: parlare col daemon di git (named pipe su Windows, socket su
   macOS) per controllare solo i file cambiati, senza processi, più l'untracked cache. Oggi con
