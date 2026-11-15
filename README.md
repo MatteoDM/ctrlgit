@@ -197,6 +197,7 @@ ctrlgit-app/
 | **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
 | **Find / Search Commits** | `Ctrl + F` | Diff, file view and merge tool: find bar; elsewhere: commit search |
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
+| **Previous Commit Messages** | `↑` / `↓` | Commit summary: the messages written before in the repository |
 | **Refresh Repository** | `F5` | Global |
 | **Undo Last Git Action** | `Ctrl + Z` | Global |
 | **Redo Undone Git Action** | `Ctrl + Shift + Z` / `Ctrl + Y` | Global |
@@ -340,6 +341,8 @@ CtrlGit stores user settings in standard operating system directories:
 - **Linux**: `~/.config/ctrlgit/config.json`
 - **macOS**: `~/Library/Application Support/ctrlgit/config.json`
 - **Windows**: `%APPDATA%\ctrlgit\config.json`
+
+Beside it, `commit-messages.json` keeps the messages written in the commit box of each repository (`↑` / `↓` in the summary): up to 64 KB a repository and 1 MB in all. It is not part of the settings: export and import leave it out, and deleting it only forgets those messages.
 
 The file is written by the Settings view (and saved again on exit); every key is optional and falls back to its default. A value CtrlGit cannot read resets only that setting, and the original file is kept as `config.json.bak`. Example snippet:
 ```json

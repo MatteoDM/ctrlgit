@@ -38,6 +38,8 @@ pub enum PickKind {
     SetUpstream,
     /// The branch whose merge and rebase conflicts are previewed.
     PreviewConflicts,
+    /// A message written before in the commit box (*Use a Previous Commit Message…*).
+    PreviousCommitMessage,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -104,6 +106,8 @@ pub struct PaletteContext {
     pub has_upstream: bool,
     /// Why the conflict preview can't run with this git (older than 2.38).
     pub conflict_preview_unavailable: Option<&'static str>,
+    /// Messages were written in this repository's commit box before.
+    pub has_message_history: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -130,6 +134,7 @@ pub enum PaletteCommand {
     Commit,
     CommitAndPush,
     AmendLastCommit,
+    UsePreviousCommitMessage,
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -247,6 +252,7 @@ impl PaletteCommand {
         PaletteCommand::Commit,
         PaletteCommand::CommitAndPush,
         PaletteCommand::AmendLastCommit,
+        PaletteCommand::UsePreviousCommitMessage,
         PaletteCommand::StageAll,
         PaletteCommand::UnstageAll,
         PaletteCommand::DiscardAll,
@@ -384,6 +390,7 @@ impl PaletteCommand {
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
             PaletteCommand::AmendLastCommit => "Git: Amend Last Commit…",
+            PaletteCommand::UsePreviousCommitMessage => "Git: Use a Previous Commit Message…",
             PaletteCommand::StageAll => "Git: Stage All Changes",
             PaletteCommand::UnstageAll => "Git: Unstage All Changes",
             PaletteCommand::DiscardAll => "Git: Discard All Changes…",
@@ -425,7 +432,9 @@ impl PaletteCommand {
             PaletteCommand::OpenInTerminal => "File: Open Repository in System Terminal",
             PaletteCommand::OpenInEditor => "File: Open Repository in External Editor",
             PaletteCommand::OpenSettings => "Preferences: Open Settings",
-            PaletteCommand::OpenIdentitySettings => "Preferences: Git Identity and Commit Signing",
+            PaletteCommand::OpenIdentitySettings => {
+                "Preferences: Git Identity, Commit Signing and Template"
+            }
             PaletteCommand::OpenAccountsSettings => "Preferences: Cloud & Forge Accounts",
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
             PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",
@@ -590,6 +599,9 @@ impl PaletteCommand {
             }
             CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
             Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
+            UsePreviousCommitMessage if !c.has_message_history => {
+                Some("No commit message written in this repository yet")
+            }
             StageAll if !c.has_unstaged => Some("Every change is staged"),
             UnstageAll | StashStaged if !c.has_staged => Some("Nothing is staged"),
             DiscardAll | StashSave | AiGenerateCommitMessage | ExportWorkingPatch
@@ -715,6 +727,7 @@ impl PaletteCommand {
             PreviewConflicts => Codicon::GitMerge,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
+            UsePreviousCommitMessage => Codicon::History,
             StashSave | StashStaged => Codicon::Stash,
             StashPop | StashApplyLatest => Codicon::StashPop,
             ClearStashes => Codicon::Trash,
@@ -1249,6 +1262,7 @@ impl CommandPaletteModal {
                                 let item = &self.pick_items[self.matching_picks[idx]];
                                 let icon = match self.pick_kind {
                                     Some(PickKind::OpenRecent) => Codicon::Repo,
+                                    Some(PickKind::PreviousCommitMessage) => Codicon::History,
                                     _ => Codicon::GitBranch,
                                 };
                                 paint_codicon(ui.painter(), icon_rect, icon, icon_color);
@@ -1488,6 +1502,7 @@ mod tests {
             has_remote_branches: true,
             has_upstream: true,
             conflict_preview_unavailable: None,
+            has_message_history: true,
         }
     }
 

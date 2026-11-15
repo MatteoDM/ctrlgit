@@ -644,7 +644,15 @@ pub fn identity_output(root: &str) -> InprocResult<String> {
     let repo = open(root)?;
     let config = repo.config_snapshot();
     let mut out = String::new();
-    for key in ["user.name", "user.email", "user.signingkey", "gpg.format"] {
+    for key in [
+        "user.name",
+        "user.email",
+        "user.signingkey",
+        "gpg.format",
+        "commit.template",
+        "core.commentchar",
+        "core.commentstring",
+    ] {
         if let Some(value) = config.string(key) {
             out.push_str(&format!("{key} {value}\n"));
         }

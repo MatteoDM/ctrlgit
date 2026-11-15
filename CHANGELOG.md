@@ -126,6 +126,22 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   onto it would stop (its commits replayed one by one, the first 20). **Merge** and **Rebase**
   in the window run them. Needs Git 2.38 or newer (2.40 to replay a rebase): with an older git
   the entry is greyed out and says why.
+- **Commit template** (`commit.template`): the commit box starts from git's message template,
+  as `git commit` starts its editor from it and VS Code its message box: when the repository
+  opens, after each commit and when *Amend* is unticked. The path is read as git reads it (a
+  relative path is a file of the repository, `~/`, `:(optional)`), and the lines starting with
+  the comment character (`core.commentChar` / `core.commentString`) are left out. As git, a
+  message that is still the unedited template is not committed (*Edit the template to commit*).
+  A template that can't be read is said above the commit button. *Settings → Git & Identity →
+  Commit Template* sets it for the repository or globally, with *Browse…*; the palette's
+  *Preferences: Git Identity, Commit Signing and Template* opens the page.
+- **Previous commit messages**: `↑` / `↓` in the commit summary bring back the messages written
+  before in the repository, the newest first, as in VS Code's message box; `↓` past the newest
+  gives back the message being written. A message is kept when the commit is asked for, so one
+  git refused (a hook) or a commit cancelled can be brought back too. Also from the clock button
+  beside *Amend* (with *Clear History*) and *Git: Use a Previous Commit Message…* in the palette.
+  Kept for each repository in `commit-messages.json` beside `config.json` (up to 64 KB a
+  repository, 1 MB in all, the oldest going first), written on a thread after each commit.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

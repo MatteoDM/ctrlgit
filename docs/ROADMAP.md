@@ -26,10 +26,6 @@ nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella 
 ### Media priorità
 
 Box di commit:
-- [ ] **`commit.template`** (git, VS Code). Riempie il messaggio; oggi non si legge. È anche una
-  differenza da git (skill `git-semantics`).
-- [ ] **Cronologia dei messaggi** (VS Code con ↑ / ↓, Sublime Merge, Fork): riprendere un
-  messaggio scritto prima, anche quello di un commit fallito o annullato.
 - [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
   completati mentre si scrive.
 

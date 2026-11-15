@@ -420,6 +420,17 @@ pub struct Identity {
     /// `commit.gpgSign`: git signs every commit unless told `--no-gpg-sign`.
     #[serde(default, rename = "signCommits")]
     pub sign_commits: bool,
+    /// `commit.template` as configured: the file a new message starts from; empty, none.
+    #[serde(default, rename = "commitTemplatePath")]
+    pub commit_template_path: String,
+    /// `core.commentString`, else `core.commentChar`: what starts a comment line of a message;
+    /// empty, git's `#`.
+    #[serde(default, rename = "commentString")]
+    pub comment_string: String,
+    /// The template [`Self::commit_template_path`] names, read with the identity
+    /// ([`crate::commit_message::read_template`]).
+    #[serde(default, rename = "commitTemplate")]
+    pub commit_template: Option<crate::commit_message::CommitTemplate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,0 +1,291 @@
+//! The commit box's message: the commit template, the messages written before.
+
+use super::*;
+
+/// A repository whose `commit.template` is `.gitmessage`, with comment lines git drops, and a
+/// `commit-msg` hook that refuses commits while `.git/block` exists.
+fn template_repo(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    fs::write(
+        repo.join(".git/gitmessage"),
+        "# Name the ticket first\nPROJ-: \n\nWhy:\n# git drops these lines\n",
+    )
+    .expect("write the template");
+    git(&repo, &["config", "commit.template", ".git/gitmessage"]);
+    add_blocking_hook(&repo);
+    repo
+}
+
+/// A `commit-msg` hook that refuses commits while `.git/block` exists.
+fn add_blocking_hook(repo: &Path) {
+    let hook = repo.join(".git/hooks/commit-msg");
+    fs::write(
+        &hook,
+        "#!/bin/sh\nif [ -f .git/block ]; then echo 'blocked by the hook' >&2; exit 1; fi\n",
+    )
+    .expect("write hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+}
+
+fn message(app: &CtrlGitApp) -> (String, String) {
+    (
+        app.inspector_state.commit_message.clone(),
+        app.inspector_state.commit_description.clone(),
+    )
+}
+
+fn holds_template(app: &CtrlGitApp) -> bool {
+    message(app) == ("PROJ-:".to_string(), "Why:".to_string())
+}
+
+/// As `git commit` starts its editor from `commit.template`: the box starts from it (without
+/// its comment lines), can't commit it unedited, starts from it again after each commit, and a
+/// refused commit puts back what was typed, not the template.
+#[test]
+fn e2e_the_commit_box_starts_from_the_commit_template() {
+    run_isolated!(
+        "e2e_the_commit_box_starts_from_the_commit_template",
+        |area| {
+            let repo = template_repo(area);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let mut d = Driver::open_trusted(&repo);
+            d.click_label("Changes");
+            d.run_until("the template in the box", holds_template);
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            // Unedited, git refuses it ("you did not edit the message"): the button says so.
+            assert!(
+                d.has("Edit the template to commit"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // Amend starts from the last commit's message, and gives the template back.
+            d.click_label("Amend");
+            d.run_until("the last commit's message", |app| {
+                app.inspector_state.commit_message == "second"
+            });
+            d.click_label("Amend");
+            d.settle();
+            assert!(holds_template(&d.app), "{:?}", message(&d.app));
+
+            // A refused commit puts back what was typed, not the template after it.
+            fs::write(repo.join(".git/block"), "").expect("block commits");
+            d.app.inspector_state.commit_message = "PROJ-7: fix the parser".into();
+            d.settle();
+            d.click_label("Commit changes to 1 file");
+            d.run_until("the commit to be refused", |app| {
+                app.local_jobs_pending == 0 && app.inspector_state.commit_error.is_some()
+            });
+            d.settle();
+            assert_eq!(
+                message(&d.app),
+                ("PROJ-7: fix the parser".to_string(), "Why:".to_string())
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), head);
+
+            // Committed: as typed, and the next message starts from the template again.
+            fs::remove_file(repo.join(".git/block")).expect("unblock commits");
+            d.click_label("Commit changes to 1 file");
+            d.run_until("the commit", |app| {
+                app.local_jobs_pending == 0 && holds_template(app)
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%B"]).trim(),
+                "PROJ-7: fix the parser\n\nWhy:"
+            );
+        }
+    );
+}
+
+/// The template is set up in Settings (git's key, Apply to the repository), a missing file is
+/// refused before it is written, and one git can't read is said in the commit box.
+#[test]
+fn e2e_the_commit_template_is_set_up_in_settings() {
+    run_isolated!("e2e_the_commit_template_is_set_up_in_settings", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join(".git/gitmessage"), "feat: \n").expect("write the template");
+        git(&repo, &["config", "commit.template", "nowhere.txt"]);
+        let mut d = Driver::open_trusted(&repo);
+        open_working_changes(&mut d.app);
+        d.run_until("the template's note", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| {
+                repo.identity
+                    .commit_template
+                    .as_ref()
+                    .is_some_and(|template| template.message.is_err())
+            })
+        });
+        d.settle();
+        assert!(
+            d.has_text_starting_with("Commit template (commit.template):"),
+            "{:?}",
+            d.visible_labels()
+        );
+        d.click_label("Commit Template Settings…");
+        d.settle();
+        d.app.settings_state.search_query = "template".into();
+        d.settle();
+        assert!(d.has("Commit Template"), "{:?}", d.visible_labels());
+        assert_eq!(d.app.settings_state.commit_template_input, "nowhere.txt");
+
+        d.app.settings_state.commit_template_input = "missing.txt".into();
+        d.click_label("Apply Template to Current Repository");
+        d.run_until("the refusal", |app| app.local_jobs_pending == 0);
+        d.settle();
+        assert_eq!(
+            git_stdout(&repo, &["config", "--local", "commit.template"]).trim(),
+            "nowhere.txt",
+            "nothing written for a file that isn't there"
+        );
+
+        d.app.settings_state.commit_template_input = ".git/gitmessage".into();
+        d.click_label("Apply Template to Current Repository");
+        d.run_until("the template read again", |app| {
+            app.repo_state.as_ref().is_some_and(|repo| {
+                repo.identity
+                    .commit_template
+                    .as_ref()
+                    .is_some_and(|template| template.message.as_deref() == Ok("feat:"))
+            })
+        });
+        d.settle();
+        assert_eq!(d.app.inspector_state.commit_message, "feat:");
+    });
+}
+
+/// Stages every change with git and commits it with `message`, typed in the box; waits until
+/// git answered.
+fn commit_typed(d: &mut Driver, repo: &Path, file: &str, message: &str) {
+    fs::write(
+        repo.join(file),
+        format!(
+            "{message}
+"
+        ),
+    )
+    .expect("change a file");
+    git(repo, &["add", "-A"]);
+    d.app.refresh_incremental();
+    d.run_until("the change to be staged", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.staged.iter().any(|f| f.path == file))
+    });
+    let staged = d
+        .app
+        .repo_state
+        .as_ref()
+        .map_or(0, |r| r.working.staged.len());
+    open_working_changes(&mut d.app);
+    d.app.inspector_state.commit_message = message.into();
+    d.settle();
+    let s = if staged == 1 { "" } else { "s" };
+    d.click_label(&format!("Commit changes to {staged} file{s}"));
+    d.run_until("git to answer", |app| app.local_jobs_pending == 0);
+    d.settle();
+}
+
+/// As VS Code's message box: ↑ / ↓ in the summary bring back the messages written before in this
+/// repository, also one git refused, and ↓ past the newest gives back the one being written. The
+/// box's clock menu and the palette bring one back too; the history outlives CtrlGit.
+#[test]
+fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette() {
+    run_isolated!(
+        "e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette",
+        |area| {
+            let repo = fixture_repo(area);
+            add_blocking_hook(&repo);
+            let mut d = Driver::open_trusted(&repo);
+            d.click_label("Changes");
+            commit_typed(&mut d, &repo, "one.txt", "First message");
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "First message"
+            );
+            // Refused by the hook: kept all the same.
+            fs::write(repo.join(".git/block"), "").expect("block commits");
+            commit_typed(
+                &mut d,
+                &repo,
+                "two.txt",
+                "Second, refused
+
+Its body",
+            );
+            assert!(d.app.inspector_state.commit_error.is_some());
+            let file = ctrlgit_core::commit_message::MessageHistory::default_path();
+            d.run_until("the history to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| text.contains("Second, refused"))
+            });
+
+            // ↑ from a message being written, and back with ↓.
+            d.app.inspector_state.commit_message = "draft".into();
+            d.app.inspector_state.commit_description.clear();
+            d.app.inspector_state.focus_message = true;
+            d.settle();
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+            assert_eq!(d.app.inspector_state.commit_description, "Its body");
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "First message");
+            assert!(d.app.inspector_state.commit_description.is_empty());
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            assert_eq!(
+                d.app.inspector_state.commit_message, "First message",
+                "the oldest"
+            );
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(d.app.inspector_state.commit_message, "draft");
+            assert!(d.app.inspector_state.commit_description.is_empty());
+
+            // The palette's second step, the newest first.
+            d.app
+                .execute_palette_command(PaletteCommand::UsePreviousCommitMessage);
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.app.inspector_state.commit_message, "Second, refused");
+
+            // The clock menu of the box.
+            d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");
+            d.click_label("First message");
+            assert_eq!(d.app.inspector_state.commit_message, "First message");
+
+            // Kept for the next start of CtrlGit.
+            let saved = ctrlgit_core::commit_message::MessageHistory::load(&file);
+            assert_eq!(
+                saved.messages(&d.app.repo_root),
+                [
+                    "Second, refused
+
+Its body",
+                    "First message"
+                ]
+            );
+
+            d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");
+            d.click_label("Clear History");
+            assert!(
+                d.app
+                    .inspector_state
+                    .message_history
+                    .messages(&d.app.repo_root)
+                    .is_empty()
+            );
+            d.run_until("the cleared history to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| !text.contains("First message"))
+            });
+        }
+    );
+}

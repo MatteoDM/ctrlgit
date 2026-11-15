@@ -89,9 +89,13 @@ typed in a box is recorded as typed: `--cleanup=whitespace` (never `strip`, whic
 and `#123`), `-c commit.cleanup=scissors` for a continued rebase, and for a continued cherry-pick
 or revert a `git commit --no-edit --cleanup=whitespace` before `--continue` (git's own continue
 forces `--cleanup=strip`). From git's prepared message only the trailing `# Conflicts:` block is
-removed (`ops::without_conflicts_comment`, with `core.commentChar`). Tests:
+removed (`ops::without_conflicts_comment`, with `core.commentChar`). An empty box starts from
+`commit.template` as git's editor does (`commit_message::read_template`: relative to the working
+tree's top, `~/`, `:(optional)`, comment lines dropped), and the unedited template is refused
+as git refuses it (`CommitBlocked::TemplateUntouched`). Tests:
 `e2e_a_refused_commit_keeps_its_message`,
 `e2e_amend_starts_from_the_last_message_and_warns_when_pushed`,
+`e2e_the_commit_box_starts_from_the_commit_template`,
 `messages_typed_in_the_app_keep_their_lines_starting_with_hash`,
 `lines_starting_with_hash_stay_in_the_messages_written_in_the_app`.
 

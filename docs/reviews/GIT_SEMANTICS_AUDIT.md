@@ -1215,6 +1215,37 @@ nomina i branch spostati. *Settings → Git & Identity → Stacked Branches on R
 `stacked_branches_get_an_update_ref_after_their_commit_and_its_fixups`,
 `e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`.
 
+### 35. Il template del messaggio (`commit.template`) non si leggeva
+
+Canonico (verificato con git 2.56): `git commit` senza `-m` apre l'editor con il file di
+`commit.template`; un percorso relativo è un file della cima del working tree (anche lanciando git
+da una sottocartella), `~/` è la home di git, `:(optional)` rende un file mancante come nessun
+template, `%(prefix)/` e `~utente/` li risolve solo git. Un file che non si legge fa fallire il
+commit (*could not read*). Le righe che iniziano con `core.commentString` / `core.commentChar` (in
+colonna 0; con `auto` nessuna, perché git sceglie un carattere che nessuna riga usa) vengono tolte
+dal messaggio, e un messaggio rimasto uguale al template è rifiutato: *Aborting commit; you did not
+edit the message*. VS Code mette il template nella casella del commit all'apertura e dopo ogni
+commit.
+
+Prima CtrlGit lo ignorava: il box partiva vuoto e il commit (con `-m`) non vedeva mai il template.
+Ora `commit.template` e il carattere di commento si leggono con l'identità (stessa lettura in
+processo o `git config --get-regexp`, nessun processo in più; un processo `git config --path` solo
+per `%(prefix)/` e `~utente/`) e il file una volta per lettura dello stato, solo se configurato e
+fino a 64 KB (`commit_message::read_template`). Il box parte dal template senza i commenti quando è
+vuoto: all'apertura del repository, dopo un commit riuscito, togliendo *Amend*. Finché contiene il
+template non modificato vale come vuoto (Amend lo sostituisce con il messaggio dell'ultimo commit,
+un commit rifiutato rimette il messaggio scritto al suo posto invece di accodarlo) e il pulsante
+dice *Edit the template to commit*, come il rifiuto di git. Un file che non si legge è detto sopra
+il pulsante, con **Commit Template Settings…**; *Settings → Git & Identity → Commit Template*
+scrive la chiave nel repository o in `--global` e rifiuta prima un file che non c'è (un percorso
+relativo globale vale per ogni repository e non si controlla). Test:
+`the_template_is_read_as_git_commit_reads_it` e
+`settings_write_the_template_where_asked_and_refuse_a_missing_file` (`tests/commit_template.rs`,
+anche contro `GIT_EDITOR=cat git commit`), `a_template_loses_its_comment_lines_and_the_blank_lines_around_them`,
+`a_template_path_is_resolved_as_git_resolves_it` (`commit_message.rs`),
+`e2e_the_commit_box_starts_from_the_commit_template`,
+`e2e_the_commit_template_is_set_up_in_settings`.
+
 ---
 
 ## Verificato e corretto

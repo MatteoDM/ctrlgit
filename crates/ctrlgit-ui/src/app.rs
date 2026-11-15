@@ -1198,7 +1198,10 @@ impl CtrlGitApp {
 
             graph_state,
             sidebar_state,
-            inspector_state: InspectorState::default(),
+            inspector_state: InspectorState {
+                message_history: message_history::load_message_history(),
+                ..InspectorState::default()
+            },
             inspector_hovered: false,
             rebase_editor: None,
             preferences_modal: PreferencesModalState::default(),
@@ -2903,6 +2906,40 @@ impl CtrlGitApp {
         }
     }
 
+    /// Writes the commit template typed on the Settings page with `git config`, in the
+    /// repository's queue; the page says what git answered, and the refresh after the job reads
+    /// the template into the commit box.
+    fn apply_commit_template(&mut self, scope: crate::settings::IdentityScope) {
+        let path = self.settings_state.commit_template_input.trim().to_string();
+        let global = scope == crate::settings::IdentityScope::Global;
+        let label = if global {
+            "Setting the global commit template"
+        } else {
+            "Setting the repository's commit template"
+        };
+        let queued =
+            self.queue_local_job(label, Some(JobFollowUp::IdentitySettings), move |root| {
+                let dir = if root.is_empty() {
+                    std::env::temp_dir().to_string_lossy().into_owned()
+                } else {
+                    root.to_string()
+                };
+                ctrlgit_core::commit_message::set_commit_template(&dir, global, &path)
+                    .map_err(|e| format!("Could not set the commit template: {e}"))?;
+                Ok(match (global, path.is_empty()) {
+                    (true, false) => "Updated the global commit template",
+                    (true, true) => "Removed the global commit template",
+                    (false, false) => "Updated the repository's commit template",
+                    (false, true) => "Removed the repository's commit template",
+                }
+                .to_string())
+            });
+        if !queued {
+            self.settings_state
+                .identity_applied(&Err(format!("Could not start {label}")));
+        }
+    }
+
     /// Writes the signing settings typed on the Settings page with `git config`, in the
     /// repository's queue; the page says what git answered.
     fn apply_signing(&mut self, scope: crate::settings::IdentityScope) {
@@ -3020,6 +3057,7 @@ impl CtrlGitApp {
                 state.commit_description.clear();
             }
             state.amend_published = false;
+            state.fill_from_template();
             return;
         }
         let Some(head) = self.repo_state.as_ref().and_then(|repo| repo.head.clone()) else {
@@ -3043,9 +3081,7 @@ impl CtrlGitApp {
                     return;
                 }
                 state.amend_published = published;
-                if !state.commit_message.trim().is_empty()
-                    || !state.commit_description.trim().is_empty()
-                {
+                if !state.message_is_blank() {
                     return;
                 }
                 match message {
@@ -3068,7 +3104,8 @@ impl CtrlGitApp {
     /// the refused message after it, so neither is lost.
     fn restore_commit_message(&mut self, summary: String, description: String) {
         let state = &mut self.inspector_state;
-        if state.commit_message.trim().is_empty() && state.commit_description.trim().is_empty() {
+        // The template put back after the click is not something typed.
+        if state.message_is_blank() {
             state.commit_message = summary;
             state.commit_description = description;
         } else {
@@ -3123,6 +3160,8 @@ impl CtrlGitApp {
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
                 self.inspector_state.amend = false;
                 self.inspector_state.amend_prefill = None;
+                // The next message starts from the template again, as git's editor does.
+                self.inspector_state.fill_from_template();
             }
             JobFollowUp::ReloadDiff { file, source } => {
                 let still_selected = self
@@ -4478,6 +4517,20 @@ impl eframe::App for CtrlGitApp {
         if let Some(scope) = self.settings_state.request_signing_apply.take() {
             self.apply_signing(scope);
         }
+        if let Some(scope) = self.settings_state.request_commit_template_apply.take() {
+            self.apply_commit_template(scope);
+        }
+        if std::mem::take(&mut self.settings_state.request_commit_template_picker) {
+            let (tx, rx) = unbounded();
+            let typed = self.settings_state.commit_template_input.trim();
+            let start = (!typed.is_empty())
+                .then(|| ctrlgit_core::ssh::expand_home(typed))
+                .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+                .filter(|dir| dir.is_absolute())
+                .or_else(ctrlgit_core::ssh::home_dir);
+            spawn_safe_file_dialog(tx, start, "Select Commit Template");
+            self.settings_state.commit_template_pick = Some(rx);
+        }
         if self.settings_state.request_signing_key_picker {
             self.settings_state.request_signing_key_picker = false;
             let (tx, rx) = unbounded();
@@ -5665,6 +5718,7 @@ mod graph_search;
 mod graph_tab;
 mod large_repo;
 mod latest;
+mod message_history;
 mod messages;
 mod prompt_modal;
 mod ref_picker;

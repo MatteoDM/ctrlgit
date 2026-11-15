@@ -805,6 +805,11 @@ impl CtrlGitApp {
                 .map(|_| "Needs Git 2.38 or newer (git merge-tree --write-tree)"),
             has_upstream: repo
                 .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
+            has_message_history: !self
+                .inspector_state
+                .message_history
+                .messages(&self.repo_root)
+                .is_empty(),
         }
     }
 
@@ -877,6 +882,7 @@ impl CtrlGitApp {
             repo.working.staged.len(),
             repo.working.unstaged.len(),
             state.amend,
+            state.template_untouched(),
         );
         let push = push && crate::inspector::can_push_now(repo);
         match blocked {
@@ -923,6 +929,7 @@ impl CtrlGitApp {
             }
             PickKind::SetUpstream => self.set_upstream_to(value),
             PickKind::PreviewConflicts => self.open_conflict_preview(value),
+            PickKind::PreviousCommitMessage => self.use_previous_message(&value),
         }
     }
 
@@ -1002,6 +1009,7 @@ impl CtrlGitApp {
                     .open_pick(PickKind::PreviewConflicts, title, items);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
+            PaletteCommand::UsePreviousCommitMessage => self.open_previous_messages_pick(),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
                 self.show_working_changes();
