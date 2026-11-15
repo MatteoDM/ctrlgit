@@ -1,7 +1,7 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **in chiusura**: fasi 1–8 fatte il 15 novembre 2026; resta la suite Linux su omarchy, che
-aspetta il push (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **concluso** il 15 novembre 2026 (fasi 1–8; suite Linux su omarchy verde con le correzioni
+entrate in `46eaa0b`) (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
@@ -13,7 +13,7 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 5 | fatta: status di un checkout sparse letto in process (le voci `skip-worktree` saltate come fa git; a git solo un file `skip-worktree` presente sul disco e l'indice sparse); `bench_repos.py sparse` e `bench_status`: 330 → 30 ms, 2 → 0 processi git (15 novembre 2026) |
 | 6 | fatta: indice sparse letto in process (le cartelle sparse espanse in memoria nei file dei loro alberi, `skip-worktree`, come `ensure_full_index` di git): 188 → 58 ms, 2 → 0 processi git (15 novembre 2026) |
 | 7 | fatta: con `core.fsmonitor` acceso il refresh misura la lettura in process e `git status` nel repository e usa la più veloce, rimisurando l'altra ogni 20 letture (`git/status_choice.rs`); senza fsmonitor niente cambia (15 novembre 2026) |
-| 8 | fatta: finestra vera (checkout sparse con indice sparse, PR e *Create Pull Request* su un remoto Data Center), `verify` verde, roadmap aggiornata con i punti aperti; Linux su omarchy in attesa del push; nessun account reale (15 novembre 2026) |
+| 8 | fatta: finestra vera (checkout sparse con indice sparse, PR e *Create Pull Request* su un remoto Data Center), `verify` verde, roadmap aggiornata con i punti aperti; Linux su omarchy: 1439 passati, 0 falliti, 13 ignorati, dopo tre correzioni (`46eaa0b`); nessun account reale (15 novembre 2026) |
 
 ## 1. Da dove si parte (il codice al 15 novembre 2026)
 
@@ -476,6 +476,16 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
 4. **Punti aperti spostati in roadmap**: tutti quelli della sezione 6 non chiusi (client
    fsmonitor in process, fork su Azure e su altri host, scope GitHub, DC via SSH senza account,
    build esterne, verifiche con account veri), più i due test che cedono sotto carico.
+
+5. **Suite Linux su omarchy** (a `b94be6d`, dopo il push): tre fallimenti, corretti dalla
+   sessione Linux e portati su `main` in `46eaa0b`, poi 1439 passati, 0 falliti, 13 ignorati, fmt e
+   clippy puliti:
+   - **bug vero**: un clic fuori da un dialogo arrivava alla finestra dietro (con *Create Branch*
+     aperto, *Stash* nella toolbar faceva lo stash); il modal layer di egui ferma solo la
+     tastiera. Lo sfondo del dialogo ora prende i clic, come `egui::Modal`. Su Windows il test
+     passava: non si sa perché, il codice è lo stesso;
+   - due test fragili: il cassetto del terminale che sale (solo Unix) e la risposta di Git
+     Credential Manager che sposta i pulsanti.
 
 ## 6. Punti aperti
 
