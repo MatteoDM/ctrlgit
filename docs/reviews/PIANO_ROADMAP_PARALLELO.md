@@ -236,6 +236,17 @@ scelta (roadmap).
   *Undo* resta senza Discard. Il cestino vero lo usa solo `main` (`trash::use_system_trash`): i
   test usano una cartella sostituta; un test `#[ignore]` prova il Cestino di Windows e toglie il
   suo file (eseguito qui: verde). Non provati: il Cestino di macOS e quello di Linux.
+- Filone D, Open in CtrlGit su Linux e macOS (15/11/2026, voce 5 decisa da Matteo, rischio
+  basso): Linux, `MimeType=inode/directory;` nel `.desktop` dei pacchetti (deb, rpm, Arch,
+  AppImage: lo stesso file) ed `Exec=ctrlgit %f` (una cartella per processo, l'app ne apre una;
+  prima `%F`). Questo supera la nota della voce 3 ("niente MimeType"): il rischio che un desktop
+  senza predefinito per le cartelle scelga CtrlGit è scritto nella guida con il comando
+  `xdg-mime` per rimediare. macOS, solo la parte dichiarativa nell'`Info.plist` di
+  `scripts/package.sh`: `CFBundleDocumentTypes` per `public.folder`, ruolo Viewer, rango
+  `Alternate` (il Finder resta il predefinito). winit 0.30.13 non espone l'apertura da Apple
+  Event (serve un `NSApplicationDelegate` in Objective-C, non scritto): l'app si apre senza la
+  cartella. Niente `NSServices`. Plist controllato con `plistlib`; prove dal vivo nella sezione 2
+  della roadmap.
 
 ## 4. Merge su main
 

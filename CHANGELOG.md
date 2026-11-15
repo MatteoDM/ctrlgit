@@ -219,6 +219,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   status bar say where the files went; if the bin refuses them, git does not run. *Settings →
   Confirmations → Move discarded files to the Recycle Bin* (`ctrlgit.discard.moveToTrash`, on by
   default) turns it off.
+- **CtrlGit in the file managers of Linux and macOS.** On Linux the menu entry declares folders
+  (`MimeType=inode/directory`): *Open With → CtrlGit* opens the repository a folder is in.
+  On macOS the app declares folders too (`CFBundleDocumentTypes`, as an alternate handler, so
+  Finder stays the default): CtrlGit is offered for a folder dropped on its Dock icon and in
+  *Open With*, but for now it opens without that folder (the windowing library does not pass the
+  folder macOS names). No Finder service yet.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`
