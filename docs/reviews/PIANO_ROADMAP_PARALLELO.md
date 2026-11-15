@@ -32,6 +32,14 @@ scelta (roadmap).
   mirati (`cargo test -p … nome`); la suite completa una volta per voce, prima del commit, con
   `-j 6` per lasciare spazio alle altre. Benchmark in release solo se la voce tocca un percorso
   caldo (skill `performance`).
+- **Ogni sessione con i suoi crate** (trovato dal filone A): nella cartella condivisa cargo dà ai
+  pacchetti del workspace lo stesso hash in ogni worktree (il percorso è relativo alla radice), e
+  una sessione può compilare e testare il codice di un'altra. Ogni comando cargo (check, test,
+  clippy, build; per la release `profile.release.package…`) porta un `codegen-units` suo:
+  `--config 'profile.dev.package.ctrlgit-core.codegen-units=N'` e lo stesso per `ctrlgit-ui` e
+  `ctrlgit`. N: sessione principale 250, filone A 197, B 252, C 253, D 254 (il 251 non si usa:
+  l'hanno preso A e B insieme). In `cargo test` i `--config` vanno prima di `--`, altrimenti
+  finiscono al binario dei test. Le dipendenze restano condivise.
 - **Worktree**: il tool Bash rifiuta i comandi composti che nominano `git` dentro
   `.claude/worktrees/`: separarli o metterli in uno script.
 - **Conflitti attesi** al merge: `CHANGELOG.md`, `docs/USER_GUIDE.md`, `README.md`,
