@@ -221,7 +221,7 @@ pub fn local_to_reset<'a>(repo: &'a RepoState, remote_name: &str) -> Option<&'a 
 }
 
 /// Whether a remote of the repository is on a service where a pull request opens in the
-/// browser (GitHub, GitLab, Azure DevOps).
+/// browser (GitHub, GitLab, Bitbucket, Azure DevOps, and the servers of the accounts of Settings).
 pub fn has_forge_remote(repo: &RepoState) -> bool {
     repo.remote_details.iter().any(|remote| {
         [&remote.fetch_url, &remote.push_url]
@@ -1030,7 +1030,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             );
         }
     }
-    // A published branch on GitHub, GitLab or Azure DevOps: its pull request.
+    // A published branch on GitHub, GitLab, Bitbucket or Azure DevOps: its pull request.
     let published = branch
         .upstream
         .as_ref()

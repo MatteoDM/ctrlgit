@@ -261,6 +261,13 @@ pub fn read_ci_status(
         ForgeProvider::AzureDevOps => {
             read_azure(&info.host, &info.project_path, sha, token, cancel)
         }
+        // Not read yet: the plan's next phase.
+        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => {
+            Err(CiError::Failed(format!(
+                "CtrlGit does not read {}'s CI status yet",
+                info.provider.name()
+            )))
+        }
         ForgeProvider::None => Err(CiError::Failed(
             "No GitHub, GitLab or Azure DevOps remote".to_string(),
         )),

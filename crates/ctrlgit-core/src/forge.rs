@@ -1,5 +1,10 @@
-//! Bridge to GitHub (`gh` + REST API) and GitLab (`glab` + REST API) for Pull Request / Merge Request
+//! Bridge to GitHub (`gh` + REST API), GitLab (`glab` + REST API), Azure DevOps and Bitbucket
+//! (Cloud and Data Center, REST API through [`crate::hosting`]) for Pull Request / Merge Request
 //! management without requiring proprietary cloud SaaS SDKs.
+//!
+//! A remote's service is known from its host: the servers of the accounts in *Settings → Cloud &
+//! Forge Integrations* first ([`ForgeHosts`], kept by [`known_forge_hosts`] whenever the settings
+//! are read or saved, so nothing reads them per frame), then the host's name and the URL's shape.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -10,6 +15,10 @@ pub enum ForgeProvider {
     GitHub,
     GitLab,
     AzureDevOps,
+    /// Bitbucket Cloud (bitbucket.org).
+    Bitbucket,
+    /// Bitbucket Data Center (and Server), on a company's own machine.
+    BitbucketDataCenter,
     None,
 }
 
@@ -19,6 +28,8 @@ impl ForgeProvider {
             ForgeProvider::GitHub => "GitHub",
             ForgeProvider::GitLab => "GitLab",
             ForgeProvider::AzureDevOps => "Azure DevOps",
+            ForgeProvider::Bitbucket => "Bitbucket",
+            ForgeProvider::BitbucketDataCenter => "Bitbucket Data Center",
             ForgeProvider::None => "Git Forge",
         }
     }
@@ -28,6 +39,8 @@ impl ForgeProvider {
             ForgeProvider::GitHub => "gh",
             ForgeProvider::GitLab => "glab",
             ForgeProvider::AzureDevOps => "az",
+            // Bitbucket has no CLI CtrlGit uses: its REST API and git.
+            ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => "git",
             ForgeProvider::None => "git",
         }
     }
@@ -37,8 +50,38 @@ impl ForgeProvider {
             ForgeProvider::GitHub => "Pull Request",
             ForgeProvider::GitLab => "Merge Request",
             ForgeProvider::AzureDevOps => "Pull Request",
+            ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => "Pull Request",
             ForgeProvider::None => "Pull Request",
         }
+    }
+
+    /// The service of an account of Settings.
+    pub fn from_hosting(kind: crate::hosting::HostingKind) -> Self {
+        use crate::hosting::HostingKind as K;
+        match kind {
+            K::GitHub | K::GitHubEnterprise => ForgeProvider::GitHub,
+            K::GitLab | K::GitLabSelfManaged => ForgeProvider::GitLab,
+            K::Bitbucket => ForgeProvider::Bitbucket,
+            K::BitbucketDataCenter => ForgeProvider::BitbucketDataCenter,
+            K::AzureDevOps | K::AzureDevOpsServer => ForgeProvider::AzureDevOps,
+        }
+    }
+
+    /// Bitbucket, in the cloud or on a server of its own.
+    pub fn is_bitbucket(&self) -> bool {
+        matches!(
+            self,
+            ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter
+        )
+    }
+
+    /// Whether CtrlGit reads the CI status of commits on this service
+    /// ([`crate::ci_status::read_ci_status`]).
+    pub fn reads_ci_status(&self) -> bool {
+        matches!(
+            self,
+            ForgeProvider::GitHub | ForgeProvider::GitLab | ForgeProvider::AzureDevOps
+        )
     }
 }
 
@@ -80,9 +123,13 @@ pub struct PullRequestItem {
     pub url: String,
     pub updated_at: String,
     /// The commit at the head of the pull request, whose CI status is shown beside it; empty
-    /// when the service did not say.
+    /// when the service did not say. Bitbucket Cloud's list gives its first 12 characters.
     #[serde(default)]
     pub head_sha: String,
+    /// The repository the head branch is in when it is not this one (a fork), as its service
+    /// names it (`workspace/repo` on Bitbucket); empty for a branch of this repository.
+    #[serde(default)]
+    pub head_repo: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,68 +252,371 @@ pub fn is_gh_installed() -> bool {
     *GH_INSTALLED.get_or_init(|| find_cli_binary("gh").is_some())
 }
 
-/// Parses a Git remote URL (HTTPS, SSH, or git://) into `(ForgeProvider, host, project_path)`.
-pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)> {
+/// A server of an account in *Settings → Cloud & Forge Integrations*: a remote on its host is on
+/// its service, whatever the host's name says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownServer {
+    kind: crate::hosting::HostingKind,
+    /// The server's name ([`crate::config::forge_host_name`]): `git.corp`.
+    name: String,
+    /// Its HTTP(S) port: the one in the account's URL, or its scheme's.
+    port: u16,
+    /// Where its web pages start, as [`ForgeRemoteInfo::host`] keeps it: `git.corp:8443/bitbucket`,
+    /// `http://git.corp` (the scheme only when it is not https).
+    base: String,
+    /// The path the server is served under (`bitbucket`), without slashes; empty at the root.
+    path: String,
+}
+
+/// The servers of the accounts of Settings, by host: what [`parse_forge_url_with`] looks at
+/// before a host's name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForgeHosts {
+    servers: Vec<KnownServer>,
+}
+
+/// What [`ForgeHosts`] knows of a host.
+enum ServerMatch<'a> {
+    /// No account is on that host.
+    Unknown,
+    /// The account the remote is on.
+    One(&'a KnownServer),
+    /// Accounts of different services are on that host, and the remote's port doesn't tell
+    /// which: the URL's shape and the host's name decide.
+    Ambiguous,
+}
+
+impl ForgeHosts {
+    /// The self-hosted servers of `integrations` that are turned on. The cloud services are
+    /// known by their names already.
+    pub fn from_integrations(integrations: &crate::config::IntegrationsConfig) -> Self {
+        let servers = integrations
+            .custom_hosts
+            .iter()
+            .filter(|account| account.enabled && !account.host.trim().is_empty())
+            .filter_map(|account| {
+                let kind = account.kind?;
+                if kind.is_cloud() {
+                    return None;
+                }
+                // The server's own address, as its API is reached: a page pasted from the
+                // browser keeps only the server's path.
+                let web_base = crate::hosting::HostingApi::new(
+                    kind,
+                    &account.host,
+                    crate::hosting::Credential::Anonymous,
+                )
+                .web_base;
+                let (scheme, host_port, path, _) = normalize_forge_endpoint(&web_base, "");
+                let name = crate::config::forge_host_name(&host_port);
+                if name.is_empty() {
+                    return None;
+                }
+                Some(KnownServer {
+                    kind,
+                    port: url_port(&host_port).unwrap_or(if scheme == "http" { 80 } else { 443 }),
+                    base: host_string(&scheme, &host_port, &path),
+                    name,
+                    path,
+                })
+            })
+            .collect();
+        Self { servers }
+    }
+
+    /// No server is known.
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+
+    /// The account the server `name` belongs to, reached on `http_port` (an HTTP(S) remote's
+    /// port; `None` over SSH, whose port says nothing of the web server's).
+    fn server_for(&self, name: &str, http_port: Option<u16>) -> ServerMatch<'_> {
+        let found: Vec<&KnownServer> = self.servers.iter().filter(|s| s.name == name).collect();
+        let one_service = |servers: &[&KnownServer]| {
+            servers.windows(2).all(|pair| {
+                ForgeProvider::from_hosting(pair[0].kind)
+                    == ForgeProvider::from_hosting(pair[1].kind)
+            })
+        };
+        if found.is_empty() {
+            return ServerMatch::Unknown;
+        }
+        if let Some(port) = http_port {
+            let on_port: Vec<&KnownServer> =
+                found.iter().copied().filter(|s| s.port == port).collect();
+            if !on_port.is_empty() && one_service(&on_port) {
+                return ServerMatch::One(on_port[0]);
+            }
+        }
+        if one_service(&found) {
+            ServerMatch::One(found[0])
+        } else {
+            ServerMatch::Ambiguous
+        }
+    }
+}
+
+static KNOWN_FORGE_HOSTS: std::sync::RwLock<Option<std::sync::Arc<ForgeHosts>>> =
+    std::sync::RwLock::new(None);
+
+/// The servers of the accounts of Settings as last read or saved ([`remember_forge_hosts`]):
+/// an answer from memory, cheap enough for every frame. Empty until the settings are read.
+pub fn known_forge_hosts() -> std::sync::Arc<ForgeHosts> {
+    KNOWN_FORGE_HOSTS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Keeps the servers of `integrations` for [`known_forge_hosts`]: called whenever the settings
+/// are read from or written to their file.
+pub fn remember_forge_hosts(integrations: &crate::config::IntegrationsConfig) {
+    let hosts = ForgeHosts::from_integrations(integrations);
+    let mut known = KNOWN_FORGE_HOSTS.write().unwrap_or_else(|e| e.into_inner());
+    if known.as_deref() != Some(&hosts) {
+        *known = Some(std::sync::Arc::new(hosts));
+    }
+}
+
+/// The port `host_port` (`git.corp:8443`, `[::1]:8080`) names, if any.
+fn url_port(host_port: &str) -> Option<u16> {
+    let host_port = host_port.rsplit_once('@').map_or(host_port, |(_, h)| h);
+    if host_port.starts_with('[') {
+        return host_port
+            .rsplit_once("]:")
+            .and_then(|(_, port)| port.parse().ok());
+    }
+    host_port
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+}
+
+/// A server's address as [`ForgeRemoteInfo::host`] keeps it: host, port and path, with the
+/// scheme only when it is not https.
+fn host_string(scheme: &str, host_port: &str, path: &str) -> String {
+    let at = if path.is_empty() {
+        host_port.to_string()
+    } else {
+        format!("{host_port}/{path}")
+    };
+    if scheme.eq_ignore_ascii_case("http") {
+        format!("http://{at}")
+    } else {
+        at
+    }
+}
+
+/// Where the web pages of the server `host` (as [`ForgeRemoteInfo::host`] keeps it) start:
+/// `https://git.corp/bitbucket`, `http://git.corp:7990`.
+pub fn forge_web_base(host: &str) -> String {
+    let host = host.trim().trim_end_matches('/');
+    if host.starts_with("http://") || host.starts_with("https://") {
+        host.to_string()
+    } else {
+        format!("https://{host}")
+    }
+}
+
+/// A remote URL taken apart.
+struct RemoteUrl {
+    /// `https`, `http`, `ssh`, `git`, or `scp` for git's `user@host:path`.
+    scheme: &'static str,
+    /// The host as [`ForgeRemoteInfo::host`] keeps it: with its port for HTTP(S)
+    /// (`git.corp:8443`), without it otherwise.
+    host: String,
+    /// The port the URL names, if any.
+    port: Option<u16>,
+    /// The path, without slashes around it nor `.git`.
+    path: String,
+}
+
+/// `raw_url` (HTTPS, SSH, git:// or `user@host:path`) taken apart; `None` for a local path or a
+/// URL without at least two parts in its path.
+fn split_remote_url(raw_url: &str) -> Option<RemoteUrl> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return None;
     }
-
-    let is_http_or_https = trimmed.starts_with("http://") || trimmed.starts_with("https://");
-    let (host, path) = if let Some(rest) = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .or_else(|| trimmed.strip_prefix("ssh://"))
-        .or_else(|| trimmed.strip_prefix("git://"))
-    {
+    let with_scheme = [
+        ("https", "https://"),
+        ("http", "http://"),
+        ("ssh", "ssh://"),
+        ("git", "git://"),
+    ]
+    .into_iter()
+    .find_map(|(scheme, prefix)| trimmed.strip_prefix(prefix).map(|rest| (scheme, rest)));
+    let (scheme, host, port, path) = if let Some((scheme, rest)) = with_scheme {
         let (host_part, path_part) = rest.split_once('/')?;
         let host_no_user = host_part
             .rsplit_once('@')
             .map(|(_, h)| h)
             .unwrap_or(host_part);
-        let clean_host = if is_http_or_https {
+        let host = if matches!(scheme, "https" | "http") {
             // Keep host:port for HTTP/HTTPS so custom ports like :8080 or :8443 are preserved
             host_no_user
         } else {
             host_no_user.split(':').next().unwrap_or(host_no_user)
         };
-        (clean_host.to_string(), path_part.to_string())
+        (
+            scheme,
+            host.to_string(),
+            url_port(host_no_user),
+            path_part.to_string(),
+        )
     } else if let Some((left, right)) = trimmed.split_once(':') {
         if left.contains('/') || right.starts_with("//") {
             return None;
         }
         let clean_host = left.rsplit_once('@').map(|(_, h)| h).unwrap_or(left);
-        (clean_host.to_string(), right.to_string())
+        ("scp", clean_host.to_string(), None, right.to_string())
     } else {
         return None;
     };
 
-    let clean_path = path
+    let path = path
         .trim_matches('/')
         .strip_suffix(".git")
         .unwrap_or(path.trim_matches('/'))
         .trim_matches('/')
         .to_string();
-
-    if clean_path.is_empty() || !clean_path.contains('/') {
+    if path.is_empty() || !path.contains('/') {
         return None;
     }
+    Some(RemoteUrl {
+        scheme,
+        host,
+        port,
+        path,
+    })
+}
 
-    let host_lower = host.to_lowercase();
-    let provider = if host_lower.contains("gitlab") {
-        ForgeProvider::GitLab
-    } else if host_lower.contains("dev.azure.com")
-        || host_lower.contains("visualstudio.com")
-        || clean_path.contains("/_git/")
-    {
-        ForgeProvider::AzureDevOps
-    } else if host_lower.contains("github") {
-        ForgeProvider::GitHub
-    } else {
-        return None;
+/// Parses a Git remote URL (HTTPS, SSH, or git://) into `(ForgeProvider, host, project_path)`,
+/// knowing the servers of the accounts of Settings ([`known_forge_hosts`]).
+pub fn parse_forge_url(raw_url: &str) -> Option<(ForgeProvider, String, String)> {
+    parse_forge_url_with(raw_url, &known_forge_hosts())
+}
+
+/// [`parse_forge_url`] with the servers `hosts`. A remote on the host of an account is on that
+/// account's service, whatever the host's name says; when accounts of two services share the
+/// host, an HTTP(S) remote's port tells them apart. Otherwise the host's name and the URL's
+/// shape decide: `bitbucket.org`; `gitlab`, `dev.azure.com` / `visualstudio.com` / `/_git/`,
+/// `github` in the name; Bitbucket Data Center's `…/scm/<project>/<repo>` over HTTP(S), its SSH
+/// port 7999, or `bitbucket` in the name.
+///
+/// The host keeps an HTTP(S) remote's port. For a server of Settings and for Bitbucket Data
+/// Center it is the server's web address (`git.corp:8443/bitbucket`, with `http://` when it is
+/// not https), and the project path is the one its API names (`PROJ/repo`).
+pub fn parse_forge_url_with(
+    raw_url: &str,
+    hosts: &ForgeHosts,
+) -> Option<(ForgeProvider, String, String)> {
+    let url = split_remote_url(raw_url)?;
+    let name = crate::config::forge_host_name(&url.host);
+    let http_port = match url.scheme {
+        "https" => Some(url.port.unwrap_or(443)),
+        "http" => Some(url.port.unwrap_or(80)),
+        _ => None,
     };
+    if let ServerMatch::One(server) = hosts.server_for(&name, http_port) {
+        return Some(on_server(server, &url));
+    }
+    by_name_and_shape(&url, &name)
+}
 
-    Some((provider, host, clean_path))
+/// The remote `url` on the server of an account.
+fn on_server(server: &KnownServer, url: &RemoteUrl) -> (ForgeProvider, String, String) {
+    use crate::hosting::HostingKind as K;
+    let provider = ForgeProvider::from_hosting(server.kind);
+    // An HTTP(S) URL's path starts with the server's own (`bitbucket/scm/…`).
+    let within = |path: &str| -> String {
+        if matches!(url.scheme, "https" | "http")
+            && !server.path.is_empty()
+            && let Some(rest) = path
+                .strip_prefix(server.path.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+        {
+            return rest.to_string();
+        }
+        path.to_string()
+    };
+    match server.kind {
+        K::BitbucketDataCenter => (
+            provider,
+            server.base.clone(),
+            data_center_path(&within(&url.path)),
+        ),
+        K::GitLabSelfManaged | K::GitHubEnterprise => {
+            (provider, server.base.clone(), within(&url.path))
+        }
+        // Azure DevOps Server's paths name the collection and the project, which its requests
+        // read from them as they did before.
+        _ => (provider, url.host.clone(), url.path.clone()),
+    }
+}
+
+/// The `PROJ/repo` of a Bitbucket Data Center repository's path: `scm/PROJ/repo` over HTTP(S),
+/// `PROJ/repo` over SSH; a personal repository's project is `~user`.
+fn data_center_path(path: &str) -> String {
+    path.strip_prefix("scm/").unwrap_or(path).to_string()
+}
+
+/// The service of a remote on a host no account names, from the host's name and the URL's shape.
+fn by_name_and_shape(url: &RemoteUrl, name: &str) -> Option<(ForgeProvider, String, String)> {
+    let path = &url.path;
+    if name == "bitbucket.org" || name == "altssh.bitbucket.org" {
+        // `altssh.bitbucket.org:443` is Bitbucket's SSH over the HTTPS port.
+        return Some((
+            ForgeProvider::Bitbucket,
+            "bitbucket.org".to_string(),
+            path.clone(),
+        ));
+    }
+    let provider = if name.contains("gitlab") {
+        Some(ForgeProvider::GitLab)
+    } else if name.contains("dev.azure.com")
+        || name.contains("visualstudio.com")
+        || path.contains("/_git/")
+    {
+        Some(ForgeProvider::AzureDevOps)
+    } else if name.contains("github") {
+        Some(ForgeProvider::GitHub)
+    } else {
+        None
+    };
+    if let Some(provider) = provider {
+        return Some((provider, url.host.clone(), path.clone()));
+    }
+    // Bitbucket Data Center: `https://host[/context]/scm/PROJ/repo.git`,
+    // `ssh://git@host:7999/PROJ/repo.git`.
+    let web = matches!(url.scheme, "https" | "http");
+    if web {
+        let parts: Vec<&str> = path.split('/').collect();
+        if let Some(at) = parts.iter().position(|part| *part == "scm")
+            && parts.len() >= at + 3
+        {
+            let context = parts[..at].join("/");
+            return Some((
+                ForgeProvider::BitbucketDataCenter,
+                host_string(url.scheme, &url.host, &context),
+                parts[at + 1..].join("/"),
+            ));
+        }
+    }
+    if (url.scheme == "ssh" && url.port == Some(7999)) || name.contains("bitbucket") {
+        let host = if web {
+            host_string(url.scheme, &url.host, "")
+        } else {
+            url.host.clone()
+        };
+        return Some((
+            ForgeProvider::BitbucketDataCenter,
+            host,
+            data_center_path(path),
+        ));
+    }
+    None
 }
 
 pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
@@ -287,27 +637,49 @@ pub fn detect_forge_provider(remotes_v: &str) -> ForgeProvider {
         ForgeProvider::AzureDevOps
     } else if lower.contains("github") {
         ForgeProvider::GitHub
+    } else if lower.contains("bitbucket.org") {
+        ForgeProvider::Bitbucket
     } else {
         ForgeProvider::None
     }
 }
 
-pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) -> ForgeProvider {
-    // Prefer `origin` or `upstream` first if present
+/// The remote of `remote_details` whose pull requests are listed: `origin`, then `upstream`,
+/// then the first on a service CtrlGit knows ([`parse_forge_url`]).
+pub fn forge_remote_from_remotes(
+    remote_details: &[crate::types::RemoteDetail],
+) -> Option<ForgeRemoteInfo> {
+    let hosts = known_forge_hosts();
+    let info_of = |remote: &crate::types::RemoteDetail| {
+        [&remote.fetch_url, &remote.push_url]
+            .into_iter()
+            .flatten()
+            .find_map(|url| parse_forge_url_with(url, &hosts))
+            .map(|(provider, host, project_path)| ForgeRemoteInfo {
+                provider,
+                host,
+                project_path,
+                remote_name: remote.name.clone(),
+            })
+    };
     for preferred in ["origin", "upstream"] {
-        for r in remote_details.iter().filter(|r| r.name == preferred) {
-            for url in [&r.fetch_url, &r.push_url].into_iter().flatten() {
-                if let Some((prov, _, _)) = parse_forge_url(url) {
-                    return prov;
-                }
-            }
+        if let Some(info) = remote_details
+            .iter()
+            .filter(|r| r.name == preferred)
+            .find_map(info_of)
+        {
+            return Some(info);
         }
+    }
+    remote_details.iter().find_map(info_of)
+}
+
+pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) -> ForgeProvider {
+    if let Some(info) = forge_remote_from_remotes(remote_details) {
+        return info.provider;
     }
     for r in remote_details {
         for url in [&r.fetch_url, &r.push_url].into_iter().flatten() {
-            if let Some((prov, _, _)) = parse_forge_url(url) {
-                return prov;
-            }
             let lower = url.to_lowercase();
             if lower.contains("gitlab") {
                 return ForgeProvider::GitLab;
@@ -323,7 +695,6 @@ pub fn detect_forge_from_remotes(remote_details: &[crate::types::RemoteDetail]) 
     }
     ForgeProvider::None
 }
-
 pub fn detect_repo_forge_info(root: &str) -> Option<ForgeRemoteInfo> {
     if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
         for cfg in [dirs.common_dir.join("config"), dirs.git_dir.join("config")] {
@@ -899,6 +1270,86 @@ pub fn is_web_url(url: &str) -> bool {
     })
 }
 
+/// The web page where the service of `provider` at `host` creates a pull request from `head`
+/// into `base` (branch names, without a remote) in `project` ([`parse_forge_url`]'s host and
+/// project path).
+/// - GitHub: `/compare/<base>...<head>?expand=1`;
+/// - GitLab: `/-/merge_requests/new` with the source and target branches;
+/// - Azure DevOps: `/_git/<repo>/pullrequestcreate`;
+/// - Bitbucket Cloud: `/pull-requests/new?source=<head>&dest=<base>`;
+/// - Bitbucket Data Center: `/projects/<P>/repos/<r>/pull-requests?create` with the source and
+///   target branches, the page its own push hint opens (`/users/<u>/repos/<r>/…` for a personal
+///   repository, `~u`).
+pub fn create_pull_request_url(
+    provider: ForgeProvider,
+    host: &str,
+    project: &str,
+    head: &str,
+    base: &str,
+) -> String {
+    let q = url_encode_component;
+    let path = |s: &str| {
+        s.split('/')
+            .map(url_encode_component)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let web = forge_web_base(host);
+    match provider {
+        ForgeProvider::GitHub => {
+            format!(
+                "{web}/{project}/compare/{}...{}?expand=1",
+                path(base),
+                path(head)
+            )
+        }
+        ForgeProvider::GitLab => format!(
+            "{web}/{project}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}&merge_request%5Btarget_branch%5D={}",
+            q(head),
+            q(base)
+        ),
+        ForgeProvider::AzureDevOps => {
+            let (org, proj, repo_name) = parse_azure_devops_coords(project).unwrap_or((
+                String::new(),
+                String::new(),
+                project.to_string(),
+            ));
+            if !org.is_empty() && !proj.is_empty() {
+                format!(
+                    "{web}/{org}/{proj}/_git/{repo_name}/pullrequestcreate?sourceRef={}&targetRef={}",
+                    q(head),
+                    q(base)
+                )
+            } else {
+                format!(
+                    "{web}/{project}/pullrequestcreate?sourceRef={}&targetRef={}",
+                    q(head),
+                    q(base)
+                )
+            }
+        }
+        ForgeProvider::Bitbucket => format!(
+            "{web}/{project}/pull-requests/new?source={}&dest={}",
+            q(head),
+            q(base)
+        ),
+        ForgeProvider::BitbucketDataCenter => {
+            let (owner, repo) = project.rsplit_once('/').unwrap_or(("", project));
+            let place = match owner.strip_prefix('~') {
+                Some(user) => format!("users/{}", q(user)),
+                None => format!("projects/{}", q(owner)),
+            };
+            format!(
+                "{web}/{place}/repos/{}/pull-requests?create&sourceBranch={}&targetBranch={}",
+                q(repo),
+                q(&format!("refs/heads/{head}")),
+                q(&format!("refs/heads/{base}"))
+            )
+        }
+        ForgeProvider::None => format!("{web}/{project}"),
+    }
+}
+
 /// A `GET` of a forge's REST API, following redirects.
 pub fn run_forge_curl(
     url: &str,
@@ -1199,7 +1650,94 @@ pub fn test_forge_connection(
                     .to_string()
             }))
         }
+        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => {
+            let kind = if provider == ForgeProvider::Bitbucket {
+                crate::hosting::HostingKind::Bitbucket
+            } else {
+                crate::hosting::HostingKind::BitbucketDataCenter
+            };
+            let account = crate::config::ForgeAccountConfig {
+                host: host.to_string(),
+                username: clean_user.to_string(),
+                kind: Some(kind),
+                ..Default::default()
+            };
+            crate::hosting::test_account(kind, &account, clean_token).map(|(sentence, _)| sentence)
+        }
         ForgeProvider::None => Err("No forge provider selected".to_string()),
+    }
+}
+
+/// The API of the Bitbucket server of `info`, signed with what answers for that server: the
+/// account of Settings (its token, or Git Credential Manager's without opening a window), else
+/// the password CtrlGit saved for its HTTPS remotes; nothing for a public repository.
+pub fn bitbucket_api(info: &ForgeRemoteInfo) -> crate::hosting::HostingApi {
+    use crate::hosting::{Credential, HostingApi, HostingKind};
+    let kind = if info.provider == ForgeProvider::Bitbucket {
+        HostingKind::Bitbucket
+    } else {
+        HostingKind::BitbucketDataCenter
+    };
+    let cfg = crate::config::load_config();
+    let integrations = &cfg.integrations;
+    if let Some((found, account)) = integrations.credential_manager_account(&info.host)
+        && found == kind
+    {
+        let token = crate::hosting::gcm::shared()
+            .quiet_token(kind, account)
+            .unwrap_or_default();
+        return HostingApi::new(kind, &info.host, Credential::for_token(kind, "", &token));
+    }
+    if let Some((_, account)) = integrations
+        .token_accounts_for_host(&info.host)
+        .into_iter()
+        .find(|(found, _)| *found == kind)
+    {
+        let mut api = HostingApi::for_account(kind, account, &account.token);
+        if kind == HostingKind::BitbucketDataCenter {
+            // The remote's server, as recognized: the account may name another of its pages.
+            let at = HostingApi::new(kind, &info.host, Credential::Anonymous);
+            api = api.at(&at.web_base, &at.api_base);
+        }
+        return api;
+    }
+    let token = get_saved_forge_token(info.provider, &info.host).unwrap_or_default();
+    HostingApi::new(kind, &info.host, Credential::for_token(kind, "", &token))
+}
+
+/// The pull requests of the Bitbucket repository `project_path` through `api`, in
+/// `state_filter`. A token the server refuses is tried once more without it (a public
+/// repository); a failure without a token says that an account is needed.
+pub fn list_bitbucket_pull_requests(
+    api: &crate::hosting::HostingApi,
+    project_path: &str,
+    state_filter: &str,
+) -> Result<Vec<PullRequestItem>, String> {
+    let listed = crate::hosting::bitbucket_pull_requests(api, project_path, state_filter);
+    match listed {
+        Ok(listing) => Ok(listing.items),
+        Err(error) if api.is_signed_in() && error.is_unauthorized() => {
+            crate::hosting::bitbucket_pull_requests(
+                &api.without_credential(),
+                project_path,
+                state_filter,
+            )
+            .map(|listing| listing.items)
+            .map_err(|_| error.message)
+        }
+        Err(error) if !api.is_signed_in() && matches!(error.status, Some(401 | 403 | 404)) => {
+            let server = api
+                .web_base
+                .split_once("://")
+                .map_or(api.web_base.as_str(), |(_, rest)| rest);
+            // No token went: "the token was refused" would mislead.
+            Err(format!(
+                "{}: without an account the server answered HTTP {} (a private repository, or one that does not exist). Add an account for {server} in Settings → Cloud & Forge Integrations to list its pull requests.",
+                api.kind.label(),
+                error.status.unwrap_or_default()
+            ))
+        }
+        Err(error) => Err(error.message),
     }
 }
 
@@ -1407,6 +1945,16 @@ pub fn list_pull_requests(
             }
             Err("No Azure DevOps remote repository information found".to_string())
         }
+        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => {
+            if let Some(info) = remote_info.filter(|i| i.provider == provider) {
+                return list_bitbucket_pull_requests(
+                    &bitbucket_api(&info),
+                    &info.project_path,
+                    state_filter,
+                );
+            }
+            Err(format!("No {} remote found", provider.name()))
+        }
         ForgeProvider::None => Err("No supported remote detected for this repository.".to_string()),
     }
 }
@@ -1414,18 +1962,22 @@ pub fn list_pull_requests(
 /// Checks out a pull request / merge request branch locally via `gh`/`glab`/`az` CLI,
 /// falling back to native `git fetch <remote> pull/<id>/head` or `merge-requests/<id>/head`.
 /// Azure DevOps has no ref for a pull request's own commits: its `source_branch` is checked out
-/// instead, tracking the remote one, as `az repos pr checkout` does.
+/// instead, tracking the remote one, as `az repos pr checkout` does. Bitbucket goes through git
+/// alone ([`checkout_pull_request_with_git`]); `source_repo` is the fork a Bitbucket Cloud pull
+/// request comes from ([`PullRequestItem::head_repo`]).
 pub fn checkout_pull_request(
     root: &str,
     provider: ForgeProvider,
     number_or_id: u64,
     source_branch: Option<&str>,
+    source_repo: Option<&str>,
 ) -> Result<String, String> {
     let id_str = number_or_id.to_string();
     let cli_bin = match provider {
         ForgeProvider::GitHub => find_cli_binary("gh"),
         ForgeProvider::GitLab => find_cli_binary("glab"),
         ForgeProvider::AzureDevOps => find_cli_binary("az"),
+        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => None,
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
@@ -1445,7 +1997,9 @@ pub fn checkout_pull_request(
             ForgeProvider::AzureDevOps => {
                 cmd.args(["repos", "pr", "checkout", "--id", &id_str]);
             }
-            ForgeProvider::None => unreachable!(),
+            ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter | ForgeProvider::None => {
+                unreachable!()
+            }
         }
         crate::git::exec::hide_console_window(&mut cmd);
         if let Ok(output) = cmd.output()
@@ -1463,32 +2017,118 @@ pub fn checkout_pull_request(
         }
     }
 
-    checkout_pull_request_with_git(root, provider, number_or_id, source_branch)
+    checkout_pull_request_with_git(root, provider, number_or_id, source_branch, source_repo)
+}
+
+/// Whether `branch`, a name a server gave, can go in a refspec as it is: a valid branch name
+/// that cannot be read as an option or split the refspec.
+fn is_plain_branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.ends_with(".lock")
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && !branch.contains("@{")
+        && !branch
+            .chars()
+            .any(|c| c.is_control() || " ~^:?*[\\".contains(c))
+}
+
+/// Whether `full_name` is a Bitbucket Cloud repository's `workspace/repo`, nothing else.
+fn is_cloud_full_name(full_name: &str) -> bool {
+    let mut parts = full_name.split('/');
+    let plain = |part: Option<&str>| {
+        part.is_some_and(|p| {
+            !p.is_empty()
+                && !p.starts_with('.')
+                && !p.starts_with('-')
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        })
+    };
+    plain(parts.next()) && plain(parts.next()) && parts.next().is_none()
+}
+
+/// The URL of the Bitbucket Cloud repository `full_name` to fetch from, over SSH when the
+/// repository's own remote is SSH (`git@bitbucket.org:…`), else over HTTPS.
+fn bitbucket_cloud_clone_url(root: &str, remote_name: &str, full_name: &str) -> String {
+    let remote_url = crate::git::exec::git_exec(
+        root,
+        &["config", "--get", &format!("remote.{remote_name}.url")],
+    )
+    .unwrap_or_default();
+    let remote_url = remote_url.trim();
+    let ssh = remote_url.starts_with("ssh://")
+        || (!remote_url.contains("://") && remote_url.contains('@') && remote_url.contains(':'));
+    if ssh {
+        format!("git@bitbucket.org:{full_name}.git")
+    } else {
+        format!("https://bitbucket.org/{full_name}.git")
+    }
 }
 
 /// What [`checkout_pull_request`] does when the provider's CLI is missing or fails: git alone.
 /// GitHub's `refs/pull/<id>/head` goes to `pr-<id>`, GitLab's `refs/merge-requests/<id>/head`
-/// to `mr-<id>`, moved forward like `git fetch` moves a branch; Azure DevOps' `source_branch` is
-/// checked out tracking the remote one.
+/// to `mr-<id>`, Bitbucket Data Center's `refs/pull-requests/<id>/from` to `pr-<id>`, moved
+/// forward like `git fetch` moves a branch. Azure DevOps and Bitbucket Cloud have no ref for a
+/// pull request: its `source_branch` is checked out tracking the remote one; from a Bitbucket
+/// Cloud fork (`source_repo`, `workspace/repo`) it is fetched from the fork to `pr-<id>`.
 pub fn checkout_pull_request_with_git(
     root: &str,
     provider: ForgeProvider,
     number_or_id: u64,
     source_branch: Option<&str>,
+    source_repo: Option<&str>,
 ) -> Result<String, String> {
     let remote_name = detect_repo_forge_info(root)
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
-    if provider == ForgeProvider::AzureDevOps
-        && let Some(branch) = source_branch
-            .map(|b| b.trim_start_matches("refs/heads/"))
-            .filter(|b| !b.is_empty())
+    let source_branch = source_branch
+        .map(|b| b.trim_start_matches("refs/heads/"))
+        .filter(|b| !b.is_empty());
+    if provider == ForgeProvider::Bitbucket {
+        let Some(branch) = source_branch.filter(|b| is_plain_branch_name(b)) else {
+            return Err(
+                "The pull request's source branch is not known: refresh the pull requests and try again"
+                    .to_string(),
+            );
+        };
+        if let Some(fork) = source_repo.map(str::trim).filter(|r| !r.is_empty()) {
+            if !is_cloud_full_name(fork) {
+                return Err(format!(
+                    "'{fork}' does not name a Bitbucket repository, so the pull request was not fetched from it"
+                ));
+            }
+            let url = bitbucket_cloud_clone_url(root, &remote_name, fork);
+            return fetch_into_branch(
+                root,
+                &url,
+                &format!("refs/heads/{branch}"),
+                &format!("pr-{number_or_id}"),
+                fork,
+            );
+        }
+    }
+    if matches!(
+        provider,
+        ForgeProvider::AzureDevOps | ForgeProvider::Bitbucket
+    ) && let Some(branch) = source_branch
     {
+        if !is_plain_branch_name(branch) {
+            return Err(format!("'{branch}' is not a branch name git can fetch"));
+        }
         let tracking = format!("{remote_name}/{branch}");
         let refspec = format!("+refs/heads/{branch}:refs/remotes/{tracking}");
         if crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec]).is_err() {
+            let when = if provider == ForgeProvider::Bitbucket {
+                "it may have been deleted when the pull request was merged or declined"
+            } else {
+                "it is deleted once a pull request is completed"
+            };
             return Err(format!(
-                "The pull request's branch '{branch}' is no longer on '{remote_name}' (it is deleted once a pull request is completed), so there is nothing to check out"
+                "The pull request's branch '{branch}' is no longer on '{remote_name}' ({when}), so there is nothing to check out"
             ));
         }
         return crate::ops::checkout(root, &tracking)
@@ -1507,32 +2147,55 @@ pub fn checkout_pull_request_with_git(
             format!("refs/pull/{number_or_id}/merge"),
             format!("pr-{number_or_id}"),
         ),
+        // Data Center keeps each pull request's commits, from a fork too, in the target
+        // repository.
+        ForgeProvider::BitbucketDataCenter => (
+            format!("refs/pull-requests/{number_or_id}/from"),
+            format!("pr-{number_or_id}"),
+        ),
+        ForgeProvider::Bitbucket => {
+            return Err(
+                "The pull request's source branch is not known: refresh the pull requests and try again"
+                    .to_string(),
+            );
+        }
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
+    fetch_into_branch(root, &remote_name, &refspec, &local_branch, &remote_name)
+}
 
-    // The pull request's branch is created, or moved forward, like `git fetch` moves a branch:
-    // never reset over commits made on it here (what `checkout -B` would do).
+/// Fetches `refspec` from `remote` (a remote's name or a URL, called `shown` in messages) into
+/// the branch `local_branch` and checks it out. The branch is created, or moved forward, like
+/// `git fetch` moves a branch: never reset over commits made on it here (what `checkout -B`
+/// would do).
+fn fetch_into_branch(
+    root: &str,
+    remote: &str,
+    refspec: &str,
+    local_branch: &str,
+    shown: &str,
+) -> Result<String, String> {
     let current = crate::git::gitdir::read_head_branch(Path::new(root));
-    if current.as_deref() == Some(local_branch.as_str()) {
-        crate::git::exec::git_exec(root, &["fetch", &remote_name, &refspec])
-            .map_err(|e| format!("Failed to fetch {refspec} from '{remote_name}': {e}"))?;
+    if current.as_deref() == Some(local_branch) {
+        crate::git::exec::git_exec(root, &["fetch", remote, refspec])
+            .map_err(|e| format!("Failed to fetch {refspec} from '{shown}': {e}"))?;
         crate::git::exec::git_exec(root, &["merge", "--ff-only", "FETCH_HEAD"]).map_err(|e| {
             format!("'{local_branch}' has commits the pull request does not have, so it was not updated: {e}")
         })?;
-        return Ok(format!("Updated '{local_branch}' from {remote_name}"));
+        return Ok(format!("Updated '{local_branch}' from {shown}"));
     }
     let into_branch = format!("{refspec}:refs/heads/{local_branch}");
-    crate::git::exec::git_exec(root, &["fetch", &remote_name, &into_branch]).map_err(|e| {
+    crate::git::exec::git_exec(root, &["fetch", remote, &into_branch]).map_err(|e| {
         if e.to_string().contains("non-fast-forward") || e.to_string().contains("rejected") {
             format!("'{local_branch}' already exists with commits the pull request does not have; rename or delete it first.")
         } else {
-            format!("Failed to fetch {refspec} from '{remote_name}': {e}")
+            format!("Failed to fetch {refspec} from '{shown}': {e}")
         }
     })?;
-    crate::ops::checkout(root, &local_branch)
+    crate::ops::checkout(root, local_branch)
         .map_err(|e| format!("Failed to checkout branch '{local_branch}': {e}"))?;
 
-    Ok(format!("Checked out '{local_branch}' from {remote_name}"))
+    Ok(format!("Checked out '{local_branch}' from {shown}"))
 }
 
 // JSON deserialization helpers
@@ -1587,6 +2250,7 @@ pub fn parse_gh_pr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Strin
                 url: item.url,
                 updated_at: item.updated_at,
                 head_sha: item.head_ref_oid,
+                head_repo: String::new(),
             }
         })
         .collect())
@@ -1664,6 +2328,7 @@ pub fn parse_github_rest_pr_list(
                 url: item.html_url,
                 updated_at: item.updated_at,
                 head_sha,
+                head_repo: String::new(),
             })
         })
         .collect())
@@ -1720,6 +2385,7 @@ pub fn parse_glab_mr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Str
                 url: item.web_url,
                 updated_at: item.updated_at,
                 head_sha: item.sha.unwrap_or_default(),
+                head_repo: String::new(),
             }
         })
         .collect())
@@ -1831,6 +2497,7 @@ pub fn parse_azure_devops_pr_list(
                     .last_merge_source_commit
                     .map(|c| c.commit_id)
                     .unwrap_or_default(),
+                head_repo: String::new(),
             }
         })
         .collect())
@@ -2322,7 +2989,8 @@ mod pure_tests {
             "   ",
             "https://github.com",
             "https://github.com/onlyowner",
-            "https://bitbucket.org/o/r.git",
+            "https://bitbucket.org/onlyworkspace",
+            "https://git.example.org/team/app.git",
             "/home/me/repo",
             "C:/repos/github/r",
             "host://x",
@@ -2731,6 +3399,7 @@ mod pure_tests {
                 url: String::new(),
                 updated_at: String::new(),
                 head_sha: String::new(),
+                head_repo: String::new(),
             }]
         );
         let gl = parse_glab_mr_list(
@@ -2851,7 +3520,7 @@ mod pure_tests {
             "No Azure DevOps remote repository information found"
         );
         assert_eq!(
-            checkout_pull_request(&none, ForgeProvider::None, 1, None).unwrap_err(),
+            checkout_pull_request(&none, ForgeProvider::None, 1, None, None).unwrap_err(),
             "No supported forge provider"
         );
     }
@@ -2873,6 +3542,9 @@ mod pure_tests {
 
 /// The requests to a forge's REST API, against a server on this computer that answers what the
 /// test says: no request leaves the machine.
+#[cfg(test)]
+mod bitbucket_tests;
+
 #[cfg(test)]
 mod rest_tests {
     use super::*;

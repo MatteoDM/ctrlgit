@@ -1,11 +1,11 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **da iniziare** (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **in corso**, fase 1 fatta (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
 |------|-------|
-| 1 | da fare: Bitbucket Cloud e Data Center riconosciuti come forge; elenco e checkout delle PR |
+| 1 | fatta: Bitbucket Cloud e Data Center riconosciuti come forge (nome, forma degli URL, server degli account di Settings anche per GHE / GitLab SM / Azure Server); elenco PR con stati e pagine, checkout (DC `refs/pull-requests`, Cloud branch sorgente o fork), pagina web di creazione, nota "serve un account" (15 novembre 2026) |
 | 2 | da fare: stato della CI su Bitbucket Cloud e Data Center |
 | 3 | da fare: creare una PR via API, per i 5 servizi (core) |
 | 4 | da fare: finestra *Create Pull Request* (UI) |
@@ -149,6 +149,50 @@ loro stato (log, riavvio).
 Le decisioni prese durante ogni fase vanno qui sotto, in una sezione "Decisioni prese per la
 fase N" con la data.
 
+### Decisioni prese per la fase 1 (15 novembre 2026)
+
+1. **Host configurato per due servizi** (chiesto a Matteo): decide la porta. Se la porta
+   dell'URL HTTPS del remoto è quella di uno solo dei servizi, vale quello; altrimenti (SSH, porta
+   che non coincide) decide la forma dell'URL (`/scm/`, SSH sulla porta 7999) e il nome
+   dell'host; se nemmeno quelli dicono niente, nessun servizio.
+2. **Account o nome** (chiesto a Matteo): vince l'account. `github.azienda.it` configurato come
+   GitLab Self-Managed è GitLab.
+3. **Dove vive il dato degli account**: in memoria (`forge::known_forge_hosts`), sostituito da
+   `remember_forge_hosts` a ogni `load_config_checked` e `save_config`. Così `parse_forge_url`
+   resta con la sua firma, i chiamanti per frame (menu del branch, contesto della palette) non
+   leggono file, e il thread in background vede gli stessi server. Contano solo i server
+   **abilitati** di `custom_hosts`; i servizi cloud restano riconosciuti dal nome.
+4. **Host e path di un remoto sul server di un account**: per GitHub Enterprise, GitLab
+   Self-Managed e Bitbucket DC l'host diventa l'indirizzo del server dall'account (porta HTTPS e
+   path compresi: `git.corp:8443/bitbucket`) e il path quello che chiede l'API (tolti il path del
+   server e `scm/`); così un GitLab sotto `/gitlab` o un DC raggiunto via SSH hanno l'API giusta.
+   Azure DevOps Server tiene host e path dell'URL come prima (collezione e progetto si leggono da
+   lì).
+5. **Riconoscimento dal nome, aggiunte**: `bitbucket.org` (e `altssh.bitbucket.org`, SSH sulla
+   443) → Bitbucket Cloud; `…/scm/<progetto>/<repo>` su HTTP(S), SSH sulla porta 7999 o
+   `bitbucket` nel nome → Data Center. I nomi `gitlab` / Azure / `github` vengono prima della forma
+   dell'URL.
+6. **Elenco**: fino a 100 PR (due pagine da 50), le più recenti prima; su Cloud si chiedono
+   esplicitamente tutti gli stati (senza `state` Bitbucket dà solo le aperte); DECLINED e
+   SUPERSEDED sono *Closed*. Un token rifiutato (401) si riprova senza token (repository
+   pubblico); senza account l'errore dice quale account aggiungere.
+7. **Checkout**: solo git (Bitbucket non ha una CLI usata da CtrlGit). Cloud da fork: URL del fork
+   costruito dal `workspace/repo` della PR (controllato: due parti, solo caratteri ammessi), via
+   SSH se il remoto del repository è SSH; il nome del branch dato dal server è controllato prima di
+   finire in un refspec. Nuovo campo `PullRequestItem::head_repo` (il fork; vuoto per lo stesso
+   repository) e quinto argomento `source_repo` di `checkout_pull_request`.
+8. **Pagina di creazione su DC**: `/projects/<P>/repos/<r>/pull-requests?create&sourceBranch=…&targetBranch=…`
+   (`/users/<u>/…` per i repository personali), cioè la pagina che apre il suggerimento di DC dopo
+   un push, al posto di `/compare` scritto nel piano. Gli URL di tutti i servizi sono ora
+   costruiti nel core (`forge::create_pull_request_url`) e testati.
+9. **Prerequisito detto prima**: senza un account per quel server, in cima a PULL REQUESTS una
+   nota con **Add Account…** (Settings → Cloud & Forge Integrations), calcolata dai remoti e dalla
+   config in memoria a ogni refresh e a ogni lettura delle PR. Su Cloud compare anche per un
+   repository pubblico (è informativa: si vedono solo le PR dei repository pubblici).
+10. **CI di Bitbucket** (fase 2): `ForgeProvider::reads_ci_status` è falso per Bitbucket, quindi
+    niente segni né letture; *Git: Refresh CI Status* dice "CtrlGit does not read Bitbucket's CI
+    status yet"; `read_ci_status` restituisce un errore chiaro.
+
 ## 6. Punti aperti
 
 - I token di Git Credential Manager: su GitHub (`repo`) bastano per creare una PR; su GitLab no
@@ -158,3 +202,11 @@ fase N" con la data.
 - Bitbucket non è mai stato provato con un account reale (roadmap, sezione 2): le fasi 1–4 si
   fanno su server finti; la prova vera va in fase 8 se c'è un account, altrimenti resta in
   roadmap.
+- (fase 1) **Fase 2**: l'elenco delle PR di Bitbucket Cloud dà `source.commit.hash` di 12
+  caratteri; i segni della CI si cercano per hash completo, quindi la fase 2 deve confrontare per
+  prefisso o leggere l'hash completo (`GET /pullrequests/{id}` o `/commit/{hash}`).
+- (fase 1) Un remoto Data Center via SSH **senza** account (`ssh://git@host:7999/…`): l'API si
+  cerca su `https://host`, senza porta né path del server, che dall'URL SSH non si sanno. Con
+  l'account del server è giusto; senza, l'errore dice di aggiungerlo.
+- (fase 1) Non verificato con un account reale che lo scope del consumer OAuth di GCM su Bitbucket
+  Cloud comprenda `pullrequest` in lettura (serve per l'elenco con *Sign in with browser*).

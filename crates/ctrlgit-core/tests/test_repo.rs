@@ -1192,6 +1192,7 @@ fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
         provider,
         5,
         Some("feature/inventory"),
+        None,
     )
     .expect("checkout");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
@@ -1209,6 +1210,7 @@ fn an_azure_devops_pull_request_is_checked_out_as_its_source_branch() {
         provider,
         1,
         Some("deleted-after-merge"),
+        None,
     )
     .expect_err("no branch");
     assert!(
@@ -1234,7 +1236,7 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     // First checkout creates `pr-7` at the pull request's head, with git alone: what runs when
     // `gh` is missing or fails.
     let provider = ctrlgit_core::forge::ForgeProvider::GitHub;
-    ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None)
+    ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None, None)
         .expect("checkout");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
     assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-7");
@@ -1244,7 +1246,7 @@ fn checking_out_a_pull_request_never_resets_a_local_branch_of_the_same_name() {
     let mine = local.stdout(&["rev-parse", "HEAD"]);
     run_git(&local.0, &["checkout", "-q", "main"]);
     let error =
-        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None)
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 7, None, None)
             .expect_err("diverged");
     assert!(error.contains("already exists"), "{error}");
     assert_eq!(
@@ -1281,8 +1283,9 @@ fn a_gitlab_merge_request_is_checked_out_and_then_moved_forward() {
     run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
 
     let provider = ctrlgit_core::forge::ForgeProvider::GitLab;
-    let said = ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
-        .expect("checkout");
+    let said =
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None, None)
+            .expect("checkout");
     assert_eq!(said, "Checked out 'mr-3' from origin");
     assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "mr-3");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), first);
@@ -1298,8 +1301,9 @@ fn a_gitlab_merge_request_is_checked_out_and_then_moved_forward() {
         &remote.0,
         &["update-ref", "refs/merge-requests/3/head", &second],
     );
-    let said = ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
-        .expect("update");
+    let said =
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None, None)
+            .expect("update");
     assert_eq!(said, "Updated 'mr-3' from origin");
     assert_eq!(local.stdout(&["rev-parse", "HEAD"]), second);
 
@@ -1321,7 +1325,7 @@ fn a_gitlab_merge_request_is_checked_out_and_then_moved_forward() {
         &["update-ref", "refs/merge-requests/3/head", &third],
     );
     let error =
-        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None)
+        ctrlgit_core::forge::checkout_pull_request_with_git(local.root(), provider, 3, None, None)
             .expect_err("diverged");
     assert!(
         error.contains("has commits the pull request does not have"),
@@ -1334,9 +1338,166 @@ fn a_gitlab_merge_request_is_checked_out_and_then_moved_forward() {
         ctrlgit_core::forge::ForgeProvider::None,
         3,
         None,
+        None,
     )
     .expect_err("no provider");
     assert_eq!(error, "No supported forge provider");
+}
+
+/// Bitbucket Data Center keeps a pull request's commits, from a fork too, in the target
+/// repository as `refs/pull-requests/<id>/from`: fetched into `pr-<id>`, moved forward later.
+#[test]
+fn a_bitbucket_data_center_pull_request_comes_from_its_pull_request_ref() {
+    let remote = Scratch::new("bbdc_remote");
+    remote.commit("f.txt", "base\n", "base");
+    remote.commit("f.txt", "pr\n", "pull request work");
+    let first = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(
+        &remote.0,
+        &["update-ref", "refs/pull-requests/12/from", &first],
+    );
+    run_git(&remote.0, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    let local = Scratch::new("bbdc_local");
+    run_git(&local.0, &["remote", "add", "origin", remote.root()]);
+    run_git(&local.0, &["fetch", "-q", "origin"]);
+    run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
+
+    let provider = ctrlgit_core::forge::ForgeProvider::BitbucketDataCenter;
+    let said = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 12, None, None)
+        .expect("checkout");
+    assert_eq!(said, "Checked out 'pr-12' from origin");
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-12");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), first);
+
+    run_git(&remote.0, &["checkout", "-q", "--detach", &first]);
+    remote.commit("f.txt", "pr, reviewed\n", "after the review");
+    let second = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(
+        &remote.0,
+        &["update-ref", "refs/pull-requests/12/from", &second],
+    );
+    let said = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 12, None, None)
+        .expect("update");
+    assert_eq!(said, "Updated 'pr-12' from origin");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), second);
+}
+
+/// Bitbucket Cloud has no ref for a pull request: its source branch is checked out tracking
+/// the remote one, as `git checkout <branch>` does; one from a fork is fetched from the fork
+/// into `pr-<id>`, over the protocol of the repository's own remote.
+#[test]
+fn a_bitbucket_cloud_pull_request_is_checked_out_from_its_source_branch_or_its_fork() {
+    let remote = Scratch::new("bbc_remote");
+    remote.commit("f.txt", "base\n", "base");
+    run_git(&remote.0, &["checkout", "-q", "-b", "feature/login"]);
+    remote.commit("f.txt", "pr\n", "pull request work");
+    let pr_tip = remote.stdout(&["rev-parse", "HEAD"]);
+    run_git(&remote.0, &["checkout", "-q", "main"]);
+
+    let fork = Scratch::new("bbc_fork");
+    fork.commit("f.txt", "base\n", "base");
+    run_git(&fork.0, &["checkout", "-q", "-b", "fix"]);
+    fork.commit("f.txt", "fork\n", "work in the fork");
+    let fork_tip = fork.stdout(&["rev-parse", "HEAD"]);
+    run_git(&fork.0, &["checkout", "-q", "main"]);
+
+    let local = Scratch::new("bbc_local");
+    // The remotes are on bitbucket.org; git reads them from the folders above instead.
+    run_git(
+        &local.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://bitbucket.org/acme/app.git",
+        ],
+    );
+    let remote_url = format!("{}/", remote.root().replace('\\', "/"));
+    let fork_url = format!("{}/", fork.root().replace('\\', "/"));
+    run_git(
+        &local.0,
+        &[
+            "config",
+            &format!("url.{remote_url}.insteadOf"),
+            "https://bitbucket.org/acme/app.git",
+        ],
+    );
+    run_git(
+        &local.0,
+        &[
+            "config",
+            &format!("url.{fork_url}.insteadOf"),
+            "https://bitbucket.org/someone/app-fork.git",
+        ],
+    );
+    run_git(&local.0, &["fetch", "-q", "origin", "main"]);
+    run_git(&local.0, &["checkout", "-q", "-b", "main", "origin/main"]);
+
+    let provider = ctrlgit_core::forge::ForgeProvider::Bitbucket;
+    ctrlgit_core::forge::checkout_pull_request(
+        local.root(),
+        provider,
+        4,
+        Some("feature/login"),
+        Some(""),
+    )
+    .expect("checkout");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), pr_tip);
+    assert_eq!(
+        local.stdout(&["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/feature/login"
+    );
+
+    let said = ctrlgit_core::forge::checkout_pull_request(
+        local.root(),
+        provider,
+        9,
+        Some("fix"),
+        Some("someone/app-fork"),
+    )
+    .expect("checkout from the fork");
+    assert!(
+        said.starts_with("Checked out 'pr-9' from someone/app-fork"),
+        "{said}"
+    );
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-9");
+    assert_eq!(local.stdout(&["rev-parse", "HEAD"]), fork_tip);
+
+    // A branch deleted when its pull request was merged, a fork or a branch that is not a
+    // plain name: refused with a sentence, nothing fetched.
+    let error = ctrlgit_core::forge::checkout_pull_request(
+        local.root(),
+        provider,
+        2,
+        Some("merged-and-deleted"),
+        None,
+    )
+    .expect_err("gone");
+    assert!(
+        error.contains("'merged-and-deleted' is no longer on 'origin'"),
+        "{error}"
+    );
+    for (branch, fork) in [
+        ("fix", "someone/../../etc"),
+        ("fix", "--upload-pack=x/y"),
+        ("a:b", ""),
+        ("-x", ""),
+    ] {
+        let error = ctrlgit_core::forge::checkout_pull_request(
+            local.root(),
+            provider,
+            3,
+            Some(branch),
+            Some(fork),
+        )
+        .expect_err("refused");
+        assert!(!error.is_empty());
+    }
+    let error = ctrlgit_core::forge::checkout_pull_request(local.root(), provider, 3, None, None)
+        .expect_err("no branch");
+    assert!(error.contains("source branch is not known"), "{error}");
+    assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-9");
 }
 
 #[test]

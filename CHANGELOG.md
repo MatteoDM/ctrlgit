@@ -13,6 +13,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Bitbucket pull requests** (Bitbucket Cloud and Bitbucket Data Center). A repository on
+  bitbucket.org, or on a Data Center server (its `…/scm/<project>/<repo>` clone URLs, SSH on port
+  7999), lists its pull requests in the sidebar and in the *Pull Requests* dialog, in every state
+  (open, merged, declined), the most recently updated first, page by page up to 100, with the
+  account of Settings (an API token with its email, Git Credential Manager, or a Data Center HTTP
+  access token); a public repository without one. A double click checks one out: on Data Center
+  from `refs/pull-requests/<n>/from` into `pr-<n>`, moved forward later, never reset; on Bitbucket
+  Cloud, which keeps no ref for a pull request, its source branch tracking the remote one, or from
+  the fork it comes from into `pr-<n>`. *Create Pull Request…* opens Bitbucket's own page
+  (`/pull-requests/new` on Cloud, the server's create page on Data Center). Without an account
+  for the server, the PULL REQUESTS section says what is missing, with **Add Account…**. The CI
+  status of Bitbucket is not read yet.
+- **Company servers recognized from your accounts.** A remote on the host of a server in
+  *Settings → Cloud & Forge Integrations → Self-hosted servers* is on that server's service,
+  whatever its name says: a GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or
+  Azure DevOps Server at `git.example.com` now has its pull requests and CI status (GitHub,
+  GitLab, Azure DevOps), over HTTPS and SSH, with the server's own address and path for its API.
+  The account wins over the name (`github.example.com` set up as GitLab is GitLab); two services
+  on one machine are told apart by the HTTPS port.
 - **CI status on commits, branches and pull requests** (GitHub, GitLab, Azure DevOps). A ✓ / ✗ /
   ● / ○ beside the commits of the graph a branch or HEAD points at, the pushed branches of the
   sidebar and every pull request (sidebar and dialog), read from GitHub's check runs and commit

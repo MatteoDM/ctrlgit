@@ -139,6 +139,7 @@ fn e2e_ci_status_marks_the_branch_tips_the_pushed_branches_and_the_pull_requests
                 url: "https://github.example.invalid/acme/widgets/pull/42".to_string(),
                 updated_at: String::new(),
                 head_sha: second.clone(),
+                head_repo: String::new(),
             }];
             d.settle();
             let pr_mark = mark_of("Pull Request #42", "1 of 2 checks failed");

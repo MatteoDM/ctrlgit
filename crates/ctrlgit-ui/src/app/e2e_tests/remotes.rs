@@ -480,6 +480,7 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                         updated_at: String::new(),
                         head_sha: String::new(),
                         is_draft: false,
+                        head_repo: String::new(),
                     })
                     .collect();
                 d.settle();
@@ -945,6 +946,7 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
                 updated_at: "2 hours ago".to_string(),
                 head_sha: String::new(),
                 is_draft: false,
+                head_repo: String::new(),
             },
             ctrlgit_core::PullRequestItem {
                 number: 101,
@@ -957,6 +959,7 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
                 updated_at: "yesterday".to_string(),
                 head_sha: String::new(),
                 is_draft: false,
+                head_repo: String::new(),
             },
         ];
 
@@ -1036,6 +1039,162 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
         d.settle();
         assert!(d.app.prompt_modal.is_none(), "modal should be closed");
     });
+}
+
+/// A Bitbucket Data Center REST API on 127.0.0.1 that lists one pull request to a request
+/// signed with `token`, and answers 401 to any other. Returns its address.
+fn bitbucket_server_answering(token: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            let mut signed = false;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                signed |= line
+                    .trim()
+                    .eq_ignore_ascii_case(&format!("authorization: bearer {token}"));
+                line.clear();
+            }
+            let (status, body) = if signed {
+                (
+                    "200 OK",
+                    r#"{"values":[{"id":12,"title":"Fix the build","state":"OPEN",
+                        "author":{"user":{"name":"ada","displayName":"Ada L"}},
+                        "fromRef":{"displayId":"fix","latestCommit":"0123456789012345678901234567890123456789"},
+                        "toRef":{"displayId":"main"},"updatedDate":1794700000000}],"isLastPage":true}"#,
+                )
+            } else {
+                (
+                    "401 Unauthorized",
+                    r#"{"errors":[{"message":"Authentication failed. Please check your credentials and try again."}]}"#,
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+/// A remote whose host names no service is on Bitbucket Data Center once an account for that
+/// server is in Settings: its pull requests are listed from the server with the account's
+/// token, in the sidebar and in the dialog. Without the token, what is missing is said above
+/// them with the button that opens the accounts.
+#[test]
+fn e2e_bitbucket_pull_requests_come_from_the_server_of_an_account() {
+    run_isolated!(
+        "e2e_bitbucket_pull_requests_come_from_the_server_of_an_account",
+        |area| {
+            let server = bitbucket_server_answering("dc-token");
+            let repo = fixture_repo(area);
+            // SSH on a port that says nothing: only the account can tell the service.
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "ssh://git@127.0.0.1:2222/PROJ/app.git",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert_eq!(
+                d.app.sidebar_state.forge_provider,
+                ctrlgit_core::ForgeProvider::None
+            );
+            assert!(!d.has("PULL REQUESTS"));
+
+            // The account of the server, as Settings saves it.
+            d.app
+                .config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.clone(),
+                    username: "ada".to_string(),
+                    token: "dc-token".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
+                    ..Default::default()
+                });
+            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            d.app.sidebar_state.pull_requests_open = true;
+            d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+            d.app.refresh_state();
+            d.run_until("the pull requests of the server", |app| {
+                !app.sidebar_state.pull_requests.is_empty()
+                    || app.sidebar_state.pull_requests_error.is_some()
+            });
+            assert_eq!(d.app.sidebar_state.pull_requests_error, None);
+            assert_eq!(
+                d.app.sidebar_state.forge_provider,
+                ctrlgit_core::ForgeProvider::BitbucketDataCenter
+            );
+            d.settle();
+            assert!(d.has("PULL REQUESTS"), "{:?}", d.visible_labels());
+            assert!(d.has("#12: Fix the build"), "{:?}", d.visible_labels());
+            assert!(!d.has("Add Account…"), "an account answers for the server");
+
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CheckoutPullRequest,
+            );
+            d.settle();
+            assert!(d.has("Bitbucket Data Center Pull Requests"));
+            assert!(d.has("by Ada L"), "{:?}", d.visible_labels());
+            assert!(d.has("fix -> main"), "{:?}", d.visible_labels());
+            d.click_label("Close");
+            d.settle();
+
+            // Without an account, a Data Center clone URL (`/scm/`) still says the service; what
+            // is missing is said above the list, with the way to add it.
+            d.app.config.integrations.custom_hosts.clear();
+            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            let scm_url = format!("{server}/scm/PROJ/app.git");
+            git(&repo, &["remote", "set-url", "origin", &scm_url]);
+            d.app.refresh_state();
+            d.run_until("the new remote URL to be read", |app| {
+                !app.sidebar_state.pull_requests_loading
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.remote_details
+                            .iter()
+                            .any(|x| x.fetch_url.as_deref() == Some(scm_url.as_str()))
+                    })
+            });
+            d.app.sidebar_state.pull_requests.clear();
+            d.app.load_pull_requests_async();
+            d.run_until("the server to refuse the request", |app| {
+                !app.sidebar_state.pull_requests_loading
+                    && app.sidebar_state.pull_requests_error.is_some()
+            });
+            assert_eq!(
+                d.app.sidebar_state.forge_provider,
+                ctrlgit_core::ForgeProvider::BitbucketDataCenter
+            );
+            let error = d.app.sidebar_state.pull_requests_error.clone().unwrap();
+            assert!(error.contains("Add an account for 127.0.0.1"), "{error}");
+            let note = d.app.sidebar_state.pull_requests_account_note.clone();
+            assert!(
+                note.as_deref()
+                    .is_some_and(|n| n.starts_with("No account for 127.0.0.1 in Settings")),
+                "{note:?}"
+            );
+            d.settle();
+            assert!(d.has(&note.unwrap()), "{:?}", d.visible_labels());
+            d.click_label("Add Account…");
+            d.settle();
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::Integrations
+            );
+        }
+    );
 }
 
 #[test]

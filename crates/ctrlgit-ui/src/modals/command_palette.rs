@@ -56,8 +56,10 @@ pub struct PaletteContext {
     /// HEAD is on a branch (not detached, not unborn).
     pub on_branch: bool,
     pub has_remotes: bool,
-    /// A remote of GitHub, GitLab or Azure DevOps, where a pull request can open.
+    /// A remote of GitHub, GitLab, Bitbucket or Azure DevOps, where a pull request can open.
     pub forge_remote: bool,
+    /// The repository's service is one whose CI status CtrlGit reads (not Bitbucket yet).
+    pub ci_forge: bool,
     pub local_branches: usize,
     pub has_staged: bool,
     pub has_unstaged: bool,
@@ -609,13 +611,18 @@ impl PaletteCommand {
                 Some("No bisect is running")
             }
             RefreshCiStatus if !c.has_remotes => Some(NO_REMOTE),
-            RefreshCiStatus if !c.forge_remote => Some("No GitHub, GitLab or Azure DevOps remote"),
+            RefreshCiStatus if !c.forge_remote => {
+                Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
+            }
+            RefreshCiStatus if !c.ci_forge => {
+                Some("CtrlGit does not read Bitbucket's CI status yet")
+            }
             RefreshCiStatus if !c.ci_status => {
                 Some("CI status is off: turn it on in Settings → Cloud & Forge Integrations")
             }
             CreatePullRequest if !c.on_branch => Some(DETACHED),
             CreatePullRequest if !c.forge_remote => {
-                Some("No GitHub, GitLab or Azure DevOps remote")
+                Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
             }
             SyncAllSubmodules | UpdateAllSubmodules if !c.has_submodules => Some("No submodules"),
             Redo if !c.redo_available => Some("Nothing to redo"),
@@ -1418,6 +1425,7 @@ mod tests {
             on_branch: true,
             has_remotes: true,
             forge_remote: true,
+            ci_forge: true,
             local_branches: 3,
             has_staged: true,
             has_unstaged: true,

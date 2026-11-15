@@ -475,7 +475,7 @@ impl CtrlGitApp {
                 self.set_graph_path_filter(Some(path));
                 self.active_tab = AppTab::Graph;
             }
-            SidebarAction::CheckoutPullRequest(number, head) => {
+            SidebarAction::CheckoutPullRequest(number, head, head_repo) => {
                 let provider = self.sidebar_state.forge_provider;
                 let request = if provider == ctrlgit_core::ForgeProvider::GitLab {
                     format!("MR !{number}")
@@ -483,9 +483,15 @@ impl CtrlGitApp {
                     format!("PR #{number}")
                 };
                 self.queue_local_job(&format!("Checking out {request}"), None, move |root| {
-                    ctrlgit_core::checkout_pull_request(root, provider, number, Some(&head))
-                        .map(|msg| format!("Checked out {request}: {msg}"))
-                        .map_err(|e| format!("Failed to checkout {request}: {e}"))
+                    ctrlgit_core::checkout_pull_request(
+                        root,
+                        provider,
+                        number,
+                        Some(&head),
+                        Some(&head_repo),
+                    )
+                    .map(|msg| format!("Checked out {request}: {msg}"))
+                    .map_err(|e| format!("Failed to checkout {request}: {e}"))
                 });
             }
             SidebarAction::RefreshPullRequests => {
@@ -738,6 +744,7 @@ impl CtrlGitApp {
             on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
             has_remotes: repo.is_some_and(|r| !r.remotes.is_empty()),
             forge_remote,
+            ci_forge: self.sidebar_state.forge_provider.reads_ci_status(),
             local_branches: repo.map_or(0, |r| r.branches.len()),
             has_staged: repo.is_some_and(|r| !r.working.staged.is_empty()),
             has_unstaged: repo

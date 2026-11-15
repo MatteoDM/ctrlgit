@@ -109,8 +109,9 @@ pub enum SidebarAction {
     LockWorktreePrompt(String),
     UnlockWorktree(String),
     // Forge / Pull Request Actions
-    /// A pull request's number and its source branch.
-    CheckoutPullRequest(u64, String),
+    /// A pull request's number, its source branch and the fork that branch is in (empty for
+    /// this repository; [`ctrlgit_core::forge::PullRequestItem::head_repo`]).
+    CheckoutPullRequest(u64, String, String),
     RefreshPullRequests,
     /// Show one pull request: the pull requests dialog, filtered to it.
     ShowPullRequest(u64),
@@ -433,6 +434,9 @@ pub struct SidebarState {
     pub pull_requests_loading: bool,
     pub pull_requests_loaded: bool,
     pub pull_requests_error: Option<String>,
+    /// The repository is on a Bitbucket server no account of Settings answers for: what that
+    /// means for its pull requests, said above them with the button to add one.
+    pub pull_requests_account_note: Option<String>,
     pub forge_provider: ctrlgit_core::forge::ForgeProvider,
     pub pull_requests_filter_state: Option<String>,
     pub pull_requests_limit: Option<usize>,
@@ -501,6 +505,7 @@ impl Default for SidebarState {
             pull_requests_loading: false,
             pull_requests_loaded: false,
             pull_requests_error: None,
+            pull_requests_account_note: None,
             forge_provider: ctrlgit_core::forge::ForgeProvider::None,
             pull_requests_filter_state: None,
             pull_requests_limit: None,
@@ -2544,6 +2549,16 @@ Push:  {push}"));
                 prs_header.toggle();
             }
             let (_, _, body_opt) = prs_header.body(|ui| {
+                if let Some(note) = &state.pull_requests_account_note {
+                    // Said before the list fails, with the page that fixes it.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(note).font(font_small()).color(warning())).wrap());
+                        if ui.small_button("Add Account…").on_hover_text("Settings → Cloud & Forge Integrations").clicked() {
+                            requested_action = Some(SidebarAction::OpenIntegrationsSettings);
+                        }
+                    });
+                }
                 if let Some(problem) = &state.ci_problem {
                     // Said where the marks would be, with the page that fixes it.
                     ui.horizontal_wrapped(|ui| {
@@ -2585,7 +2600,7 @@ Push:  {push}"));
                             .on_hover_text(format!("Error loading pull requests:
 {err}
 
-Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos."));
+Tip: Check network, the account in Settings → Cloud & Forge Integrations, or run 'gh auth login' / 'glab auth login' for private repos."));
                         if let Some(hint) = hint {
                             ui.add(egui::Label::new(egui::RichText::new(hint).font(font_small()).color(text_dim())).wrap());
                         }
@@ -2676,7 +2691,7 @@ Tip: Check network or run 'gh auth login' / 'glab auth login' for private repos.
                             }
 
                             if resp.double_clicked() {
-                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number, pr.head_ref.clone()));
+                                requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number, pr.head_ref.clone(), pr.head_repo.clone()));
                             } else if resp.clicked() {
                                 requested_action = Some(SidebarAction::ShowPullRequest(pr.number));
                             }
@@ -2757,7 +2772,7 @@ Right-click for options",
                             resp.context_menu(|ui| {
                                 ui.set_min_width(220.0);
                                 if ui.button(format!("\u{E182} Checkout {request_term} ({number_sign}{pr_num})")).clicked() {
-                                    requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone()));
+                                    requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone(), pr.head_repo.clone()));
                                     ui.close();
                                 }
                                 if ui.button(format!("\u{E30C} Browse All {request_term}s...")).clicked() {
@@ -3844,6 +3859,7 @@ mod tests {
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/101".to_string(),
             updated_at: "2026-11-01".to_string(),
             head_sha: String::new(),
+            head_repo: String::new(),
         };
 
         let pr_draft = ctrlgit_core::forge::PullRequestItem {
@@ -3857,6 +3873,7 @@ mod tests {
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/102".to_string(),
             updated_at: "2026-11-01".to_string(),
             head_sha: String::new(),
+            head_repo: String::new(),
         };
 
         let pr_merged = ctrlgit_core::forge::PullRequestItem {
@@ -3870,6 +3887,7 @@ mod tests {
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/100".to_string(),
             updated_at: "2026-10-15".to_string(),
             head_sha: String::new(),
+            head_repo: String::new(),
         };
 
         let prs = [pr_open.clone(), pr_draft.clone(), pr_merged.clone()];

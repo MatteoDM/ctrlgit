@@ -806,6 +806,10 @@ pub(super) fn render_prompt_modal(
                 ctrlgit_core::ForgeProvider::GitLab => "GitLab Merge Requests",
                 ctrlgit_core::ForgeProvider::GitHub => "GitHub Pull Requests",
                 ctrlgit_core::ForgeProvider::AzureDevOps => "Azure DevOps Pull Requests",
+                ctrlgit_core::ForgeProvider::Bitbucket => "Bitbucket Pull Requests",
+                ctrlgit_core::ForgeProvider::BitbucketDataCenter => {
+                    "Bitbucket Data Center Pull Requests"
+                }
                 ctrlgit_core::ForgeProvider::None => "Pull Requests",
             },
             PromptModal::AddSubmodule { .. } => "Add Submodule",
@@ -3112,11 +3116,16 @@ Commits on your local branches will not be affected."
                             ui.add_space(20.0);
                             ui.vertical_centered(|ui| {
                                 if *provider == ctrlgit_core::ForgeProvider::None {
-                                    ui.label(egui::RichText::new("No GitHub or GitLab remote detected for this repository.").color(text_secondary()));
-                                    ui.label(egui::RichText::new("Configure a GitHub or GitLab remote URL to browse and checkout Pull / Merge Requests.").font(font_small()).color(text_secondary()));
+                                    ui.label(egui::RichText::new("No GitHub, GitLab, Bitbucket or Azure DevOps remote detected for this repository.").color(text_secondary()));
+                                    ui.label(egui::RichText::new("Add a remote on one of them, or the account of your company's server in Settings → Cloud & Forge Integrations, to browse and check out Pull / Merge Requests.").font(font_small()).color(text_secondary()));
                                 } else if prs.is_empty() {
                                     ui.label(egui::RichText::new(format!("No {item_title}s found for this repository.")).color(text_secondary()));
-                                    ui.label(egui::RichText::new(format!("Fetched via `{cli_tool}` CLI or REST API.")).font(font_small()).color(text_secondary()));
+                                    let source = if provider.is_bitbucket() {
+                                        format!("Fetched from the {} REST API.", provider.name())
+                                    } else {
+                                        format!("Fetched via `{cli_tool}` CLI or REST API.")
+                                    };
+                                    ui.label(egui::RichText::new(source).font(font_small()).color(text_secondary()));
                                 } else {
                                     ui.label(egui::RichText::new(format!("No {item_title}s match the active filter ({state_filter}).")).color(text_secondary()));
                                 }
@@ -3185,8 +3194,9 @@ Commits on your local branches will not be affected."
                                                     let num = pr.number;
                                                     let prov = *provider;
                                                     let head = pr.head_ref.clone();
+                                                    let head_repo = pr.head_repo.clone();
                                                     *run = DialogRun::job(queue(format!("Checking out {item_title} {sign}{num}"), None, move |root| {
-                                                        ctrlgit_core::checkout_pull_request(root, prov, num, Some(&head))
+                                                        ctrlgit_core::checkout_pull_request(root, prov, num, Some(&head), Some(&head_repo))
                                                             .map(|msg| format!("Checked out {sign}{num}: {msg}"))
                                                             .map_err(|e| format!("Failed to checkout {sign}{num}: {e}"))
                                                     }));

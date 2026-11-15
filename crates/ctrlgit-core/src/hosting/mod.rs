@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use azure::{detect_api_version, list_collections};
+pub use bitbucket::PULL_REQUEST_LIMIT;
 pub use create_repo::{
     NewRemoteRepository, create_repository, create_repository_on_account, creation_namespaces,
     creation_namespaces_of_account, push_url,
@@ -533,6 +534,14 @@ impl HostingApi {
         self.credential != Credential::Anonymous
     }
 
+    /// The same API without the account's token: what a public repository answers anyone.
+    pub fn without_credential(&self) -> Self {
+        Self {
+            credential: Credential::Anonymous,
+            ..self.clone()
+        }
+    }
+
     /// A `GET` of `url` (absolute, or a path after [`Self::api_base`]), read as JSON.
     pub(crate) fn get_json(&self, url: &str) -> Result<serde_json::Value, HostingError> {
         let body = self.request(url, None)?;
@@ -946,6 +955,23 @@ pub fn list_namespaces(api: &HostingApi) -> Result<Listing<Namespace>, HostingEr
         HostingKind::Bitbucket => bitbucket::namespaces(api),
         _ => azure::namespaces(api),
     }
+}
+
+/// The pull requests of the Bitbucket repository `project_path` (`workspace/repo` on Bitbucket
+/// Cloud, `PROJ/repo` on Data Center) in `state_filter` (`open`, `merged`, `closed`, `all`), the
+/// most recently updated first, at most [`bitbucket::PULL_REQUEST_LIMIT`].
+pub fn bitbucket_pull_requests(
+    api: &HostingApi,
+    project_path: &str,
+    state_filter: &str,
+) -> Result<Listing<crate::forge::PullRequestItem>, HostingError> {
+    if api.kind.family() != HostingKind::Bitbucket {
+        return Err(HostingError::new(format!(
+            "{}: not a Bitbucket server",
+            api.kind.label()
+        )));
+    }
+    bitbucket::pull_requests(api, project_path, state_filter)
 }
 
 /// The repositories of `namespace`, sorted by group then name, ignoring case.

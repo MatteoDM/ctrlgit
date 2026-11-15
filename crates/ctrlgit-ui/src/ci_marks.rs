@@ -20,7 +20,8 @@ const MAX_WANTED: usize = 64;
 /// What a view shows of the CI, and what it asks for.
 #[derive(Clone, Debug, Default)]
 pub struct CiMarks {
-    /// CI status is shown: the setting is on and a remote is on GitHub, GitLab or Azure DevOps.
+    /// CI status is shown: the setting is on and a remote is on GitHub, GitLab or Azure DevOps
+    /// (Bitbucket's is not read yet).
     pub enabled: bool,
     /// The statuses known, by commit id.
     pub statuses: Arc<HashMap<String, Arc<CiStatus>>>,

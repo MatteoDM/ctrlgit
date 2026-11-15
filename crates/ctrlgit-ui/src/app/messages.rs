@@ -635,6 +635,9 @@ impl CtrlGitApp {
                 let prev_forge = self.sidebar_state.forge_provider;
                 self.sidebar_state.forge_provider = detected_forge;
                 self.repo_state = Some(natural_order(new_state));
+                // The remotes just read and the settings in memory: what the pull requests
+                // miss without an account.
+                self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
                 if detected_forge == ctrlgit_core::ForgeProvider::None {
                     self.sidebar_state.pull_requests.clear();
                     self.sidebar_state.pull_requests_loaded = false;

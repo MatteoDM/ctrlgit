@@ -106,7 +106,7 @@ impl CtrlGitApp {
     pub(crate) fn ci_status_enabled(&self) -> bool {
         self.config.forge_ci_status
             && self.repo_state.is_some()
-            && self.sidebar_state.forge_provider != ctrlgit_core::ForgeProvider::None
+            && self.sidebar_state.forge_provider.reads_ci_status()
     }
 
     /// Once a frame: takes the answers, gives the views what is known and starts the next batch

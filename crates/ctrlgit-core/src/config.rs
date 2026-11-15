@@ -381,6 +381,17 @@ impl IntegrationsConfig {
             })
     }
 
+    /// Whether an account of service `kind` answers for the server `host` (a remote's host):
+    /// one signed in with Git Credential Manager, or one with a token typed in Settings.
+    pub fn has_account_for(&self, kind: crate::hosting::HostingKind, host: &str) -> bool {
+        self.credential_manager_account(host)
+            .is_some_and(|(found, _)| found == kind)
+            || self
+                .token_accounts_for_host(host)
+                .iter()
+                .any(|(found, _)| *found == kind)
+    }
+
     /// The token saved for the server `host` (a remote's host, with or without a scheme or a
     /// port): the account whose configured host is that server, or `None`. Azure DevOps cloud
     /// also answers for its other names (`ssh.dev.azure.com`, `<org>.visualstudio.com`).
@@ -1805,6 +1816,8 @@ pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
         }
     };
     config.sanitize();
+    // The servers of the accounts, for the remotes' services: read from memory from now on.
+    crate::forge::remember_forge_hosts(&config.integrations);
     (config, problem)
 }
 
@@ -1866,6 +1879,7 @@ fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
 /// Saves `config` in `config.json`, and its secrets in the keychain ([`crate::secrets::save`]).
 pub fn save_config(config: &AppConfig) -> AppResult<()> {
     crate::secrets::save(config);
+    crate::forge::remember_forge_hosts(&config.integrations);
     let path = get_config_path();
     let json = export_config_to_string(config)?;
     let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());

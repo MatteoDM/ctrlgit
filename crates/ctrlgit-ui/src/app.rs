@@ -1697,6 +1697,7 @@ impl CtrlGitApp {
         }
         self.sidebar_state.pull_requests_loading = true;
         self.sidebar_state.pull_requests_error = None;
+        self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
         let tx = self.pull_requests_tx.clone();
         let ctx = self.repaint.clone();
         std::thread::Builder::new()
@@ -1707,6 +1708,32 @@ impl CtrlGitApp {
                 ctx.request_repaint();
             })
             .ok();
+    }
+
+    /// What the pull requests of a repository on a Bitbucket server without an account in
+    /// Settings miss: read from the remotes and the settings the app holds.
+    fn pull_requests_account_note(&self) -> Option<String> {
+        let info = self
+            .repo_state
+            .as_ref()
+            .and_then(|state| ctrlgit_core::forge::forge_remote_from_remotes(&state.remote_details))
+            .filter(|info| info.provider.is_bitbucket())?;
+        let kind = if info.provider == ctrlgit_core::ForgeProvider::Bitbucket {
+            ctrlgit_core::hosting::HostingKind::Bitbucket
+        } else {
+            ctrlgit_core::hosting::HostingKind::BitbucketDataCenter
+        };
+        if self.config.integrations.has_account_for(kind, &info.host) {
+            return None;
+        }
+        Some(if kind == ctrlgit_core::hosting::HostingKind::Bitbucket {
+            "No Bitbucket account in Settings: only a public repository's pull requests are listed. Add one, then refresh.".to_string()
+        } else {
+            format!(
+                "No account for {} in Settings: Bitbucket Data Center lists pull requests to signed-in users. Add one, then refresh.",
+                ctrlgit_core::config::forge_host_name(&info.host)
+            )
+        })
     }
 
     pub fn open_add_remote(&mut self) {
@@ -3337,50 +3364,16 @@ impl CtrlGitApp {
         })
         .or_else(|| repo.remote_details.iter().find_map(forge_of));
         let Some((provider, host, project)) = forge_info else {
-            self.set_status(format!("No GitHub, GitLab or Azure DevOps remote to open a pull request {clean_head} → {clean_base}"));
+            self.set_status(format!("No GitHub, GitLab, Bitbucket or Azure DevOps remote to open a pull request {clean_head} → {clean_base}"));
             return;
         };
-        let q = |s: &str| ctrlgit_core::forge::url_encode_component(s);
-        let path = |s: &str| {
-            s.split('/')
-                .map(ctrlgit_core::forge::url_encode_component)
-                .collect::<Vec<_>>()
-                .join("/")
-        };
-        let pr_url = match provider {
-            ctrlgit_core::forge::ForgeProvider::GitHub => {
-                format!(
-                    "https://{host}/{project}/compare/{}...{}?expand=1",
-                    path(&clean_base),
-                    path(&clean_head)
-                )
-            }
-            ctrlgit_core::forge::ForgeProvider::GitLab => format!(
-                "https://{host}/{project}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}&merge_request%5Btarget_branch%5D={}",
-                q(&clean_head),
-                q(&clean_base)
-            ),
-            ctrlgit_core::forge::ForgeProvider::AzureDevOps => {
-                let (org, proj, repo_name) = ctrlgit_core::forge::parse_azure_devops_coords(
-                    &project,
-                )
-                .unwrap_or(("".to_string(), "".to_string(), project.clone()));
-                if !org.is_empty() && !proj.is_empty() {
-                    format!(
-                        "https://{host}/{org}/{proj}/_git/{repo_name}/pullrequestcreate?sourceRef={}&targetRef={}",
-                        q(&clean_head),
-                        q(&clean_base)
-                    )
-                } else {
-                    format!(
-                        "https://{host}/{project}/pullrequestcreate?sourceRef={}&targetRef={}",
-                        q(&clean_head),
-                        q(&clean_base)
-                    )
-                }
-            }
-            ctrlgit_core::forge::ForgeProvider::None => format!("https://{host}/{project}"),
-        };
+        let pr_url = ctrlgit_core::forge::create_pull_request_url(
+            provider,
+            &host,
+            &project,
+            &clean_head,
+            &clean_base,
+        );
         self.set_status(format!(
             "Opened the browser to create a pull request: {clean_head} → {clean_base}"
         ));
