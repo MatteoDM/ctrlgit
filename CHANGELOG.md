@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Restore from Compare, a file or a whole folder**: in Compare's file list, *Restore as in
+  '<side>'* brings a file back as either side of the comparison has it (removed if that side
+  lacks it, a renamed file under that side's name), and *Restore Folder as in '<side>'* every
+  file of the comparison in a folder, after a confirmation, in a few git commands whatever their
+  number. The files end up staged.
 - **Create pull requests in the app** (GitHub and GitHub Enterprise, GitLab and GitLab
   Self-Managed, Bitbucket Cloud and Data Center, Azure DevOps and Azure DevOps Server).
   *Create Pull Request…* in a branch's menu, on dropping a branch on another and in the command

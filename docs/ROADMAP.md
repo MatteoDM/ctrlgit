@@ -64,8 +64,6 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
-- [ ] Ripristino di un file da Compare (i due lati di un confronto) e da più file insieme: oggi
-  *Restore This Version* c'è per un file alla volta nei file di un commit e nella History.
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
 - [ ] AI oltre al messaggio di commit e ai conflitti: spiegare un commit, scrivere la
   descrizione di una PR (GitKraken AI).

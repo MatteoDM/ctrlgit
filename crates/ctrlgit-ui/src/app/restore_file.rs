@@ -63,6 +63,17 @@ impl CtrlGitApp {
         }
     }
 
+    /// `paths` back as `rev` has them, the ones it lacks removed: one file as
+    /// [`Self::restore_file_version`] does it; several always asked first, whatever the
+    /// setting, since a folder or a comparison can hold many files with work in them.
+    pub(crate) fn restore_files_version(&mut self, rev: String, paths: Vec<String>) {
+        match paths.as_slice() {
+            [] => {}
+            [path] => self.restore_file_version(rev, path.clone(), true),
+            _ => self.request_destructive(DestructiveAction::RestoreFiles { rev, paths }),
+        }
+    }
+
     /// A file of the commit shown, back as the commit has it or, `before`, as its first parent
     /// had it (removed, for a file the commit added).
     pub(super) fn restore_commit_file(&mut self, file: FileChange, before: bool) {

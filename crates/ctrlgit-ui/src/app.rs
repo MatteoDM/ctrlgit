@@ -1976,7 +1976,8 @@ impl CtrlGitApp {
             | DestructiveAction::DeleteTags { .. }
             | DestructiveAction::DeleteRemoteBranches { .. }
             | DestructiveAction::ForceUnlockLfs { .. }
-            | DestructiveAction::ForceRemoveWorktree { .. } => true,
+            | DestructiveAction::ForceRemoveWorktree { .. }
+            | DestructiveAction::RestoreFiles { .. } => true,
         };
         if confirm {
             self.prompt_modal = Some(PromptModal::DestructiveConfirm { action });
@@ -1998,7 +1999,7 @@ impl CtrlGitApp {
             // On the server: nothing shown here changes.
             DestructiveAction::ForceUnlockLfs { .. } => None,
             // From a commit or a file's history, which stay on screen.
-            DestructiveAction::RestoreFile { .. } => None,
+            DestructiveAction::RestoreFile { .. } | DestructiveAction::RestoreFiles { .. } => None,
             _ => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;

@@ -2114,6 +2114,8 @@ impl CtrlGitApp {
         ui.separator();
 
         let active_path = self.compare_selected_file.as_ref().map(|f| f.path.clone());
+        let sides = self.compare_restore_sides();
+        let mut restore: Option<(String, Vec<String>)> = None;
         let mut file_to_select = None;
         let mut folder_to_toggle = None;
         let mut path_to_edit: Option<String> = None;
@@ -2179,6 +2181,32 @@ impl CtrlGitApp {
                                     path_to_reveal = Some(path.clone());
                                     ui.close();
                                 }
+                                if !sides.is_empty() {
+                                    ui.separator();
+                                }
+                                for (rev, label) in &sides {
+                                    if ui
+                                        .button(format!(
+                                            "Restore Folder as in '{label}' ({files} file{})",
+                                            if *files == 1 { "" } else { "s" }
+                                        ))
+                                        .on_hover_text(format!(
+                                            "Brings every file of the comparison in '{path}' back as '{label}' has it, staged; the ones '{label}' lacks are removed"
+                                        ))
+                                        .clicked()
+                                    {
+                                        let prefix = format!("{path}/");
+                                        let paths = self
+                                            .compare_files
+                                            .iter()
+                                            .filter(|f| f.path.starts_with(&prefix))
+                                            .flat_map(compare_restore_paths)
+                                            .collect();
+                                        restore = Some((rev.clone(), paths));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
                                 if ui
                                     .button(format!("Filter Graph by Folder '{}'", path))
                                     .clicked()
@@ -2197,7 +2225,7 @@ impl CtrlGitApp {
                             let file = &self.compare_files[*idx];
                             let selected = active_path.as_deref() == Some(file.path.as_str());
                             let resp = paint_file_row(ui, name, &file.status, *depth, selected);
-                            match file_row_menu(&resp, file) {
+                            match file_row_menu(&resp, file, &sides) {
                                 Some(CompareFileMenuAction::JumpToDiff) => {
                                     file_to_select = Some(file.clone());
                                 }
@@ -2209,6 +2237,9 @@ impl CtrlGitApp {
                                 }
                                 Some(CompareFileMenuAction::FilterGraph(p)) => {
                                     path_to_filter = Some(p);
+                                }
+                                Some(CompareFileMenuAction::Restore(rev, paths)) => {
+                                    restore = Some((rev, paths));
                                 }
                                 None => {}
                             }
@@ -2235,7 +2266,7 @@ impl CtrlGitApp {
                     let file = &self.compare_files[idx];
                     let selected = active_path.as_deref() == Some(file.path.as_str());
                     let resp = paint_file_row(ui, &file.display_path(), &file.status, 0, selected);
-                    match file_row_menu(&resp, file) {
+                    match file_row_menu(&resp, file, &sides) {
                         Some(CompareFileMenuAction::JumpToDiff) => {
                             file_to_select = Some(file.clone());
                         }
@@ -2247,6 +2278,9 @@ impl CtrlGitApp {
                         }
                         Some(CompareFileMenuAction::FilterGraph(p)) => {
                             path_to_filter = Some(p);
+                        }
+                        Some(CompareFileMenuAction::Restore(rev, paths)) => {
+                            restore = Some((rev, paths));
                         }
                         None => {}
                     }
@@ -2278,7 +2312,33 @@ impl CtrlGitApp {
             self.set_graph_path_filter(Some(path));
             self.active_tab = AppTab::Graph;
         }
+        if let Some((rev, paths)) = restore {
+            self.restore_files_version(rev, paths);
+        }
     }
+
+    /// The sides of the comparison shown that files can be brought back from: each commit
+    /// side, with the name it was asked by (`main`, `HEAD~1`); never the working tree.
+    pub(super) fn compare_restore_sides(&self) -> Vec<(String, String)> {
+        let (Some((base, target)), Some((base_name, target_name))) =
+            (self.compare_revs.as_ref(), self.compare_last_key.as_ref())
+        else {
+            return Vec::new();
+        };
+        [(base, base_name), (target, target_name)]
+            .into_iter()
+            .filter(|(rev, _)| rev.as_str() != ctrlgit_core::ops::WORKING_TREE)
+            .map(|(rev, name)| (rev.clone(), name.clone()))
+            .collect()
+    }
+}
+
+/// The paths a file of the comparison is restored by: its path, and the old one of a rename,
+/// so that either side comes back whole (one name written, the other removed).
+fn compare_restore_paths(file: &FileChange) -> Vec<String> {
+    std::iter::once(file.path.clone())
+        .chain(file.old_path.clone())
+        .collect()
 }
 
 impl CtrlGitApp {
@@ -2734,10 +2794,16 @@ enum CompareFileMenuAction {
     OpenInEditor(String),
     RevealInFolder(String),
     FilterGraph(String),
+    /// Bring these paths back as this revision has them.
+    Restore(String, Vec<String>),
 }
 
-/// A file row's right-click menu.
-fn file_row_menu(resp: &egui::Response, file: &FileChange) -> Option<CompareFileMenuAction> {
+/// A file row's right-click menu; `sides` are the commits it can be restored from.
+fn file_row_menu(
+    resp: &egui::Response,
+    file: &FileChange,
+    sides: &[(String, String)],
+) -> Option<CompareFileMenuAction> {
     let mut action = if resp.clicked() {
         Some(CompareFileMenuAction::JumpToDiff)
     } else {
@@ -2762,6 +2828,25 @@ fn file_row_menu(resp: &egui::Response, file: &FileChange) -> Option<CompareFile
         {
             action = Some(CompareFileMenuAction::FilterGraph(file.path.clone()));
             ui.close();
+        }
+        if !sides.is_empty() {
+            ui.separator();
+        }
+        for (rev, label) in sides {
+            if ui
+                .button(format!("Restore as in '{label}'"))
+                .on_hover_text(format!(
+                    "Brings '{}' back as '{label}' has it, staged; removed if '{label}' does not have it",
+                    file.path
+                ))
+                .clicked()
+            {
+                action = Some(CompareFileMenuAction::Restore(
+                    rev.clone(),
+                    compare_restore_paths(file),
+                ));
+                ui.close();
+            }
         }
         ui.separator();
         if ui.button("Copy File Path").clicked() {

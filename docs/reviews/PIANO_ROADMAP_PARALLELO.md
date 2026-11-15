@@ -177,6 +177,18 @@ scelta (roadmap).
 - Filone B, build (15/11/2026): numeri assegnati dalla principale (B 252); clippy in
   `target/clippy-filone-b`, perché con clippy gli override di profilo non cambiano l'hash.
 
+- Sessione principale, ripristino da Compare (15/11/2026, mentre il filone D aspettava il via):
+  *Restore as in '<lato>'* nel menu di un file della lista di Compare e *Restore Folder as in
+  '<lato>' (N files)* in quello di una cartella; i lati sono i commit del confronto con il nome
+  chiesto (`HEAD~1`, `main`), mai il working tree. "Più file insieme" è la cartella: la lista
+  di Compare non ha la selezione multipla e una nuova costerebbe più del caso. Un file del lato
+  che manca si toglie (`remove_if_absent`), un rinominato porta anche il nome vecchio, così il
+  lato torna intero. Un file solo segue la regola di sempre (chiede solo se ha modifiche); più
+  file chiedono sempre, con i nomi. Core: `ops::restore_files_from`, a lotti
+  (`command_line_batches`): `ls-tree`, `ls-files` per i file assenti, `restore`, al più 3 processi
+  per lotto. Niente comando di palette: l'azione è su una riga scelta col tasto destro, come le
+  altre del menu della lista.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |

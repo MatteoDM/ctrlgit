@@ -89,6 +89,113 @@ pub fn restore_file_from(
     Ok(restored)
 }
 
+/// What [`restore_files_from`] did: the files written as the revision has them, and the ones
+/// it lacks that were removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoredFiles {
+    pub written: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+/// [`restore_file_from`] for many files at once (a folder, a whole comparison): a few git
+/// processes whatever their number, not two per file. With `remove_if_absent` a file `rev`
+/// doesn't have is removed when it is tracked, and left alone when it is neither in `rev` nor
+/// in the index (nothing to do); without it, such a file refuses the whole restore.
+///
+/// Refused, with nothing changed: a revision that reads as an option, a file in conflict, a
+/// path that is a folder or a submodule in `rev`.
+pub fn restore_files_from(
+    root: &str,
+    rev: &str,
+    paths: &[String],
+    remove_if_absent: bool,
+) -> AppResult<RestoredFiles> {
+    not_an_option(rev, "revision")?;
+    let mut paths: Vec<String> = paths.to_vec();
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        return Ok(RestoredFiles::default());
+    }
+    let conflicted: std::collections::HashSet<String> =
+        get_unresolved_conflict_paths(root)?.into_iter().collect();
+    if let Some(path) = paths.iter().find(|p| conflicted.contains(*p)) {
+        return Err(AppError::General(format!(
+            "'{path}' is in conflict: resolve it, or abort the operation in progress, before restoring it."
+        )));
+    }
+    // What `rev` has at each path, one `git ls-tree` per command line.
+    let mut kinds: std::collections::HashMap<String, String> = Default::default();
+    for batch in command_line_batches(&paths) {
+        let mut args = vec!["ls-tree", "-z", rev, "--"];
+        args.extend(batch.iter().map(String::as_str));
+        let output = git_exec_bytes(root, &args)?;
+        for record in output.split(|b| *b == 0) {
+            let Ok(record) = std::str::from_utf8(record) else {
+                continue;
+            };
+            if let Some((meta, name)) = record.split_once('\t')
+                && let Some(kind) = meta.split(' ').nth(1)
+            {
+                kinds.insert(name.to_string(), kind.to_string());
+            }
+        }
+    }
+    if let Some((path, kind)) = paths
+        .iter()
+        .find_map(|p| kinds.get(p).filter(|k| *k != "blob").map(|k| (p, k)))
+    {
+        return Err(AppError::General(if kind == "tree" {
+            format!("'{path}' is a folder in '{rev}', not a file.")
+        } else {
+            format!("'{path}' is a submodule in '{rev}': update the submodule instead.")
+        }));
+    }
+    let (written, absent): (Vec<String>, Vec<String>) =
+        paths.into_iter().partition(|p| kinds.contains_key(p));
+    if !absent.is_empty() && !remove_if_absent {
+        return Err(AppError::General(format!(
+            "'{rev}' has no file '{}'{}.",
+            absent[0],
+            match absent.len() {
+                1 => String::new(),
+                n => format!(" (and {} more)", n - 1),
+            }
+        )));
+    }
+    // A file `rev` lacks is removed only when it is tracked: `git restore` refuses a pathspec
+    // that matches nothing.
+    let mut removed = Vec::new();
+    for batch in command_line_batches(&absent) {
+        let mut args = vec!["ls-files".to_string(), "-z".into(), "--".into()];
+        args.extend(batch.iter().map(|p| format!(":(literal){p}")));
+        let output = git_exec_bytes(root, &args)?;
+        removed.extend(
+            output
+                .split(|b| *b == 0)
+                .filter_map(|p| std::str::from_utf8(p).ok())
+                .filter(|p| !p.is_empty())
+                .map(str::to_string),
+        );
+    }
+    removed.sort();
+    removed.dedup();
+    let source = format!("--source={rev}");
+    let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
+    for batch in command_line_batches(&all) {
+        let mut args = vec![
+            "restore".to_string(),
+            source.clone(),
+            "--staged".into(),
+            "--worktree".into(),
+            "--".into(),
+        ];
+        args.extend(batch.iter().map(|p| format!(":(literal){p}")));
+        git_exec(root, &args)?;
+    }
+    Ok(RestoredFiles { written, removed })
+}
+
 /// Saves `path` as `rev` has it to `destination`, as a checkout would write it
 /// (`git cat-file --filters`: line endings and `smudge` filters such as Git LFS's, so an LFS
 /// file is saved with its content, not its pointer). Nothing in the repository changes.

@@ -59,6 +59,12 @@ pub enum DestructiveAction {
         path: String,
         remove_if_absent: bool,
     },
+    /// Several files brought back as `rev` has them, staged, over their uncommitted changes;
+    /// the ones `rev` lacks removed (`ops::restore_files_from`).
+    RestoreFiles {
+        rev: String,
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -505,6 +511,17 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             },
             "Restore file",
         ),
+        DestructiveAction::RestoreFiles { rev, paths } => {
+            let short = super::restore_file::short_rev(rev);
+            (
+                format!(
+                    "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. This cannot be undone.",
+                    paths.len(),
+                    listed_names(paths)
+                ),
+                "Restore files",
+            )
+        }
     }
 }
 
@@ -626,6 +643,20 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
                     format!("Removed '{path}', as {short} has no such file")
                 }
                 Err(e) => format!("Restore of '{path}' failed: {e}"),
+            }
+        }
+        DestructiveAction::RestoreFiles { rev, paths } => {
+            let short = super::restore_file::short_rev(rev);
+            match ctrlgit_core::ops::restore_files_from(repo_root, rev, paths, true) {
+                Ok(done) if done.removed.is_empty() => {
+                    format!("Restored {} files as {short} has them", done.written.len())
+                }
+                Ok(done) => format!(
+                    "Restored {} files as {short} has them and removed {} it does not have",
+                    done.written.len(),
+                    done.removed.len()
+                ),
+                Err(e) => format!("Restore of {} files failed: {e}", paths.len()),
             }
         }
     }
@@ -800,6 +831,7 @@ pub(super) fn render_prompt_modal(
                 DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
                 DestructiveAction::ForceRemoveWorktree { .. } => "Force Remove Worktree",
                 DestructiveAction::RestoreFile { .. } => "Restore File",
+                DestructiveAction::RestoreFiles { .. } => "Restore Files",
             },
             PromptModal::LocallyIgnoredFiles { .. } => "Locally Ignored Files (update-index)",
             PromptModal::CommitDropAction { .. } => "Combine Commits (Squash / Fixup)",

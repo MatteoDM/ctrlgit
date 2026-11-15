@@ -1,7 +1,9 @@
 //! A file restored as a revision has it, as `git checkout <rev> -- <path>` leaves it, and a
 //! version of a file saved elsewhere through the filters of a checkout.
 
-use ctrlgit_core::ops::{RestoredFile, restore_file_from, save_file_at_revision};
+use ctrlgit_core::ops::{
+    RestoredFile, RestoredFiles, restore_file_from, restore_files_from, save_file_at_revision,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -268,4 +270,107 @@ fn a_saved_version_of_a_path_with_spaces_and_accents() {
     save_file_at_revision(repo.root(), &first, "dir with space/café.txt", out).unwrap();
 
     assert_eq!(fs::read_to_string(out).unwrap(), "première\n");
+}
+
+/// Many files at once, as a commit has them: written, removed when the commit lacks them, and
+/// as `git checkout <rev> -- <paths>` leaves them, in a few git processes.
+#[test]
+fn many_files_are_restored_as_a_revision_has_them_in_a_few_processes() {
+    let repo = Repo::new("many");
+    repo.write("src/a.txt", "a1\n");
+    repo.write("src/b.txt", "b1\n");
+    repo.write("src/old name.txt", "old\n");
+    let first = repo.commit("first");
+    repo.write("src/a.txt", "a2\n");
+    repo.write("src/b.txt", "b2\n");
+    repo.write("src/added.txt", "added\n");
+    repo.git(&["mv", "src/old name.txt", "src/new name.txt"]);
+    repo.commit("second");
+    repo.write("src/b.txt", "b uncommitted\n");
+
+    let paths: Vec<String> = [
+        "src/a.txt",
+        "src/b.txt",
+        "src/added.txt",
+        "src/old name.txt",
+        "src/new name.txt",
+        "src/never.txt",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    ctrlgit_core::clear_git_command_log();
+    let done = restore_files_from(repo.root(), &first, &paths, true).unwrap();
+    let runs = ctrlgit_core::get_git_command_log()
+        .iter()
+        .filter(|e| e.repo_path.contains("ctrlgit_restore_many"))
+        .count();
+    assert!(runs <= 5, "a few processes, not two per file: {runs}");
+    assert_eq!(
+        done,
+        RestoredFiles {
+            written: vec![
+                "src/a.txt".into(),
+                "src/b.txt".into(),
+                "src/old name.txt".into()
+            ],
+            removed: vec!["src/added.txt".into(), "src/new name.txt".into()],
+        },
+        "src/never.txt is in neither: nothing to do"
+    );
+    assert_eq!(repo.read("src/a.txt"), "a1\n");
+    assert_eq!(
+        repo.read("src/b.txt"),
+        "b1\n",
+        "uncommitted changes replaced"
+    );
+    assert_eq!(repo.read("src/old name.txt"), "old\n");
+    assert!(!repo.0.join("src/added.txt").exists());
+    assert!(!repo.0.join("src/new name.txt").exists());
+    // Staged as restored, as `git checkout <rev> -- <paths>` leaves them.
+    let staged = repo.git(&["diff", "--cached", "--name-status", "HEAD"]);
+    for line in ["M\tsrc/a.txt", "M\tsrc/b.txt", "D\tsrc/added.txt"] {
+        assert!(staged.contains(line), "{line} in {staged}");
+    }
+    assert!(
+        repo.git(&["diff", "--name-only"]).is_empty(),
+        "nothing unstaged"
+    );
+}
+
+#[test]
+fn a_restore_of_many_files_refuses_what_it_cannot_do_and_changes_nothing() {
+    let repo = Repo::new("many_refused");
+    repo.write("a.txt", "a1\n");
+    repo.write("dir/x.txt", "x\n");
+    let first = repo.commit("first");
+    repo.write("a.txt", "a2\n");
+    repo.write("b.txt", "b\n");
+    repo.commit("second");
+
+    // A file the revision lacks, without removing: refused.
+    let err = restore_files_from(
+        repo.root(),
+        &first,
+        &["a.txt".into(), "b.txt".into()],
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("has no file 'b.txt'"), "{err}");
+    assert_eq!(repo.read("a.txt"), "a2\n", "nothing changed");
+    // A folder: refused.
+    let err = restore_files_from(repo.root(), &first, &["a.txt".into(), "dir".into()], true)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is a folder"), "{err}");
+    assert_eq!(repo.read("a.txt"), "a2\n", "nothing changed");
+    assert!(repo.status().is_empty());
+    // A revision that reads as an option.
+    assert!(restore_files_from(repo.root(), "--orphan", &["a.txt".into()], true).is_err());
+    // Nothing to restore: nothing runs.
+    assert_eq!(
+        restore_files_from(repo.root(), &first, &[], true).unwrap(),
+        RestoredFiles::default()
+    );
 }

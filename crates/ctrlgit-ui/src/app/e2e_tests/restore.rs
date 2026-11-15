@@ -267,3 +267,80 @@ fn e2e_a_version_of_the_file_history_is_restored_from_its_menu() {
         }
     );
 }
+
+/// Compare's file list brings a file, or every file of a folder, back as either side of the
+/// comparison has it: one file at once, several after a confirmation that names them.
+#[test]
+fn e2e_compare_restores_a_file_and_a_folder_as_either_side_has_them() {
+    run_isolated!(
+        "e2e_compare_restores_a_file_and_a_folder_as_either_side_has_them",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(repo.join("top")).expect("top");
+            fs::create_dir_all(repo.join("dir")).expect("dir");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            for (key, value) in [
+                ("user.name", "T"),
+                ("user.email", "t@example.invalid"),
+                ("core.autocrlf", "false"),
+            ] {
+                git(&repo, &["config", key, value]);
+            }
+            fs::write(repo.join("top/a.txt"), "a1\n").unwrap();
+            fs::write(repo.join("dir/b.txt"), "b1\n").unwrap();
+            fs::write(repo.join("dir/c.txt"), "c1\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "first"]);
+            fs::write(repo.join("top/a.txt"), "a2\n").unwrap();
+            fs::write(repo.join("dir/b.txt"), "b2\n").unwrap();
+            fs::write(repo.join("dir/new.txt"), "new\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "second"]);
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            open_compare(&mut d);
+
+            // One file, with nothing uncommitted: restored at once, staged.
+            d.context_click_label("a.txt");
+            assert!(d.has("Restore as in 'HEAD'"), "{:?}", d.visible_labels());
+            d.click_label("Restore as in 'HEAD~1'");
+            d.run_until("the restore", |app| app.local_jobs_pending == 0);
+            d.settle();
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "one clean file is not asked about"
+            );
+            assert_eq!(fs::read_to_string(repo.join("top/a.txt")).unwrap(), "a1\n");
+
+            // A folder: its files of the comparison, after a confirmation.
+            d.context_click_label("dir");
+            d.click_label("Restore Folder as in 'HEAD~1' (2 files)");
+            assert!(matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::RestoreFiles { paths, .. }
+                }) if paths.len() == 2
+            ));
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "b2\n");
+            d.context_click_label("dir");
+            d.click_label("Restore Folder as in 'HEAD~1' (2 files)");
+            d.click_label("Restore files");
+            d.run_until("the restore", |app| app.local_jobs_pending == 0);
+            assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), "b1\n");
+            assert!(
+                !repo.join("dir/new.txt").exists(),
+                "HEAD~1 has no dir/new.txt"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/c.txt")).unwrap(),
+                "c1\n",
+                "a file not in the comparison is left alone"
+            );
+        }
+    );
+}
