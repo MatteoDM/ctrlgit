@@ -53,10 +53,10 @@ Sicurezza e flusso:
   nella palette e nei menu.
 - [ ] **Più repository insieme** (GitKraken *Workspaces*, SourceTree): fetch e stato di tutti i
   repository di un gruppo della sidebar (avanti, indietro, modifiche) in una vista.
-- [ ] **Integrazione col sistema**: *Open in CtrlGit* nel menu contestuale di Esplora risorse
-  (l'installer oggi non scrive nulla nel registro per questo) e una cartella trascinata sulla
-  finestra che si apre come repository (Fork, GitKraken). Da riga di comando `ctrlgit <cartella>`
-  c'è già.
+- [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
+  CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
+  Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
+  processi: named pipe o socket).
 
 ### Bassa priorità
 

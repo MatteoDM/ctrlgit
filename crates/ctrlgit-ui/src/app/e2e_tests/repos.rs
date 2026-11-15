@@ -356,6 +356,76 @@ fn e2e_startup_reopens_the_tabs_and_says_which_are_gone() {
     );
 }
 
+/// A folder dragged onto the window opens its repository (Fork, GitKraken), and so does a folder
+/// given on the command line, as Explorer's *Open in CtrlGit* gives it.
+#[test]
+fn e2e_a_folder_dropped_on_the_window_opens_its_repository() {
+    run_isolated!(
+        "e2e_a_folder_dropped_on_the_window_opens_its_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let new_repo = |name: &str| {
+                let path = area.join(name);
+                fs::create_dir_all(path.join("sub")).unwrap();
+                git(&path, &["init", "-q", "-b", "main"]);
+                path
+            };
+            let canonical =
+                |path: &Path| canonical_path(path).unwrap().to_string_lossy().into_owned();
+            let (second, third) = (new_repo("second"), new_repo("third"));
+            let plain = area.join("plain");
+            fs::create_dir_all(&plain).unwrap();
+            let mut d = Driver::open(&repo);
+
+            // While it is dragged over the window, the window says what a drop does.
+            d.step_with(Vec::new(), |input| {
+                input.hovered_files = vec![egui::HoveredFile {
+                    path: Some(second.clone()),
+                    ..Default::default()
+                }];
+            });
+            assert!(
+                d.has("Drop a folder to open it as a repository"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // A subfolder opens its repository; a folder in none and a file are named.
+            d.drop_paths(&[second.join("sub"), plain.clone(), repo.join("a.txt")]);
+            d.settle();
+            assert_eq!(d.app.repo_root, canonical(&second));
+            assert_eq!(d.app.open_repo_tabs.len(), 2);
+            let status = d.app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("Not opened: ")
+                        && m.contains("plain")
+                        && m.contains("a.txt")),
+                "{status:?}"
+            );
+            assert!(!d.has("Drop a folder to open it as a repository"));
+
+            // Several folders: each is a tab, the first one is shown.
+            d.drop_paths(&[repo.clone(), third.clone()]);
+            d.settle();
+            assert_eq!(d.app.repo_root, canonical(&repo));
+            assert_eq!(
+                d.app.open_repo_tabs,
+                [canonical(&repo), canonical(&second), canonical(&third)]
+            );
+
+            // `ctrlgit <subfolder>` opens the repository the folder is in.
+            let app = CtrlGitApp::started(
+                &egui::Context::default(),
+                Some(third.join("sub")),
+                CtrlGitConfig::default(),
+            );
+            assert_eq!(app.repo_root, canonical(&third));
+        }
+    );
+}
+
 #[test]
 fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
     run_isolated!(

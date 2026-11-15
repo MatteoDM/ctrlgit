@@ -997,10 +997,17 @@ impl CtrlGitApp {
         crate::theme::apply_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;
 
+        // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the
+        // repository: a probe when it is the repository's own folder, else one git.
         let given = initial_repo
             .as_ref()
             .and_then(|p| canonical_path(p).ok())
-            .map(|p| p.to_string_lossy().to_string());
+            .map(|p| {
+                let root = ctrlgit_core::git::discover::find_repo_root(&p)
+                    .and_then(|root| canonical_path(&root).ok())
+                    .unwrap_or(p);
+                root.to_string_lossy().to_string()
+            });
         let startup = repo_tabs::startup_tabs(given, &config, |repo| {
             std::path::Path::new(repo).join(".git").exists()
         });
@@ -3974,6 +3981,8 @@ impl eframe::App for CtrlGitApp {
         if self.reads_pending > 0 {
             ctx.set_cursor_icon(egui::CursorIcon::Progress);
         }
+
+        self.paint_drop_hint(&ctx);
 
         // Keyboard Shortcuts
         self.handle_shortcuts(ui, &mut next_open_repo, &mut next_close_tab);

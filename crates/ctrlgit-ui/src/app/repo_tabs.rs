@@ -347,6 +347,91 @@ impl CtrlGitApp {
         }
     }
 
+    /// Folders dropped on the window open as repositories, as in Fork and GitKraken: the
+    /// repository each is in becomes a tab, and the first one is shown (the others open when
+    /// their tab is clicked). A file, or a folder in no repository, is named in the status bar.
+    /// Runs only on the frame of a drop: the folders are looked at then, never per frame.
+    pub(super) fn open_dropped_folders(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        let mut repositories: Vec<String> = Vec::new();
+        let mut refused = Vec::new();
+        for path in dropped {
+            let root = path
+                .is_dir()
+                .then(|| ctrlgit_core::git::discover::find_repo_root(&path))
+                .flatten()
+                .map(|root| {
+                    canonical_path(&root)
+                        .unwrap_or(root)
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            match root {
+                Some(root) if !repositories.contains(&root) => repositories.push(root),
+                Some(_) => {}
+                None => refused.push(path.display().to_string()),
+            }
+        }
+        let refused = (!refused.is_empty()).then(|| {
+            format!(
+                "Not opened: {} (drop the folder of a Git repository)",
+                refused.join(", ")
+            )
+        });
+        let Some((first, others)) = repositories.split_first() else {
+            if let Some(message) = refused {
+                self.set_status(message);
+            }
+            return;
+        };
+        for other in others {
+            if !self.open_repo_tabs.contains(other) {
+                self.open_repo_tabs.push(other.clone());
+            }
+        }
+        self.open_repository(first.clone());
+        if let Some(message) = refused {
+            self.status_after_refresh = Some(message.clone());
+            self.set_status(message);
+        }
+    }
+
+    /// While files are dragged over the window: says what dropping them does.
+    pub(super) fn paint_drop_hint(&self, ctx: &egui::Context) {
+        if ctx.input(|input| input.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("ctrlgit_drop_hint"),
+        ));
+        painter.rect_filled(rect, 0.0, bg_primary().gamma_multiply(0.85));
+        painter.rect_stroke(
+            rect.shrink(6.0),
+            CornerRadius::same(crate::theme::RADIUS_ROW),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Drop a folder to open it as a repository",
+            font_body(),
+            text_bright(),
+        );
+    }
+
     /// Keeps the open tabs in the settings, in order, for the next start: only the repositories
     /// (a folder opened at startup that is not one shows the first screen, and is not reopened).
     /// A probe per tab, on opening or closing one, never per frame.

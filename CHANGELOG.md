@@ -201,6 +201,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *File → Check for Updates* (and *File: Check for Updates* in the palette) looks at once and says
   what it found. *Settings → General → Startup & Updates → Check for new versions*
   (`ctrlgit.updates.check`, on by default) turns the daily look off.
+- **Folders dropped on the window open as repositories**, as in Fork and GitKraken: the
+  repository each folder is in becomes a tab, and the first one is shown; a file, or a folder in
+  no repository, is named in the status bar. On Linux this needs X11 (the windowing library
+  receives no drops under Wayland).
+- **Open in CtrlGit in Explorer.** The Windows installer adds *Open in CtrlGit* to the context menu
+  of a folder and of a folder's background (on Windows 11 under *Show more options*), ticked by
+  default; it is the current user's for an install for me only, every user's for an install for
+  all users, and the uninstaller removes it. A folder inside a repository, given there or on the
+  command line (`ctrlgit <folder>`), opens that repository.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

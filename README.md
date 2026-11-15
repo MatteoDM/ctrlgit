@@ -246,7 +246,7 @@ Download the file for your system from the [latest release](https://github.com/M
 
 | System | File | How |
 |---|---|---|
-| **Windows** (x64) | `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` | Run it and keep **Install for me only**: it installs into `%LOCALAPPDATA%\Programs\CtrlGit` with a Start menu entry and an uninstall entry under *Installed apps*, and **needs no administrator rights**. *Install for all users* puts it in `Program Files` and asks for them. Silent installs: `/VERYSILENT /CURRENTUSER` (or `/ALLUSERS`). |
+| **Windows** (x64) | `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` | Run it and keep **Install for me only**: it installs into `%LOCALAPPDATA%\Programs\CtrlGit` with a Start menu entry and an uninstall entry under *Installed apps*, and **needs no administrator rights**. *Install for all users* puts it in `Program Files` and asks for them. It also adds **Open in CtrlGit** to Explorer's context menu of folders (a task you can untick; for every user with *Install for all users*). Silent installs: `/VERYSILENT /CURRENTUSER` (or `/ALLUSERS`; `/TASKS=""` leaves the menu out). |
 | Windows, portable | `ctrlgit-vX.Y.Z-windows-x86_64-portable.zip` | Unzip anywhere and run `ctrlgit.exe`; nothing is installed. |
 | **macOS** (Apple Silicon / Intel) | `ctrlgit-vX.Y.Z-macos-arm64.dmg` / `-macos-x86_64.dmg` | Open it and drag **CtrlGit** onto *Applications* (or into `~/Applications`, which needs no administrator password). |
 | **Debian / Ubuntu** | `ctrlgit-vX.Y.Z-linux-<arch>.deb` | `sudo apt install ./ctrlgit-vX.Y.Z-linux-x86_64.deb` |

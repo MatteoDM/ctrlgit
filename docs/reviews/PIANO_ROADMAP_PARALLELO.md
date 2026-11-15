@@ -202,6 +202,23 @@ scelta (roadmap).
   risultato. Solo la finestra di `CtrlGitApp::new` controlla da sé: i test mai (lettura
   sostituibile, `UpdateCheck::fetch`). Impostazione `ctrlgit.updates.check` (accesa) nella scheda
   *Startup & Updates* di *General*.
+- Filone D, integrazione col sistema (15/11/2026): una cartella trascinata sulla finestra apre il
+  repository in cui sta (anche da una sottocartella, come il selettore di cartelle), in una
+  scheda; con più cartelle tutte diventano schede e si mostra la prima (le altre si aprono al
+  clic, con il controllo di fiducia); un file o una cartella fuori da un repository si nominano
+  nella barra di stato. Mentre si trascina, un velo dice *Drop a folder to open it as a
+  repository*. Le cartelle si guardano solo nel frame del drop. Su Linux solo X11: winit 0.30 non
+  riceve drop sotto Wayland (scritto nella guida). `ctrlgit <cartella>` apre ora il repository
+  della cartella (prima la sottocartella stessa). Installer Windows: compito *Open in CtrlGit*
+  spuntato di default, `Directory\shell\CtrlGit` ("%1") e `Directory\Background\shell\CtrlGit`
+  ("%V") sotto la radice **`HKA`** di Inno (decisione di Matteo: HKCU con l'installazione per
+  l'utente, HKLM con quella per tutti), tolti con `uninsdeletekey`; su Windows 11 sotto *Mostra
+  altre opzioni* (il menu nuovo vuole un pacchetto MSIX firmato). Script compilato con ISCC; non
+  installato qui per non toccare il CtrlGit installato di Matteo (stesso AppId). macOS e Linux:
+  nessuna voce di menu, una nota nella guida (riga di comando, script di Nautilus, service menu di
+  Dolphin); niente `MimeType=inode/directory` nel `.desktop`, che farebbe aprire le cartelle con
+  CtrlGit in alcuni desktop. Resta aperto (roadmap): con CtrlGit già aperto si apre una seconda
+  finestra.
 
 ## 4. Merge su main
 
