@@ -1,0 +1,89 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo check *)",
+      "Bash(cargo build *)",
+      "Bash(cargo test *)",
+      "Bash(cargo clippy *)",
+      "Bash(cargo fmt *)",
+      "Bash(cargo metadata *)",
+      "Bash(cargo tree *)",
+      "Bash(cargo deny check *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git worktree list *)",
+      "Bash(git rev-parse *)",
+      "Bash(gh run list *)",
+      "Bash(gh run view *)",
+      "Bash(gh release view *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr checks *)",
+      "PowerShell(cargo check *)",
+      "PowerShell(cargo build *)",
+      "PowerShell(cargo test *)",
+      "PowerShell(cargo clippy *)",
+      "PowerShell(cargo fmt *)",
+      "PowerShell(git status *)",
+      "PowerShell(git diff *)",
+      "PowerShell(git log *)",
+      "PowerShell(git show *)"
+    ],
+    "ask": [
+      "Bash(git push *--force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push *--tags*)",
+      "Bash(git push *refs/tags*)",
+      "Bash(git push * v*)",
+      "Bash(git push --delete *)",
+      "Bash(git push * --delete *)",
+      "Bash(git tag -d *)",
+      "Bash(git tag --delete *)",
+      "Bash(gh release create *)",
+      "Bash(gh release delete *)",
+      "Bash(gh release upload *)",
+      "Bash(gh release edit *)",
+      "Bash(gh workflow run *)",
+      "Bash(docker volume rm *)",
+      "Bash(docker volume prune*)",
+      "Bash(docker system prune*)",
+      "Bash(docker image rm *)",
+      "Bash(docker rmi *)",
+      "Bash(*setup.exe*)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push * -f*)",
+      "PowerShell(git push *--tags*)",
+      "PowerShell(git push *refs/tags*)",
+      "PowerShell(git push * v*)",
+      "PowerShell(git tag -d *)",
+      "PowerShell(gh release create *)",
+      "PowerShell(gh release delete *)",
+      "PowerShell(gh release upload *)",
+      "PowerShell(docker volume rm *)",
+      "PowerShell(docker system prune*)",
+      "PowerShell(*setup.exe*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(*.rs)",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rustfmt.sh\" || true",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "if": "Write(*.rs)",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rustfmt.sh\" || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

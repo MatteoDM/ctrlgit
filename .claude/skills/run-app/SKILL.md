@@ -35,10 +35,18 @@ git checkout -qb feature && printf 'two\n' >> a.txt && git commit -qam feature
 git checkout -q main && printf 'local edit\n' >> a.txt     # leaves a working-tree change
 ```
 
-To keep the developer's settings untouched as well, run with a temporary config dir (Linux):
-`XDG_CONFIG_HOME=<scratchpad>/cfg cargo run -p ctrlgit -- "$repo"`. Otherwise the app reads and
-writes `~/.config/ctrlgit/config.json` (macOS `~/Library/Application Support/ctrlgit/`, Windows
-`%APPDATA%\ctrlgit\`).
+To keep the developer's settings untouched as well, always run with a temporary config dir:
+`CTRLGIT_CONFIG_DIR=<scratchpad>/cfg cargo run -p ctrlgit -- "$repo"` (PowerShell:
+`$env:CTRLGIT_CONFIG_DIR = "<scratchpad>\cfg"`). It works on every platform; `XDG_CONFIG_HOME` only
+on Linux, and `APPDATA` never (Windows takes the folder from the Known Folder API). Otherwise the app
+reads and writes `~/.config/ctrlgit/config.json` (macOS `~/Library/Application Support/ctrlgit/`,
+Windows `%APPDATA%\ctrlgit\`). If a run may have used the real config anyway, check its
+`lastOpenedRepo`, `recentRepos` and `repoGroups` for scratch paths.
+
+On Windows, computer-use's `open_application` starts a new instance (the installed CtrlGit, or a
+new debug one) without that variable: start the test build only from the shell, and bring its
+window forward by clicking it. Stop a stray instance by PID after checking its path, never by
+name.
 
 ## Observe
 

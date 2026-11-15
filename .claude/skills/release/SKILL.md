@@ -1,6 +1,8 @@
 ---
 name: release
-description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; also covers packaging locally with scripts/package.sh and fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
+description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot run, build the Windows and Linux packages locally (package.ps1, Docker) and publish them with gh; install the new build on this PC; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, package binaries, or install the release locally.
+disable-model-invocation: true
+model: sonnet
 ---
 
 # Release CtrlGit
@@ -49,7 +51,11 @@ publishing.
    cargo test --workspace --locked
    ```
 4. Commit: `chore: release vX.Y.Z` with `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`.
-5. Push `main` and **dry-run the build**: *Actions → CI and Release → Run workflow* on `main`
+5. **Check that Actions can run**: `gh run list --workflow release.yml --limit 3`. Runs that fail
+   within seconds, or jobs "not started" with a billing annotation, mean GitHub refuses to start
+   jobs (the case since November 2026): skip steps 5–7 and follow
+   [Release without Actions](#release-without-actions) after step 4.
+   Otherwise push `main` and **dry-run the build**: *Actions → CI and Release → Run workflow* on `main`
    (or `gh workflow run release.yml --ref main`). It runs tests, `prepare` and all five `build`
    jobs but not `release`. Only a fully green dry run means the tag will publish; the build
    stage only runs on tags or manual runs, so a green push CI says nothing about packaging.
@@ -63,6 +69,59 @@ publishing.
 7. Follow the run with `gh run list --workflow release.yml --limit 3` /
    `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 12 files (2 Windows,
    2 macOS, 4 per Linux architecture) plus `SHA256SUMS.txt`.
+
+## Release without Actions
+
+Windows and Linux are built on this PC; macOS is not (the notes say so). Used for v0.15.0–v0.21.0.
+Keep the files of the release in a folder of the session's scratchpad, `$S` below.
+
+1. Steps 1–4 above, then **ask before tagging**. With the OK: `git tag vX.Y.Z`, push `main` and the
+   tag. The tag push starts a CI run that fails at once: expected.
+2. **Windows**: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1` (Inno
+   Setup 6 and cargo-about are installed) writes `dist/ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` and
+   `…-portable.zip`. The workflow's install/uninstall smoke test is skipped: it would remove
+   Matteo's own per-user CtrlGit. It can run while the Docker build runs; the test suite cannot.
+3. **Linux** (x86_64 and aarch64, in `ubuntu:22.04` for the CI's glibc):
+   - Docker Desktop must be running: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`,
+     then wait for `docker info`.
+   - `git bundle create "$S/ctrlgit.bundle" refs/tags/vX.Y.Z`
+   - The `docker run` in the header of `scripts/release_linux.sh`, with `--platform linux/amd64`
+     always (the cached `ubuntu:22.04` may be the arm64 image) and the output to a log file. It
+     ends with `=== LINUX BUILD OK`; on failure it prints the failing line.
+   - The arm64 deb on an emulated arm64 system:
+     ```bash
+     docker run --rm --platform linux/arm64 -v "$S/out:/out:ro" ubuntu:22.04 bash -c 'set -e; export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -y /out/ctrlgit-vX.Y.Z-linux-aarch64.deb >/dev/null; uname -m; test -s /usr/share/licenses/ctrlgit/THIRD_PARTY_LICENSES.txt; ctrlgit --version'
+     ```
+     A dpkg error under qemu happened once and passed on the retry: retry before suspecting the
+     package. An aarch64 AppImage cannot run under qemu binfmt; the script checks the x86_64 one.
+4. **Collect**: copy `$S/out/*` and the two Windows files into `$S/publish/`, then write
+   `SHA256SUMS.txt` in the Linux format (two spaces, no `*`):
+   `sha256sum ctrlgit-vX.Y.Z-* | sed 's/ \*/  /' > SHA256SUMS.txt`. Expect 10 packages + the sums.
+5. **Notes**: the CHANGELOG section of the version, preceded by the line
+   *This release has Windows and Linux builds only; macOS builds are not included.*, in `$S/notes.md`.
+6. **Publish** (the project settings make it prompt):
+   `gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file "$S/notes.md" "$S"/publish/*`,
+   then `gh release view vX.Y.Z`.
+
+### Install the build on this PC
+
+When Matteo asks: check that no CtrlGit is running, then (the project settings make it prompt)
+```powershell
+Start-Process -FilePath "dist\ctrlgit-vX.Y.Z-windows-x86_64-setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait
+& "$env:LOCALAPPDATA\Programs\CtrlGit\ctrlgit.exe" --version
+```
+It upgrades the per-user install in place.
+
+### Docker and the disk
+
+- The volumes `ctrlgit-release-{cargo,rustup,target}` (about 5 GB) are kept between releases: a
+  warm build takes about 3 minutes, a cold one about 7.
+- `docker_data.vhdx` only grows (it reached 93 GB once). When C: is short of space, offer: remove
+  the volumes (they prompt), then Matteo runs Docker Desktop → Troubleshoot → **Clean up data** →
+  *WSL 2* only. Never *Reset to factory defaults*: it undoes the fix below.
+- If Docker Desktop crashes at start with "Inference manager … cannot be accessed" (the antivirus
+  on its socket), set `EnableDockerAI` and `EnableInference` to `false` in
+  `%APPDATA%\Docker\settings-store.json`.
 
 ## When a release run fails
 
