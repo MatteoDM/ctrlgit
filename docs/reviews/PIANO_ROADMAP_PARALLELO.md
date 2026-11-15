@@ -138,3 +138,13 @@ scelta (roadmap).
 
 | Filone | Branch | Merge | Esito |
 |---|---|---|---|
+| C (voci 1–4) | `claude/branches-remotes-24a296` a `7b360d9` | `f448054` | senza conflitti |
+| A (voci 1–2) | `claude/commit-box-2ee217` a `e32684d` | `35e6702` | conflitti con C tenendo entrambi; il template è il punto 35 di `GIT_SEMANTICS_AUDIT.md` |
+| B (voce 1) | `claude/history-search-f5291d` a `abcc6ba` | `b07304b` | conflitti con A e C tenendo entrambi |
+
+Dopo i tre merge (15/11/2026): suite 1445 passati, 2 falliti sotto carico che da soli passano
+(`e2e_the_commit_box_asks_for_a_name_before_git_refuses_the_commit`,
+`e2e_remote_management_in_sidebar_and_modals`), 13 ignorati; fmt pulito; clippy per macOS
+fermo su `tests/replay_hooks_setting.rs` (solo Unix: `ops::rebase` del filone C ora restituisce i
+branch spostati), corretto su `main`. Un test `#![cfg(unix)]` non si compila su Windows: solo
+clippy per macOS o Linux lo vede.

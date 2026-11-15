@@ -66,7 +66,8 @@ fn stopped_with_failing_hooks(area: &Area, name: &str, command: &[&str]) -> Path
     };
     let root = repo.to_str().expect("UTF-8").to_string();
     let result = match command[0] {
-        "rebase" => ctrlgit_core::ops::rebase(&root, target, None),
+        // A rebase answers the stacked branches it moved; only whether it stopped matters here.
+        "rebase" => ctrlgit_core::ops::rebase(&root, target, None).map(|_| ()),
         _ => ctrlgit_core::ops::cherry_pick(&root, target),
     };
     assert!(result.is_err(), "{command:?} stops on the conflict");
