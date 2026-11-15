@@ -21,6 +21,9 @@ pub enum RebaseAction {
     Squash,
     /// Combine it with the commit applied before it, keeping only that commit's message.
     Fixup,
+    /// Combine it with the commit applied before it, keeping only this commit's message
+    /// (`fixup -C`): what an `amend!` commit asks for, its `amend! <subject>` line left out.
+    FixupUseMessage,
     /// Pick it and stop there, so it can be amended or split; Continue goes on.
     Edit,
     Drop,
@@ -33,6 +36,7 @@ impl RebaseAction {
             RebaseAction::Reword => "Reword",
             RebaseAction::Squash => "Squash",
             RebaseAction::Fixup => "Fixup",
+            RebaseAction::FixupUseMessage => "Fixup -C",
             RebaseAction::Edit => "Edit",
             RebaseAction::Drop => "Drop",
         }
@@ -55,7 +59,10 @@ pub struct PlanStep {
 impl RebaseAction {
     /// Squash and fixup combine a commit with the one applied before it.
     pub fn melds(self) -> bool {
-        matches!(self, RebaseAction::Squash | RebaseAction::Fixup)
+        matches!(
+            self,
+            RebaseAction::Squash | RebaseAction::Fixup | RebaseAction::FixupUseMessage
+        )
     }
 }
 
@@ -287,6 +294,8 @@ fn build_todo(
             RebaseAction::Pick => todo.push_str(&format!("pick {}\n", step.hash)),
             RebaseAction::Squash => todo.push_str(&format!("squash {}\n", step.hash)),
             RebaseAction::Fixup => todo.push_str(&format!("fixup {}\n", step.hash)),
+            // git drops the `amend! <subject>` line of the message it takes.
+            RebaseAction::FixupUseMessage => todo.push_str(&format!("fixup -C {}\n", step.hash)),
             RebaseAction::Edit => todo.push_str(&format!("edit {}\n", step.hash)),
             RebaseAction::Drop => todo.push_str(&format!("drop {}\n", step.hash)),
             RebaseAction::Reword => {
@@ -521,8 +530,9 @@ fn stacked_branch_refs(root: &str, steps: &[PlanStep]) -> AppResult<HashMap<Stri
     Ok(stacked)
 }
 
-/// Strips repeated `fixup!` or `squash!` prefixes from a commit subject, returning the target
-/// subject and the meld action (Fixup or Squash).
+/// Strips repeated `fixup!`, `amend!` or `squash!` prefixes from a commit subject, returning
+/// the target subject and the meld action the first prefix asks for, as git's autosquash:
+/// Fixup, FixupUseMessage (`amend!`, `fixup -C`) or Squash.
 pub fn strip_autosquash_prefix(subject: &str) -> Option<(&str, RebaseAction)> {
     let mut s = subject.trim();
     let mut action = None;
@@ -530,6 +540,11 @@ pub fn strip_autosquash_prefix(subject: &str) -> Option<(&str, RebaseAction)> {
         if let Some(rest) = s.strip_prefix("fixup!") {
             if action.is_none() {
                 action = Some(RebaseAction::Fixup);
+            }
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("amend!") {
+            if action.is_none() {
+                action = Some(RebaseAction::FixupUseMessage);
             }
             s = rest.trim_start();
         } else if let Some(rest) = s.strip_prefix("squash!") {
@@ -548,9 +563,9 @@ pub fn strip_autosquash_prefix(subject: &str) -> Option<(&str, RebaseAction)> {
 }
 
 /// Rearranges `commits` (oldest first) applying Git autosquash rules:
-/// commits with subjects starting with `fixup! <subject>` or `squash! <subject>`
-/// are moved directly after the target commit whose subject matches `<subject>`,
-/// with their action set to `Fixup` or `Squash`.
+/// commits with subjects starting with `fixup! <subject>`, `amend! <subject>` or
+/// `squash! <subject>` are moved directly after the target commit whose subject matches
+/// `<subject>`, with their action set to `Fixup`, `FixupUseMessage` or `Squash`.
 pub fn apply_autosquash(commits: &[PlanCommit]) -> Vec<PlanStep> {
     let mut steps: Vec<PlanStep> = Vec::with_capacity(commits.len());
     let mut fixups: Vec<(usize, PlanStep)> = Vec::new();
@@ -847,6 +862,16 @@ mod tests {
         assert_eq!(
             strip_autosquash_prefix("fixup! add auth"),
             Some(("add auth", RebaseAction::Fixup))
+        );
+        // `amend!` (git commit --fixup=amend:): melded, with its own message (`fixup -C`).
+        assert_eq!(
+            strip_autosquash_prefix("amend! add auth"),
+            Some(("add auth", RebaseAction::FixupUseMessage))
+        );
+        assert_eq!(
+            strip_autosquash_prefix("amend! fixup! add auth"),
+            Some(("add auth", RebaseAction::FixupUseMessage)),
+            "the first prefix decides"
         );
         assert_eq!(
             strip_autosquash_prefix("squash! add auth"),

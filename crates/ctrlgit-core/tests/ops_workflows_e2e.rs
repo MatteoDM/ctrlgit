@@ -3,8 +3,8 @@ use ctrlgit_core::bisect::{
 };
 use ctrlgit_core::config::CtrlGitConfig;
 use ctrlgit_core::interactive_rebase::{
-    PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, branch_rebase_plan, cherry_pick_plan,
-    run_interactive_rebase, validate_rebase_steps,
+    PlanStep, RebaseAction, RebaseOutcome, RebaseTarget, apply_autosquash, branch_rebase_plan,
+    cherry_pick_plan, run_interactive_rebase, validate_rebase_steps,
 };
 use ctrlgit_core::ops::{
     CLONE_CANCELLED, SelectedPatchMode, build_hunk_patch, checkout, cherry_pick,
@@ -3658,6 +3658,48 @@ fn interactive_rebase_fixes_up_stops_to_edit_and_runs_commands() {
     assert!(validate_rebase_steps(&[multi], &RebaseTarget::OntoHead).is_some());
     let fixup_first = [step(&later, RebaseAction::Fixup, None)];
     assert!(validate_rebase_steps(&fixup_first, &RebaseTarget::OntoHead).is_some());
+}
+
+#[test]
+fn an_amend_commit_is_melded_with_its_own_message_as_git_autosquash_does() {
+    // `git commit --fixup=amend:<commit>` makes `amend! <subject>`, then the new message; git's
+    // autosquash turns it into `fixup -C`: the changes melded, its message taken without the
+    // `amend!` line (GIT_SEMANTICS_AUDIT.md).
+    let area = TestArea::new("interactive_amend");
+    let repo = area.repo("amend");
+    let root_commit = commit_file(&repo, "a.txt", "a\n", "root");
+    let feature = commit_file(&repo, "b.txt", "b\n", "feature");
+    commit_file(
+        &repo,
+        "b.txt",
+        "b better\n",
+        "amend! feature\n\nfeature, reworded\n\nwith a body",
+    );
+    commit_file(&repo, "c.txt", "c\n", "later");
+
+    let (base, plan) =
+        branch_rebase_plan(root(&repo), std::slice::from_ref(&feature)).expect("plan");
+    assert_eq!(base.as_deref(), Some(root_commit.as_str()));
+    let steps = apply_autosquash(&plan);
+    let actions: Vec<RebaseAction> = steps.iter().map(|s| s.action).collect();
+    assert_eq!(
+        actions,
+        [
+            RebaseAction::Pick,
+            RebaseAction::FixupUseMessage,
+            RebaseAction::Pick
+        ]
+    );
+    run_interactive_rebase(root(&repo), &RebaseTarget::Branch { base }, &steps).expect("rebase");
+    assert_eq!(
+        git(&repo, &["log", "--format=%s"]),
+        "later\nfeature, reworded\nroot"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--skip=1", "--format=%B"]).trim(),
+        "feature, reworded\n\nwith a body"
+    );
+    assert_eq!(git(&repo, &["show", "HEAD~1:b.txt"]), "b better");
 }
 
 #[test]

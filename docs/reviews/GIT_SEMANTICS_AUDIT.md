@@ -1285,3 +1285,21 @@ come git:
   loopback e il `ctrlgit.exe` con sottosistema GUI come askpass su Windows, la lunghezza del
   percorso del socket sotto `$TMPDIR` su macOS), e del punto 1 con il tasto
   ⌘ su macOS (stesso codice, `modifiers.command`).
+
+### 36. Un commit `amend!` restava un *Pick* nell'autosquash
+
+Trovato il 15/11/2026 (roadmap, bassa priorità). **Corretto.**
+
+Dove: `interactive_rebase.rs` (`strip_autosquash_prefix`, `build_todo`), `rebase_editor.rs`.
+
+Canonico (verificato con git 2.56): `git commit --fixup=amend:<commit>` scrive `amend! <oggetto>`,
+una riga vuota e il messaggio nuovo; `git rebase -i --autosquash` lo mette dopo il commit nominato
+come `fixup -C <hash>`: le modifiche fuse e il messaggio preso dal commit `amend!`, senza la riga
+`amend! ...` e la riga vuota dopo.
+
+Prima CtrlGit riconosceva solo `fixup!` e `squash!`: l'autosquash lasciava il commit `amend!` dove
+era, come *Pick*, e l'editor non aveva un'azione per `fixup -C`. Ora `amend!` dà
+`RebaseAction::FixupUseMessage` e la todo scrive `fixup -C`; l'editor la offre come *Fixup -C*
+(tasto `C`). Test: `an_amend_commit_is_melded_with_its_own_message_as_git_autosquash_does`
+(`tests/ops_workflows_e2e.rs`), `autosquash_prefix_and_plan_reordering`,
+`fixup_taking_this_commits_message_is_chosen_with_c`.

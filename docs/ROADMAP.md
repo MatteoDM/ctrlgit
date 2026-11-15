@@ -69,8 +69,6 @@ Sicurezza e flusso:
   descrizione di una PR (GitKraken AI).
 - [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
   nell'editor del rebase.
-- [ ] `amend!` nell'autosquash e nell'editor del rebase (git lo fa diventare `fixup -C`, che il
-  piano dell'editor oggi non sa dire; un commit `amend!` resta un *Pick*).
 - [ ] Controllo ortografico del messaggio di commit.
 - [ ] Interfaccia in altre lingue (italiano per primo); tema ad alto contrasto.
 - [ ] `git notes` e `git subtree` (SmartGit).

@@ -9,12 +9,13 @@ use ctrlgit_core::interactive_rebase::{PlanCommit, PlanStep, RebaseAction, Rebas
 use egui::{Color32, CornerRadius, Key, Modifiers, RichText, Sense, Stroke, vec2};
 use std::collections::HashSet;
 
-const ACTIONS: [RebaseAction; 6] = [
+const ACTIONS: [RebaseAction; 7] = [
     RebaseAction::Pick,
     RebaseAction::Reword,
     RebaseAction::Edit,
     RebaseAction::Squash,
     RebaseAction::Fixup,
+    RebaseAction::FixupUseMessage,
     RebaseAction::Drop,
 ];
 
@@ -238,7 +239,7 @@ fn action_color(action: RebaseAction) -> Color32 {
         RebaseAction::Pick => success(),
         RebaseAction::Reword => warning(),
         RebaseAction::Edit => info(),
-        RebaseAction::Squash | RebaseAction::Fixup => purple(),
+        RebaseAction::Squash | RebaseAction::Fixup | RebaseAction::FixupUseMessage => purple(),
         RebaseAction::Drop => danger(),
     }
 }
@@ -392,7 +393,7 @@ pub fn render_rebase_editor(
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "P Pick   R Reword   E Edit   S Squash   F Fixup   D Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
+                    "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   Drag a row to reorder"
                 ))
                 .font(font_small())
                 .color(text_secondary()),
@@ -473,6 +474,7 @@ fn handle_keys(
                 (Key::E, RebaseAction::Edit),
                 (Key::S, RebaseAction::Squash),
                 (Key::F, RebaseAction::Fixup),
+                (Key::C, RebaseAction::FixupUseMessage),
                 (Key::D, RebaseAction::Drop),
             ] {
                 if input.consume_key(Modifiers::NONE, key) {
@@ -565,7 +567,9 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                     );
                     let (prefix, color) = match action {
                         RebaseAction::Drop => ("", text_dim()),
-                        RebaseAction::Squash | RebaseAction::Fixup => ("↳ ", text_secondary()),
+                        RebaseAction::Squash
+                        | RebaseAction::Fixup
+                        | RebaseAction::FixupUseMessage => ("↳ ", text_secondary()),
                         _ if selected => ("", text_bright()),
                         _ => ("", text_primary()),
                     };
@@ -599,6 +603,9 @@ fn render_row(ui: &mut egui::Ui, state: &mut RebaseEditorState, index: usize) ->
                                 }
                                 RebaseAction::Fixup => {
                                     subject.on_hover_text("Combined with the commit below, whose message is kept");
+                                }
+                                RebaseAction::FixupUseMessage => {
+                                    subject.on_hover_text("Combined with the commit below, taking this commit's message instead (git's fixup -C, what an amend! commit asks for; its amend! line is left out)");
                                 }
                                 RebaseAction::Edit => {
                                     subject.on_hover_text("The rebase stops after this commit so you can amend it; then Continue");
@@ -915,6 +922,20 @@ mod tests {
         press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
         press(&ctx, &mut state, Key::R, Modifiers::NONE);
         assert_eq!(state.rows[2].action, RebaseAction::Reword);
+    }
+
+    #[test]
+    fn fixup_taking_this_commits_message_is_chosen_with_c() {
+        let ctx = egui::Context::default();
+        let mut state = editor(&[]);
+        press(&ctx, &mut state, Key::C, Modifiers::NONE);
+        assert_eq!(state.rows[0].action, RebaseAction::FixupUseMessage);
+        assert_eq!(state.steps()[2].action, RebaseAction::FixupUseMessage);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        press(&ctx, &mut state, Key::ArrowDown, Modifiers::NONE);
+        // As a fixup, the oldest commit has nothing below it to meld into.
+        press(&ctx, &mut state, Key::C, Modifiers::NONE);
+        assert_eq!(state.rows[2].action, RebaseAction::Pick);
     }
 
     #[test]

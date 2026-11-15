@@ -13,6 +13,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **`amend!` commits in the rebase**: *Autosquash* puts an `amend!` commit (`git commit
+  --fixup=amend:`) after the commit it names as **Fixup -C**, as git does: its changes melded and
+  its message taken without the `amend! ...` line. The rebase editor has *Fixup -C* for any
+  commit too (key `C`).
 - **Restore from Compare, a file or a whole folder**: in Compare's file list, *Restore as in
   '<side>'* brings a file back as either side of the comparison has it (removed if that side
   lacks it, a renamed file under that side's name), and *Restore Folder as in '<side>'* every

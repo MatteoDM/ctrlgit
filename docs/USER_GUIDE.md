@@ -340,6 +340,7 @@ For each commit choose an action from its menu or with a key on the selected row
 | **Edit** | `E` | Apply it and stop the rebase there, so you can amend it (change files and commit with *Amend*) or add commits after it; then **Continue Rebase**. The status bar says *Stopped at abc1234 to edit it*. |
 | **Squash** | `S` | Combine it with the kept commit below it, keeping both messages. Not available for the bottom commit. |
 | **Fixup** | `F` | Combine it with the kept commit below it, keeping only that commit's message (`git rebase`'s `fixup`). Not available for the bottom commit. |
+| **Fixup -C** | `C` | Combine it with the kept commit below it, taking this commit's message instead (`git rebase`'s `fixup -C`). **Autosquash** gives it to an `amend!` commit (`git commit --fixup=amend:`), whose `amend! ...` line git leaves out. Not available for the bottom commit. |
 | **Drop** | `D` | Leave the commit out. |
 
 **Running a command after a commit.** **+ exec** at the right of a row (or `X`) opens a box under it for a shell command run once that commit is applied, as an `exec` line of `git rebase -i` — for example `cargo test`, to check that every commit builds. It runs in the repository folder with the same shell git uses for `exec`; if it fails, the rebase stops right there with its output in the status bar: fix the problem and **Continue Rebase**, or **Abort**. **− exec** removes the command.
