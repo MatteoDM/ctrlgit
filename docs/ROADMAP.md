@@ -58,8 +58,6 @@ Branch e remoti:
   branch che stanno sopra; oggi restano indietro.
 - [ ] **Anteprima dei conflitti prima di un merge o rebase** (GitKraken, Tower), con `git
   merge-tree --write-tree`, senza toccare la cartella di lavoro.
-- [ ] **Pulizia dei branch** (Tower, SmartGit, GitKraken): eliminare in blocco i branch locali
-  già uniti o il cui upstream non esiste più (*GONE* si vede già nella sidebar).
 - [ ] **Aprire un commit sul servizio** e copiarne il link (GitKraken, Fork, GitLens); **link
   automatici** a `#123`, `!45` e alle chiavi di Jira nei messaggi (GitLens autolinks, Fork).
 

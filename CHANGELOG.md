@@ -101,6 +101,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Upstream* stops it tracking (`git branch --unset-upstream`). Nothing is pushed; pull, push and
   the ↑ / ↓ counts follow the new upstream. In the palette for the branch checked out: *Git: Set
   Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
+- **Clean up branches** (Tower, SmartGit, GitKraken). *Clean Up Branches...* in the LOCAL
+  section's menu, and *Git: Clean Up Merged and Gone Branches…* in the palette, list the local
+  branches merged into the one checked out (`git branch --merged`) and those whose branch on the
+  remote is gone, each with why, to tick and delete together with `git branch -d`. The merged
+  ones are ticked; `main`, `master`, `develop`, `trunk` and the branch a remote's HEAD names are
+  listed unticked; a branch not merged goes only with *Also delete the … not merged (git branch
+  -D)* ticked. Never the branch checked out, nor one checked out in another worktree (named
+  apart). What git kept is said with its reason.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

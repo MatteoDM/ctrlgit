@@ -2480,3 +2480,57 @@ fn e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push() {
         }
     );
 }
+/// *Clean Up Branches…* (the LOCAL section's menu, and the palette) lists the branches merged
+/// into the one checked out and those whose remote branch is gone, ticked as git would delete
+/// them with `-d`; Cancel deletes nothing, and the not merged go only with `-D` ticked.
+#[test]
+fn e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation() {
+    run_isolated!(
+        "e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(&me, &["branch", "merged"]);
+            git(&me, &["checkout", "-q", "-b", "squashed"]);
+            fs::write(me.join("s.txt"), "squashed\n").expect("write s.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "squashed work"]);
+            git(&me, &["push", "-q", "-u", "origin", "squashed"]);
+            git(&me, &["checkout", "-q", "main"]);
+            git(&origin, &["branch", "-D", "squashed"]);
+            git(&me, &["fetch", "-q", "--prune"]);
+            fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+
+            d.context_click_label("LOCAL section");
+            d.click_label(crate::sidebar::CLEAN_UP_BRANCHES);
+            d.run_until("the clean-up dialog", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::CleanUpBranches(_)))
+            });
+            assert!(d.has("Delete 1 Branch"), "{:?}", d.visible_labels());
+            assert!(d.has("merged"));
+            assert!(d.has("squashed"));
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(local_branches(&me), ["main", "merged", "squashed"]);
+
+            assert_eq!(
+                PaletteCommand::CleanUpBranches.unavailable(&d.app.palette_context()),
+                None
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::CleanUpBranches);
+            d.run_until("the clean-up dialog again", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::CleanUpBranches(_)))
+            });
+            d.click_label("Also delete the 1 not merged (git branch -D): their commits stay only in the reflog");
+            d.click_label("Delete 2 Branches (1 with -D)");
+            d.run_until("the branches to go", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.len() == 1)
+            });
+            assert_eq!(local_branches(&me), ["main"]);
+        }
+    );
+}

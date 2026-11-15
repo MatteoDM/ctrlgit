@@ -102,7 +102,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Dual-Tab Left Sidebar**:
   - **Refs Tab**:
     - **Repositories**: Active repository info, quick recent-repo switcher, and group categories with lag-free category creation.
-    - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, drag-and-drop actions, rename, delete, upstream set or unset without a push.
+    - **Local Branches**: Checkmarked active branch, status pill, checkout, merge, rebase, drag-and-drop actions, rename, delete, upstream set or unset without a push, clean-up of the merged and gone branches.
     - **Remote Branches**: Remote tracking indicators, fast-forward alignment, delete remote branch.
     - **Tags**: Version tags, checkout, push, delete; remote-only tags with a cloud icon and restore.
     - **Submodules**: Ahead/behind indicators, recursive updates, commit alignment.

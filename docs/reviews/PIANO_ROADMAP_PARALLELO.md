@@ -55,6 +55,14 @@ scelta (roadmap).
   con lo stesso nome viene per primo, l'upstream attuale è segnato *upstream now*. Solo branch
   remoti (Fork e Tower fanno così; un upstream locale resta possibile con git). *Unset* non
   chiede conferma: non perde lavoro e si rimette in due clic, come in Fork e Tower.
+- Filone C, pulizia dei branch (15/11/2026): *Clean Up Branches...* nel menu del titolo della
+  sezione LOCAL (che prima non aveva menu) e nella palette. "Uniti" vuol dire uniti nel branch
+  corrente (`git branch --merged`, il significato di git), non in un branch scelto come in Tower.
+  `main`, `master`, `develop`, `trunk` e il branch di `origin/HEAD` compaiono non spuntati: da un
+  feature branch sono "uniti", ma cancellarli sorprenderebbe. Un branch *GONE* non unito (PR
+  chiusa con squash) richiede `-D`: si spunta solo dopo la casella esplicita *Also delete the …
+  not merged*, che li spunta tutti. I branch di altri worktree sono nominati a parte. Nessuna
+  conferma ulteriore: il dialogo con l'elenco è la conferma.
 
 ## 4. Merge su main
 

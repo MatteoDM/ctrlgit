@@ -1,4 +1,5 @@
-//! Branches: checkout (with autostash), fast-forward, create, rename, delete and their upstream.
+//! Branches: checkout (with autostash), fast-forward, create, rename, delete, their upstream
+//! and the clean-up of the merged and gone ones.
 
 use super::*;
 
@@ -406,4 +407,160 @@ pub fn ref_name_problem(name: &str) -> Option<&'static str> {
         }
     }
     None
+}
+/// A local branch *Clean Up Branches…* offers to delete, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupBranch {
+    pub name: String,
+    /// Every commit of it is in HEAD (`git branch --merged`): `git branch -d` deletes it.
+    pub merged: bool,
+    /// Its upstream is gone from the remote (`[gone]`), as after its pull request was merged and
+    /// the remote branch deleted. Not merged too, only `git branch -D` deletes it.
+    pub gone: bool,
+    /// A branch kept unless picked by hand: the one a remote's HEAD names (`origin/HEAD` →
+    /// `main`), or `main`, `master`, `develop`, `trunk`.
+    pub main_line: bool,
+}
+
+impl CleanupBranch {
+    /// Only `git branch -D` deletes it: its commits are in no other branch git knows of.
+    pub fn needs_force(&self) -> bool {
+        !self.merged
+    }
+}
+
+/// What *Clean Up Branches…* found: the branches it offers, and those it keeps whatever happens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BranchCleanup {
+    /// The branch checked out, which the others are merged into; `None` on a detached HEAD.
+    pub head: Option<String>,
+    pub branches: Vec<CleanupBranch>,
+    /// Merged or gone, but checked out in another worktree: git refuses to delete them.
+    pub in_other_worktrees: Vec<String>,
+}
+
+/// Names a team keeps as its main line, whatever a remote's HEAD says.
+const MAIN_LINE_NAMES: &[&str] = &["main", "master", "develop", "trunk"];
+
+/// The local branches merged into HEAD (`git branch --merged`) or whose upstream is gone
+/// (`[gone]`), as Tower's, SmartGit's and GitKraken's clean-ups list them; never the branch
+/// checked out, and the ones checked out in another worktree apart. Two `for-each-ref`.
+pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
+    let refs = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(HEAD)%00%(upstream:track)%00%(worktreepath)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    let merged: std::collections::HashSet<String> = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--merged=HEAD",
+            "--format=%(refname)",
+            "refs/heads",
+        ],
+    )?
+    .lines()
+    .map(|line| line.trim().to_string())
+    .collect();
+    let mut cleanup = BranchCleanup::default();
+    let mut main_lines: std::collections::HashSet<String> = MAIN_LINE_NAMES
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let mut locals = Vec::new();
+    for line in refs.lines() {
+        let fields: Vec<&str> = line.split('\0').collect();
+        let [refname, head, track, worktree, symref] = fields[..] else {
+            continue;
+        };
+        if let Some(remote_ref) = refname.strip_prefix("refs/remotes/") {
+            if remote_ref.ends_with("/HEAD")
+                && let Some(target) = symref.strip_prefix("refs/remotes/")
+                && let Some((_, branch)) = target.split_once('/')
+            {
+                main_lines.insert(branch.to_string());
+            }
+            continue;
+        }
+        let Some(name) = refname.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        if head == "*" {
+            cleanup.head = Some(name.to_string());
+            continue;
+        }
+        let is_merged = merged.contains(refname);
+        let gone = track.trim() == "[gone]";
+        if !is_merged && !gone {
+            continue;
+        }
+        if !worktree.is_empty() {
+            cleanup.in_other_worktrees.push(name.to_string());
+            continue;
+        }
+        locals.push((name.to_string(), is_merged, gone));
+    }
+    cleanup.branches = locals
+        .into_iter()
+        .map(|(name, merged, gone)| CleanupBranch {
+            main_line: main_lines.contains(&name),
+            name,
+            merged,
+            gone,
+        })
+        .collect();
+    Ok(cleanup)
+}
+
+/// What [`delete_branches`] did: the branches deleted, and those git kept with its reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeletedBranches {
+    pub deleted: Vec<String>,
+    pub kept: Vec<(String, String)>,
+}
+
+/// Deletes local branches `names`, as few `git branch -d` (`-D` with `force`) as fit on a
+/// command line; git refuses the ones not merged (without `force`) and the ones checked out
+/// somewhere, and the others go anyway. Says which went and why the others stayed.
+pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<DeletedBranches> {
+    for name in names {
+        not_an_option(name, "branch name")?;
+    }
+    let flag = if force { "-D" } else { "-d" };
+    let mut refusals = String::new();
+    for batch in super::index::command_line_batches(names) {
+        let mut args = vec!["branch", flag];
+        args.extend(batch.iter().map(String::as_str));
+        if let Err(error) = git_exec(root, &args) {
+            refusals.push_str(&error.to_string());
+            refusals.push('\n');
+        }
+    }
+    let left: std::collections::HashSet<String> = git_exec(
+        root,
+        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"],
+    )?
+    .lines()
+    .map(str::to_string)
+    .collect();
+    let mut done = DeletedBranches::default();
+    for name in names {
+        if !left.contains(name) {
+            done.deleted.push(name.clone());
+            continue;
+        }
+        let quoted = format!("'{name}'");
+        let reason = refusals
+            .lines()
+            .find(|line| line.contains(&quoted))
+            .map(|line| line.trim().trim_start_matches("error: ").to_string())
+            .unwrap_or_else(|| "git kept it".to_string());
+        done.kept.push((name.clone(), reason));
+    }
+    Ok(done)
 }

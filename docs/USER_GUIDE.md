@@ -138,6 +138,15 @@ For branches that already track a remote, the row shows `↑N` commits to push a
 
 **Set Upstream...** in a local branch's menu (its sidebar row or graph label) makes it track a remote branch without pushing anything (`git branch --set-upstream-to=<remote branch> <branch>`), as Fork, Tower and GitKraken do: the remote branches are listed in the palette, searchable, the one with the branch's name first and the current upstream marked *upstream now*. A branch never pushed has no remote branch to track yet: push it with *Push and set upstream*. **Unset Upstream** stops it tracking one (`git branch --unset-upstream`); both branches stay where they are. The palette has both for the branch checked out: *Git: Set Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
 
+### Cleaning Up Branches
+Right-click the **LOCAL** section's title for **Clean Up Branches...** (in the palette: *Git: Clean Up Merged and Gone Branches…*), as in Tower, SmartGit and GitKraken. It lists the local branches merged into the branch checked out (`git branch --merged`) and those whose branch on the remote is gone (*GONE* in the sidebar, after a fetch with prune), each with why, to tick:
+- the merged ones are ticked and deleted with `git branch -d`, which keeps a branch whose commits are found nowhere else and says why;
+- `main`, `master`, `develop`, `trunk` and the branch a remote's HEAD names (`origin/HEAD`) are listed unticked: they go only if you tick them;
+- a branch whose remote branch is gone but whose commits are not in yours (a pull request merged with *squash* or *rebase* on the server) needs `git branch -D`: it can be ticked only after **Also delete the … not merged (git branch -D)**, which ticks them; their commits then stay only in the reflog (*Find Lost Commits* brings them back);
+- the branch checked out is never listed, and one checked out in another worktree is named apart and kept.
+
+The button says how many branches go and how many with `-D`; the status bar says which ones git kept and why.
+
 ### Local Branch Actions
 Right-click a local branch — its row in the sidebar or its label in the graph — for the actions that apply to it right now: checkout (or pull/push for the current branch), merge into / fast-forward / rebase the current branch, create a branch or tag there, solo, **rename**, copy the name and delete. Actions that would do nothing are hidden: fast-forward only appears when it is possible, and merge/rebase disappear when the current branch already contains the branch. The right-click menu of a commit also lists *Rename branch* for every local branch on it.
 

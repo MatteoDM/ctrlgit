@@ -1,7 +1,7 @@
 //! Branches and their upstream: set and unset without a push (`git branch --set-upstream-to`,
-//! `--unset-upstream`).
+//! `--unset-upstream`), and the clean-up of merged and gone branches.
 
-use ctrlgit_core::ops::{set_upstream, unset_upstream};
+use ctrlgit_core::ops::{branch_cleanup, delete_branches, set_upstream, unset_upstream};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -172,4 +172,107 @@ fn an_upstream_git_refuses_changes_nothing() {
     assert!(unset_upstream(&area.root(), "--all").is_err());
     assert_eq!(area.upstream_of("topic"), None);
     assert_eq!(area.upstream_of("main").as_deref(), Some("origin/main"));
+}
+#[test]
+fn the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest() {
+    let area = Area::new("cleanup");
+    let me = area.me();
+    // merged: its commit is in main.
+    git(&me, &["checkout", "-q", "-b", "merged"]);
+    area.commit("m.txt", "merged work");
+    git(&me, &["checkout", "-q", "main"]);
+    git(&me, &["merge", "-q", "--ff-only", "merged"]);
+    // squashed: pushed, then its remote branch deleted as after a squash merge on the server.
+    git(&me, &["checkout", "-q", "-b", "squashed"]);
+    area.commit("s.txt", "squashed work");
+    git(&me, &["push", "-q", "-u", "origin", "squashed"]);
+    git(&me, &["checkout", "-q", "main"]);
+    git(&area.origin(), &["branch", "-D", "squashed"]);
+    git(&me, &["fetch", "-q", "--prune"]);
+    // unmerged: work of its own, kept out of the list.
+    git(&me, &["checkout", "-q", "-b", "unmerged"]);
+    area.commit("u.txt", "unmerged work");
+    git(&me, &["checkout", "-q", "main"]);
+    // elsewhere: merged, but checked out in another worktree.
+    git(&me, &["branch", "elsewhere"]);
+    let other = area.0.join("other-worktree");
+    git(
+        &me,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            other.to_str().unwrap(),
+            "elsewhere",
+        ],
+    );
+    // develop: merged, a main line name.
+    git(&me, &["branch", "develop"]);
+    git(&me, &["push", "-q", "origin", "main"]);
+
+    let cleanup = branch_cleanup(&area.root()).expect("read the clean-up");
+    assert_eq!(cleanup.head.as_deref(), Some("main"));
+    let listed: Vec<(&str, bool, bool, bool)> = cleanup
+        .branches
+        .iter()
+        .map(|b| (b.name.as_str(), b.merged, b.gone, b.main_line))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("develop", true, false, true),
+            ("merged", true, false, false),
+            ("squashed", false, true, false),
+        ],
+        "never main, checked out, nor unmerged"
+    );
+    assert_eq!(cleanup.in_other_worktrees, ["elsewhere"]);
+
+    // -d deletes the merged ones and keeps the one with commits of its own, saying why.
+    let names: Vec<String> = ["merged", "squashed"].map(String::from).to_vec();
+    let done = delete_branches(&area.root(), &names, false).expect("delete");
+    assert_eq!(done.deleted, ["merged"]);
+    assert_eq!(done.kept.len(), 1);
+    assert_eq!(done.kept[0].0, "squashed");
+    assert!(
+        done.kept[0].1.contains("not fully merged"),
+        "{:?}",
+        done.kept
+    );
+    assert!(git_ok(&me, &["rev-parse", "--verify", "refs/heads/squashed"]).is_some());
+
+    // -D only when asked; never a branch checked out somewhere.
+    let names: Vec<String> = ["squashed", "elsewhere", "main"].map(String::from).to_vec();
+    let done = delete_branches(&area.root(), &names, true).expect("force delete");
+    assert_eq!(done.deleted, ["squashed"]);
+    assert_eq!(
+        done.kept
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["elsewhere", "main"]
+    );
+    assert!(git_ok(&me, &["rev-parse", "--verify", "refs/heads/main"]).is_some());
+    assert!(git_ok(&me, &["rev-parse", "--verify", "refs/heads/elsewhere"]).is_some());
+    assert!(git_ok(&me, &["rev-parse", "--verify", "refs/heads/unmerged"]).is_some());
+    assert!(delete_branches(&area.root(), &["-r".to_string()], true).is_err());
+}
+
+#[test]
+fn the_main_line_is_the_one_the_remote_head_names() {
+    let area = Area::new("mainline");
+    let me = area.me();
+    git(&me, &["branch", "stable"]);
+    git(&me, &["push", "-q", "origin", "stable"]);
+    git(&me, &["remote", "set-head", "origin", "stable"]);
+    git(&me, &["checkout", "-q", "-b", "feature"]);
+    area.commit("f.txt", "feature work");
+    let cleanup = branch_cleanup(&area.root()).expect("read the clean-up");
+    assert_eq!(cleanup.head.as_deref(), Some("feature"));
+    let main_lines: Vec<(&str, bool)> = cleanup
+        .branches
+        .iter()
+        .map(|b| (b.name.as_str(), b.main_line))
+        .collect();
+    assert_eq!(main_lines, [("main", true), ("stable", true)]);
 }

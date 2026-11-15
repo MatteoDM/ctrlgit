@@ -171,6 +171,14 @@ for secrets. Tests: `every_provider_has_one_recipient_with_and_without_a_key`,
 (`tests/ai_recipient.rs`), `e2e_a_commit_message_names_who_gets_the_diff`,
 `e2e_antigravity_is_named_with_its_tools_on_before_anything_goes`.
 
+**Branch clean-up.** Deleting branches together lists them first, with why, and goes through
+`git branch -d` (`ops::delete_branches`), which keeps a branch with commits found nowhere else;
+`-D` only for the branches ticked after an explicit *Also delete the … not merged*. Never the
+branch checked out nor one checked out in another worktree; the main line (`main`, `master`,
+`develop`, `trunk`, a remote HEAD's branch) is listed unticked. Tests:
+`the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest` (`tests/branch_ops.rs`),
+`e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`.
+
 **Remotes.** Never hard-code `origin`: use `ops::push_remote` (what `git push` picks for the
 branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:
 `tags_go_to_the_remote_the_branch_pushes_to`.

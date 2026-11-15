@@ -120,6 +120,7 @@ pub enum PaletteCommand {
     RebaseCurrentOnto,
     SetUpstream,
     UnsetUpstream,
+    CleanUpBranches,
     CreateTag,
     Commit,
     CommitAndPush,
@@ -252,6 +253,7 @@ impl PaletteCommand {
         PaletteCommand::RebaseCurrentOnto,
         PaletteCommand::SetUpstream,
         PaletteCommand::UnsetUpstream,
+        PaletteCommand::CleanUpBranches,
         PaletteCommand::ContinueOperation,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
@@ -368,6 +370,7 @@ impl PaletteCommand {
             PaletteCommand::RebaseCurrentOnto => "Git: Rebase Current Branch onto…",
             PaletteCommand::SetUpstream => "Git: Set Upstream of Current Branch (no push)…",
             PaletteCommand::UnsetUpstream => "Git: Unset Upstream of Current Branch",
+            PaletteCommand::CleanUpBranches => "Git: Clean Up Merged and Gone Branches…",
             PaletteCommand::CreateTag => "Git: Create New Tag…",
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
@@ -600,6 +603,10 @@ impl PaletteCommand {
                 Some("No remote branch to track yet: push the branch, or fetch")
             }
             UnsetUpstream if !c.has_upstream => Some("The current branch has no upstream"),
+            CleanUpBranches if !c.has_commits => Some(NO_COMMITS),
+            CleanUpBranches if c.local_branches < 2 => {
+                Some("No branch to delete but the current one")
+            }
             DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
             ContinueOperation | AbortOperation if !in_operation => {
                 Some("No merge, rebase, cherry-pick or revert in progress")
@@ -689,6 +696,7 @@ impl PaletteCommand {
             MergeIntoCurrent | RerereRun | ContinueOperation => Codicon::GitMerge,
             RebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
+            CleanUpBranches => Codicon::Trash,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
             StashSave | StashStaged => Codicon::Stash,

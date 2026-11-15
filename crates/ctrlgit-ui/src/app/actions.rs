@@ -220,6 +220,7 @@ impl CtrlGitApp {
             SidebarAction::DeleteBranches(names) => {
                 self.request_destructive(DestructiveAction::DeleteBranches { names });
             }
+            SidebarAction::CleanUpBranches => self.open_branch_cleanup(),
             SidebarAction::DeleteTags(names) => {
                 self.request_destructive(DestructiveAction::DeleteTags { names });
             }
@@ -978,6 +979,7 @@ impl CtrlGitApp {
                 let branch = self.current_branch_name();
                 self.unset_upstream_of(branch);
             }
+            PaletteCommand::CleanUpBranches => self.open_branch_cleanup(),
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
