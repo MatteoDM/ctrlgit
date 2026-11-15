@@ -126,6 +126,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   onto it would stop (its commits replayed one by one, the first 20). **Merge** and **Rebase**
   in the window run them. Needs Git 2.38 or newer (2.40 to replay a rebase): with an older git
   the entry is greyed out and says why.
+- **Open a commit on its service and copy its link** (GitKraken, Fork, GitLens). *Open Commit
+  on GitHub* (GitLab, Bitbucket, Bitbucket Data Center, Azure DevOps) and *Copy Commit Link* in
+  a commit's menu, *On GitHub* and *Copy Link* on the commit's card, and *Git: Open Commit on
+  GitHub / GitLab / Bitbucket / Azure DevOps* and *Git: Copy Link of Commit on Its Service* in
+  the palette (the commit selected, else HEAD). A remote on one of the servers of Settings is on
+  that server's service.
+- **Links in commit messages** (GitLens autolinks, Fork). The commit's card links `#123` to the
+  pull request or issue of the repository's service (GitHub's issues and pull requests, GitLab's
+  issues, Bitbucket's pull requests, Azure DevOps' work items) and `!45` to a GitLab merge
+  request; rules of *Settings → Cloud & Forge Integrations → Links in Commit Messages* link Jira
+  keys such as `ABC-123`, or any other tracker, to an address with `<num>`
+  (`ctrlgit.forge.autolinks`).
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

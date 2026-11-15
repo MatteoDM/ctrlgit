@@ -79,6 +79,12 @@ pub enum InspectorAction {
     CommitBlocked(&'static str),
     /// Open the Git Console, where the refused commit's whole output is.
     ShowGitConsole,
+    /// Open the commit's page on the repository's service.
+    OpenCommitOnService(String),
+    /// Copy the address of the commit's page on the repository's service.
+    CopyCommitLink(String),
+    /// Open a link of a commit message (`#123`, a Jira key) in the browser.
+    OpenLink(String),
     /// The Amend box was ticked or unticked: the app fills in or takes back the last message.
     AmendToggled(bool),
     RewordCommitPrompt {
@@ -186,6 +192,11 @@ pub struct InspectorState {
     pub message_height: f32,
     /// Set when the user finished resizing the message, so the app saves the height.
     pub message_height_changed: bool,
+    /// The user's links in commit messages (`ctrlgit.forge.autolinks`), kept equal to the
+    /// settings by the app.
+    pub autolink_rules: Vec<ctrlgit_core::autolinks::AutolinkRule>,
+    /// The links of the commit shown, found once per commit, rules and remotes.
+    pub commit_links: Option<commit_info::CommitLinks>,
     /// Which rows the repository holds (the app's `graph_rows_epoch`), set before each frame.
     pub rows_epoch: u64,
     /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`):
@@ -251,6 +262,8 @@ impl Default for InspectorState {
             operation_message_key: None,
             message_height: ctrlgit_core::config::default_commit_message_height(),
             message_height_changed: false,
+            autolink_rules: Vec::new(),
+            commit_links: None,
             rows_epoch: 0,
             cached_on_head: None,
             message_focused: false,
