@@ -1359,7 +1359,8 @@ fn history_subjects(app: &CtrlGitApp) -> Vec<String> {
     }
 }
 
-/// The status bar's Terminal, not the toolbar's one that opens the system terminal.
+/// The status bar's Terminal, not the toolbar's one that opens the system terminal. Returns
+/// once the drawer has slid all the way up: its tabs are where a click finds them.
 #[cfg(unix)]
 fn open_terminal_drawer(d: &mut Driver) {
     let status_bar_terminal = d
@@ -1372,6 +1373,8 @@ fn open_terminal_drawer(d: &mut Driver) {
     d.run_until("the shell to start", |app| {
         app.terminal_state.screen_text().is_some()
     });
+    // Reopened over shells already running, the drawer is still sliding up here.
+    d.settle_until_still();
 }
 
 /// Types `command` in the shell in view and waits for what it prints: `marker` on a line of its

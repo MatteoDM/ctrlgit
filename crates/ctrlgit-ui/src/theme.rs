@@ -1031,6 +1031,10 @@ pub fn paint_focus_ring(ui: &egui::Ui, response: &egui::Response, rect: egui::Re
 /// Dims everything under a dialog. Call it every frame, right before showing the dialog's
 /// window, with an id of the dialog's own; `just_opened` on its first frame, which brings the
 /// backdrop above the windows already there. Then give the window to [`modal_layer`].
+///
+/// The backdrop takes the clicks and drags that land outside the dialog, as `egui::Modal`'s
+/// does: egui's modal layer keeps the keyboard focus inside the dialog, but its hit test still
+/// hands a click to the topmost widget under the pointer, the toolbar's included.
 pub fn modal_backdrop(ctx: &egui::Context, dialog: egui::Id, just_opened: bool) {
     let screen = ctx.content_rect();
     let backdrop = dialog.with("backdrop");
@@ -1040,8 +1044,8 @@ pub fn modal_backdrop(ctx: &egui::Context, dialog: egui::Id, just_opened: bool) 
     egui::Area::new(backdrop)
         .order(egui::Order::Middle)
         .fixed_pos(screen.min)
-        .interactable(false)
         .show(ctx, |ui| {
+            ui.allocate_rect(screen, egui::Sense::click_and_drag());
             ui.painter().rect_filled(
                 screen,
                 egui::CornerRadius::ZERO,
@@ -1050,8 +1054,8 @@ pub fn modal_backdrop(ctx: &egui::Context, dialog: egui::Id, just_opened: bool) 
         });
 }
 
-/// Keeps the pointer and the keyboard inside a dialog: nothing below `window`, the layer its
-/// window was shown on, answers a click or takes Tab while it shows. Call it every frame the
+/// Keeps the keyboard inside a dialog: nothing below `window`, the layer its window was shown
+/// on, takes Tab while it shows ([`modal_backdrop`] takes the clicks). Call it every frame the
 /// dialog is shown, after [`modal_backdrop`]; `just_opened` brings the window above the
 /// backdrop when both were shown before.
 pub fn modal_layer(ctx: &egui::Context, window: egui::LayerId, just_opened: bool) {

@@ -1239,6 +1239,13 @@ fn e2e_settings_cloud_and_forge_integrations() {
         d.app.active_tab = AppTab::Settings;
         d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
         d.settle();
+        // Whether Git Credential Manager is installed is asked on a thread, and where it is not
+        // (Linux without it) its answer adds a line above the protocol buttons: a late answer
+        // would move them between finding one and clicking it.
+        d.run_until("the Git Credential Manager check", |app| {
+            app.settings_state.gcm.installed.is_some()
+        });
+        d.settle();
 
         assert!(d.has("Cloud & Forge Accounts"), "{:?}", d.visible_labels());
         assert!(d.has("GitHub"), "{:?}", d.visible_labels());
