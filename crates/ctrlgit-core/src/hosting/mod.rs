@@ -558,6 +558,15 @@ impl HostingApi {
         Ok(String::from_utf8_lossy(&self.request(url, None)?).into_owned())
     }
 
+    /// A `GET` of `url` (absolute, or a path after [`Self::api_base`]), signed: the answer, its
+    /// HTTP status and the URL that gave it, whatever the status, for a caller that tells a
+    /// rate limit or a sign-in page apart itself ([`crate::ci_status`]). Only a request that got
+    /// no answer is an error.
+    pub(crate) fn get_answer(&self, url: &str) -> Result<(Vec<u8>, u16, String), HostingError> {
+        let url = self.url(url);
+        self.exchange(&url, None)
+    }
+
     fn url(&self, url: &str) -> String {
         if url.starts_with("http://") || url.starts_with("https://") {
             url.to_string()

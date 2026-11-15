@@ -13,6 +13,11 @@ const REMOTE: &str = "https://github.example.invalid/acme/widgets.git";
 /// Three commits on `main`, pushed (its upstream at HEAD); `feature` at the second, not pushed.
 /// Returns the repository and the ids of the commits, oldest first.
 fn pushed_repo(area: &Path) -> (PathBuf, [String; 3]) {
+    pushed_repo_at(area, REMOTE)
+}
+
+/// [`pushed_repo`], with `remote` as `origin`.
+fn pushed_repo_at(area: &Path, remote: &str) -> (PathBuf, [String; 3]) {
     let repo = area.join("repo");
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -24,8 +29,8 @@ fn pushed_repo(area: &Path) -> (PathBuf, [String; 3]) {
         git(&repo, &["commit", "-qm", name]);
     }
     git(&repo, &["branch", "feature", "HEAD~1"]);
-    // A GitHub remote whose host never answers.
-    git(&repo, &["remote", "add", "origin", REMOTE]);
+    // A remote whose host never answers.
+    git(&repo, &["remote", "add", "origin", remote]);
     git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&repo, &["config", "branch.main.remote", "origin"]);
     git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
@@ -268,6 +273,116 @@ fn e2e_ci_status_says_what_is_missing_and_follows_its_setting_and_the_palette() 
             });
             assert_eq!(d.app.ci.asked.last().unwrap(), std::slice::from_ref(&head));
             assert!(!d.has_text_starting_with("GitHub allows no more requests"));
+        }
+    );
+}
+
+/// A Bitbucket Data Center clone URL (`/scm/`) whose host never answers.
+const BITBUCKET_REMOTE: &str = "https://bitbucket.example.invalid/scm/ACME/widgets.git";
+
+/// Bitbucket's commits and pull requests get their marks as the other services' do: the build
+/// statuses read for the branch tips, the failed build's page opened from the mark, the pull
+/// request's head marked in the sidebar, and Refresh CI Status offered.
+#[test]
+fn e2e_ci_status_marks_bitbucket_commits_and_pull_requests() {
+    run_isolated!(
+        "e2e_ci_status_marks_bitbucket_commits_and_pull_requests",
+        |area| {
+            let (repo, [_, second, head]) = pushed_repo_at(area, BITBUCKET_REMOTE);
+            let mut d = Driver::open(&repo);
+            let _ = crate::external::take_opened();
+            d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+            assert_eq!(
+                d.app.sidebar_state.forge_provider,
+                ctrlgit_core::ForgeProvider::BitbucketDataCenter
+            );
+            let mut asked = d.app.ci.asked[0].clone();
+            asked.sort();
+            let mut tips = vec![second.clone(), head.clone()];
+            tips.sort();
+            assert_eq!(asked, tips);
+            assert_eq!(
+                PaletteCommand::RefreshCiStatus.unavailable(&d.app.palette_context()),
+                None,
+                "Bitbucket's CI status is read"
+            );
+
+            let commit_page = format!(
+                "https://bitbucket.example.invalid/projects/ACME/repos/widgets/commits/{head}"
+            );
+            d.app.ci.answer(
+                &head,
+                Ok(CiStatus {
+                    state: Some(CiState::Success),
+                    checks: vec![check("PLAN-1-42", CiState::Success)],
+                    url: Some(commit_page.clone()),
+                    truncated: false,
+                }),
+            );
+            let failed_build =
+                "https://bitbucket.example.invalid/plugins/servlet/builds/app-7".to_string();
+            d.app.ci.answer(
+                &second,
+                Ok(CiStatus {
+                    state: Some(CiState::Failure),
+                    checks: vec![
+                        check("PLAN-1-41", CiState::Success),
+                        check("app #7", CiState::Failure),
+                    ],
+                    url: Some(failed_build.clone()),
+                    truncated: false,
+                }),
+            );
+            d.app
+                .ci
+                .finish_on(true, ctrlgit_core::ForgeProvider::BitbucketDataCenter);
+            d.settle();
+            let head_mark = mark_of(&format!("commit {}", &head[..7]), "1 check passed");
+            assert!(d.has(&head_mark), "{:?}", d.visible_labels());
+            assert!(d.has(&mark_of("branch main", "1 check passed")));
+            let second_mark = mark_of(&format!("commit {}", &second[..7]), "1 of 2 checks failed");
+            assert!(d.has(&second_mark), "{:?}", d.visible_labels());
+            d.click_label(&head_mark);
+            assert_eq!(crate::external::take_opened(), [commit_page]);
+
+            // A pull request whose head is feature's tip.
+            d.app.sidebar_state.pull_requests_loading = false;
+            d.app.sidebar_state.pull_requests_error = None;
+            d.app.sidebar_state.pull_requests_open = true;
+            d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+            d.app.sidebar_state.pull_requests = vec![ctrlgit_core::PullRequestItem {
+                number: 7,
+                title: "Add the feature".to_string(),
+                author: "Ada L".to_string(),
+                head_ref: "feature".to_string(),
+                base_ref: "main".to_string(),
+                state: ctrlgit_core::PullRequestState::Open,
+                is_draft: false,
+                url:
+                    "https://bitbucket.example.invalid/projects/ACME/repos/widgets/pull-requests/7"
+                        .to_string(),
+                updated_at: String::new(),
+                head_sha: second.clone(),
+                head_repo: String::new(),
+            }];
+            d.settle();
+            let pr_mark = mark_of("Pull Request #7", "1 of 2 checks failed");
+            assert_eq!(
+                d.widget_matches(&pr_mark).len(),
+                1,
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label(&pr_mark);
+            assert_eq!(crate::external::take_opened(), [failed_build]);
+            d.settle();
+            assert_eq!(
+                d.app.ci.asked.len(),
+                1,
+                "finished statuses are never read again"
+            );
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
         }
     );
 }

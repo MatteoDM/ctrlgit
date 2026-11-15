@@ -93,10 +93,16 @@ impl CiReader {
     /// The batch running ended (tests).
     #[cfg(test)]
     pub(crate) fn finish(&self, authenticated: bool) {
+        self.finish_on(authenticated, ctrlgit_core::ForgeProvider::GitHub);
+    }
+
+    /// The batch running on `provider` ended (tests).
+    #[cfg(test)]
+    pub(crate) fn finish_on(&self, authenticated: bool, provider: ctrlgit_core::ForgeProvider) {
         let _ = self.tx.send(CiMessage::Done {
             generation: self.generation,
             authenticated,
-            provider: ctrlgit_core::ForgeProvider::GitHub,
+            provider,
         });
     }
 }
@@ -131,13 +137,12 @@ impl CtrlGitApp {
                     self.ci.in_flight = false;
                     self.ci.cancel = None;
                     self.ci.last_batch_end = Some(now);
-                    // GitHub allows 60 requests an hour without a token: two a commit.
-                    let github_anonymous =
-                        !authenticated && provider == ctrlgit_core::ForgeProvider::GitHub;
-                    self.ci.cache.set_budget(
-                        github_anonymous
-                            .then_some(ctrlgit_core::ci_status::UNAUTHENTICATED_READS_PER_HOUR),
-                    );
+                    // GitHub and Bitbucket Cloud allow 60 requests an hour without a token.
+                    self.ci.cache.set_budget(if authenticated {
+                        None
+                    } else {
+                        ctrlgit_core::ci_status::unauthenticated_reads_per_hour(provider)
+                    });
                 }
                 _ => {}
             }
@@ -223,20 +228,19 @@ impl CtrlGitApp {
         let started = std::thread::Builder::new()
             .name("ctrlgit-ci-status".into())
             .spawn(move || {
-                // The remote and the token: a read of git's config and of the keychain, here.
+                // The remote and how to sign the requests: a read of git's config, of the
+                // settings and of the keychain, here.
                 let info = ctrlgit_core::detect_repo_forge_info(&root);
-                let token = info.as_ref().and_then(ctrlgit_core::ci_status::ci_token);
-                if let Some(info) = &info {
+                let access = info.as_ref().map(|info| {
+                    ctrlgit_core::ci_status::CiAccess::for_remote(info).with_cancel(stop.clone())
+                });
+                if let (Some(info), Some(access)) = (&info, &access) {
                     for sha in shas {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let result = ctrlgit_core::ci_status::read_ci_status(
-                            info,
-                            &sha,
-                            token.as_deref(),
-                            &stop,
-                        );
+                        let result =
+                            ctrlgit_core::ci_status::read_ci_status_with(info, &sha, access, &stop);
                         let ends = matches!(
                             result,
                             Err(CiError::RateLimited(_) | CiError::NeedsAccount(_))
@@ -254,7 +258,7 @@ impl CtrlGitApp {
                 }
                 let _ = tx.send(CiMessage::Done {
                     generation,
-                    authenticated: token.is_some(),
+                    authenticated: access.as_ref().is_some_and(|a| a.is_signed_in()),
                     provider: info.map_or(ctrlgit_core::ForgeProvider::None, |i| i.provider),
                 });
                 repaint.request_repaint();

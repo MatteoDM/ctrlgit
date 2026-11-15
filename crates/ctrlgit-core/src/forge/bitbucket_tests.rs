@@ -23,14 +23,14 @@ fn some(
 }
 
 #[test]
-fn bitbucket_has_its_names_and_no_ci_status_yet() {
+fn bitbucket_has_its_names_and_its_ci_status() {
     assert_eq!(
         (BB.name(), BB.cli_name(), BB.item_name()),
         ("Bitbucket", "git", "Pull Request")
     );
     assert_eq!(DC.name(), "Bitbucket Data Center");
     assert!(BB.is_bitbucket() && DC.is_bitbucket() && !ForgeProvider::GitHub.is_bitbucket());
-    assert!(!BB.reads_ci_status() && !DC.reads_ci_status());
+    assert!(BB.reads_ci_status() && DC.reads_ci_status());
     assert!(ForgeProvider::GitLab.reads_ci_status());
     assert!(!ForgeProvider::None.reads_ci_status());
     assert_eq!(

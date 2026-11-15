@@ -78,10 +78,7 @@ impl ForgeProvider {
     /// Whether CtrlGit reads the CI status of commits on this service
     /// ([`crate::ci_status::read_ci_status`]).
     pub fn reads_ci_status(&self) -> bool {
-        matches!(
-            self,
-            ForgeProvider::GitHub | ForgeProvider::GitLab | ForgeProvider::AzureDevOps
-        )
+        *self != ForgeProvider::None
     }
 }
 
@@ -1741,6 +1738,25 @@ pub fn list_bitbucket_pull_requests(
     }
 }
 
+/// The full id of each pull request's head commit that the repository at `root` has, where the
+/// service gave it abbreviated (Bitbucket Cloud's list gives 12 characters): the CI marks of the
+/// pull requests and of the graph then share one status per commit. Read in process (no git
+/// process); an id the repository does not have, or that names more than one object, stays as
+/// it came.
+pub fn complete_head_commits(root: &str, items: &mut [PullRequestItem]) {
+    for item in items.iter_mut() {
+        let short = item.head_sha.trim().to_ascii_lowercase();
+        if !(7..40).contains(&short.len()) || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if let Ok(full) = crate::git::inproc::resolve_commit(root, &short)
+            && full.starts_with(&short)
+        {
+            item.head_sha = full;
+        }
+    }
+}
+
 /// The pull requests of `project_path` (`org/project/_git/repo`) on the Azure DevOps server
 /// `host`, from its REST API, with `token` if there is one.
 fn fetch_azure_devops_prs_via_rest(
@@ -1947,11 +1963,13 @@ pub fn list_pull_requests(
         }
         ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => {
             if let Some(info) = remote_info.filter(|i| i.provider == provider) {
-                return list_bitbucket_pull_requests(
+                let mut items = list_bitbucket_pull_requests(
                     &bitbucket_api(&info),
                     &info.project_path,
                     state_filter,
-                );
+                )?;
+                complete_head_commits(root, &mut items);
+                return Ok(items);
             }
             Err(format!("No {} remote found", provider.name()))
         }

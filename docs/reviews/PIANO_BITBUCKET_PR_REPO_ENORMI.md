@@ -1,12 +1,12 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **in corso**, fase 1 fatta (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **in corso**, fasi 1 e 2 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
 |------|-------|
 | 1 | fatta: Bitbucket Cloud e Data Center riconosciuti come forge (nome, forma degli URL, server degli account di Settings anche per GHE / GitLab SM / Azure Server); elenco PR con stati e pagine, checkout (DC `refs/pull-requests`, Cloud branch sorgente o fork), pagina web di creazione, nota "serve un account" (15 novembre 2026) |
-| 2 | da fare: stato della CI su Bitbucket Cloud e Data Center |
+| 2 | fatta: CI di Bitbucket Cloud (commit statuses, Pipelines compreso) e Data Center (build-status 1.0, ripiego sui `builds` del repository) con `HostingApi` e l'account delle PR; STOPPED/CANCELLED falliti, UNKNOWN neutro; paginazione, 100 check al massimo; 50 commit l'ora senza token su Cloud; hash corto delle PR di Cloud completato in process (15 novembre 2026) |
 | 3 | da fare: creare una PR via API, per i 5 servizi (core) |
 | 4 | da fare: finestra *Create Pull Request* (UI) |
 | 5 | da fare: status in process con `skip-worktree` (checkout sparse senza indice sparse), con le misure |
@@ -193,6 +193,46 @@ fase N" con la data.
     niente segni né letture; *Git: Refresh CI Status* dice "CtrlGit does not read Bitbucket's CI
     status yet"; `read_ci_status` restituisce un errore chiaro.
 
+### Decisioni prese per la fase 2 (15 novembre 2026)
+
+1. **STOPPED e CANCELLED** (chiesto a Matteo): ✗ fallita, come `cancelled` di GitHub e
+   `canceled` di GitLab in CtrlGit, anche se Bitbucket la disegna grigia e il suo merge check non
+   la conta (BCLOUD-23389). Il tooltip dice *stopped* / *cancelled* accanto al nome. `UNKNOWN` (DC
+   8.0+) e ogni stato nuovo sono neutri (○). Per GitKraken e Fork non si è trovato niente di
+   documentato.
+2. **API di Data Center**: `GET /rest/build-status/1.0/commits/{sha}` per primo. Elenca tutte le
+   build del commit su ogni versione (da Stash a DC 9); è deprecata, ma Atlassian non ha dato un
+   GET equivalente: il `GET /rest/api/latest/projects/{p}/repos/{r}/commits/{sha}/builds` delle
+   versioni 7.4+ nella documentazione chiede la `key` di una build (BSERV-19724 chiede proprio un
+   elenco). Il secondo si usa solo se il primo risponde 404/405/410 senza pagina HTML (risorsa
+   tolta da una versione futura).
+3. **Come si firmano le richieste**: `ci_status::CiAccess`, trovato una volta per lotto sul thread
+   della CI: per Bitbucket `forge::bitbucket_api` (lo stesso delle PR: account di Settings, token di
+   GCM senza finestra, password del portachiavi), perché un API token di Cloud va con l'email
+   dell'account (Basic), che il solo token di `ci_token` non sa dire; per gli altri servizi
+   `ci_token` come prima. `read_ci_status(info, sha, token, cancel)` resta per i chiamanti con un
+   token solo (su Bitbucket lo manda come Bearer). Un token rifiutato (401) si lascia per il resto
+   della lettura e si riprova senza, come su GitHub.
+4. **Risposte non valide**: si passa da `HostingApi::get_answer` (nuovo: la risposta qualunque sia
+   lo stato) e da `answer_error`, come per gli altri: 429 → pausa per rate limit; 401/404 o pagina
+   HTML → "serve un account" (pausa finché non se ne aggiunge uno); 403 e il resto → errore del
+   commit. Il link `next` di Cloud si segue solo sulla stessa API.
+5. **Limiti**: al massimo 100 check per commit (`pagelen=100` / `limit=100`, poi *truncated*), 10
+   pagine al massimo. Senza token su Bitbucket Cloud al massimo 50 commit l'ora
+   (`unauthenticated_reads_per_hour`: Cloud ne permette 60 a un indirizzo senza token, una
+   richiesta a commit più l'elenco delle PR); Data Center non ha un limite noto.
+6. **Pagina aperta dal segno**: la pipeline fallita (o in corso) se è su bitbucket.org; le build
+   di Data Center stanno quasi sempre su un altro server (Jenkins, Bamboo), quindi si apre la
+   pagina del commit su Bitbucket (`/projects/<P>/repos/<r>/commits/<sha>`, `/users/<u>/…` per i
+   repository personali), che le elenca. Nessuna pagina di un altro server, come per gli altri.
+7. **Hash corto delle PR di Cloud** (punto aperto della fase 1): `forge::complete_head_commits`
+   completa i 12 caratteri con gix (`inproc::resolve_commit`, nessun processo git) dopo l'elenco,
+   se il repository ha il commit; così il segno della PR e quello del grafo condividono uno stato.
+   Se il commit non c'è (PR da un fork non scaricato) resta corto e si chiede a Bitbucket con quello.
+8. **Palette**: tolto il campo `ci_forge` di `PaletteContext` e la frase "does not read
+   Bitbucket's CI status yet"; *Git: Refresh CI Status* ora dipende solo da un remoto di un servizio
+   e dall'impostazione.
+
 ## 6. Punti aperti
 
 - I token di Git Credential Manager: su GitHub (`repo`) bastano per creare una PR; su GitLab no
@@ -202,11 +242,20 @@ fase N" con la data.
 - Bitbucket non è mai stato provato con un account reale (roadmap, sezione 2): le fasi 1–4 si
   fanno su server finti; la prova vera va in fase 8 se c'è un account, altrimenti resta in
   roadmap.
-- (fase 1) **Fase 2**: l'elenco delle PR di Bitbucket Cloud dà `source.commit.hash` di 12
-  caratteri; i segni della CI si cercano per hash completo, quindi la fase 2 deve confrontare per
-  prefisso o leggere l'hash completo (`GET /pullrequests/{id}` o `/commit/{hash}`).
+- (fase 1, chiuso in fase 2) L'hash di 12 caratteri delle PR di Cloud: completato dal repository
+  (decisione 7 della fase 2).
 - (fase 1) Un remoto Data Center via SSH **senza** account (`ssh://git@host:7999/…`): l'API si
   cerca su `https://host`, senza porta né path del server, che dall'URL SSH non si sanno. Con
   l'account del server è giusto; senza, l'errore dice di aggiungerlo.
 - (fase 1) Non verificato con un account reale che lo scope del consumer OAuth di GCM su Bitbucket
   Cloud comprenda `pullrequest` in lettura (serve per l'elenco con *Sign in with browser*).
+- (fase 2) Non verificato con un account reale: che `GET /commit/{hash}/statuses` di Bitbucket
+  Cloud accetti l'hash di 12 caratteri (serve solo per una PR il cui commit non è nel repository);
+  che lo scope del consumer OAuth di GCM legga gli statuses; che il limite senza token di Cloud sia
+  60 richieste l'ora (dalla documentazione).
+- (fase 2) Data Center: se una versione futura toglie `/rest/build-status/1.0`, il ripiego su
+  `/commits/{sha}/builds` dà tutte le build solo se quella versione le elenca senza `key`
+  (BSERV-19724). Da provare su un server vero in fase 8.
+- (fase 2) Un DC con molte build esterne: il segno apre la pagina del commit su Bitbucket, mai
+  Jenkins o Bamboo (la stessa regola degli altri servizi). Se Matteo vuole aprire la build esterna,
+  è una scelta da fare per tutti i servizi insieme (con un'impostazione o una conferma).

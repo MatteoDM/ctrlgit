@@ -336,6 +336,416 @@ fn azure_devops_reads_the_commit_statuses() {
     );
 }
 
+/// Bitbucket's API at the test's server: Cloud's 2.0 API and web pages, Data Center's server.
+fn bitbucket(kind: HostingKind, server: &Server, credential: Credential) -> CiAccess {
+    CiAccess::Bitbucket(HostingApi::new(kind, "", credential).at(&server.base, &server.base))
+}
+
+fn read_with(
+    provider: ForgeProvider,
+    project_path: &str,
+    access: &CiAccess,
+) -> Result<CiStatus, CiError> {
+    let info = ForgeRemoteInfo {
+        provider,
+        host: "unused.invalid".to_string(),
+        project_path: project_path.to_string(),
+        remote_name: "origin".to_string(),
+    };
+    read_ci_status_with(&info, SHA, access, &AtomicBool::new(false))
+}
+
+fn api_token() -> Credential {
+    Credential::Basic {
+        user: "ada@example.invalid".to_string(),
+        password: "t".to_string(),
+    }
+}
+
+#[test]
+fn bitbucket_cloud_reads_the_commit_statuses_page_by_page_and_opens_the_failed_pipeline() {
+    let server = Server::answering_with(|base| {
+        vec![
+            answer(
+                200,
+                &format!(
+                    r#"{{"pagelen":2,"values":[
+                    {{"type":"build","key":"pipelines-1","name":"Pipeline #12 for main","state":"SUCCESSFUL","url":"{base}/acme/app/pipelines/results/12","description":"Successful in 41s"}},
+                    {{"type":"build","key":"tests","name":"","state":"FAILED","url":"{base}/acme/app/pipelines/results/13"}}],
+                    "next":"{base}/repositories/acme/app/commit/{SHA}/statuses?pagelen=2&page=2"}}"#
+                ),
+            ),
+            answer(
+                200,
+                r#"{"values":[
+                    {"key":"deploy","name":"Deploy","state":"INPROGRESS","url":"https://ci.example/9"},
+                    {"key":"lint","name":"Lint","state":"STOPPED"}],
+                    "next":"https://evil.example/steal?page=3"}"#,
+            ),
+        ]
+    });
+    let access = bitbucket(HostingKind::Bitbucket, &server, api_token());
+    let status = read_with(ForgeProvider::Bitbucket, "acme/app", &access).unwrap();
+    assert_eq!(status.state, Some(CiState::Failure));
+    assert_eq!(
+        status.checks,
+        [
+            check(
+                "Pipeline #12 for main",
+                CiState::Success,
+                "Successful in 41s"
+            ),
+            check("tests", CiState::Failure, ""),
+            check("Deploy", CiState::Pending, ""),
+            check("Lint", CiState::Failure, "stopped"),
+        ]
+    );
+    assert_eq!(
+        status.url.as_deref(),
+        Some(&*format!("{}/acme/app/pipelines/results/13", server.base))
+    );
+    assert!(!status.truncated);
+    assert!(!status.is_final(), "the deploy still runs");
+    let requests = server.requests();
+    let paths: Vec<_> = requests.iter().map(|r| r[0].as_str()).collect();
+    // The link to another host is not followed: the token stays with Bitbucket.
+    assert_eq!(
+        paths,
+        [
+            format!("GET /repositories/acme/app/commit/{SHA}/statuses?pagelen=100 HTTP/1.1"),
+            format!("GET /repositories/acme/app/commit/{SHA}/statuses?pagelen=2&page=2 HTTP/1.1"),
+        ]
+    );
+    for request in &requests {
+        // An API token goes with its account's email.
+        assert_eq!(
+            header(request, "Authorization"),
+            Some("Basic YWRhQGV4YW1wbGUuaW52YWxpZDp0")
+        );
+        assert_eq!(header(request, "User-Agent"), Some("CtrlGit"));
+    }
+}
+
+#[test]
+fn bitbucket_cloud_without_statuses_has_no_mark_and_opens_the_commit() {
+    let server = Server::answering(vec![
+        answer(200, r#"{"pagelen":100,"values":[],"page":1,"size":0}"#),
+        answer(
+            200,
+            r#"{"values":[{"key":"k","state":"SUCCESSFUL","url":"https://jenkins.example/1"}]}"#,
+        ),
+    ]);
+    let access = bitbucket(
+        HostingKind::Bitbucket,
+        &server,
+        Credential::Bearer("oauth".into()),
+    );
+    let none = read_with(ForgeProvider::Bitbucket, "acme/app", &access).unwrap();
+    assert_eq!(none.state, None);
+    assert!(none.checks.is_empty());
+    assert_eq!(none.summary(), "No CI checks for this commit");
+    let passed = read_with(ForgeProvider::Bitbucket, "acme/app", &access).unwrap();
+    assert_eq!(passed.state, Some(CiState::Success));
+    assert!(passed.is_final());
+    assert_eq!(
+        passed.url.as_deref(),
+        Some(&*format!("{}/acme/app/commits/{SHA}", server.base)),
+        "a page another server chose is not opened"
+    );
+    for request in server.requests() {
+        assert_eq!(header(&request, "Authorization"), Some("Bearer oauth"));
+    }
+}
+
+#[test]
+fn bitbucket_answers_that_are_not_statuses_say_what_to_do() {
+    let server = Server::answering(vec![
+        // A refused token is dropped, and the repository is private: an account is needed.
+        answer(401, r#"{"type":"error","error":{"message":"Unauthorized"}}"#),
+        answer(404, r#"{"type":"error","error":{"message":"Repository not found"}}"#),
+        // Without a token, missing: private.
+        answer(404, r#"{"type":"error","error":{"message":"Repository not found"}}"#),
+        // Bitbucket Cloud's rate limit.
+        answer(429, r#"{"type":"error","error":{"message":"Rate limit for this resource has been exceeded"}}"#),
+        // A token without the permission.
+        answer(403, r#"{"type":"error","error":{"message":"Your credentials lack one or more required privilege scopes."}}"#),
+        // A sign-in page instead of data.
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 53\r\nConnection: close\r\n\r\n<html><head><title>Log in</title></head><body></body>".to_string(),
+        // Something that is not JSON.
+        answer(200, "{not json"),
+    ]);
+    let signed = bitbucket(HostingKind::Bitbucket, &server, api_token());
+    let anonymous = bitbucket(HostingKind::Bitbucket, &server, Credential::Anonymous);
+    let read = |access: &CiAccess| read_with(ForgeProvider::Bitbucket, "acme/app", access);
+
+    let error = read(&signed).unwrap_err();
+    assert!(matches!(error, CiError::NeedsAccount(_)), "{error:?}");
+    assert!(
+        error.message().contains("account for 127.0.0.1")
+            && error.message().contains("check its token"),
+        "{error:?}"
+    );
+    let error = read(&anonymous).unwrap_err();
+    assert!(matches!(error, CiError::NeedsAccount(_)), "{error:?}");
+    assert!(
+        error
+            .message()
+            .contains("This Bitbucket repository is private or needs a sign-in"),
+        "{error:?}"
+    );
+    let error = read(&anonymous).unwrap_err();
+    assert!(matches!(error, CiError::RateLimited(_)), "{error:?}");
+    assert!(error.message().contains("raises the limit"), "{error:?}");
+    let error = read(&signed).unwrap_err();
+    assert!(matches!(error, CiError::Failed(_)), "{error:?}");
+    assert!(error.message().contains("403"), "{error:?}");
+    let error = read(&signed).unwrap_err();
+    assert!(matches!(error, CiError::NeedsAccount(_)), "{error:?}");
+    let error = read(&signed).unwrap_err();
+    assert!(
+        matches!(&error, CiError::Failed(m) if m.contains("Could not read Bitbucket's build statuses")),
+        "{error:?}"
+    );
+    let tokens: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|r| header(r, "Authorization").is_some())
+        .collect();
+    assert_eq!(tokens, [true, false, false, false, true, true, true]);
+
+    // A project path that names no repository is said before any request.
+    let error = read_with(ForgeProvider::Bitbucket, "app", &signed).unwrap_err();
+    assert!(
+        error.message().contains("does not name a repository"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn bitbucket_data_center_reads_the_build_statuses_from_start_until_the_last_page() {
+    let server = Server::answering_with(|base| {
+        vec![
+            answer(
+                200,
+                r#"{"size":2,"limit":2,"isLastPage":false,"start":0,"nextPageStart":2,"values":[
+                    {"state":"SUCCESSFUL","key":"PLAN-1","name":"PLAN-1-42","url":"https://bamboo.corp/browse/PLAN-1-42","description":"Changes by Ada","dateAdded":1794700000000},
+                    {"state":"FAILED","key":"jenkins-app","name":"app #7","url":"https://jenkins.corp/job/app/7/"}]}"#,
+            ),
+            answer(
+                200,
+                &format!(
+                    r#"{{"size":2,"isLastPage":true,"start":2,"values":[
+                    {{"state":"CANCELLED","key":"nightly","name":"Nightly"}},
+                    {{"state":"UNKNOWN","key":"scan","name":"Scan","url":"{base}/plugins/servlet/scan/1"}}]}}"#
+                ),
+            ),
+        ]
+    });
+    let access = bitbucket(
+        HostingKind::BitbucketDataCenter,
+        &server,
+        Credential::Bearer("http-token".into()),
+    );
+    let status = read_with(ForgeProvider::BitbucketDataCenter, "PROJ/app", &access).unwrap();
+    assert_eq!(status.state, Some(CiState::Failure));
+    assert_eq!(
+        status.checks,
+        [
+            check("PLAN-1-42", CiState::Success, "Changes by Ada"),
+            check("app #7", CiState::Failure, ""),
+            check("Nightly", CiState::Failure, "cancelled"),
+            check("Scan", CiState::Neutral, "unknown"),
+        ]
+    );
+    assert!(status.is_final());
+    // The builds ran on another server: the commit's page on Bitbucket lists them.
+    assert_eq!(
+        status.url.as_deref(),
+        Some(&*format!(
+            "{}/projects/PROJ/repos/app/commits/{SHA}",
+            server.base
+        ))
+    );
+    let requests = server.requests();
+    let paths: Vec<_> = requests.iter().map(|r| r[0].as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            format!("GET /rest/build-status/1.0/commits/{SHA}?limit=100&start=0 HTTP/1.1"),
+            format!("GET /rest/build-status/1.0/commits/{SHA}?limit=100&start=2 HTTP/1.1"),
+        ]
+    );
+    for request in &requests {
+        assert_eq!(header(request, "Authorization"), Some("Bearer http-token"));
+    }
+}
+
+#[test]
+fn bitbucket_data_center_without_the_older_resource_reads_the_repositorys_builds() {
+    let server = Server::answering(vec![
+        answer(404, r#"{"errors":[{"message":"Not found"}]}"#),
+        answer(
+            200,
+            r#"{"isLastPage":true,"values":[{"state":"INPROGRESS","key":"ci","name":"CI"}]}"#,
+        ),
+        // A personal repository's page, and a missing commit: no statuses.
+        answer(200, r#"{"isLastPage":true,"values":[]}"#),
+    ]);
+    let access = bitbucket(
+        HostingKind::BitbucketDataCenter,
+        &server,
+        Credential::Bearer("t".into()),
+    );
+    let status = read_with(ForgeProvider::BitbucketDataCenter, "PROJ/app", &access).unwrap();
+    assert_eq!(status.checks, [check("CI", CiState::Pending, "")]);
+    let none = read_with(ForgeProvider::BitbucketDataCenter, "~ada/tools", &access).unwrap();
+    assert_eq!(none.state, None);
+    assert_eq!(
+        none.url.as_deref(),
+        Some(&*format!(
+            "{}/users/ada/repos/tools/commits/{SHA}",
+            server.base
+        ))
+    );
+    assert_eq!(
+        server.paths(),
+        [
+            format!("/rest/build-status/1.0/commits/{SHA}?limit=100&start=0"),
+            format!(
+                "/rest/api/latest/projects/PROJ/repos/app/commits/{SHA}/builds?limit=100&start=0"
+            ),
+            format!("/rest/build-status/1.0/commits/{SHA}?limit=100&start=0"),
+        ]
+    );
+}
+
+#[test]
+fn bitbucket_data_center_under_a_path_and_reached_over_ssh_is_asked_on_its_server() {
+    use crate::config::{ForgeAccountConfig, IntegrationsConfig};
+    let server = Server::answering(vec![answer(
+        200,
+        r#"{"isLastPage":true,"values":[{"state":"SUCCESSFUL","key":"ci","name":"CI"}]}"#,
+    )]);
+    // The account of Settings names the server with its path; the remote is its SSH address.
+    let settings = IntegrationsConfig {
+        custom_hosts: vec![ForgeAccountConfig {
+            host: format!("{}/bitbucket/projects/PROJ", server.base),
+            kind: Some(HostingKind::BitbucketDataCenter),
+            ..ForgeAccountConfig::default()
+        }],
+        ..IntegrationsConfig::default()
+    };
+    let hosts = crate::forge::ForgeHosts::from_integrations(&settings);
+    let (provider, host, project_path) =
+        crate::forge::parse_forge_url_with("ssh://git@127.0.0.1:7999/PROJ/app.git", &hosts)
+            .expect("the account's server");
+    assert_eq!(provider, ForgeProvider::BitbucketDataCenter);
+    let info = ForgeRemoteInfo {
+        provider,
+        host,
+        project_path,
+        remote_name: "origin".to_string(),
+    };
+    let status = read(&info, Some("t")).unwrap();
+    assert_eq!(status.state, Some(CiState::Success));
+    assert_eq!(
+        status.url.as_deref(),
+        Some(&*format!(
+            "{}/bitbucket/projects/PROJ/repos/app/commits/{SHA}",
+            server.base
+        ))
+    );
+    let requests = server.requests();
+    assert_eq!(
+        requests[0][0],
+        format!("GET /bitbucket/rest/build-status/1.0/commits/{SHA}?limit=100&start=0 HTTP/1.1")
+    );
+    assert_eq!(header(&requests[0], "Authorization"), Some("Bearer t"));
+}
+
+#[test]
+fn a_bitbucket_commit_with_very_many_builds_says_more_are_on_the_server() {
+    let page = |from: usize, last: bool| {
+        let values: Vec<String> = (from..from + 60)
+            .map(|i| format!(r#"{{"state":"SUCCESSFUL","key":"b{i}"}}"#))
+            .collect();
+        format!(
+            r#"{{"isLastPage":{last},"nextPageStart":{},"values":[{}]}}"#,
+            from + 60,
+            values.join(",")
+        )
+    };
+    let server = Server::answering(vec![
+        answer(200, &page(0, false)),
+        answer(200, &page(60, false)),
+        answer(200, &page(120, true)),
+    ]);
+    let access = bitbucket(
+        HostingKind::BitbucketDataCenter,
+        &server,
+        Credential::Bearer("t".into()),
+    );
+    let status = read_with(ForgeProvider::BitbucketDataCenter, "PROJ/app", &access).unwrap();
+    assert_eq!(status.checks.len(), CHECK_LIMIT);
+    assert!(status.truncated);
+    assert_eq!(server.paths().len(), 2, "the third page is not read");
+}
+
+#[test]
+fn bitbucket_states_become_passed_failed_running_or_neutral() {
+    use CiState::*;
+    for (state, expected) in [
+        ("SUCCESSFUL", Success),
+        ("successful", Success),
+        ("FAILED", Failure),
+        ("INPROGRESS", Pending),
+        // Stopped by a person: not passed, as GitHub's and GitLab's cancelled runs.
+        ("STOPPED", Failure),
+        ("CANCELLED", Failure),
+        ("UNKNOWN", Neutral),
+        ("SOMETHING_NEW", Neutral),
+    ] {
+        assert_eq!(bitbucket_state(state), expected, "{state}");
+    }
+}
+
+#[test]
+fn reads_without_a_token_keep_within_what_the_service_allows() {
+    assert_eq!(
+        unauthenticated_reads_per_hour(ForgeProvider::GitHub),
+        Some(UNAUTHENTICATED_READS_PER_HOUR)
+    );
+    assert_eq!(
+        unauthenticated_reads_per_hour(ForgeProvider::Bitbucket),
+        Some(BITBUCKET_UNAUTHENTICATED_READS_PER_HOUR)
+    );
+    for provider in [
+        ForgeProvider::GitLab,
+        ForgeProvider::AzureDevOps,
+        ForgeProvider::BitbucketDataCenter,
+    ] {
+        assert_eq!(unauthenticated_reads_per_hour(provider), None);
+    }
+    // The access of a remote says whether it has a token.
+    let info = ForgeRemoteInfo {
+        provider: ForgeProvider::Bitbucket,
+        host: "bitbucket.org".to_string(),
+        project_path: "acme/app".to_string(),
+        remote_name: "origin".to_string(),
+    };
+    assert!(!CiAccess::with_token(&info, None).is_signed_in());
+    assert!(!CiAccess::with_token(&info, Some("  ")).is_signed_in());
+    assert!(CiAccess::with_token(&info, Some("t")).is_signed_in());
+    let github = ForgeRemoteInfo {
+        provider: ForgeProvider::GitHub,
+        ..info
+    };
+    assert!(matches!(
+        CiAccess::with_token(&github, Some(" t ")),
+        CiAccess::Token(Some(t)) if t == "t"
+    ));
+}
+
 #[test]
 fn only_a_commit_id_goes_into_a_request() {
     let info = ForgeRemoteInfo {

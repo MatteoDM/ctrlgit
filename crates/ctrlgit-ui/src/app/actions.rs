@@ -744,7 +744,6 @@ impl CtrlGitApp {
             on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
             has_remotes: repo.is_some_and(|r| !r.remotes.is_empty()),
             forge_remote,
-            ci_forge: self.sidebar_state.forge_provider.reads_ci_status(),
             local_branches: repo.map_or(0, |r| r.branches.len()),
             has_staged: repo.is_some_and(|r| !r.working.staged.is_empty()),
             has_unstaged: repo

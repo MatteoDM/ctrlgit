@@ -23,16 +23,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Cloud, which keeps no ref for a pull request, its source branch tracking the remote one, or from
   the fork it comes from into `pr-<n>`. *Create Pull Request…* opens Bitbucket's own page
   (`/pull-requests/new` on Cloud, the server's create page on Data Center). Without an account
-  for the server, the PULL REQUESTS section says what is missing, with **Add Account…**. The CI
-  status of Bitbucket is not read yet.
+  for the server, the PULL REQUESTS section says what is missing, with **Add Account…**.
+- **CI status of Bitbucket** (Cloud and Data Center): the ✓ / ✗ / ● / ○ marks of the commits,
+  branches and pull requests come from Bitbucket Cloud's commit statuses (Bitbucket Pipelines
+  among them) and Data Center's build statuses (Bamboo, Jenkins and any CI that reports to the
+  server), read with the account the pull requests use. A build stopped by hand (Cloud's
+  *Stopped*, Data Center's *Cancelled*) counts as failed, as a cancelled run on GitHub or
+  GitLab does; Data Center's *Unknown* as neutral. A click on a mark opens the failed pipeline on
+  bitbucket.org, or the commit's page on the server for a build that ran elsewhere. Without a
+  token, at most 50 commits an hour are read on Bitbucket Cloud (it allows 60 requests).
 - **Company servers recognized from your accounts.** A remote on the host of a server in
   *Settings → Cloud & Forge Integrations → Self-hosted servers* is on that server's service,
   whatever its name says: a GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or
-  Azure DevOps Server at `git.example.com` now has its pull requests and CI status (GitHub,
-  GitLab, Azure DevOps), over HTTPS and SSH, with the server's own address and path for its API.
+  Azure DevOps Server at `git.example.com` now has its pull requests and CI status, over HTTPS
+  and SSH, with the server's own address and path for its API.
   The account wins over the name (`github.example.com` set up as GitLab is GitLab); two services
   on one machine are told apart by the HTTPS port.
-- **CI status on commits, branches and pull requests** (GitHub, GitLab, Azure DevOps). A ✓ / ✗ /
+- **CI status on commits, branches and pull requests** (GitHub, GitLab, Bitbucket, Azure DevOps). A ✓ / ✗ /
   ● / ○ beside the commits of the graph a branch or HEAD points at, the pushed branches of the
   sidebar and every pull request (sidebar and dialog), read from GitHub's check runs and commit
   statuses, GitLab's pipelines and Azure DevOps' commit statuses with the tokens the pull

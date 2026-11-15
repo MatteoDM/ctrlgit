@@ -1,22 +1,25 @@
 //! The CI status of a commit, read from the hosting service of the repository's remote: GitHub's
-//! check runs and commit statuses, GitLab's pipelines, Azure DevOps' commit statuses. The UI
-//! shows it as a mark beside the commits of the graph, the branches of the sidebar and the pull
-//! requests.
+//! check runs and commit statuses, GitLab's pipelines, Azure DevOps' commit statuses, Bitbucket
+//! Cloud's commit statuses (Bitbucket Pipelines among them) and Bitbucket Data Center's build
+//! statuses. The UI shows it as a mark beside the commits of the graph, the branches of the
+//! sidebar and the pull requests.
 //!
-//! [`read_ci_status`] makes the requests (curl, off the UI thread, stoppable), with the token the
-//! pull request list uses ([`ci_token`]); [`CiCache`] keeps the answers by commit with when to
-//! read them again: a finished status never changes, a pending one is read again after a
-//! growing pause, and a rate limit or a private repository without an account stops every
-//! request until it is lifted or the user asks again.
+//! [`read_ci_status_with`] makes the requests (curl, off the UI thread, stoppable), signed as the
+//! pull request list signs them ([`CiAccess::for_remote`]: [`ci_token`], or Bitbucket's
+//! [`crate::forge::bitbucket_api`]); [`CiCache`] keeps the answers by commit with when to read
+//! them again: a finished status never changes, a pending one is read again after a growing
+//! pause, and a rate limit or a private repository without an account stops every request until
+//! it is lifted or the user asks again.
 
 use crate::forge::{
     ForgeProvider, ForgeRemoteInfo, curl_request_stoppable, find_cli_binary,
     format_http_or_html_error, get_saved_forge_token, github_api_base, is_html_response,
     is_web_url, normalize_forge_endpoint, parse_azure_devops_coords, url_encode_component,
 };
+use crate::hosting::{Credential, HostingApi, HostingKind};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -243,6 +246,57 @@ fn is_commit_id(sha: &str) -> bool {
     (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// What signs the CI requests of one repository, found once for a batch of commits.
+#[derive(Debug, Clone)]
+pub enum CiAccess {
+    /// GitHub, GitLab, Azure DevOps: a token, or none for a public repository.
+    Token(Option<String>),
+    /// Bitbucket Cloud and Data Center: the server's API, signed with a [`Credential`] (an API
+    /// token goes with its account's email on Bitbucket Cloud, which a bare token can't say).
+    Bitbucket(HostingApi),
+}
+
+impl CiAccess {
+    /// How the pull request list signs its requests to the server of `info`: [`ci_token`], or
+    /// for Bitbucket [`crate::forge::bitbucket_api`]. It reads the settings and the keychain:
+    /// never on the UI thread.
+    pub fn for_remote(info: &ForgeRemoteInfo) -> Self {
+        if info.provider.is_bitbucket() {
+            CiAccess::Bitbucket(crate::forge::bitbucket_api(info))
+        } else {
+            CiAccess::Token(ci_token(info))
+        }
+    }
+
+    /// The access `token` alone gives to the server of `info` (on Bitbucket, as an OAuth or
+    /// HTTP access token: Bearer).
+    pub fn with_token(info: &ForgeRemoteInfo, token: Option<&str>) -> Self {
+        if info.provider.is_bitbucket() {
+            CiAccess::Bitbucket(bitbucket_token_api(info, token))
+        } else {
+            let token = token.map(str::trim).filter(|t| !t.is_empty());
+            CiAccess::Token(token.map(str::to_string))
+        }
+    }
+
+    /// Whether requests carry a token: without one only public repositories answer, and some
+    /// services allow fewer requests ([`unauthenticated_reads_per_hour`]).
+    pub fn is_signed_in(&self) -> bool {
+        match self {
+            CiAccess::Token(token) => token.as_deref().is_some_and(|t| !t.trim().is_empty()),
+            CiAccess::Bitbucket(api) => api.is_signed_in(),
+        }
+    }
+
+    /// The same access, whose request running stops as soon as `cancel` is set.
+    pub fn with_cancel(self, cancel: Arc<AtomicBool>) -> Self {
+        match self {
+            CiAccess::Bitbucket(api) => CiAccess::Bitbucket(api.with_cancel(cancel)),
+            other => other,
+        }
+    }
+}
+
 /// The CI status of commit `sha` of the repository `info` names, from its hosting service,
 /// with `token` (or without it, for a public repository; also when the server refuses it).
 pub fn read_ci_status(
@@ -251,25 +305,42 @@ pub fn read_ci_status(
     token: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<CiStatus, CiError> {
+    read_ci_status_with(info, sha, &CiAccess::with_token(info, token), cancel)
+}
+
+/// The CI status of commit `sha` of the repository `info` names, from its hosting service,
+/// signed with `access` (dropped for the rest when the server refuses it: a public repository
+/// still answers). Stops between requests when `cancel` is set.
+pub fn read_ci_status_with(
+    info: &ForgeRemoteInfo,
+    sha: &str,
+    access: &CiAccess,
+    cancel: &AtomicBool,
+) -> Result<CiStatus, CiError> {
     if !is_commit_id(sha) {
         return Err(CiError::Failed(format!("'{sha}' is not a commit id")));
     }
-    let token = token.map(str::trim).filter(|t| !t.is_empty());
+    let token = match access {
+        CiAccess::Token(token) => token.as_deref().map(str::trim).filter(|t| !t.is_empty()),
+        CiAccess::Bitbucket(_) => None,
+    };
     match info.provider {
         ForgeProvider::GitHub => read_github(&info.host, &info.project_path, sha, token, cancel),
         ForgeProvider::GitLab => read_gitlab(&info.host, &info.project_path, sha, token, cancel),
         ForgeProvider::AzureDevOps => {
             read_azure(&info.host, &info.project_path, sha, token, cancel)
         }
-        // Not read yet: the plan's next phase.
-        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => {
-            Err(CiError::Failed(format!(
-                "CtrlGit does not read {}'s CI status yet",
-                info.provider.name()
-            )))
-        }
+        ForgeProvider::Bitbucket | ForgeProvider::BitbucketDataCenter => match access {
+            CiAccess::Bitbucket(api) => read_bitbucket(api, &info.project_path, sha, cancel),
+            CiAccess::Token(token) => read_bitbucket(
+                &bitbucket_token_api(info, token.as_deref()),
+                &info.project_path,
+                sha,
+                cancel,
+            ),
+        },
         ForgeProvider::None => Err(CiError::Failed(
-            "No GitHub, GitLab or Azure DevOps remote".to_string(),
+            "No GitHub, GitLab, Bitbucket or Azure DevOps remote".to_string(),
         )),
     }
 }
@@ -682,6 +753,211 @@ fn read_azure(
     Ok(status_of(found, &host_port, fallback, false))
 }
 
+/// How many checks of a commit are read at most; a commit with more says so
+/// ([`CiStatus::truncated`]).
+const CHECK_LIMIT: usize = 100;
+/// How many pages one commit's checks are read from at most, whatever size the server gives
+/// its pages.
+const MAX_CHECK_PAGES: usize = 10;
+
+/// The service of Settings a Bitbucket remote is on.
+fn bitbucket_kind(provider: ForgeProvider) -> HostingKind {
+    if provider == ForgeProvider::Bitbucket {
+        HostingKind::Bitbucket
+    } else {
+        HostingKind::BitbucketDataCenter
+    }
+}
+
+/// The API of the Bitbucket server of `info`, with `token` alone (Bearer) or nothing.
+fn bitbucket_token_api(info: &ForgeRemoteInfo, token: Option<&str>) -> HostingApi {
+    let kind = bitbucket_kind(info.provider);
+    let token = token.map(str::trim).unwrap_or_default();
+    HostingApi::new(kind, &info.host, Credential::for_token(kind, "", token))
+}
+
+/// The state of a Bitbucket build status: Cloud's `SUCCESSFUL`, `FAILED`, `INPROGRESS`,
+/// `STOPPED`; Data Center's `SUCCESSFUL`, `FAILED`, `INPROGRESS`, and since 8.0 `CANCELLED` and
+/// `UNKNOWN`.
+fn bitbucket_state(state: &str) -> CiState {
+    match state.to_ascii_uppercase().as_str() {
+        "SUCCESSFUL" => CiState::Success,
+        "FAILED" => CiState::Failure,
+        "INPROGRESS" => CiState::Pending,
+        // Stopped by a person (Pipelines' Stop, a cancelled Jenkins build): not passed, as
+        // GitHub's and GitLab's cancelled runs are read, though Bitbucket draws it grey.
+        "STOPPED" | "CANCELLED" => CiState::Failure,
+        // UNKNOWN, and anything a later version adds: neither passed nor failed.
+        _ => CiState::Neutral,
+    }
+}
+
+/// One build status of a Bitbucket answer (Cloud's and Data Center's have the same fields).
+fn bitbucket_check(value: &serde_json::Value) -> Found {
+    use crate::hosting::text_at;
+    let state_text = text_at(value, &["state"]);
+    let state = bitbucket_state(&state_text);
+    let name = [text_at(value, &["name"]), text_at(value, &["key"])]
+        .into_iter()
+        .find(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "build".to_string());
+    let description = text_at(value, &["description"]).trim().to_string();
+    // The state's own word where the mark alone does not say it: "stopped", "unknown".
+    let detail = if !description.is_empty() {
+        description
+    } else if matches!(
+        state_text.to_ascii_uppercase().as_str(),
+        "SUCCESSFUL" | "FAILED" | "INPROGRESS"
+    ) {
+        String::new()
+    } else {
+        state_text.to_ascii_lowercase()
+    };
+    let url = text_at(value, &["url"]);
+    Found {
+        check: CiCheck {
+            name,
+            state,
+            detail,
+        },
+        url: (!url.is_empty()).then_some(url),
+    }
+}
+
+/// `host[:port]` of a web address (`https://git.corp:8443/bitbucket` → `git.corp:8443`).
+fn host_port_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The checks of a commit on Bitbucket, through `api` (signed as the pull request list signs
+/// its requests): Cloud's `commit/{sha}/statuses`, following each page's `next` on the same API;
+/// Data Center's `rest/build-status/1.0/commits/{sha}` by `start` until `isLastPage`, or, on a
+/// server without it, the repository's `commits/{sha}/builds`. At most [`CHECK_LIMIT`].
+fn read_bitbucket(
+    api: &HostingApi,
+    project_path: &str,
+    sha: &str,
+    cancel: &AtomicBool,
+) -> Result<CiStatus, CiError> {
+    let cloud = api.kind == HostingKind::Bitbucket;
+    let service = if cloud {
+        "Bitbucket"
+    } else {
+        "Bitbucket Data Center"
+    };
+    let Some((owner, repo)) = project_path.trim_matches('/').rsplit_once('/') else {
+        return Err(CiError::Failed(format!(
+            "{service}: '{project_path}' does not name a repository"
+        )));
+    };
+    let (owner_q, repo_q) = (url_encode_component(owner), url_encode_component(repo));
+    let host_port = host_port_of(&api.web_base);
+    let had_token = api.is_signed_in();
+    let mut signed = api.clone();
+    // A token the server refuses is dropped for the rest: a public repository still answers.
+    let mut ask = |url: &str| -> Result<(Vec<u8>, u16, String), CiError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CiError::Failed("Stopped".to_string()));
+        }
+        let send = |api: &HostingApi| api.get_answer(url).map_err(|e| CiError::Failed(e.message));
+        let answer = send(&signed)?;
+        if signed.is_signed_in() && answer.1 == 401 {
+            signed = signed.without_credential();
+            return send(&signed);
+        }
+        Ok(answer)
+    };
+    let refused = |answer: &(Vec<u8>, u16, String)| {
+        answer.1 >= 300 || answer.1 == 203 || is_html_response(&answer.0)
+    };
+
+    // Data Center pages go by `start`, on the path asked first.
+    let legacy = format!("{}/rest/build-status/1.0/commits/{sha}", api.web_base);
+    let builds = format!(
+        "{}/rest/api/latest/projects/{owner_q}/repos/{repo_q}/commits/{sha}/builds",
+        api.web_base
+    );
+    let mut server_path = legacy.clone();
+    let mut url = if cloud {
+        format!("repositories/{owner_q}/{repo_q}/commit/{sha}/statuses?pagelen=100")
+    } else {
+        format!("{legacy}?limit=100&start=0")
+    };
+    let mut found = Vec::new();
+    let mut truncated = false;
+    let mut start = 0u64;
+    for page in 0..MAX_CHECK_PAGES {
+        let answer = ask(&url)?;
+        if refused(&answer) {
+            // A server without the older build-status resource: the repository's builds.
+            if !cloud
+                && page == 0
+                && server_path == legacy
+                && matches!(answer.1, 404 | 405 | 410)
+                && !is_html_response(&answer.0)
+            {
+                server_path = builds.clone();
+                url = format!("{builds}?limit=100&start=0");
+                continue;
+            }
+            return Err(answer_error(
+                service, &host_port, answer.1, &answer.2, &answer.0, had_token,
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&answer.0).map_err(|e| {
+            CiError::Failed(format!("Could not read {service}'s build statuses: {e}"))
+        })?;
+        found.extend(crate::hosting::listed(&value).iter().map(bitbucket_check));
+        let next = if cloud {
+            // Followed, with the token, only on the API it came from.
+            value
+                .get("next")
+                .and_then(|n| n.as_str())
+                .filter(|n| n.starts_with(&format!("{}/", api.api_base)))
+                .map(str::to_string)
+        } else {
+            let last = value
+                .get("isLastPage")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            match value.get("nextPageStart").and_then(|v| v.as_u64()) {
+                Some(next) if !last && next > start => {
+                    start = next;
+                    Some(format!("{server_path}?limit=100&start={next}"))
+                }
+                _ => None,
+            }
+        };
+        match next {
+            Some(_) if found.len() >= CHECK_LIMIT || page + 1 == MAX_CHECK_PAGES => {
+                truncated = true;
+                break;
+            }
+            Some(next) => url = next,
+            None => break,
+        }
+    }
+    if found.len() > CHECK_LIMIT {
+        found.truncate(CHECK_LIMIT);
+        truncated = true;
+    }
+    let web = &api.web_base;
+    let fallback = if cloud {
+        format!("{web}/{owner}/{repo}/commits/{sha}")
+    } else {
+        let place = match owner.strip_prefix('~') {
+            Some(user) => format!("users/{}", url_encode_component(user)),
+            None => format!("projects/{owner_q}"),
+        };
+        format!("{web}/{place}/repos/{repo_q}/commits/{sha}")
+    };
+    Ok(status_of(found, &host_port, fallback, truncated))
+}
+
 /// The GitHub CLI's tokens, by server, read once a session: `None` when it has none.
 static GH_CLI_TOKENS: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
 
@@ -742,6 +1018,21 @@ pub const CI_CACHE_BYTES: usize = 2 << 20;
 /// How many commits are read without a token per hour on GitHub, which allows 60 requests an
 /// hour without one (two per commit).
 pub const UNAUTHENTICATED_READS_PER_HOUR: usize = 25;
+/// How many commits are read without a token per hour on Bitbucket Cloud, which allows 60
+/// requests an hour from an address without one (one per commit, and room for the pull request
+/// list).
+pub const BITBUCKET_UNAUTHENTICATED_READS_PER_HOUR: usize = 50;
+
+/// How many commits an hour CI status reads on `provider` without a token, when the service
+/// limits requests without one: GitHub, Bitbucket Cloud. `None`: no limit but the service's,
+/// which a rate-limit answer says.
+pub fn unauthenticated_reads_per_hour(provider: ForgeProvider) -> Option<usize> {
+    match provider {
+        ForgeProvider::GitHub => Some(UNAUTHENTICATED_READS_PER_HOUR),
+        ForgeProvider::Bitbucket => Some(BITBUCKET_UNAUTHENTICATED_READS_PER_HOUR),
+        _ => None,
+    }
+}
 /// How long a rate limit stops every request.
 pub const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(15 * 60);
 /// How long a repository that needs an account stops every request, unless an account is added

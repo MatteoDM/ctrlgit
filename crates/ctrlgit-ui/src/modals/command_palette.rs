@@ -58,8 +58,6 @@ pub struct PaletteContext {
     pub has_remotes: bool,
     /// A remote of GitHub, GitLab, Bitbucket or Azure DevOps, where a pull request can open.
     pub forge_remote: bool,
-    /// The repository's service is one whose CI status CtrlGit reads (not Bitbucket yet).
-    pub ci_forge: bool,
     pub local_branches: usize,
     pub has_staged: bool,
     pub has_unstaged: bool,
@@ -613,9 +611,6 @@ impl PaletteCommand {
             RefreshCiStatus if !c.has_remotes => Some(NO_REMOTE),
             RefreshCiStatus if !c.forge_remote => {
                 Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
-            }
-            RefreshCiStatus if !c.ci_forge => {
-                Some("CtrlGit does not read Bitbucket's CI status yet")
             }
             RefreshCiStatus if !c.ci_status => {
                 Some("CI status is off: turn it on in Settings → Cloud & Forge Integrations")
@@ -1425,7 +1420,6 @@ mod tests {
             on_branch: true,
             has_remotes: true,
             forge_remote: true,
-            ci_forge: true,
             local_branches: 3,
             has_staged: true,
             has_unstaged: true,

@@ -1500,6 +1500,40 @@ fn a_bitbucket_cloud_pull_request_is_checked_out_from_its_source_branch_or_its_f
     assert_eq!(local.stdout(&["symbolic-ref", "--short", "HEAD"]), "pr-9");
 }
 
+/// Bitbucket Cloud's pull request list gives 12 characters of the head commit: completed from
+/// the repository, the CI marks of the pull request and of the graph share one status.
+#[test]
+fn an_abbreviated_pull_request_head_is_completed_from_the_repository() {
+    let repo = Scratch::new("pr_head");
+    repo.commit("f.txt", "one\n", "one");
+    let full = repo.stdout(&["rev-parse", "HEAD"]);
+    let item = |head: &str| ctrlgit_core::PullRequestItem {
+        number: 1,
+        title: String::new(),
+        author: String::new(),
+        head_ref: "main".into(),
+        base_ref: "main".into(),
+        state: ctrlgit_core::PullRequestState::Open,
+        is_draft: false,
+        url: String::new(),
+        updated_at: String::new(),
+        head_sha: head.to_string(),
+        head_repo: String::new(),
+    };
+    let missing = "0123456789ab";
+    let mut items = vec![
+        item(&full[..12]),
+        item(&full[..12].to_ascii_uppercase()),
+        item(missing),
+        item(&full),
+        item(""),
+        item("main"),
+    ];
+    ctrlgit_core::forge::complete_head_commits(repo.root(), &mut items);
+    let heads: Vec<&str> = items.iter().map(|i| i.head_sha.as_str()).collect();
+    assert_eq!(heads, [&full, &full, missing, &full, "", "main"]);
+}
+
 #[test]
 fn the_graph_badges_come_from_verifying_only_the_signed_commits() {
     let repo = Scratch::new("signature_badges");
