@@ -378,8 +378,9 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             };
             (
                 format!(
-                    "Discard the unstaged changes in {} file(s)? Their staged changes are kept; untracked files among them will be deleted. This cannot be undone.\n\n{}{}",
+                    "Discard the unstaged changes in {} file(s)? Their staged changes are kept; untracked files among them will be deleted. {}\n\n{}{}",
                     paths.len(),
+                    undo_note(),
                     listed.join("\n"),
                     more
                 ),
@@ -388,13 +389,17 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
         }
         DestructiveAction::DiscardUnstaged(files) => (
             format!(
-                "Discard all the unstaged changes ({} file(s))? What is staged is kept; untracked files will be deleted. This cannot be undone.",
-                files.len()
+                "Discard all the unstaged changes ({} file(s))? What is staged is kept; untracked files will be deleted. {}",
+                files.len(),
+                undo_note()
             ),
             "Discard unstaged changes",
         ),
         DestructiveAction::DiscardAll => (
-            "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. This cannot be undone.".to_string(),
+            format!(
+                "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. {}",
+                undo_note()
+            ),
             "Discard all changes",
         ),
         DestructiveAction::HardReset { hash } => (
@@ -419,7 +424,10 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             "Discard hunk",
         ),
         DestructiveAction::DropStash { stash_ref } => (
-            format!("Drop {}? Its changes will be permanently removed from the stash list.", stash_ref),
+            format!(
+                "Drop {}? Its changes will be permanently removed from the stash list.",
+                stash_ref
+            ),
             "Drop stash",
         ),
         DestructiveAction::ClearStashes => (
@@ -455,7 +463,11 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
                     listed_names(names)
                 )
             },
-            if names.len() == 1 { "Delete tag" } else { "Delete tags" },
+            if names.len() == 1 {
+                "Delete tag"
+            } else {
+                "Delete tags"
+            },
         ),
         DestructiveAction::DeleteRemoteBranches { names } => (
             if names.len() == 1 {
@@ -470,13 +482,21 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
                     listed_names(names)
                 )
             },
-            if names.len() == 1 { "Delete remote branch" } else { "Delete remote branches" },
+            if names.len() == 1 {
+                "Delete remote branch"
+            } else {
+                "Delete remote branches"
+            },
         ),
         DestructiveAction::ForceUnlockLfs { path, owner } => (
             if owner.is_empty() {
-                format!("Force-unlock '{path}' on the Git LFS server? Whoever locked it can then lose their changes to it.")
+                format!(
+                    "Force-unlock '{path}' on the Git LFS server? Whoever locked it can then lose their changes to it."
+                )
             } else {
-                format!("Take {owner}'s Git LFS lock on '{path}' away? Changes {owner} is making to it can then conflict with yours.")
+                format!(
+                    "Take {owner}'s Git LFS lock on '{path}' away? Changes {owner} is making to it can then conflict with yours."
+                )
             },
             "Force unlock",
         ),
@@ -508,6 +528,27 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
     }
 }
 
+/// What a discard of files leaves to take back: the bin, or nothing.
+fn undo_note() -> String {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!(
+            "The files as they are now go to the {}, where you can restore them.",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        "This cannot be undone.".to_string()
+    }
+}
+
+/// " (in the Recycle Bin)" after a discard of files that went there.
+fn in_the_bin() -> String {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!(" (in the {})", ctrlgit_core::trash::bin_name())
+    } else {
+        String::new()
+    }
+}
+
 /// The first few of `names`, for a question about all of them.
 fn listed_names(names: &[String]) -> String {
     let shown: Vec<&str> = names.iter().map(String::as_str).take(4).collect();
@@ -531,17 +572,21 @@ fn stash_index(stash_ref: &str) -> usize {
 pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
     match action {
         DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
-            Ok(()) => format!("Discarded {} file(s)", paths.len()),
+            Ok(()) => format!("Discarded {} file(s){}", paths.len(), in_the_bin()),
             Err(e) => format!("Discard failed: {}", e),
         },
         DestructiveAction::DiscardUnstaged(files) => {
             match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
-                Ok(()) => format!("Discarded the unstaged changes of {} file(s)", files.len()),
+                Ok(()) => format!(
+                    "Discarded the unstaged changes of {} file(s){}",
+                    files.len(),
+                    in_the_bin()
+                ),
                 Err(e) => format!("Discard failed: {}", e),
             }
         }
         DestructiveAction::DiscardAll => match discard_all(repo_root) {
-            Ok(()) => "Discarded all working tree changes".to_string(),
+            Ok(()) => format!("Discarded all working tree changes{}", in_the_bin()),
             Err(e) => format!("Discard all failed: {}", e),
         },
         DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {

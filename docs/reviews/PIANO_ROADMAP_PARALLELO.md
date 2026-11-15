@@ -219,6 +219,23 @@ scelta (roadmap).
   Dolphin); niente `MimeType=inode/directory` nel `.desktop`, che farebbe aprire le cartelle con
   CtrlGit in alcuni desktop. Resta aperto (roadmap): con CtrlGit già aperto si apre una seconda
   finestra.
+- Filone D, Discard nel cestino (15/11/2026): come GitHub Desktop, ogni Discard di file (la ✕,
+  *Discard Changes...*, la selezione, *Discard* della lista Unstaged, *Discard all changes...*)
+  sposta prima nel Cestino del sistema i file come sono adesso, poi git li ripristina; il
+  Discard di righe o di un hunk no (GitHub Desktop fa lo stesso). Nel cestino va solo ciò che git
+  butterebbe: i file diversi da ciò a cui tornano (`git diff --name-only -z --no-renames
+  --ignore-submodules=all --diff-filter=d`, contro `HEAD` o l'indice; prima del primo commit i file
+  dell'indice) e i non tracciati che `git clean -fd` cancella (`ls-files --others
+  --exclude-standard`, file per file: i file ignorati e i repository annidati restano, come con
+  `clean`). Una cartella non tracciata finisce nel cestino file per file, non come cartella.
+  Un'operazione sola del sistema, in process (crate `trash` 5.3: `IFileOperation` su Windows,
+  `NSFileManager` su macOS, freedesktop su Linux), su un thread suo per il COM; al più 2 processi
+  git in più per azione. Se il cestino rifiuta, git non parte (quelli già spostati restano nel
+  cestino). Impostazione `ctrlgit.discard.moveToTrash` (accesa) in *Settings → Confirmations*: la
+  domanda e il messaggio dicono dove vanno i file; spenta, "This cannot be undone." come prima.
+  *Undo* resta senza Discard. Il cestino vero lo usa solo `main` (`trash::use_system_trash`): i
+  test usano una cartella sostituta; un test `#[ignore]` prova il Cestino di Windows e toglie il
+  suo file (eseguito qui: verde). Non provati: il Cestino di macOS e quello di Linux.
 
 ## 4. Merge su main
 

@@ -32,6 +32,7 @@ pub mod templates;
 #[cfg(test)]
 mod test_http;
 pub mod text_diff;
+pub mod trash;
 pub mod trust;
 pub mod types;
 pub mod update_check;

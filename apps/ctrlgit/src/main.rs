@@ -70,6 +70,9 @@ fn main() -> eframe::Result {
     // The tokens and keys of Settings live in the system's keychain (ctrlgit_core::secrets),
     // read while the window opens. Only here: tests never reach the real keychain.
     ctrlgit_core::secrets::use_keychain(Box::new(ctrlgit_core::credential_cache::SystemKeychain));
+    // Discarded files go to the system's Recycle Bin / Trash. Only here: tests get a folder of
+    // their own (ctrlgit_core::trash).
+    ctrlgit_core::trash::use_system_trash();
 
     let mut viewport = ViewportBuilder::default()
         .with_title("CtrlGit")

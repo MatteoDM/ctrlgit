@@ -210,6 +210,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   default; it is the current user's for an install for me only, every user's for an install for
   all users, and the uninstaller removes it. A folder inside a repository, given there or on the
   command line (`ctrlgit <folder>`), opens that repository.
+- **Discarded files go to the Recycle Bin** (Trash on macOS and Linux), as in GitHub Desktop, so
+  they can be taken back: every discard of files (a file, a selection, the unstaged list's
+  *Discard*, *Discard all changes...*) first moves the changed and untracked files it would throw
+  away, as they are, to the system's bin, in one operation and without a process per file; then
+  git restores the tracked ones. Ignored files, submodules and deleted files are not touched, as
+  before; a discard of selected lines or of a hunk still is not kept. The confirmation and the
+  status bar say where the files went; if the bin refuses them, git does not run. *Settings →
+  Confirmations → Move discarded files to the Recycle Bin* (`ctrlgit.discard.moveToTrash`, on by
+  default) turns it off.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

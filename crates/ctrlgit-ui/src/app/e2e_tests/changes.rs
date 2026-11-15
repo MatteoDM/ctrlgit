@@ -2367,3 +2367,72 @@ fn e2e_a_refused_commit_is_told_beside_the_button() {
         assert!(d.app.inspector_state.commit_error.is_none());
     });
 }
+
+/// A discarded file goes to the system's bin first (the tests' own folder here), and the
+/// question says so; with the setting off it says that nothing can take it back.
+#[test]
+fn e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so() {
+    run_isolated!(
+        "e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.context_click_label("b.txt");
+            d.click_label("Discard Changes...");
+            let bin = ctrlgit_core::trash::bin_name();
+            let question = format!("go to the {bin}, where you can restore them");
+            assert!(
+                d.visible_labels().iter().any(|l| l.contains(&question)),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Discard changes");
+            d.run_until("the file to be restored", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read restored file"),
+                "bee\n"
+            );
+            let binned: Vec<String> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+                .expect("the tests' bin")
+                .flatten()
+                .flat_map(|operation| fs::read_dir(operation.path()).into_iter().flatten())
+                .flatten()
+                .map(|item| fs::read_to_string(item.path()).unwrap_or_default())
+                .collect();
+            assert_eq!(binned, ["bee changed\n"]);
+            let status = d.app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with(&format!("(in the {bin})"))),
+                "{status:?}"
+            );
+
+            // Turned off, the question says nothing takes it back.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Confirmations");
+            d.click_label(&format!("Move discarded files to the {bin}"));
+            assert!(!d.app.config.discard_to_trash);
+            d.key(Key::Escape, Modifiers::NONE);
+            fs::write(repo.join("dir/b.txt"), "changed again\n").expect("edit");
+            d.run_until("the change to show", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 1)
+            });
+            d.app.active_tab = AppTab::Changes;
+            d.settle();
+            d.context_click_label("b.txt");
+            d.click_label("Discard Changes...");
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains("This cannot be undone.")),
+                "{:?}",
+                d.visible_labels()
+            );
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        },
+    );
+}

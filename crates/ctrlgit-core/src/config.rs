@@ -959,6 +959,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.updates.latest", default)]
     pub update_latest: Option<crate::update_check::Release>,
 
+    /// A discard of files (not of selected lines) moves what it throws away to the system's
+    /// Recycle Bin / Trash first, as GitHub Desktop does, so it can be taken back.
+    #[serde(rename = "ctrlgit.discard.moveToTrash", default = "default_true")]
+    pub discard_to_trash: bool,
+
     #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
     pub lfs_auto_prune: bool,
 
@@ -1556,6 +1561,7 @@ impl Default for AppConfig {
             update_check: default_true(),
             update_last_check: 0,
             update_latest: None,
+            discard_to_trash: default_true(),
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
@@ -2590,6 +2596,14 @@ mod tests {
             config.update_latest.map(|release| release.version),
             Some("0.22.0".to_string())
         );
+    }
+
+    #[test]
+    fn older_config_files_discard_to_the_bin_until_turned_off() {
+        let (config, _) = parse_config(r#"{"ctrlgit.confirm.discardAll": true}"#);
+        assert!(config.discard_to_trash);
+        let (config, _) = parse_config(r#"{"ctrlgit.discard.moveToTrash": false}"#);
+        assert!(!config.discard_to_trash);
     }
 
     #[test]

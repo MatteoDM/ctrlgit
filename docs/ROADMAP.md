@@ -45,9 +45,6 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 Sicurezza e flusso:
-- [ ] **Discard nel cestino** (GitHub Desktop): le modifiche scartate vanno nel Cestino del
-  sistema, così si possono riprendere. Oggi *Undo* non copre il Discard: il reflog non tiene i
-  file (`ops/undo.rs`).
 - [ ] **Comandi personalizzati** (Fork *Custom Commands*, SmartGit *Tools*, Tower): un comando
   dell'utente su repository, commit, branch o file, con le variabili (`${sha}`, `${file}`),
   nella palette e nei menu.

@@ -23,6 +23,7 @@ impl CtrlGitApp {
         self.keep_git_checked();
         self.keep_repo_health_checked();
         self.tick_update_check();
+        ctrlgit_core::trash::set_discard_to_trash(self.config.discard_to_trash);
         self.open_dropped_folders(ctx);
         self.poll_save_version_pick();
         // Three string comparisons a frame; only a change rebuilds `GIT_SSH_COMMAND`.
