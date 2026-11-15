@@ -257,6 +257,7 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::CommitBlocked(reason) => self.set_status(reason),
                                 InspectorAction::ClearMessageHistory => self.clear_message_history(),
+                                InspectorAction::LoadCoauthors => self.load_coauthors(false),
                                 InspectorAction::ShowGitConsole => {
                                     self.console_state.is_open = true;
                                     self.terminal_state.is_open = false;

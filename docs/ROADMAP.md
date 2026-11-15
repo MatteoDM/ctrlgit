@@ -36,10 +36,6 @@ Le tre voci di questa sezione sono in corso con il piano
 
 ### Media priorità
 
-Box di commit:
-- [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
-  completati mentre si scrive.
-
 Storia e ricerca:
 - [ ] **Storia di una riga o di una funzione** (`git log -L`; GitLens, Sublime Merge, SmartGit):
   da una selezione nel diff, nel file o nel blame.

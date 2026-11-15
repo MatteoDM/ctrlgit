@@ -73,6 +73,16 @@ scelta (roadmap).
   dove le frecce non servono ad altro), come VS Code; nella descrizione restano per muoversi tra
   le righe. Menu con il pulsante orologio accanto ad *Amend* (con *Clear History*) e il comando
   *Git: Use a Previous Commit Message…* con il secondo passo della palette.
+- **Filone A, `Co-authored-by`** (15/11/2026): il trailer va scritto nella descrizione,
+  visibile e modificabile (non aggiunto di nascosto al commit, come fa GitHub Desktop), così
+  resta nella cronologia dei messaggi e si toglie a mano; in coda al blocco di trailer se c'è
+  (un ultimo paragrafo di righe `Chiave: valore` con almeno una chiave col trattino, come
+  `Signed-off-by`), altrimenti in un paragrafo nuovo, mai due volte. Gli autori: un solo `git log
+  --branches --remotes --max-count=5000 --format=%aN%x09%aE` (`.mailmap` applicato), su un thread,
+  la prima volta che il menu si apre in un repository; uniti per email, più commit prima, senza
+  l'utente stesso. Pulsante con la persona accanto ad *Amend* (menu con campo di ricerca, Invio
+  prende il primo, `Nome <email>` scritto a mano si aggiunge) e *Git: Add Co-Author
+  (Co-authored-by)…* nella palette.
 
 ## 4. Merge su main
 

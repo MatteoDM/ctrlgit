@@ -111,6 +111,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   beside *Amend* (with *Clear History*) and *Git: Use a Previous Commit Message…* in the palette.
   Kept for each repository in `commit-messages.json` beside `config.json` (up to 64 KB a
   repository, 1 MB in all, the oldest going first), written on a thread after each commit.
+- **Co-authors**: the person button beside *Amend* adds a `Co-authored-by` trailer to the
+  message, as GitHub Desktop and GitKraken do: the repository's authors (as `.mailmap` names
+  them, most commits first, yourself left out) are found as a name or an email is typed, and
+  `Name <email>` typed by hand is added too; Enter takes the first. The trailer goes at the end of
+  the description, in its trailer block (after a `Signed-off-by`), once. The authors are read once
+  for each repository, on a thread, from the last 5,000 commits of its branches. Also *Git: Add
+  Co-Author (Co-authored-by)…* in the palette.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

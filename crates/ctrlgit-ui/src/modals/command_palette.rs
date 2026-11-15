@@ -36,6 +36,8 @@ pub enum PickKind {
     TakeFileFrom,
     /// A message written before in the commit box (*Use a Previous Commit Message…*).
     PreviousCommitMessage,
+    /// An author of the repository added as a co-author (*Add Co-Author…*).
+    CoAuthor,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -121,6 +123,7 @@ pub enum PaletteCommand {
     CommitAndPush,
     AmendLastCommit,
     UsePreviousCommitMessage,
+    AddCoAuthor,
     StageAll,
     UnstageAll,
     DiscardAll,
@@ -239,6 +242,7 @@ impl PaletteCommand {
         PaletteCommand::CommitAndPush,
         PaletteCommand::AmendLastCommit,
         PaletteCommand::UsePreviousCommitMessage,
+        PaletteCommand::AddCoAuthor,
         PaletteCommand::StageAll,
         PaletteCommand::UnstageAll,
         PaletteCommand::DiscardAll,
@@ -367,6 +371,7 @@ impl PaletteCommand {
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
             PaletteCommand::AmendLastCommit => "Git: Amend Last Commit…",
             PaletteCommand::UsePreviousCommitMessage => "Git: Use a Previous Commit Message…",
+            PaletteCommand::AddCoAuthor => "Git: Add Co-Author (Co-authored-by)…",
             PaletteCommand::StageAll => "Git: Stage All Changes",
             PaletteCommand::UnstageAll => "Git: Unstage All Changes",
             PaletteCommand::DiscardAll => "Git: Discard All Changes…",
@@ -575,6 +580,7 @@ impl PaletteCommand {
             }
             CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
             Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
+            AddCoAuthor if !c.has_commits => Some(NO_COMMITS),
             UsePreviousCommitMessage if !c.has_message_history => {
                 Some("No commit message written in this repository yet")
             }
@@ -685,6 +691,7 @@ impl PaletteCommand {
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
             UsePreviousCommitMessage => Codicon::History,
+            AddCoAuthor => Codicon::Account,
             StashSave | StashStaged => Codicon::Stash,
             StashPop | StashApplyLatest => Codicon::StashPop,
             ClearStashes => Codicon::Trash,
@@ -1220,6 +1227,7 @@ impl CommandPaletteModal {
                                 let icon = match self.pick_kind {
                                     Some(PickKind::OpenRecent) => Codicon::Repo,
                                     Some(PickKind::PreviousCommitMessage) => Codicon::History,
+                                    Some(PickKind::CoAuthor) => Codicon::Account,
                                     _ => Codicon::GitBranch,
                                 };
                                 paint_codicon(ui.painter(), icon_rect, icon, icon_color);

@@ -910,6 +910,7 @@ impl CtrlGitApp {
                 }
             }
             PickKind::PreviousCommitMessage => self.use_previous_message(&value),
+            PickKind::CoAuthor => self.add_coauthor(&value),
         }
     }
 
@@ -972,6 +973,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::UsePreviousCommitMessage => self.open_previous_messages_pick(),
+            PaletteCommand::AddCoAuthor => self.open_coauthors_pick(),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
                 self.show_working_changes();

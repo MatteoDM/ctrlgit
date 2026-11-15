@@ -5700,6 +5700,7 @@ mod actions;
 mod bisect;
 mod ci_status;
 mod click_reads;
+mod coauthors;
 mod compare_view;
 mod conflicts;
 mod create_pull_request;
