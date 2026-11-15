@@ -12,8 +12,13 @@ use std::collections::HashSet;
 mod branch_tree;
 pub mod keys;
 
+/// The Stashes section's button that looks for lost stashes and commits.
+pub const FIND_DROPPED_STASHES: &str = "Find dropped stashes";
+
 pub enum SidebarAction {
     SelectCommit(String),
+    /// Open the Reflog Explorer on the commits nothing reaches any more.
+    FindLostCommits,
     /// Replace this file with its version on a branch or tag chosen next.
     TakeFileFromBranch(String),
     /// Lock (`lock`) or unlock a file on the Git LFS server.
@@ -3574,6 +3579,14 @@ Right-click for options",
             let clear_enabled = !repo.stashes.is_empty();
             if ui.add_enabled(clear_enabled, egui::Button::new("Clear all stashes").small()).clicked() {
                 requested_action = Some(SidebarAction::ClearStashes);
+            }
+            // On a line of its own: beside Clear, a narrow sidebar cut it off.
+            if ui
+                .add(egui::Button::new(FIND_DROPPED_STASHES).small())
+                .on_hover_text("Look for stashes dropped or cleared, and commits nothing reaches any more, to bring them back")
+                .clicked()
+            {
+                requested_action = Some(SidebarAction::FindLostCommits);
             }
         });
         if add_stash_clicked {

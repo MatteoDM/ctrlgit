@@ -3,6 +3,38 @@ use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::ReflogEntry;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, pos2, vec2};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The entry of the Ref picker that lists the commits nothing reaches any more
+/// (`ops::lost_commits`) instead of a reflog.
+pub const LOST_COMMITS: &str = "Lost commits";
+
+/// A search for lost commits running on its thread, which `cancel` stops.
+#[derive(Debug, Clone)]
+pub struct LostRead {
+    pub root: String,
+    pub rx:
+        crossbeam_channel::Receiver<ctrlgit_core::AppResult<Vec<ctrlgit_core::ops::LostCommit>>>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Lost commits as rows of the list: the commit's date and author, `stash` or `commit` as
+/// their kind, the whole hash as the selector that identifies the row.
+fn lost_entries(commits: Vec<ctrlgit_core::ops::LostCommit>) -> Vec<ReflogEntry> {
+    commits
+        .into_iter()
+        .map(|commit| ReflogEntry {
+            selector: commit.hash.clone(),
+            short_hash: commit.hash.chars().take(7).collect(),
+            action: if commit.stash { "stash" } else { "commit" }.to_string(),
+            message: commit.subject,
+            timestamp: commit.date,
+            author_name: commit.author,
+            full_hash: commit.hash,
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct ReflogState {
@@ -23,6 +55,22 @@ pub struct ReflogState {
     /// What the entries were read for: the reference and where HEAD and it pointed then. A
     /// commit, checkout or reset changes it, so the list follows them without a read per frame.
     pub loaded_key: Option<String>,
+    /// The search for lost commits, while it runs.
+    pub lost: Option<LostRead>,
+}
+
+impl ReflogState {
+    /// The list shows lost commits, not a reflog.
+    pub fn showing_lost(&self) -> bool {
+        self.selected_ref == LOST_COMMITS
+    }
+
+    /// Stops a search for lost commits still running.
+    pub fn stop_lost_search(&mut self) {
+        if let Some(read) = self.lost.take() {
+            read.cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Default for ReflogState {
@@ -39,6 +87,7 @@ impl Default for ReflogState {
             list_view: (0.0, 0.0),
             dirty: true,
             loaded_key: None,
+            lost: None,
         }
     }
 }
@@ -60,13 +109,38 @@ pub enum ReflogAction {
     CopySelector(String),
     ExportPatch(String),
     ExportArchive(String),
+    /// Put a lost stash back in the stash list, with its message.
+    RestoreStash {
+        hash: String,
+        message: String,
+    },
+    /// Stop the search for lost commits.
+    CancelLostSearch,
     Refresh,
 }
 
+/// The label of the entry that puts a lost stash back in the list.
+pub const RESTORE_STASH: &str = "Restore to Stash List";
+
 impl CtrlGitApp {
+    /// Opens the Reflog Explorer on the lost commits and looks for them again.
+    pub(crate) fn find_lost_commits(&mut self) {
+        self.active_tab = AppTab::Reflog;
+        self.bisect_open = false;
+        self.editor_file_path = None;
+        self.reflog_state.selected_ref = LOST_COMMITS.to_string();
+        self.reflog_state.dirty = true;
+        self.load_reflog_if_needed();
+    }
+
     /// Reads the reflog when it was never read, a refresh was asked, or the reference or HEAD
     /// moved since. An empty reflog or a failed read is remembered too: never a read per frame.
     pub fn load_reflog_if_needed(&mut self) {
+        if self.reflog_state.showing_lost() {
+            self.load_lost_commits_if_needed();
+            return;
+        }
+        self.reflog_state.stop_lost_search();
         let target = self.reflog_state.selected_ref.trim();
         let target_ref = if target.is_empty() { "HEAD" } else { target }.to_string();
         let key = match &self.repo_state {
@@ -106,6 +180,80 @@ impl CtrlGitApp {
         );
     }
 
+    /// Looks for lost commits when the list was never read for this repository or a refresh was
+    /// asked: `git fsck` walks the whole history, so never on its own after that.
+    fn load_lost_commits_if_needed(&mut self) {
+        let key = format!("{}\0{LOST_COMMITS}", self.repo_root);
+        if !self.reflog_state.dirty && self.reflog_state.loaded_key.as_deref() == Some(key.as_str())
+        {
+            return;
+        }
+        self.reflog_state.dirty = false;
+        self.reflog_state.loaded_key = Some(key);
+        self.reflog_state.stop_lost_search();
+        self.reflog_state.entries.clear();
+        self.reflog_state.last_filter.clear();
+        self.reflog_state.filtered_indices.clear();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (root, stop, repaint) = (self.repo_root.clone(), cancel.clone(), self.repaint.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-lost-commits".to_string())
+            .spawn(move || {
+                let found = ctrlgit_core::ops::lost_commits(&root, &stop);
+                let _ = tx.send(found);
+                repaint.request_repaint();
+            });
+        match spawned {
+            Ok(_) => {
+                self.reflog_state.lost = Some(LostRead {
+                    root: self.repo_root.clone(),
+                    rx,
+                    cancel,
+                })
+            }
+            Err(e) => self.set_status(format!("Could not look for lost commits: {e}")),
+        }
+    }
+
+    /// Each frame of the view: the lost commits found, once the search ends.
+    fn poll_lost_commits(&mut self) {
+        let Some(read) = self.reflog_state.lost.as_ref() else {
+            return;
+        };
+        let found = match read.rx.try_recv() {
+            Ok(found) => found,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(
+                ctrlgit_core::AppError::General("the search stopped".to_string()),
+            ),
+        };
+        let same_repo = read.root == self.repo_root;
+        self.reflog_state.lost = None;
+        if !same_repo || !self.reflog_state.showing_lost() {
+            return;
+        }
+        match found {
+            Err(e) if ctrlgit_core::git::exec::is_cancelled(&e.to_string()) => {
+                self.set_status("Stopped looking for lost commits");
+            }
+            Err(e) => {
+                self.reflog_state.entries.clear();
+                self.set_status(format!("Could not look for lost commits: {e}"));
+            }
+            Ok(commits) => {
+                let count = commits.len();
+                self.show_reflog_entries(Ok(lost_entries(commits)));
+                self.set_status(match count {
+                    0 => "No lost commits: every commit is on a branch, a tag, a stash or a reflog"
+                        .to_string(),
+                    1 => "Found 1 lost commit".to_string(),
+                    n => format!("Found {n} lost commits"),
+                });
+            }
+        }
+    }
+
     fn show_reflog_entries(&mut self, read: ctrlgit_core::AppResult<Vec<ReflogEntry>>) {
         // The filter's indices point into the old entries.
         self.reflog_state.last_filter.clear();
@@ -142,6 +290,8 @@ impl CtrlGitApp {
 
     pub(super) fn render_reflog_view(&mut self, ui: &mut egui::Ui) {
         self.load_reflog_if_needed();
+        self.poll_lost_commits();
+        let lost = self.reflog_state.showing_lost();
 
         let mut requested_action: Option<ReflogAction> = None;
 
@@ -186,6 +336,19 @@ impl CtrlGitApp {
                                     {
                                         ref_changed = true;
                                     }
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.reflog_state.selected_ref,
+                                            LOST_COMMITS.to_string(),
+                                            "Lost Commits (unreachable)",
+                                        )
+                                        .on_hover_text(
+                                            "Commits no branch, tag, stash or reflog reaches any more, such as dropped stashes (git fsck)",
+                                        )
+                                        .clicked()
+                                    {
+                                        ref_changed = true;
+                                    }
                                     ui.separator();
                                     if let Some(repo) = &self.repo_state {
                                         for b in &repo.branches {
@@ -222,11 +385,27 @@ impl CtrlGitApp {
                             );
 
                             let total_count = self.reflog_state.entries.len();
-                            ui.label(
-                                egui::RichText::new(format!("{total_count} entries"))
+                            if lost && self.reflog_state.lost.is_some() {
+                                ui.add(egui::Spinner::new().size(crate::theme::ui_px(12.0)));
+                                ui.label(
+                                    egui::RichText::new("Searching the repository…")
+                                        .font(font_small())
+                                        .color(text_muted()),
+                                );
+                                if ui.small_button("Cancel").clicked() {
+                                    requested_action = Some(ReflogAction::CancelLostSearch);
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(if lost {
+                                        format!("{total_count} lost")
+                                    } else {
+                                        format!("{total_count} entries")
+                                    })
                                     .font(font_small())
                                     .color(text_muted()),
-                            );
+                                );
+                            }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (ref_rect, ref_resp) =
@@ -282,14 +461,14 @@ impl CtrlGitApp {
             ui.painter().text(
                 pos2(sel_start + 4.0, h_rect.center().y),
                 Align2::LEFT_CENTER,
-                "SELECTOR",
+                if lost { "STATE" } else { "SELECTOR" },
                 font_small(),
                 text_muted(),
             );
             ui.painter().text(
                 pos2(act_start + 4.0, h_rect.center().y),
                 Align2::LEFT_CENTER,
-                "ACTION",
+                if lost { "KIND" } else { "ACTION" },
                 font_small(),
                 text_muted(),
             );
@@ -412,7 +591,9 @@ impl CtrlGitApp {
                             self.reflog_state.reveal_row = Some(next_idx);
                         }
                     }
-                } else if enter_pressed && let Some(hash) = self.reflog_state.selected_hash.clone()
+                } else if enter_pressed
+                    && !lost
+                    && let Some(hash) = self.reflog_state.selected_hash.clone()
                 {
                     requested_action = Some(ReflogAction::ViewInGraph(hash));
                 }
@@ -428,7 +609,11 @@ impl CtrlGitApp {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        egui::RichText::new(if self.reflog_state.entries.is_empty() {
+                        egui::RichText::new(if lost && self.reflog_state.lost.is_some() {
+                            "Looking for commits nothing reaches any more…"
+                        } else if lost && self.reflog_state.entries.is_empty() {
+                            "No lost commits: every commit is on a branch, a tag, a stash or a reflog. Commits only a reflog holds are listed under HEAD and the branches."
+                        } else if self.reflog_state.entries.is_empty() {
                             "No reflog entries found for this reference."
                         } else {
                             "No reflog entries match the current filter."
@@ -505,7 +690,8 @@ impl CtrlGitApp {
                             &sel_clip,
                             pos2(sel_rect.left() + 5.0, sel_rect.center().y),
                             Align::Min,
-                            &entry.selector,
+                            // A lost commit has no selector: its whole hash only names the row.
+                            if lost { "lost" } else { &entry.selector },
                             font_small(),
                             purple(),
                             sel_w - 10.0,
@@ -645,7 +831,7 @@ impl CtrlGitApp {
                                 entry.full_hash.clone(),
                             ));
                         }
-                        if resp.double_clicked() {
+                        if resp.double_clicked() && !lost {
                             requested_action =
                                 Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
                         }
@@ -653,10 +839,24 @@ impl CtrlGitApp {
                         let full_h = entry.full_hash.clone();
                         let short_h = entry.short_hash.clone();
                         let sel_text = entry.selector.clone();
+                        let lost_stash = lost && entry.action == "stash";
+                        let message = entry.message.clone();
 
                         resp.context_menu(|ui| {
                             ui.set_min_width(220.0);
-                            if ui.button("View in Commit Graph").clicked() {
+                            if lost_stash
+                                && ui
+                                    .button(RESTORE_STASH)
+                                    .on_hover_text("Put this stash back at the top of the stash list (git stash store)")
+                                    .clicked()
+                            {
+                                requested_action = Some(ReflogAction::RestoreStash {
+                                    hash: full_h.clone(),
+                                    message: message.clone(),
+                                });
+                                ui.close();
+                            }
+                            if !lost && ui.button("View in Commit Graph").clicked() {
                                 requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
                                 ui.close();
                             }
@@ -724,7 +924,7 @@ impl CtrlGitApp {
                                 requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
                                 ui.close();
                             }
-                            if ui.button("Copy Reflog Selector").clicked() {
+                            if !lost && ui.button("Copy Reflog Selector").clicked() {
                                 requested_action =
                                     Some(ReflogAction::CopySelector(sel_text.clone()));
                                 ui.close();
@@ -780,6 +980,24 @@ impl CtrlGitApp {
                 }
                 ReflogAction::ExportArchive(hash) => {
                     self.open_export_archive_prompt(&hash);
+                }
+                ReflogAction::RestoreStash { hash, message } => {
+                    // Found again: no longer lost, whatever the list read before.
+                    self.reflog_state
+                        .entries
+                        .retain(|entry| entry.full_hash != hash);
+                    self.reflog_state.last_filter.clear();
+                    self.reflog_state.filtered_indices.clear();
+                    let label = format!("Restoring stash '{message}'");
+                    self.queue_local_job(&label, None, move |root| {
+                        ctrlgit_core::ops::stash_store(root, &hash, &message)
+                            .map(|()| format!("Restored stash '{message}' as stash@{{0}}"))
+                            .map_err(|e| format!("Could not restore the stash: {e}"))
+                    });
+                }
+                ReflogAction::CancelLostSearch => {
+                    self.reflog_state.stop_lost_search();
+                    self.set_status("Stopped looking for lost commits");
                 }
                 ReflogAction::Refresh => {
                     self.reflog_state.dirty = true;

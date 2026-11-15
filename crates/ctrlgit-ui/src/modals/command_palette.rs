@@ -190,6 +190,7 @@ pub enum PaletteCommand {
     TakeFileFromBranch,
     RestoreShownVersion,
     SaveShownVersionAs,
+    FindLostCommits,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -248,6 +249,7 @@ impl PaletteCommand {
         PaletteCommand::ShowWorkingChanges,
         PaletteCommand::OpenCompare,
         PaletteCommand::OpenReflog,
+        PaletteCommand::FindLostCommits,
         PaletteCommand::ToggleSidebar,
         PaletteCommand::ToggleInspector,
         PaletteCommand::ToggleConsole,
@@ -399,6 +401,7 @@ impl PaletteCommand {
                 "Git: Prune Worktrees (forget worktrees whose folder was deleted)"
             }
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
+            PaletteCommand::FindLostCommits => "Git: Find Lost Commits and Dropped Stashes",
             PaletteCommand::OpenCompare => "View: Compare Branches, Tags or Commits",
             PaletteCommand::ApplyPatch => "Git: Apply Patch from File… (git apply / git am)",
             PaletteCommand::ExportWorkingPatch => "Git: Export Working Changes as Patch…",
@@ -642,7 +645,7 @@ impl PaletteCommand {
             ClearAssumeUnchanged | ClearSkipWorktree | SyncAllSubmodules | UpdateAllSubmodules
             | RefreshPullRequests => Codicon::Refresh,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
-            OpenReflog => Codicon::History,
+            OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
             ApplyPatch => Codicon::DiffUnified,
             ExportWorkingPatch => Codicon::DiffSplit,

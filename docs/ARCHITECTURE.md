@@ -66,6 +66,7 @@ ctrlgit/
     │   │   │   ├── history.rs    # Blame, files at a revision, a file's history, the reflog, commit search
     │   │   │   ├── index.rs      # Stage, unstage, discard, assume-unchanged, skip-worktree, commit
     │   │   │   ├── lfs.rs        # Git LFS: install, track, locks, prune, pull
+    │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
     │   │   │   ├── remote.rs     # Fetch, pull, push (with its lease), the remotes

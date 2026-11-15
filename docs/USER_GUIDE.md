@@ -480,6 +480,15 @@ Recover lost commits, detached states, or accidental branch resets:
 - **One-Click Actions**: Checkout commit, create branch at reflog state, soft/mixed/hard reset, copy hash, or export commit patch.
 - **When and who**: each entry shows when the reference moved and who moved it (the reflog's own time and identity, as `git reflog --date` shows them), not the commit's date and author; the list follows your commits, checkouts and resets as they happen.
 
+### Lost commits and dropped stashes
+A stash dropped or cleared, or the commits of a branch deleted once its reflog expired, are still in the repository for a while, but nothing points to them: no branch, tag, stash or reflog. **Lost Commits (unreachable)** in the Ref picker lists them (`git fsck --connectivity-only --dangling`), newest first: each row is the tip of what was lost, with its date, author and message, and *stash* or *commit* as its kind. The search walks the whole history, so it runs only when asked, in the background, with **Cancel** beside its spinner; **Reload** looks again.
+- **Select a row** to see the commit and its files in the inspector, as for any commit.
+- **Restore to Stash List** (on a stash) puts it back at the top of the stash list (`git stash store`), with its message.
+- **Create Branch at this Entry...** gives a lost commit a branch again; **Checkout**, the resets, **Export as Patch** and **Copy Commit Hash** work as on reflog entries.
+- Also from **Find dropped stashes** at the bottom of the sidebar's Stashes section, and the palette's *Git: Find Lost Commits and Dropped Stashes*.
+
+A commit that only a reflog still holds (one left by a reset or an amend) is not lost: it is under `HEAD` or its branch in the same picker. `git gc` deletes lost objects once they are old enough (two weeks by default), so look soon.
+
 ---
 
 ## 17. Visual Image & Hex Diffs

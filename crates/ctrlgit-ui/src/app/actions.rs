@@ -392,6 +392,7 @@ impl CtrlGitApp {
             SidebarAction::DropStash(r) => {
                 self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
             }
+            SidebarAction::FindLostCommits => self.find_lost_commits(),
             SidebarAction::ClearStashes => {
                 self.request_destructive(DestructiveAction::ClearStashes);
             }
@@ -1348,6 +1349,7 @@ impl CtrlGitApp {
                 self.active_tab = AppTab::Compare;
                 self.bisect_open = false;
             }
+            PaletteCommand::FindLostCommits => self.find_lost_commits(),
             PaletteCommand::OpenReflog => {
                 self.active_tab = AppTab::Reflog;
                 self.bisect_open = false;

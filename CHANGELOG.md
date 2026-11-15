@@ -22,6 +22,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   refused. *Save This Version As…* writes a version elsewhere through the same filters (an LFS
   file with its content). In the palette: *File: Take File Shown from Branch…*, *File: Restore
   Version Shown…*, *File: Save Version Shown As…*.
+- **Lost commits and dropped stashes**: *Lost Commits (unreachable)* in the Reflog Explorer's
+  Ref picker lists the commits no branch, tag, stash or reflog reaches (`git fsck
+  --connectivity-only --dangling`, in the background with *Cancel*), stashes told apart. A
+  dropped stash goes back in the list with *Restore to Stash List* (`git stash store`); any lost
+  commit can get a branch again. Also from *Find dropped stashes* in the sidebar's Stashes
+  section and *Git: Find Lost Commits and Dropped Stashes* in the palette.
 
 ### Fixed
 - What runs in the repository (a background fetch, a push, a pull) is shown at the end of the

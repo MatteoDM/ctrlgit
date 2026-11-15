@@ -876,3 +876,68 @@ fn e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it() {
         },
     );
 }
+
+#[test]
+fn e2e_a_dropped_stash_is_found_and_put_back_in_the_list() {
+    run_isolated!(
+        "e2e_a_dropped_stash_is_found_and_put_back_in_the_list",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "dropped work"]);
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_string();
+            git(&repo, &["stash", "drop", "-q"]);
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("a change to open with");
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+
+            d.click_label(crate::sidebar::FIND_DROPPED_STASHES);
+            assert_eq!(d.app.active_tab, AppTab::Reflog);
+            assert!(d.app.reflog_state.showing_lost());
+            d.run_until("the search for lost commits", |app| {
+                app.reflog_state.lost.is_none() && !app.reflog_state.entries.is_empty()
+            });
+            d.settle();
+            assert_eq!(d.app.reflog_state.entries.len(), 1);
+            assert_eq!(d.app.reflog_state.entries[0].full_hash, stash);
+            assert!(d.has("On main: dropped work"), "{:?}", d.visible_labels());
+
+            // It is not in the graph, and has no reflog selector.
+            d.context_click_label("On main: dropped work");
+            assert!(!d.has("View in Commit Graph"), "{:?}", d.visible_labels());
+            assert!(!d.has("Copy Reflog Selector"));
+            d.click_label(crate::app::reflog_view::RESTORE_STASH);
+            d.run_until("the stash back in the list", |app| {
+                app.local_jobs_pending == 0
+            });
+
+            assert_eq!(git_stdout(&repo, &["rev-parse", "stash@{0}"]).trim(), stash);
+            assert!(d.app.reflog_state.entries.is_empty());
+
+            // The palette opens the same list.
+            d.app.active_tab = AppTab::Graph;
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("find lost commits");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Reflog);
+            d.run_until("the second search", |app| app.reflog_state.lost.is_none());
+            d.settle();
+            assert!(d.app.reflog_state.entries.is_empty(), "nothing is lost now");
+            let labels = d.visible_labels();
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| label.starts_with("No lost commits")),
+                "{labels:?}"
+            );
+        },
+    );
+}

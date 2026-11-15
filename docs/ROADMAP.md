@@ -31,10 +31,6 @@ Tra parentesi, i client che ce l'hanno.
 - [ ] **Repository enormi: `git maintenance`, commit-graph e fsmonitor** (Scalar, GitHub
   Desktop per il fsmonitor). Proporli quando un repository grande non li ha (rendono `git log` e
   `git status` molto più veloci) e un'azione per attivarli.
-- [ ] **Recuperare commit e stash persi** (SmartGit, lazygit). Il reflog c'è, ma un commit
-  irraggiungibile che non è nel reflog (uno stash eliminato con *Drop* o *Clear*) si ritrova solo
-  con `git fsck --unreachable` / `--lost-found`: una vista che li elenca con il diff e li
-  ripristina come branch o stash.
 
 ### Media priorità
 

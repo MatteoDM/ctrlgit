@@ -167,6 +167,15 @@ pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Puts a stash commit back at the top of the stash list (`git stash store`), as
+/// `git stash drop` left it: a dropped stash found again. git refuses a commit that is not a
+/// stash.
+pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
+    not_an_option(commit, "commit")?;
+    git_exec(root, &["stash", "store", "-m", message, commit])?;
+    Ok(())
+}
+
 pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(branch_name, "branch name")?;
     not_an_option(ref_name, "stash")?;
