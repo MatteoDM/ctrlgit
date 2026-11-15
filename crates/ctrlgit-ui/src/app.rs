@@ -2268,13 +2268,35 @@ impl CtrlGitApp {
 
                 // What runs here, with a way to stop it (a push to a server that doesn't answer,
                 // a pull of large LFS files).
+                // The spinner, the label and Cancel are one block: on a full row they move to the
+                // next one together. A label left to wrap there starts on the full row and its box
+                // spans both rows, over every button.
                 if let Some(running) = self.running_here() {
-                    ui.separator();
+                    let running = format!("{running}…");
+                    let spacing = ui.spacing().item_spacing.x;
+                    let cancel_w = crate::fit::text_width(
+                        ui,
+                        "Cancel",
+                        egui::TextStyle::Button.resolve(ui.style()),
+                    ) + 2.0 * ui.spacing().button_padding.x;
+                    let block_w = ui.spacing().interact_size.y
+                        + crate::fit::text_width(ui, &running, font_small())
+                        + cancel_w
+                        + 2.0 * spacing;
+                    let separator_w = 6.0 + spacing;
+                    if ui.max_rect().right() - ui.cursor().min.x < separator_w + block_w {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
                     ui.spinner();
-                    ui.label(
-                        egui::RichText::new(format!("{running}…"))
-                            .font(font_small())
-                            .color(text_muted()),
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(running)
+                                .font(font_small())
+                                .color(text_muted()),
+                        )
+                        .truncate(),
                     );
                     if ui
                         .button("Cancel")

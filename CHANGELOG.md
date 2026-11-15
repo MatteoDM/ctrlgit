@@ -23,6 +23,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file with its content). In the palette: *File: Take File Shown from Branch…*, *File: Restore
   Version Shown…*, *File: Save Version Shown As…*.
 
+### Fixed
+- What runs in the repository (a background fetch, a push, a pull) is shown at the end of the
+  toolbar with its spinner and *Cancel* in one piece: when the buttons fill the row it moves to
+  the next one whole, instead of the spinner staying behind and the label starting a new row.
+
 ## [0.21.0] - 2026-11-14
 
 ### Added

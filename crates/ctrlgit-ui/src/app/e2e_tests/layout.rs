@@ -482,3 +482,78 @@ fn e2e_icons_grow_with_the_interface_text_and_nothing_overlaps() {
         },
     );
 }
+
+/// While the background fetch runs, the toolbar ends with a spinner, `Background fetch…` and
+/// Cancel. When the buttons leave too little room on their row, the three move to the next row
+/// together: the label wrapped around the row before drew there and its box spanned both rows,
+/// over every toolbar button (a loaded machine whose fetch was still running when a test
+/// measured the layout).
+#[test]
+fn e2e_a_running_background_fetch_keeps_to_its_own_place_on_the_toolbar() {
+    run_isolated!(
+        "e2e_a_running_background_fetch_keeps_to_its_own_place_on_the_toolbar",
+        |area| {
+            let (_origin, me) = origin_and_clone(area, "me");
+            fs::write(me.join("new.txt"), "new\n").expect("write new.txt");
+            let mut d = Driver::open(&me);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+
+            // A write of CtrlGit's holds the repository: the fetch starts and waits for it,
+            // running for as long as the test needs.
+            let lock = d.app.repo_work.locks.of(&d.app.repo_root);
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                let _writing = repo_work::hold(&lock);
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+            held_rx.recv().unwrap();
+            d.app.next_auto_fetch = std::time::Instant::now();
+            d.run_until("the background fetch to start", |app| {
+                app.auto_fetch_running
+            });
+
+            // Every width puts the end of the button row somewhere else, down to the narrowest
+            // window of the layout audit; some leave room for the spinner and not for the label.
+            let mut problems = Vec::new();
+            for width in (860..=1440).step_by(8) {
+                d.viewport = vec2(width as f32, 900.0);
+                d.settle();
+                let label = d
+                    .texts
+                    .iter()
+                    .find(|t| t.text == "Background fetch…")
+                    .cloned();
+                match label {
+                    Some(label) if label.rows.len() == 1 => {}
+                    Some(label) => problems.push(format!(
+                        "[{width}] `Background fetch…` laid out on {} rows at {:?}",
+                        label.rows.len(),
+                        label.rect
+                    )),
+                    None => problems.push(format!("[{width}] no `Background fetch…`")),
+                }
+                if !d.has("Cancel") {
+                    problems.push(format!("[{width}] no Cancel"));
+                }
+                for problem in d.layout_problems() {
+                    problems.push(format!("[{width}] {problem}"));
+                }
+            }
+            d.viewport = VIEWPORT;
+
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
+            d.run_until("the background fetch to finish", |app| {
+                !app.auto_fetch_running
+            });
+            assert!(
+                problems.is_empty(),
+                "{} layout problems:\n{}",
+                problems.len(),
+                problems.join("\n")
+            );
+        },
+    );
+}
