@@ -342,7 +342,14 @@ fn assemble_repo_state_with_status(
                 ],
             )
             .unwrap_or_default();
-            parse_identity(&identity_out)
+            let mut identity = parse_identity(&identity_out);
+            // Read only when configured: most repositories pay nothing.
+            identity.commit_template = crate::commit_message::read_template(
+                root,
+                &identity.commit_template_path,
+                &identity.comment_string,
+            );
+            identity
         });
         let t_op = checks.spawn(s, || crate::git::gitdir::detect_operation(repo_path));
         let t_bisect = checks.spawn(s, || detect_bisect(root));

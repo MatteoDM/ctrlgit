@@ -1524,6 +1524,7 @@ mod bench;
 mod branches;
 mod changes;
 mod ci;
+mod commit_box;
 mod compare;
 mod conflicts;
 mod dialogs;

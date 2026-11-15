@@ -26,6 +26,8 @@ pub(super) struct RepoView {
     amend_prefill: Option<(String, String)>,
     amend_published: bool,
     signoff: bool,
+    template_offered: Option<String>,
+    template_prefill: Option<(String, String)>,
     sidebar_tab: SidebarTab,
     files_filter: String,
     refs_filter: String,
@@ -56,6 +58,8 @@ impl Default for RepoView {
             amend_prefill: None,
             amend_published: false,
             signoff: false,
+            template_offered: None,
+            template_prefill: None,
             sidebar_tab: SidebarTab::Refs,
             files_filter: String::new(),
             refs_filter: String::new(),
@@ -105,6 +109,8 @@ impl CtrlGitApp {
             amend_prefill: inspector.amend_prefill.take(),
             amend_published: inspector.amend_published,
             signoff: inspector.signoff,
+            template_offered: inspector.template_offered.take(),
+            template_prefill: inspector.template_prefill.take(),
             sidebar_tab: sidebar.tab,
             files_filter: std::mem::take(&mut sidebar.files_filter),
             refs_filter: std::mem::take(&mut sidebar.refs_filter),
@@ -151,6 +157,8 @@ impl CtrlGitApp {
         inspector.amend_prefill = view.amend_prefill;
         inspector.amend_published = view.amend_published;
         inspector.signoff = view.signoff;
+        inspector.template_offered = view.template_offered;
+        inspector.template_prefill = view.template_prefill;
 
         self.sidebar_state.tab = view.sidebar_tab;
         self.sidebar_state.files_filter = view.files_filter;

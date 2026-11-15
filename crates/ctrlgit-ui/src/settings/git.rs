@@ -110,6 +110,59 @@ fn render_commit_signing_card(
     );
 }
 
+/// *Commit Template*: the file a new commit message starts from (`commit.template`), written
+/// with *Apply* to the repository or for every repository.
+fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
+    card_frame(
+        ui,
+        "Commit Template",
+        "The text a new commit message starts from, as git's own commit starts its editor from it",
+        |ui| {
+            setting_label(
+                ui,
+                "Template file",
+                "commit.template. Lines starting with the comment character (core.commentChar, # by default) are left out. A relative path is a file of the repository; empty, no template",
+            );
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut state.commit_template_input)
+                        .hint_text("~/.gitmessage")
+                        .desired_width(360.0),
+                );
+                crate::icons::name_field(ui, &field, "Template file");
+                if ui
+                    .button("Browse…")
+                    .on_hover_text("Choose the template file")
+                    .clicked()
+                {
+                    state.request_commit_template_picker = true;
+                }
+            });
+            if let Some((read, text)) = &state.commit_template_status {
+                setting_status(ui, *read, text);
+            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if !repo_root.is_empty()
+                    && ui
+                        .button("Apply Template to Current Repository")
+                        .on_hover_text("Writes commit.template in this repository's .git/config")
+                        .clicked()
+                {
+                    state.request_commit_template_apply = Some(IdentityScope::Repository);
+                }
+                if ui
+                    .button("Apply Template Globally (--global)")
+                    .on_hover_text("Writes commit.template in your global git configuration")
+                    .clicked()
+                {
+                    state.request_commit_template_apply = Some(IdentityScope::Global);
+                }
+            });
+        },
+    );
+}
+
 pub(super) fn render_git_identity_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -319,6 +372,19 @@ pub(super) fn render_git_identity_section(
                 }
             },
         );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "template",
+            "commit.template",
+            "gitmessage",
+            "message",
+            "commentchar",
+        ],
+    ) {
+        render_commit_template_card(ui, state, repo_root);
     }
 
     changed

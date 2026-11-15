@@ -401,7 +401,9 @@ impl PaletteCommand {
             PaletteCommand::OpenInTerminal => "File: Open Repository in System Terminal",
             PaletteCommand::OpenInEditor => "File: Open Repository in External Editor",
             PaletteCommand::OpenSettings => "Preferences: Open Settings",
-            PaletteCommand::OpenIdentitySettings => "Preferences: Git Identity and Commit Signing",
+            PaletteCommand::OpenIdentitySettings => {
+                "Preferences: Git Identity, Commit Signing and Template"
+            }
             PaletteCommand::OpenAccountsSettings => "Preferences: Cloud & Forge Accounts",
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
             PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",

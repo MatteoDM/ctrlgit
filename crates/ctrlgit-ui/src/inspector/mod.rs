@@ -151,6 +151,12 @@ pub struct InspectorState {
     pub amend_prefill: Option<(String, String)>,
     /// The commit Amend rewrites is already on a remote branch: a force push will be needed.
     pub amend_published: bool,
+    /// The message of the repository's commit template (`commit.template`) the box last
+    /// started from, to notice when it changes.
+    pub template_offered: Option<String>,
+    /// The template as it was put in the box: while the box still holds it unedited, it counts
+    /// as empty, and git refuses to commit it.
+    pub template_prefill: Option<(String, String)>,
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
@@ -228,6 +234,8 @@ impl Default for InspectorState {
             focus_message: false,
             amend_prefill: None,
             amend_published: false,
+            template_offered: None,
+            template_prefill: None,
             is_working_tree: false,
             is_staged: false,
             conflict_editor: None,
@@ -268,6 +276,56 @@ impl InspectorState {
     pub fn clear_file_selection(&mut self) {
         self.selected_files.clear();
         self.selected_staged_files.clear();
+    }
+
+    /// The box still holds the commit template as it was put there: git's "you did not edit
+    /// the message".
+    pub fn template_untouched(&self) -> bool {
+        self.template_prefill
+            .as_ref()
+            .is_some_and(|(summary, description)| {
+                self.commit_message.trim() == summary.trim()
+                    && self.commit_description.trim() == description.trim()
+            })
+    }
+
+    /// Nothing typed: the box is empty or holds the unedited template.
+    pub fn message_is_blank(&self) -> bool {
+        (self.commit_message.trim().is_empty() && self.commit_description.trim().is_empty())
+            || self.template_untouched()
+    }
+
+    /// Starts an empty box from the commit template, as `git commit` starts its editor from it.
+    /// Not while amending, whose box starts from the last commit's message.
+    pub fn fill_from_template(&mut self) {
+        let Some(template) = self.template_offered.as_deref() else {
+            return;
+        };
+        if self.amend
+            || !self.commit_message.trim().is_empty()
+            || !self.commit_description.trim().is_empty()
+        {
+            return;
+        }
+        let (summary, description) = panel_kit::split_message(template);
+        self.commit_message = summary.clone();
+        self.commit_description = description.clone();
+        self.template_prefill = Some((summary, description));
+    }
+
+    /// The repository's template is `template` now (read with its identity): an empty box, or
+    /// one still holding the previous template, starts from it. Cheap enough for every frame.
+    pub fn offer_template(&mut self, template: Option<&str>) {
+        if self.template_offered.as_deref() == template {
+            return;
+        }
+        if self.template_untouched() {
+            self.commit_message.clear();
+            self.commit_description.clear();
+        }
+        self.template_prefill = None;
+        self.template_offered = template.map(str::to_string);
+        self.fill_from_template();
     }
 }
 
@@ -2015,6 +2073,7 @@ pub fn render_inspector(
                     staged_count,
                     repo.working.unstaged.len(),
                     state.amend,
+                    state.template_untouched(),
                 );
                 let can_commit = blocked.is_none();
 
@@ -2218,17 +2277,28 @@ pub fn render_inspector(
 }
 
 /// What is missing for git to make the commit as asked, said above the commit button with the
-/// button that sets it up: no name or email, or SSH signing without a key.
-fn setup_note(repo: &RepoState, state: &InspectorState) -> Option<(&'static str, &'static str)> {
+/// button that sets it up: no name or email, SSH signing without a key, or a commit template
+/// that can't be read (git's own commit refuses to start then).
+fn setup_note(repo: &RepoState, state: &InspectorState) -> Option<(String, &'static str)> {
     if repo.identity.name.trim().is_empty() || repo.identity.email.trim().is_empty() {
         Some((
-            "Git doesn't know your name and email yet: commits will be refused.",
+            "Git doesn't know your name and email yet: commits will be refused.".to_string(),
             "Set Name and Email…",
         ))
     } else if state.gpg_sign && signing_needs_a_key(&repo.identity) {
         Some((
-            "Signing with SSH needs a key: none is set.",
+            "Signing with SSH needs a key: none is set.".to_string(),
             "Choose a Signing Key…",
+        ))
+    } else if let Some(Err(error)) = repo
+        .identity
+        .commit_template
+        .as_ref()
+        .map(|template| &template.message)
+    {
+        Some((
+            format!("Commit template (commit.template): {error}"),
+            "Commit Template Settings…",
         ))
     } else {
         None
@@ -2416,6 +2486,8 @@ pub(crate) enum CommitBlocked {
     NothingStaged,
     /// Something to commit, no summary line.
     NoSummary,
+    /// The message is the commit template, unedited: git refuses it.
+    TemplateUntouched,
 }
 
 impl CommitBlocked {
@@ -2425,6 +2497,7 @@ impl CommitBlocked {
             Self::NothingToCommit => "Nothing to commit",
             Self::NothingStaged => "Stage files to commit",
             Self::NoSummary => "Write a summary to commit",
+            Self::TemplateUntouched => "Edit the template to commit",
         }
     }
 
@@ -2438,6 +2511,9 @@ impl CommitBlocked {
                 "Nothing is staged: stage the files that belong in this commit (+ on a row, or Stage all)."
             }
             Self::NoSummary => "The commit needs a summary: write one in the first line.",
+            Self::TemplateUntouched => {
+                "The message is still the commit template (commit.template): git refuses a commit whose template was not edited."
+            }
         }
     }
 }
@@ -2449,6 +2525,7 @@ pub(crate) fn commit_blocked(
     staged: usize,
     unstaged: usize,
     amend: bool,
+    template_untouched: bool,
 ) -> Option<CommitBlocked> {
     if staged == 0 && !amend {
         Some(if unstaged == 0 {
@@ -2458,6 +2535,8 @@ pub(crate) fn commit_blocked(
         })
     } else if summary.trim().is_empty() {
         Some(CommitBlocked::NoSummary)
+    } else if template_untouched && !amend {
+        Some(CommitBlocked::TemplateUntouched)
     } else {
         None
     }
@@ -2471,32 +2550,40 @@ mod commit_blocked_tests {
     fn the_commit_box_names_the_step_that_is_missing() {
         // Files first: a message over an empty index is not what is missing.
         assert_eq!(
-            commit_blocked("A message", 0, 3, false),
+            commit_blocked("A message", 0, 3, false, false),
             Some(CommitBlocked::NothingStaged)
         );
         assert_eq!(
-            commit_blocked("", 0, 3, false),
+            commit_blocked("", 0, 3, false, false),
             Some(CommitBlocked::NothingStaged)
         );
         assert_eq!(
-            commit_blocked("A message", 0, 0, false),
+            commit_blocked("A message", 0, 0, false, false),
             Some(CommitBlocked::NothingToCommit)
         );
         assert_eq!(
-            commit_blocked("  ", 2, 0, false),
+            commit_blocked("  ", 2, 0, false, false),
             Some(CommitBlocked::NoSummary)
         );
-        assert_eq!(commit_blocked("A message", 2, 1, false), None);
+        assert_eq!(commit_blocked("A message", 2, 1, false, false), None);
         // Amending needs nothing staged, only a message.
-        assert_eq!(commit_blocked("Reworded", 0, 0, true), None);
+        assert_eq!(commit_blocked("Reworded", 0, 0, true, false), None);
         assert_eq!(
-            commit_blocked("", 0, 0, true),
+            commit_blocked("", 0, 0, true, false),
             Some(CommitBlocked::NoSummary)
         );
+        // The template as it was put in the box: git's "you did not edit the message". Amend
+        // starts from the last commit's message, not from the template.
+        assert_eq!(
+            commit_blocked("feat: ", 2, 0, false, true),
+            Some(CommitBlocked::TemplateUntouched)
+        );
+        assert_eq!(commit_blocked("feat: ", 0, 0, true, true), None);
         for reason in [
             CommitBlocked::NothingToCommit,
             CommitBlocked::NothingStaged,
             CommitBlocked::NoSummary,
+            CommitBlocked::TemplateUntouched,
         ] {
             assert!(reason.label().ends_with("commit"), "{reason:?}");
             assert!(reason.explanation().len() > reason.label().len());

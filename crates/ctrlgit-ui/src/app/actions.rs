@@ -859,6 +859,7 @@ impl CtrlGitApp {
             repo.working.staged.len(),
             repo.working.unstaged.len(),
             state.amend,
+            state.template_untouched(),
         );
         let push = push && crate::inspector::can_push_now(repo);
         match blocked {

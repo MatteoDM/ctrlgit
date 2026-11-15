@@ -95,6 +95,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dropped stash goes back in the list with *Restore to Stash List* (`git stash store`); any lost
   commit can get a branch again. Also from *Find dropped stashes* in the sidebar's Stashes
   section and *Git: Find Lost Commits and Dropped Stashes* in the palette.
+- **Commit template** (`commit.template`): the commit box starts from git's message template,
+  as `git commit` starts its editor from it and VS Code its message box: when the repository
+  opens, after each commit and when *Amend* is unticked. The path is read as git reads it (a
+  relative path is a file of the repository, `~/`, `:(optional)`), and the lines starting with
+  the comment character (`core.commentChar` / `core.commentString`) are left out. As git, a
+  message that is still the unedited template is not committed (*Edit the template to commit*).
+  A template that can't be read is said above the commit button. *Settings → Git & Identity →
+  Commit Template* sets it for the repository or globally, with *Browse…*; the palette's
+  *Preferences: Git Identity, Commit Signing and Template* opens the page.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

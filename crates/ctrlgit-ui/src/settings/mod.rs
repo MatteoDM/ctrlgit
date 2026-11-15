@@ -351,6 +351,14 @@ pub struct SettingsState {
     /// back on `signing_key_pick`.
     pub request_signing_key_picker: bool,
     pub signing_key_pick: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
+    /// *Commit Template*: `commit.template` as typed, its *Apply* and its *Browse…*, answered on
+    /// `commit_template_pick`.
+    pub commit_template_input: String,
+    pub request_commit_template_apply: Option<IdentityScope>,
+    pub request_commit_template_picker: bool,
+    pub commit_template_pick: Option<crossbeam_channel::Receiver<std::path::PathBuf>>,
+    /// Whether the open repository's template was read, and the sentence saying so.
+    pub commit_template_status: Option<(bool, String)>,
     pub clone_folder_input: String,
     pub editor_command_input: String,
     pub merge_tool_input: String,
@@ -442,6 +450,11 @@ impl Default for SettingsState {
             request_signing_apply: None,
             request_signing_key_picker: false,
             signing_key_pick: None,
+            commit_template_input: String::new(),
+            request_commit_template_apply: None,
+            request_commit_template_picker: false,
+            commit_template_pick: None,
+            commit_template_status: None,
             clone_folder_input: String::new(),
             editor_command_input: String::new(),
             merge_tool_input: String::new(),
@@ -882,8 +895,26 @@ pub fn render_settings_content(
         };
         state.signing_key_input = identity.signing_key.clone();
         state.sign_commits_input = identity.sign_commits;
+        state.commit_template_input = identity.commit_template_path.clone();
         state.identity_loaded_for = Some(state_repo.root.clone());
     }
+    if let Some(path) = state
+        .commit_template_pick
+        .as_ref()
+        .and_then(|rx| rx.try_recv().ok())
+    {
+        state.commit_template_input = path.to_string_lossy().replace('\\', "/");
+        state.commit_template_pick = None;
+    }
+    state.commit_template_status = repo_state
+        .and_then(|repo| repo.identity.commit_template.as_ref())
+        .map(|template| match &template.message {
+            Ok(_) => (
+                true,
+                format!("This repository's messages start from {}", template.path),
+            ),
+            Err(error) => (false, error.clone()),
+        });
     if let Some(path) = state
         .signing_key_pick
         .as_ref()

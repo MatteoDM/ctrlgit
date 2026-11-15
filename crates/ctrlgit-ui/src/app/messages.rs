@@ -46,6 +46,19 @@ impl CtrlGitApp {
         // lists' toolbars the view of the files.
         self.inspector_state.diff_mode = diff_mode_of(&self.config.diff_style);
         self.inspector_state.tree_mode = self.config.files_tree_view;
+        // The commit template read with the repository: a comparison a frame, the box changes
+        // only when the template does. Not from a repository left a moment ago.
+        if let Some(repo) = self.repo_state.as_ref()
+            && repo.root == self.repo_root
+        {
+            let template = repo
+                .identity
+                .commit_template
+                .as_ref()
+                .and_then(|template| template.message.as_deref().ok())
+                .filter(|message| !message.trim().is_empty());
+            self.inspector_state.offer_template(template);
+        }
         self.apply_blame_settings();
         self.apply_diff_context_setting();
         crate::theme::set_editor_settings(

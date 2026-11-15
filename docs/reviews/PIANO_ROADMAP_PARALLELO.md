@@ -48,6 +48,21 @@ scelta (roadmap).
 
 (Ogni filone aggiunge qui "Filone X, voce: …" con la data.)
 
+- **Filone A, `commit.template`** (15/11/2026): il template si legge con l'identità
+  (`Identity::commit_template`, nessun processo git in più; il file solo se configurato, fino a
+  64 KB) e riempie il box quando è vuoto, come VS Code: all'apertura, dopo ogni commit riuscito,
+  togliendo *Amend*. Un template non modificato vale come box vuoto e blocca il commit (*Edit the
+  template to commit*), perché git rifiuta un messaggio uguale al template. Con
+  `core.commentChar=auto` nessuna riga è un commento (git sceglie un carattere che il testo non
+  usa). Un file che non si legge non blocca il commit (CtrlGit passa il messaggio con `-m`): lo
+  dice una nota sopra il pulsante, con **Commit Template Settings…**. Impostazione nella pagina
+  *Git & Identity*, accanto alla firma; il titolo della palette diventa *Preferences: Git
+  Identity, Commit Signing and Template*.
+- **Filone A, target condiviso** (15/11/2026): i pacchetti del workspace hanno lo stesso hash in
+  ogni worktree, quindi una sessione può compilare e testare il codice di un'altra. Il filone A
+  compila con `--config 'profile.dev.package.<pacchetto>.codegen-units=251'` per i tre pacchetti
+  (prima di `--`), che separa solo i loro artefatti; nota nella cartella condivisa delle sessioni.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |
