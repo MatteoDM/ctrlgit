@@ -50,11 +50,6 @@ Sicurezza e flusso:
   file (`ops/undo.rs`).
 - [ ] **Riaprire le schede all'avvio**: oggi torna solo l'ultimo repository
   (`last_opened_repo`), non le schede aperte.
-- [ ] **Comandi personalizzati** (Fork *Custom Commands*, SmartGit *Tools*, Tower): un comando
-  dell'utente su repository, commit, branch o file, con le variabili (`${sha}`, `${file}`),
-  nella palette e nei menu.
-- [ ] **Più repository insieme** (GitKraken *Workspaces*, SourceTree): fetch e stato di tutti i
-  repository di un gruppo della sidebar (avanti, indietro, modifiche) in una vista.
 - [ ] **Avviso di nuova versione**: leggere l'ultima release su GitHub e dirlo nella barra di
   stato (senza aggiornarsi da sola).
 - [ ] **Integrazione col sistema**: *Open in CtrlGit* nel menu contestuale di Esplora risorse
@@ -65,17 +60,22 @@ Sicurezza e flusso:
 ### Bassa priorità
 
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
-- [ ] AI oltre al messaggio di commit e ai conflitti: spiegare un commit, scrivere la
-  descrizione di una PR (GitKraken AI).
 - [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
   nell'editor del rebase.
 - [ ] Controllo ortografico del messaggio di commit.
 - [ ] Interfaccia in altre lingue (italiano per primo); tema ad alto contrasto.
-- [ ] `git notes` e `git subtree` (SmartGit).
 - [ ] Pageant su Windows; app OAuth di CtrlGit con device flow per GitHub e GitLab (rimandati
   per scelta: oggi l'accesso dal browser passa da Git Credential Manager).
+- [ ] **AI, da ripensare per ultima** (decisione di Matteo, 15/11/2026): spiegare un commit e
+  scrivere la descrizione di una PR, ma prima rivedere tutto l'AI di CtrlGit insieme: se i limiti
+  di contesto (quanto diff si manda) hanno ancora senso con i modelli di oggi; il controllo dei
+  segreti prima dell'invio, che è fondamentale; e la finestra dei conflitti risolti dall'AI, oggi
+  poco bella da usare. Nessuna funzione AI nuova finché non è deciso.
 
-Esclusi per scelta: git-flow, discussione e review delle PR dentro l'app, project management
+Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di VS Code
+vorrebbero l'ambiente di VS Code, un'altra dipendenza esterna per poco guadagno); **più
+repository insieme** (poco utile, e una vista sempre aggiornata vorrebbe fetch continui e
+pesanti); **`git notes` e `git subtree`**. Prima ancora: git-flow, discussione e review delle PR dentro l'app, project management
 (Jira, Kanban), funzioni cloud a pagamento (cloud patches, team view di GitKraken).
 
 ## 2. Verifiche dal vivo

@@ -189,6 +189,13 @@ scelta (roadmap).
   per lotto. Niente comando di palette: l'azione è su una riga scelta col tasto destro, come le
   altre del menu della lista.
 
+- Decisioni di Matteo sulla prossima ondata (15/11/2026): *Open in CtrlGit* anche su Linux e
+  macOS (da definire quanto, vedi i rischi di macOS); AI rimandata in fondo alla roadmap, da
+  ripensare tutta insieme (limiti di contesto, controllo dei segreti, finestra dei conflitti
+  risolti dall'AI); comandi personalizzati, più repository insieme, `git notes` e `subtree` esclusi.
+  Prima della prossima ondata: una revisione completa con la skill `revisione-completa`, poi una
+  release.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |
