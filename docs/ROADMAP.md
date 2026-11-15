@@ -18,6 +18,9 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
+Le tre voci di questa sezione sono in corso con il piano
+[`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md).
+
 - [ ] **Stato della CI e pull request su Bitbucket** (GitKraken, Fork). Il segno della CI c'è per
   GitHub, GitLab e Azure DevOps (`ci_status.rs`), non per Bitbucket Cloud e Data Center
   (`/commit/{sha}/statuses`): i remoti Bitbucket non sono riconosciuti da
