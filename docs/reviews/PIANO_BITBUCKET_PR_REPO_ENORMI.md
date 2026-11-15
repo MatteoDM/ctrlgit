@@ -1,6 +1,7 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **in corso**, fasi 1–4 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **in chiusura**: fasi 1–8 fatte il 15 novembre 2026; resta la suite Linux su omarchy, che
+aspetta il push (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
@@ -12,7 +13,7 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 5 | fatta: status di un checkout sparse letto in process (le voci `skip-worktree` saltate come fa git; a git solo un file `skip-worktree` presente sul disco e l'indice sparse); `bench_repos.py sparse` e `bench_status`: 330 → 30 ms, 2 → 0 processi git (15 novembre 2026) |
 | 6 | fatta: indice sparse letto in process (le cartelle sparse espanse in memoria nei file dei loro alberi, `skip-worktree`, come `ensure_full_index` di git): 188 → 58 ms, 2 → 0 processi git (15 novembre 2026) |
 | 7 | fatta: con `core.fsmonitor` acceso il refresh misura la lettura in process e `git status` nel repository e usa la più veloce, rimisurando l'altra ogni 20 letture (`git/status_choice.rs`); senza fsmonitor niente cambia (15 novembre 2026) |
-| 8 | da fare: chiusura (finestra vera, `verify`, Linux su omarchy, documenti, account reali) |
+| 8 | fatta: finestra vera (checkout sparse con indice sparse, PR e *Create Pull Request* su un remoto Data Center), `verify` verde, roadmap aggiornata con i punti aperti; Linux su omarchy in attesa del push; nessun account reale (15 novembre 2026) |
 
 ## 1. Da dove si parte (il codice al 15 novembre 2026)
 
@@ -455,6 +456,26 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
    i tempi sono globali). `core.fsmonitor` punta a un hook che non esiste: git conta il monitor come
    acceso, dice che non può eseguire l'hook e scandisce tutto, quindi nessun daemon parte nei test.
    Unit test della scelta in `git/status_choice.rs`.
+
+### Decisioni prese per la fase 8 (15 novembre 2026)
+
+1. **Finestra vera** (`run-app`, copia dell'eseguibile nello scratchpad, `CTRLGIT_CONFIG_DIR`
+   di prova; la configurazione reale di Matteo ha lo stesso hash prima e dopo):
+   - checkout sparse da 100 000 file con indice sparse: *Changes 42* (40 modificati, 2 non
+     tracciati), come `git status`; *Git Console (2)* dall'apertura, nessuno status con git;
+   - remoto Data Center (`https://127.0.0.1:9/scm/DEMO/demo-repo.git`): PULL REQUESTS dice
+     prima che manca l'account per 127.0.0.1 con **Add Account…**, poi l'errore di connessione
+     con **Retry**; il menu del branch ha *Create Pull Request…*; la finestra dice che il branch
+     non è pubblicato (*Publish and Create* con `-u`) e che non c'è una base, e il pulsante
+     principale è disabilitato con il motivo nel tooltip.
+   - Trovato: il pulsante disabilitato si vede quasi come quello attivo, e prima della base
+     l'etichetta resta *Create Pull Request*. Messo in roadmap (sezione 1, "Pull request e CI").
+2. **`verify`**: l'ultimo è quello della fase 7 (`ea5e9a1`): 1419 passati, 0 falliti, 13
+   ignorati; la fase 8 cambia solo documenti.
+3. **Account reali**: nessuno disponibile; le prove vere sono nella sezione 2 della roadmap.
+4. **Punti aperti spostati in roadmap**: tutti quelli della sezione 6 non chiusi (client
+   fsmonitor in process, fork su Azure e su altri host, scope GitHub, DC via SSH senza account,
+   build esterne, verifiche con account veri), più i due test che cedono sotto carico.
 
 ## 6. Punti aperti
 

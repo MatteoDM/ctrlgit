@@ -5,7 +5,7 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-14 (v0.21.0).
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-15 (dopo il piano Bitbucket, PR e repository enormi).
 
 ## 1. Funzionalità
 
@@ -18,21 +18,10 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-Le tre voci di questa sezione sono in corso con il piano
-[`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md).
-
-- [ ] **Stato della CI e pull request su Bitbucket** (GitKraken, Fork). Il segno della CI c'è per
-  GitHub, GitLab e Azure DevOps (`ci_status.rs`), non per Bitbucket Cloud e Data Center
-  (`/commit/{sha}/statuses`): i remoti Bitbucket non sono riconosciuti da
-  `forge::parse_forge_url` (`ForgeProvider` non ha Bitbucket), quindi mancano anche le sue pull
-  request. Va aggiunto il provider, poi la lettura degli status.
-- [ ] **Creare la PR dentro l'app** (GitKraken, GitHub Desktop, Tower). Titolo, descrizione,
-  base, bozza; oggi `create_pull_request_web` apre il browser.
-- [ ] **Repository enormi: letture in process con fsmonitor e indice sparse.** Il partial,
-  sparse e shallow clone, la finestra *Sparse Checkout*, il commit-graph, `git maintenance` e il
-  fsmonitor ci sono (`[Unreleased]` nel `CHANGELOG.md`). Resta che lo stato letto in process (gix) non usa il fsmonitor né
-  l'untracked cache, e in un checkout sparse ripiega su `git status`: su un repository enorme e
-  sparse ogni refresh avvia git. Servirebbe che gix legga l'indice sparse e i `skip-worktree`.
+Le tre voci di questa sezione (Bitbucket nelle PR e nella CI, creare la PR nell'app, status in
+process sui repository enormi) sono fatte con il piano
+[`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
+nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella sezione 2.
 
 ### Media priorità
 
@@ -43,6 +32,28 @@ Box di commit:
   messaggio scritto prima, anche quello di un commit fallito o annullato.
 - [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
   completati mentre si scrive.
+
+Repository enormi (dal piano Bitbucket, PR e repository enormi):
+- [ ] **Client fsmonitor in process**: parlare col daemon di git (named pipe su Windows, socket su
+  macOS) per controllare solo i file cambiati, senza processi, più l'untracked cache. Oggi con
+  `core.fsmonitor` acceso il refresh misura lettura in process e `git status` e usa la più veloce
+  (`git/status_choice.rs`); su questo PC git con fsmonitor non vince mai (lanciato senza lock
+  opzionali non salva il token del daemon). Da rifare con le misure del PC aziendale.
+
+Pull request e CI (dallo stesso piano):
+- [ ] PR da un fork su Azure DevOps (serve `forkSource` con l'id del repository); oggi rimanda a
+  *Open on Web*. Template di Azure per branch con `/` nel nome (`release/1.0`).
+- [ ] Fork della testa su un altro host o servizio come `head_repo`; scelta esplicita del remoto
+  di destinazione nella finestra *Create Pull Request*.
+- [ ] Gli scope di un token GitHub classico detti prima dell'invio (header `X-OAuth-Scopes`, che
+  `curl_request` non restituisce: `%header{}` di curl 7.84+).
+- [ ] Un remoto Bitbucket Data Center via SSH senza account: l'API si cerca su `https://host`
+  senza porta né path, che dall'URL SSH non si sanno.
+- [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
+  scelta da fare per tutti i servizi insieme.
+- [ ] *Create Pull Request*: il pulsante principale disabilitato si vede quasi come quello attivo
+  (blu attenuato), e prima di scegliere la base dice *Create Pull Request* anche quando la nota
+  sopra annuncia *Publish and Create* (visto nella finestra vera il 15/11/2026).
 
 Storia e ricerca:
 - [ ] **Storia di una riga o di una funzione** (`git log -L`; GitLens, Sublime Merge, SmartGit):
@@ -117,6 +128,13 @@ sistemi che mancavano. I passi dettagliati sono in
 - [ ] **Servizi mai provati con un account reale**: Bitbucket.org, Bitbucket Data Center, Azure
   DevOps e Azure DevOps Server, GitHub Enterprise, GitLab Self-Managed (solo server finti).
   Per Azure: creazione con `project.id`, chiavi SSH solo RSA.
+- [ ] **PR e CI di Bitbucket, creazione delle PR** (piano Bitbucket, PR e repository enormi): con
+  account veri sui 5 servizi la creazione di una PR, la bozza, una PR già aperta, un fork; su
+  Bitbucket Cloud che il consumer OAuth di Git Credential Manager abbia `pullrequest` in lettura e
+  scrittura e legga gli statuses, che `/commit/{hash}/statuses` accetti l'hash di 12 caratteri, cosa
+  risponde un secondo POST con gli stessi branch; su Data Center il ripiego di
+  `/rest/build-status/1.0` e `draft` prima della 8.18; i testi d'errore di GitLab, Data Center e
+  Azure presi dalla documentazione.
 - [ ] **GitHub con organizzazioni**: il token di Git Credential Manager (`repo gist workflow`,
   senza `read:org`) potrebbe non vederle tutte.
 - [ ] **macOS** (CtrlGit.app aperta dal Dock): trova git-lfs e `node` di Homebrew per gli hook;
@@ -164,6 +182,9 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - [ ] **Test instabile `e2e_repository_management_connects_a_server_and_lists_its_groups`**: con
   altre sessioni che compilano in parallelo è andato in timeout (54 s, limite 30 s) il
   15/11/2026; da solo passa in 10 s. Il limite di 30 s di `wait_until` è stretto sotto carico.
+- [ ] **Test instabile `e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`**: con le
+  sessioni dei filoni che compilavano è fallito (la modifica raggiunta non era nel mezzo della
+  vista) il 15/11/2026; da solo passa in 1–8 s. Dipende dai tempi dei frame sotto carico.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
 - [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.
