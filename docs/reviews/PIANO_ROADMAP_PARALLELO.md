@@ -40,6 +40,11 @@ scelta (roadmap).
   `ctrlgit`. N: sessione principale 250, filone A 197, B 252, C 253, D 254 (il 251 non si usa:
   l'hanno preso A e B insieme). In `cargo test` i `--config` vanno prima di `--`, altrimenti
   finiscono al binario dei test. Le dipendenze restano condivise.
+- **Clippy in una cartella propria** (trovato dal filone B): clippy non genera codice, quindi il
+  `codegen-units` non ne cambia l'hash, e due clippy in parallelo si riscrivono l'rmeta di
+  `ctrlgit-core` (errori falsi, o lint saltati da un "Fresh"). Ogni sessione fa clippy con
+  `CARGO_TARGET_DIR=D:/Local_projects/gitardo-app/target/clippy-<sessione>` (`clippy-main`,
+  `clippy-filone-a`, …) e `-j 6`.
 - **Worktree**: il tool Bash rifiuta i comandi composti che nominano `git` dentro
   `.claude/worktrees/`: separarli o metterli in uno script.
 - **Conflitti attesi** al merge: `CHANGELOG.md`, `docs/USER_GUIDE.md`, `README.md`,
