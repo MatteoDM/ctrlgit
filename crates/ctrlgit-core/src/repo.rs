@@ -1085,19 +1085,44 @@ pub fn local_branches(root: &str) -> AppResult<Vec<Branch>> {
 /// `git status` with [`STATUS_ARGS`], read in process when possible: the periodic refresh runs
 /// it every few seconds, and a `git` process can cost a second on Windows.
 pub fn working_status(root: &str) -> AppResult<String> {
-    if crate::git::inproc::enabled() {
+    use crate::git::status_choice::{self, Reader};
+    use std::time::Instant;
+    if !crate::git::inproc::enabled() {
+        return working_status_with_git(root);
+    }
+    // With git's file system monitor on, `git status` asks its daemon what changed: the faster
+    // of the two, timed in this repository, reads (`status_choice`).
+    let monitored = crate::git::inproc::fsmonitor_on(root).unwrap_or(false);
+    if !monitored || status_choice::next_reader(root) == Reader::InProcess {
+        let started = Instant::now();
         match crate::git::inproc::status_porcelain(root) {
-            Ok(out) => return Ok(out),
+            Ok(out) => {
+                if monitored {
+                    status_choice::record(root, Reader::InProcess, started.elapsed());
+                }
+                return Ok(out);
+            }
             Err(e) => log::debug!("in-process status fell back to git: {e}"),
         }
     }
-    working_status_with_git(root)
+    let started = Instant::now();
+    let out = working_status_with_git(root)?;
+    if monitored {
+        status_choice::record(root, Reader::Git, started.elapsed());
+    }
+    Ok(out)
 }
 
 /// [`working_status`] from `git status`, following `status.showUntrackedFiles=no` as the
 /// in-process read does: `--untracked-files=all` would override the user's setting.
 pub fn working_status_with_git(root: &str) -> AppResult<String> {
-    let setting = git_exec(root, &["config", "--get", "status.showUntrackedFiles"]).ok();
+    const KEY: &str = "status.showUntrackedFiles";
+    // The setting read in process when it can be: one git process for the status, not two.
+    let setting =
+        match crate::git::inproc::enabled().then(|| crate::git::inproc::config_string(root, KEY)) {
+            Some(Ok(value)) => value,
+            _ => git_exec(root, &["config", "--get", KEY]).ok(),
+        };
     let args = if crate::git::parse::hides_untracked_files(setting.as_deref()) {
         crate::git::parse::STATUS_ARGS_NO_UNTRACKED
     } else {

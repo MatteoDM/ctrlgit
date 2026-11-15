@@ -101,6 +101,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   at each refresh: 30 ms instead of 330 ms and two git processes on a checkout of 4 000 of
   100 000 files, and 58 ms instead of 188 ms with a sparse index. A file of a folder left out
   that is on disk anyway is still left to git.
+- With git's file system monitor on (`core.fsmonitor`), the refresh times its own read of the
+  status and `git status`, which asks the monitor what changed, and uses the faster in that
+  repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
 - What runs in the repository (a background fetch, a push, a pull) is shown at the end of the

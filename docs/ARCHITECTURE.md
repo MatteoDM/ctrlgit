@@ -48,6 +48,7 @@ ctrlgit/
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
+    │   │   │   ├── status_choice.rs # With core.fsmonitor on: the faster of the in-process status and git's, timed per repository
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # Parsers of git's output into the domain types
     │   │   ├── hex_diff.rs       # Hex dump diff of binary files: aligned 16-byte rows
@@ -208,7 +209,12 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   `get_compare_file_diff`, and of the working tree (`Staged`, `Unstaged`, `Worktree` and
   untracked files), reading the working-tree side through git's conversions (`autocrlf`, `eol`,
   clean filters).
-- `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`).
+- `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`). With
+  `core.fsmonitor` on, `git/status_choice.rs` times it and `git status` (which asks the monitor
+  what changed) per repository and uses the faster, timing the other again every 20 reads
+  (`PROBE_EVERY`; 32 repositories remembered): run without optional locks, git never saves the
+  monitor's token, so after the daemon restarts it scans everything, and a fixed threshold
+  can't know the machine. Tested in `tests/status_choice.rs`.
 - The configuration `ops::repo_health` reads when a repository opens (`speedup_config`: the
   speed-ups of large repositories, sparse checkout, promisor remotes), compared with `git config
   --get-regexp` in `tests/speedups.rs`; a string key set without a value is left to git.

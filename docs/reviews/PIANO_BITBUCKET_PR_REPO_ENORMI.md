@@ -11,7 +11,7 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 4 | fatta: finestra *Create Pull Request* (*Create Merge Request* su GitLab) dal menu di ogni branch, dal trascinamento e dalla palette; base con ricerca, titolo e descrizione proposti, template, bozza, contatore di Azure; *Publish and Create* con il push del repository; prerequisiti detti all'apertura; annullabile; link e *Open in Browser*, elenco PR riletto; *Open on Web* dentro la finestra (15 novembre 2026) |
 | 5 | fatta: status di un checkout sparse letto in process (le voci `skip-worktree` saltate come fa git; a git solo un file `skip-worktree` presente sul disco e l'indice sparse); `bench_repos.py sparse` e `bench_status`: 330 → 30 ms, 2 → 0 processi git (15 novembre 2026) |
 | 6 | fatta: indice sparse letto in process (le cartelle sparse espanse in memoria nei file dei loro alberi, `skip-worktree`, come `ensure_full_index` di git): 188 → 58 ms, 2 → 0 processi git (15 novembre 2026) |
-| 7 | da fare: con `core.fsmonitor` acceso su un repository grande lo status del refresh passa a git (decisione 4) |
+| 7 | fatta: con `core.fsmonitor` acceso il refresh misura la lettura in process e `git status` nel repository e usa la più veloce, rimisurando l'altra ogni 20 letture (`git/status_choice.rs`); senza fsmonitor niente cambia (15 novembre 2026) |
 | 8 | da fare: chiusura (finestra vera, `verify`, Linux su omarchy, documenti, account reali) |
 
 ## 1. Da dove si parte (il codice al 15 novembre 2026)
@@ -427,6 +427,34 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
    resta 2,5 volte più veloce di git senza avviare processi.
 4. **Fuori dalla fase**: le altre letture in process (diff) restano a git con un indice sparse
    solo per le voci cartella (`sparse directory entry`), come prima.
+
+### Decisioni prese per la fase 7 (15 novembre 2026)
+
+1. **Niente soglia fissa, una scelta misurata** (cambia la decisione 4, che diceva "repository
+   grande"): CtrlGit lancia `git status` senza lock opzionali (`GIT_OPTIONAL_LOCKS=0`, per non
+   disturbare gli altri programmi), quindi git non salva nell'indice il token del daemon. Dopo che
+   il daemon riparte (un riavvio) git rifà la scansione completa a ogni refresh finché qualcosa non
+   riscrive l'indice: una soglia avrebbe dato 2–4 s a refresh invece di 0,3 s. In più nessuna
+   soglia sa quanto pesa l'antivirus del PC. `status_choice::Chooser` misura una volta ciascuna
+   lettura (prima in process), poi usa la più veloce e rimisura l'altra ogni `PROBE_EVERY` = 20
+   letture; i tempi sono medie (un quarto alla nuova misura), così una lettura lenta non cambia la
+   scelta; 32 repository ricordati, il meno recente dimenticato. Senza fsmonitor nessuna misura e
+   sempre in process, come prima.
+2. **fsmonitor acceso**: `core.fsmonitor` vero o un hook (ogni valore che git non legge come
+   falso), come `RepoHealth::fsmonitor_on`.
+3. **Un processo, non due**: quando legge git, `status.showUntrackedFiles` si legge in process
+   (`inproc::config_string`), non con `git config --get`. Con le letture spente resta git.
+4. **Misure** (`bench_status` sul checkout completo di 100 000 file, 1 050 modifiche, con le
+   sessioni dei filoni che compilavano: numeri più alti di quelli della fase 5):
+   - senza fsmonitor: in process 445 ms, `git status` 4,6 s → in process, 0 processi;
+   - fsmonitor col daemon attivo: in process 364 ms, `git status` 2,1 s → in process, git solo per
+     la prova (0,1 processi a refresh);
+   - daemon fermo: in process 291 ms, `git status` 4,3 s → in process.
+   Su questo PC git con fsmonitor non vince; sul PC aziendale, se vince, viene scelto.
+5. **Test**: `crates/ctrlgit-core/tests/status_choice.rs` (binario suo: il registro dei comandi e
+   i tempi sono globali). `core.fsmonitor` punta a un hook che non esiste: git conta il monitor come
+   acceso, dice che non può eseguire l'hook e scandisce tutto, quindi nessun daemon parte nei test.
+   Unit test della scelta in `git/status_choice.rs`.
 
 ## 6. Punti aperti
 
