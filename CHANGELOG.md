@@ -13,6 +13,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **CI status on commits, branches and pull requests** (GitHub, GitLab, Azure DevOps). A ✓ / ✗ /
+  ● / ○ beside the commits of the graph a branch or HEAD points at, the pushed branches of the
+  sidebar and every pull request (sidebar and dialog), read from GitHub's check runs and commit
+  statuses, GitLab's pipelines and Azure DevOps' commit statuses with the tokens the pull
+  requests use (and the GitHub CLI's). The tooltip lists the checks; a click opens the failed
+  check's page on the server. Read off the window's thread, only for what is on screen, a few at
+  a time; a finished status is kept, a running one read again after a growing pause, at most
+  25 commits an hour on GitHub without a token, and a rate limit or a private repository
+  without an account stops the reads and says so with **Add Account…**. *Git: Refresh CI
+  Status*, *View: Toggle CI Status of Commits and Pull Requests*, and **CI Status**
+  (`ctrlgit.forge.ciStatus`) in Settings → Cloud & Forge Integrations.
 - **Restore a file as a commit or a branch has it.** *Restore This Version* and *Restore Version
   Before This Commit* (*Remove File, as Before This Commit* for a file the commit added) in the
   menu of a commit's files, *Restore This Version* in a file's History, *Take File from

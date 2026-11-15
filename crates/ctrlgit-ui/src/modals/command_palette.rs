@@ -85,6 +85,8 @@ pub struct PaletteContext {
     pub version_shown: bool,
     /// A branch other than the one checked out, or a tag, to take a file from.
     pub other_refs: bool,
+    /// The CI status is shown (`ctrlgit.forge.ciStatus`).
+    pub ci_status: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,6 +175,8 @@ pub enum PaletteCommand {
     CreatePullRequest,
     CheckoutPullRequest,
     RefreshPullRequests,
+    RefreshCiStatus,
+    ToggleCiStatus,
     UnmuteAllBranches,
     ViewLfsLocks,
     LfsPrune,
@@ -241,6 +245,8 @@ impl PaletteCommand {
         PaletteCommand::CreatePullRequest,
         PaletteCommand::CheckoutPullRequest,
         PaletteCommand::RefreshPullRequests,
+        PaletteCommand::RefreshCiStatus,
+        PaletteCommand::ToggleCiStatus,
         PaletteCommand::Undo,
         PaletteCommand::Redo,
         PaletteCommand::Refresh,
@@ -414,6 +420,8 @@ impl PaletteCommand {
             PaletteCommand::CreatePullRequest => "Git: Create Pull Request…",
             PaletteCommand::CheckoutPullRequest => "Git: Browse & Check Out Pull Requests…",
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests",
+            PaletteCommand::RefreshCiStatus => "Git: Refresh CI Status",
+            PaletteCommand::ToggleCiStatus => "View: Toggle CI Status of Commits and Pull Requests",
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
             PaletteCommand::LfsPrune => {
@@ -496,6 +504,7 @@ impl PaletteCommand {
                 | ActualSize
                 | ToggleCommitSignoff
                 | ToggleCommitGpgSign
+                | ToggleCiStatus
         );
         if needs_repo && !c.has_repo {
             return Some(NO_REPO);
@@ -558,6 +567,11 @@ impl PaletteCommand {
             BisectGood | BisectBad | BisectSkip | BisectStop if !c.bisecting => {
                 Some("No bisect is running")
             }
+            RefreshCiStatus if !c.has_remotes => Some(NO_REMOTE),
+            RefreshCiStatus if !c.forge_remote => Some("No GitHub, GitLab or Azure DevOps remote"),
+            RefreshCiStatus if !c.ci_status => {
+                Some("CI status is off: turn it on in Settings → Cloud & Forge Integrations")
+            }
             CreatePullRequest if !c.on_branch => Some(DETACHED),
             CreatePullRequest if !c.forge_remote => {
                 Some("No GitHub, GitLab or Azure DevOps remote")
@@ -589,6 +603,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => Some(c.signoff),
             PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
             PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
+            PaletteCommand::ToggleCiStatus => Some(c.ci_status),
             _ => None,
         }
     }
@@ -643,7 +658,8 @@ impl PaletteCommand {
             ToggleCommitGpgSign | ViewLfsLocks => Codicon::Lock,
             ManageLocallyIgnored | UnmuteAllBranches => Codicon::Eye,
             ClearAssumeUnchanged | ClearSkipWorktree | SyncAllSubmodules | UpdateAllSubmodules
-            | RefreshPullRequests => Codicon::Refresh,
+            | RefreshPullRequests | RefreshCiStatus => Codicon::Refresh,
+            ToggleCiStatus => Codicon::Check,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
@@ -1340,6 +1356,7 @@ mod tests {
             file_shown: true,
             version_shown: true,
             other_refs: true,
+            ci_status: true,
             has_commits: true,
             on_branch: true,
             has_remotes: true,

@@ -53,6 +53,11 @@ pub(super) fn render_integrations_section(
             "pr",
             "mr",
             "review",
+            "ci",
+            "checks",
+            "pipeline",
+            "build",
+            "status",
         ],
     ) {
         return false;
@@ -829,6 +834,16 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
         "Pull Requests & Code Review Display",
         "Configure default display filters and limits for pull requests and merge requests in the sidebar",
         |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "CI Status",
+                "Show the CI status (GitHub checks, GitLab pipelines, Azure DevOps statuses) beside the commits, branches and pull requests (ctrlgit.forge.ciStatus)",
+                &mut config.forge_ci_status,
+            );
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
             // Default Status Filter
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {

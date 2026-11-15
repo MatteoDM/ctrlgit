@@ -435,6 +435,11 @@ pub struct SidebarState {
     pub pull_requests_filter_state: Option<String>,
     pub pull_requests_limit: Option<usize>,
     pub pull_requests_include_drafts: Option<bool>,
+    /// The CI status of the branches pushed and of the pull requests, read by the app.
+    pub ci: crate::ci_marks::CiMarks,
+    /// Why CI status stopped reading (a rate limit, a private repository without an account),
+    /// said at the top of the pull requests, with the button that fixes it.
+    pub ci_problem: Option<ctrlgit_core::ci_status::CiError>,
     pub show_repo_manager: bool,
     pub collapsed_repo_groups: HashSet<String>,
     pub editing_group: Option<String>,
@@ -495,6 +500,8 @@ impl Default for SidebarState {
             pull_requests_filter_state: None,
             pull_requests_limit: None,
             pull_requests_include_drafts: None,
+            ci: Default::default(),
+            ci_problem: None,
             show_repo_manager: false,
             collapsed_repo_groups: HashSet::new(),
             editing_group: None,
@@ -1976,16 +1983,22 @@ pub fn render_sidebar(
                     ),
                 };
 
+                // The CI status of the branch once pushed: its tip is the upstream's commit.
+                let ci = match &b.upstream {
+                    Some(up) if !up.gone && up.ahead == 0 => state.ci.status(&b.hash).filter(|s| s.state.is_some()),
+                    _ => None,
+                };
+                let ci_w = if ci.is_some() { crate::theme::icon_px() + 6.0 } else { 0.0 };
                 let branch_row = crate::icons::accessible(resp.clone(), egui::Role::Button, Some(is_current), &format!("Local branch {}", b.name)).on_hover_text(format!(
                     "{}\n{}Drag it onto another local branch to merge, fast-forward, rebase or check out.",
                     tracking_tooltip,
                     if is_current { "" } else { "Double-click to check it out. " }
                 ));
-                // Reserve 24.0px so badges NEVER overlap the eye button!
+                // Reserve 24.0px so badges NEVER overlap the eye button (and the CI mark)!
                 paint_row_label_and_badges(
                     painter,
                     row_rect.with_min_x(row_rect.left() + indent),
-                    24.0,
+                    24.0 + ci_w,
                     label,
                     font_body(),
                     text_color,
@@ -2005,6 +2018,19 @@ pub fn render_sidebar(
                     let icon_rect = Rect::from_center_size(eye_rect.center(), vec2(13.0, 13.0));
                     paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
                     eye_resp.on_hover_text(eye_tooltip);
+                }
+                if let Some(ci) = &ci {
+                    let m_rect = Rect::from_center_size(
+                        pos2(row_rect.right() - 26.0 - ci_w / 2.0, row_rect.center().y),
+                        vec2(ci_w - 2.0, row_rect.height() - 2.0),
+                    );
+                    crate::ci_marks::mark(
+                        ui,
+                        m_rect,
+                        egui::Id::unique(("sidebar-local-ci", b.name.as_str())),
+                        ci,
+                        &format!("branch {}", b.name),
+                    );
                 }
                 // Context Menu on ENTIRE row
                 branch_row.context_menu(|ui| {
@@ -2491,6 +2517,17 @@ Push:  {push}"));
                 prs_header.toggle();
             }
             let (_, _, body_opt) = prs_header.body(|ui| {
+                if let Some(problem) = &state.ci_problem {
+                    // Said where the marks would be, with the page that fixes it.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(problem.message()).font(font_small()).color(warning())).wrap());
+                        let fix = if matches!(problem, ctrlgit_core::ci_status::CiError::NeedsAccount(_)) { "Add Account…" } else { "Accounts…" };
+                        if ui.small_button(fix).on_hover_text("Settings → Cloud & Forge Integrations").clicked() {
+                            requested_action = Some(SidebarAction::OpenIntegrationsSettings);
+                        }
+                    });
+                }
                 if state.pull_requests_loading {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
@@ -2652,9 +2689,11 @@ Right-click for options",
                             };
                             paint_codicon(ui.painter(), icon_rect, Codicon::GitFork, icon_color);
 
+                            let ci = state.ci.status(&pr.head_sha).filter(|s| s.state.is_some());
+                            let ci_w = if ci.is_some() { crate::theme::icon_px() + 6.0 } else { 0.0 };
                             let label_rect = Rect::from_min_max(
                                 pos2(row_rect.left() + 22.0, row_rect.top()),
-                                pos2(row_rect.right() - 4.0, row_rect.bottom()),
+                                pos2(row_rect.right() - 4.0 - ci_w, row_rect.bottom()),
                             );
                             let pr_text = if pr.is_draft {
                                 format!("{number_sign}{}: {} (draft)", pr.number, pr.title)
@@ -2670,6 +2709,19 @@ Right-click for options",
                                 text_primary(),
                                 label_rect.width(),
                             );
+                            if let Some(ci) = &ci {
+                                let m_rect = Rect::from_center_size(
+                                    pos2(row_rect.right() - 4.0 - ci_w / 2.0, row_rect.center().y),
+                                    vec2(ci_w - 2.0, row_rect.height() - 2.0),
+                                );
+                                crate::ci_marks::mark(
+                                    ui,
+                                    m_rect,
+                                    egui::Id::unique(("sidebar-pr-ci", pr.number)),
+                                    ci,
+                                    &format!("{request_term} {number_sign}{}", pr.number),
+                                );
+                            }
 
                             let pr_num = pr.number;
                             let pr_url = pr.url.clone();
@@ -3764,6 +3816,7 @@ mod tests {
             is_draft: false,
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/101".to_string(),
             updated_at: "2026-11-01".to_string(),
+            head_sha: String::new(),
         };
 
         let pr_draft = ctrlgit_core::forge::PullRequestItem {
@@ -3776,6 +3829,7 @@ mod tests {
             is_draft: true,
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/102".to_string(),
             updated_at: "2026-11-01".to_string(),
+            head_sha: String::new(),
         };
 
         let pr_merged = ctrlgit_core::forge::PullRequestItem {
@@ -3788,6 +3842,7 @@ mod tests {
             is_draft: false,
             url: "https://dev.azure.com/org/proj/_git/repo/pullrequest/100".to_string(),
             updated_at: "2026-10-15".to_string(),
+            head_sha: String::new(),
         };
 
         let prs = [pr_open.clone(), pr_draft.clone(), pr_merged.clone()];

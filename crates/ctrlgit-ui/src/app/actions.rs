@@ -772,6 +772,7 @@ impl CtrlGitApp {
                     || !r.remote_branches.is_empty()
                     || r.branches.iter().any(|b| !b.current)
             }),
+            ci_status: self.config.forge_ci_status,
         }
     }
 
@@ -1390,6 +1391,12 @@ impl CtrlGitApp {
             }
             PaletteCommand::RefreshPullRequests => {
                 self.load_pull_requests_async();
+            }
+            PaletteCommand::RefreshCiStatus => {
+                self.refresh_ci_status();
+            }
+            PaletteCommand::ToggleCiStatus => {
+                self.toggle_ci_status();
             }
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();

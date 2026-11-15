@@ -1,0 +1,272 @@
+//! The CI status marks: which commits are asked of the hosting service (the branch tips, HEAD,
+//! the pushed branches and the pull requests, never the whole history), the marks drawn from
+//! its answers in the graph, the sidebar and the pull requests dialog, the page a click opens,
+//! the note that says what is missing, the setting and the palette commands. Tests read nothing
+//! from a server: they answer the batches the app starts (`CiReader::answer`).
+
+use super::*;
+use crate::modals::PaletteCommand;
+use ctrlgit_core::ci_status::{CiCheck, CiError, CiState, CiStatus};
+
+const REMOTE: &str = "https://github.example.invalid/acme/widgets.git";
+
+/// Three commits on `main`, pushed (its upstream at HEAD); `feature` at the second, not pushed.
+/// Returns the repository and the ids of the commits, oldest first.
+fn pushed_repo(area: &Path) -> (PathBuf, [String; 3]) {
+    let repo = area.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    for name in ["one", "two", "three"] {
+        fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", name]);
+    }
+    git(&repo, &["branch", "feature", "HEAD~1"]);
+    // A GitHub remote whose host never answers.
+    git(&repo, &["remote", "add", "origin", REMOTE]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&repo, &["config", "branch.main.remote", "origin"]);
+    git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+    let id = |rev: &str| git_stdout(&repo, &["rev-parse", rev]).trim().to_string();
+    let ids = [id("HEAD~2"), id("HEAD~1"), id("HEAD")];
+    // The driver waits for a change in the working tree.
+    fs::write(
+        repo.join("wip.txt"),
+        "wip
+",
+    )
+    .unwrap();
+    (repo, ids)
+}
+
+fn check(name: &str, state: CiState) -> CiCheck {
+    CiCheck {
+        name: name.to_string(),
+        state,
+        detail: String::new(),
+    }
+}
+
+fn passed(sha: &str) -> CiStatus {
+    CiStatus {
+        state: Some(CiState::Success),
+        checks: vec![check("build", CiState::Success)],
+        url: Some(format!(
+            "https://github.example.invalid/acme/widgets/commit/{sha}/checks"
+        )),
+        truncated: false,
+    }
+}
+
+fn failed() -> CiStatus {
+    CiStatus {
+        state: Some(CiState::Failure),
+        checks: vec![
+            check("build", CiState::Success),
+            check("test", CiState::Failure),
+        ],
+        url: Some("https://github.example.invalid/acme/widgets/runs/7".to_string()),
+        truncated: false,
+    }
+}
+
+fn mark_of(what: &str, summary: &str) -> String {
+    format!("CI status of {what}: {summary}")
+}
+
+#[test]
+fn e2e_ci_status_marks_the_branch_tips_the_pushed_branches_and_the_pull_requests() {
+    run_isolated!(
+        "e2e_ci_status_marks_the_branch_tips_the_pushed_branches_and_the_pull_requests",
+        |area| {
+            let (repo, [first, second, head]) = pushed_repo(area);
+            let mut d = Driver::open(&repo);
+            let _ = crate::external::take_opened();
+            d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+
+            // HEAD (main, origin/main) and feature's tip: not the commit without a branch.
+            let mut asked = d.app.ci.asked[0].clone();
+            asked.sort();
+            let mut tips = vec![second.clone(), head.clone()];
+            tips.sort();
+            assert_eq!(asked, tips, "first commit {first}");
+            assert_eq!(d.app.ci.asked.len(), 1, "one batch at a time");
+
+            d.app.ci.answer(&head, Ok(passed(&head)));
+            d.app.ci.answer(&second, Ok(failed()));
+            d.app.ci.finish(true);
+            d.settle();
+            let head_mark = mark_of(&format!("commit {}", &head[..7]), "1 check passed");
+            let second_mark = mark_of(&format!("commit {}", &second[..7]), "1 of 2 checks failed");
+            assert!(d.has(&head_mark), "{:?}", d.visible_labels());
+            assert!(d.has(&second_mark), "{:?}", d.visible_labels());
+            assert!(d.has(&mark_of("branch main", "1 check passed")));
+            assert!(
+                !d.has_text_starting_with("CI status of branch feature"),
+                "not pushed: no status of its own"
+            );
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            // A click opens the failed run on the server.
+            d.click_label(&second_mark);
+            assert_eq!(
+                crate::external::take_opened(),
+                ["https://github.example.invalid/acme/widgets/runs/7"]
+            );
+            d.settle();
+            assert_eq!(
+                d.app.ci.asked.len(),
+                1,
+                "finished statuses are never read again"
+            );
+
+            // A pull request whose head is feature's tip, in the sidebar and in the dialog.
+            d.app.sidebar_state.pull_requests_loading = false;
+            d.app.sidebar_state.pull_requests_error = None;
+            d.app.sidebar_state.pull_requests_open = true;
+            d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+            d.app.sidebar_state.pull_requests = vec![ctrlgit_core::PullRequestItem {
+                number: 42,
+                title: "Add the feature".to_string(),
+                author: "alice".to_string(),
+                head_ref: "feature".to_string(),
+                base_ref: "main".to_string(),
+                state: ctrlgit_core::PullRequestState::Open,
+                is_draft: false,
+                url: "https://github.example.invalid/acme/widgets/pull/42".to_string(),
+                updated_at: String::new(),
+                head_sha: second.clone(),
+            }];
+            d.settle();
+            let pr_mark = mark_of("Pull Request #42", "1 of 2 checks failed");
+            assert_eq!(
+                d.widget_matches(&pr_mark).len(),
+                1,
+                "{:?}",
+                d.visible_labels()
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::CheckoutPullRequest);
+            d.settle();
+            assert!(d.has("Add the feature"));
+            assert_eq!(
+                d.widget_matches(&pr_mark).len(),
+                2,
+                "the dialog's row has it too: {:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_ci_status_says_what_is_missing_and_follows_its_setting_and_the_palette() {
+    run_isolated!(
+        "e2e_ci_status_says_what_is_missing_and_follows_its_setting_and_the_palette",
+        |area| {
+            let (repo, [_, second, head]) = pushed_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("a batch of CI reads", |app| !app.ci.asked.is_empty());
+
+            // A private repository without an account: said where the marks would be.
+            let private = "This GitHub repository is private or needs a sign-in: add an account for github.example.invalid in Settings → Cloud & Forge Integrations to see its CI status.";
+            d.app
+                .ci
+                .answer(&head, Err(CiError::NeedsAccount(private.to_string())));
+            d.app.ci.finish(false);
+            d.settle();
+            assert!(d.has(private), "{:?}", d.visible_labels());
+            d.settle();
+            assert_eq!(
+                d.app.ci.asked.len(),
+                1,
+                "nothing more is asked until it is fixed"
+            );
+
+            // Its button opens the page where the account and the setting are.
+            d.click_label("Add Account…");
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::Integrations
+            );
+            // The accounts are at the top; the setting is found by its name.
+            assert!(d.has("GitHub Account & Token"), "{:?}", d.visible_labels());
+            d.app.settings_state.search_query = "ci status".to_string();
+            d.settle();
+            assert!(d.has("CI Status"), "{:?}", d.visible_labels());
+            d.click_label("CI Status");
+            assert!(!d.app.config.forge_ci_status);
+            assert!(
+                ctrlgit_core::config::load_config().forge_ci_status == d.app.config.forge_ci_status,
+                "saved"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            d.settle();
+            assert!(d.app.ci.cache.is_empty(), "turned off, its memory is freed");
+            assert!(!d.has(private));
+            assert_eq!(
+                PaletteCommand::RefreshCiStatus.unavailable(&d.app.palette_context()),
+                Some("CI status is off: turn it on in Settings → Cloud & Forge Integrations")
+            );
+            assert_eq!(
+                PaletteCommand::ToggleCiStatus.state(&d.app.palette_context()),
+                Some(false)
+            );
+
+            // Back on from the palette: the marks are read again.
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("Toggle CI Status");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert!(d.app.config.forge_ci_status);
+            d.run_until("a new batch", |app| app.ci.asked.len() == 2);
+            d.app.ci.answer(&head, Ok(passed(&head)));
+            d.app.ci.answer(&second, Ok(failed()));
+            d.app.ci.finish(true);
+            d.settle();
+            assert!(d.has(&mark_of("branch main", "1 check passed")));
+
+            // A rate limit stops the reads; Refresh CI Status starts them again.
+            let pending = CiStatus {
+                state: Some(CiState::Pending),
+                checks: vec![check("deploy", CiState::Pending)],
+                url: None,
+                truncated: false,
+            };
+            d.app
+                .ci
+                .cache
+                .record(&head, Ok(pending), std::time::Instant::now());
+            d.app
+                .ci
+                .cache
+                .record(&head, Err(CiError::RateLimited("GitHub allows no more requests for now (rate limit): CI status pauses for a while.".into())), std::time::Instant::now());
+            d.settle();
+            assert!(d.has_text_starting_with("GitHub allows no more requests"));
+            assert!(d.app.palette_context().ci_status);
+            assert_eq!(
+                PaletteCommand::RefreshCiStatus.unavailable(&d.app.palette_context()),
+                None
+            );
+            let batches = d.app.ci.asked.len();
+            d.app
+                .execute_palette_command(PaletteCommand::RefreshCiStatus);
+            d.run_until("the running status read again", |app| {
+                app.ci.asked.len() > batches
+            });
+            assert_eq!(d.app.ci.asked.last().unwrap(), std::slice::from_ref(&head));
+            assert!(!d.has_text_starting_with("GitHub allows no more requests"));
+        }
+    );
+}

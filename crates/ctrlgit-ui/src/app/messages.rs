@@ -479,6 +479,8 @@ impl CtrlGitApp {
             }
         }
 
+        self.ci_status_logic(ctx);
+
         while let Ok((root, asked, res)) = self.signature_rx.try_recv() {
             self.signature_in_flight = false;
             if root != self.repo_root || self.graph_state.signatures_root != root {

@@ -758,6 +758,8 @@ pub(super) fn render_prompt_modal(
     run: &mut Option<DialogRun>,
     // The repository shown, for the names a new branch or tag can't take.
     repo: Option<&ctrlgit_core::types::RepoState>,
+    // The CI status of the pull requests.
+    ci: &mut crate::ci_marks::CiMarks,
 ) -> Option<String> {
     let mut status_update = None;
     let mut close = false;
@@ -3139,6 +3141,17 @@ Commits on your local branches will not be affected."
                                                 ctrlgit_core::PullRequestState::Closed => ("CLOSED", danger()),
                                             };
 
+                                            if let Some(status) = ci.status(&pr.head_sha).filter(|s| s.state.is_some()) {
+                                                let side = crate::theme::icon_px() + 4.0;
+                                                let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                                                crate::ci_marks::mark(
+                                                    ui,
+                                                    rect,
+                                                    egui::Id::unique(("pr-dialog-ci", pr.number)),
+                                                    &status,
+                                                    &format!("{item_title} {sign}{}", pr.number),
+                                                );
+                                            }
                                             ui.label(
                                                 egui::RichText::new(format!("[{badge_txt}]"))
                                                     .font(font_small())

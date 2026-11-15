@@ -18,10 +18,11 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-- [ ] **Stato della CI su commit, branch e PR** (GitKraken, GitHub Desktop, VS Code). Un ✓ / ✗ /
-  ● accanto al commit nel grafo, al branch nella sidebar e alla PR nella lista, letto dalle
-  check-run e dagli status dei servizi già collegati (GitHub, GitLab, Bitbucket, Azure DevOps).
-  Oggi le PR si elencano e si fa il checkout, ma lo stato delle build non si vede.
+- [ ] **Stato della CI e pull request su Bitbucket** (GitKraken, Fork). Il segno della CI c'è per
+  GitHub, GitLab e Azure DevOps (`ci_status.rs`), non per Bitbucket Cloud e Data Center
+  (`/commit/{sha}/statuses`): i remoti Bitbucket non sono riconosciuti da
+  `forge::parse_forge_url` (`ForgeProvider` non ha Bitbucket), quindi mancano anche le sue pull
+  request. Va aggiunto il provider, poi la lettura degli status.
 - [ ] **Creare la PR dentro l'app** (GitKraken, GitHub Desktop, Tower). Titolo, descrizione,
   base, bozza; oggi `create_pull_request_web` apre il browser.
 - [ ] **Repository enormi: sparse-checkout e partial clone** (GitKraken, Tower, VS Code).

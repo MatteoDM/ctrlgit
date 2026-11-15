@@ -4,6 +4,7 @@ pub mod avatars;
 pub mod bisect_panel;
 pub mod branch_menu;
 pub mod buttons;
+pub mod ci_marks;
 pub mod console;
 pub mod dialog;
 pub mod external;

@@ -79,6 +79,10 @@ pub struct PullRequestItem {
     pub is_draft: bool,
     pub url: String,
     pub updated_at: String,
+    /// The commit at the head of the pull request, whose CI status is shown beside it; empty
+    /// when the service did not say.
+    #[serde(default)]
+    pub head_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1281,7 +1285,7 @@ pub fn list_pull_requests(
                     "pr",
                     "list",
                     "--json",
-                    "number,title,headRefName,baseRefName,author,state,url,updatedAt,isDraft",
+                    "number,title,headRefName,baseRefName,author,state,url,updatedAt,isDraft,headRefOid",
                     "--limit",
                     "50",
                 ]);
@@ -1550,6 +1554,8 @@ struct GhPrJson {
     url: String,
     #[serde(rename = "updatedAt", default)]
     updated_at: String,
+    #[serde(rename = "headRefOid", default)]
+    head_ref_oid: String,
 }
 
 #[derive(Deserialize)]
@@ -1580,6 +1586,7 @@ pub fn parse_gh_pr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Strin
                 is_draft: item.is_draft,
                 url: item.url,
                 updated_at: item.updated_at,
+                head_sha: item.head_ref_oid,
             }
         })
         .collect())
@@ -1611,6 +1618,8 @@ struct GhRestPrJson {
 struct GhRestRefJson {
     #[serde(rename = "ref", default)]
     ref_name: String,
+    #[serde(default)]
+    sha: String,
 }
 
 pub fn parse_github_rest_pr_list(
@@ -1643,16 +1652,18 @@ pub fn parse_github_rest_pr_list(
                 .user
                 .and_then(|u| u.login.or(u.name))
                 .unwrap_or_else(|| "unknown".to_string());
+            let (head_ref, head_sha) = item.head.map(|h| (h.ref_name, h.sha)).unwrap_or_default();
             Some(PullRequestItem {
                 number: item.number,
                 title: item.title,
                 author,
-                head_ref: item.head.map(|h| h.ref_name).unwrap_or_default(),
+                head_ref,
                 base_ref: item.base.map(|b| b.ref_name).unwrap_or_default(),
                 state,
                 is_draft: item.draft,
                 url: item.html_url,
                 updated_at: item.updated_at,
+                head_sha,
             })
         })
         .collect())
@@ -1676,6 +1687,8 @@ struct GlabMrJson {
     web_url: String,
     #[serde(rename = "updated_at", default)]
     updated_at: String,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1706,6 +1719,7 @@ pub fn parse_glab_mr_list(json_bytes: &[u8]) -> Result<Vec<PullRequestItem>, Str
                 is_draft: item.draft,
                 url: item.web_url,
                 updated_at: item.updated_at,
+                head_sha: item.sha.unwrap_or_default(),
             }
         })
         .collect())
@@ -1734,6 +1748,14 @@ struct AzPrItemJson {
     is_draft: bool,
     #[serde(rename = "creationDate", default)]
     creation_date: String,
+    #[serde(rename = "lastMergeSourceCommit", default)]
+    last_merge_source_commit: Option<AzCommitRefJson>,
+}
+
+#[derive(Deserialize)]
+struct AzCommitRefJson {
+    #[serde(rename = "commitId", default)]
+    commit_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1805,6 +1827,10 @@ pub fn parse_azure_devops_pr_list(
                 is_draft: item.is_draft,
                 url: web_url,
                 updated_at: item.creation_date,
+                head_sha: item
+                    .last_merge_source_commit
+                    .map(|c| c.commit_id)
+                    .unwrap_or_default(),
             }
         })
         .collect())
@@ -2704,6 +2730,7 @@ mod pure_tests {
                 is_draft: false,
                 url: String::new(),
                 updated_at: String::new(),
+                head_sha: String::new(),
             }]
         );
         let gl = parse_glab_mr_list(

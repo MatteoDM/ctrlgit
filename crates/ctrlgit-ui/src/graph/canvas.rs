@@ -1440,6 +1440,8 @@ pub struct GraphCanvasState {
     /// Rows drawn this frame whose signature is not known yet: the app checks them on a thread
     /// (checking a signature starts gpg or ssh-keygen, so never for the whole history).
     pub signatures_wanted: Vec<String>,
+    /// The CI status of the branch tips and HEAD, read by the app on a thread.
+    pub ci: crate::ci_marks::CiMarks,
     /// The commit HEAD points at when no branch is checked out: it gets a "HEAD" label.
     pub detached_head: Option<String>,
     pub branches_by_hash: HashMap<String, Vec<Branch>>,
@@ -1527,6 +1529,7 @@ impl Default for GraphCanvasState {
             signatures: HashMap::new(),
             signatures_root: String::new(),
             signatures_wanted: Vec::new(),
+            ci: Default::default(),
             detached_head: None,
             branches_by_hash: HashMap::new(),
             remote_branches_by_hash: HashMap::new(),
@@ -3513,6 +3516,29 @@ pub fn render_graph_canvas(
                         paint_codicon(&row_painter, ic_rect, icon, badge_color);
                         content_x += chip_width + 3.0;
                     }
+                }
+
+                // The CI status of a branch tip or of HEAD: only those, never every row (each
+                // is a request to the hosting service).
+                let ci_target = row.hash != "WORKTREE"
+                    && (repo.head.as_deref() == Some(row.hash.as_str())
+                        || state.branches_by_hash.contains_key(row.hash.as_str())
+                        || state.remote_branches_by_hash.contains_key(row.hash.as_str()));
+                if ci_target
+                    && content_x + chip_h + 30.0 < max_content_x
+                    && let Some(ci) = state.ci.status(&row.hash)
+                    && ci.state.is_some()
+                {
+                    let m_rect = Rect::from_min_size(pos2(content_x, y_mid - chip_h / 2.0), vec2(chip_h, chip_h));
+                    let short = &row.hash[..7.min(row.hash.len())];
+                    crate::ci_marks::mark(
+                        ui,
+                        m_rect,
+                        ui.make_persistent_id((row.hash.as_str(), "ci")),
+                        &ci,
+                        &format!("commit {short}"),
+                    );
+                    content_x += chip_h + 3.0;
                 }
 
                 // Subject Text (strictly clipped to available width without overlapping metadata)

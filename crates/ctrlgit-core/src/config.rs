@@ -920,6 +920,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.integrations", default)]
     pub integrations: IntegrationsConfig,
 
+    /// Show the CI status (GitHub checks, GitLab pipelines, Azure DevOps statuses) beside the
+    /// commits of the graph, the branches of the sidebar and the pull requests.
+    #[serde(rename = "ctrlgit.forge.ciStatus", default = "default_true")]
+    pub forge_ci_status: bool,
+
     /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
     /// downgrading or sharing config files never strips future keys.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1488,6 +1493,7 @@ impl Default for AppConfig {
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
+            forge_ci_status: default_true(),
             unknown_settings: BTreeMap::new(),
         }
     }
@@ -1980,6 +1986,21 @@ mod tests {
         assert!(reset.graph_hidden_refs.contains_key("/r/one"));
     }
     use super::*;
+
+    #[test]
+    fn older_config_files_show_the_ci_status() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
+        assert!(config.forge_ci_status);
+        assert!(AppConfig::default().forge_ci_status);
+        let off: AppConfig = serde_json::from_str(r#"{"ctrlgit.forge.ciStatus":false}"#).unwrap();
+        assert!(!off.forge_ci_status);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            saved.contains(r#""ctrlgit.forge.ciStatus":false"#),
+            "{saved}"
+        );
+    }
 
     #[test]
     fn a_forge_token_is_given_only_to_the_server_it_was_saved_for() {

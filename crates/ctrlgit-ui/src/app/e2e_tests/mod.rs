@@ -1523,6 +1523,7 @@ fn is_staged(repo: &Path, path: &str) -> bool {
 mod bench;
 mod branches;
 mod changes;
+mod ci;
 mod compare;
 mod conflicts;
 mod dialogs;

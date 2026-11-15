@@ -908,6 +908,8 @@ pub struct CtrlGitApp {
     signature_tx: crossbeam_channel::Sender<SignatureAnswer>,
     signature_rx: crossbeam_channel::Receiver<SignatureAnswer>,
     signature_in_flight: bool,
+    /// The CI status of the commits on screen, read on a thread (`app/ci_status.rs`).
+    pub(crate) ci: ci_status::CiReader,
     /// The server's Git LFS locks (`git lfs locks`), read on a thread for the locks dialog.
     lfs_locks_tx:
         crossbeam_channel::Sender<(String, Result<Vec<ctrlgit_core::ops::LfsLock>, String>)>,
@@ -1303,6 +1305,7 @@ impl CtrlGitApp {
             signature_tx,
             signature_rx,
             signature_in_flight: false,
+            ci: Default::default(),
             lfs_locks_tx,
             lfs_locks_rx,
             tag_detail_tx,
@@ -4207,6 +4210,7 @@ impl eframe::App for CtrlGitApp {
             &self.patch_file_pick_tx,
             &mut run,
             self.repo_state.as_ref(),
+            &mut self.sidebar_state.ci,
         );
         match run {
             Some(DialogRun::Job(QueuedJob {
@@ -5623,6 +5627,7 @@ mod tests {
 
 mod actions;
 mod bisect;
+mod ci_status;
 mod click_reads;
 mod compare_view;
 mod conflicts;

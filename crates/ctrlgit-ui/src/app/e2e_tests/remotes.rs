@@ -478,6 +478,7 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                         state: ctrlgit_core::PullRequestState::Open,
                         url: String::new(),
                         updated_at: String::new(),
+                        head_sha: String::new(),
                         is_draft: false,
                     })
                     .collect();
@@ -942,6 +943,7 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
                 state: ctrlgit_core::PullRequestState::Open,
                 url: "https://github.com/example/repo/pull/42".to_string(),
                 updated_at: "2 hours ago".to_string(),
+                head_sha: String::new(),
                 is_draft: false,
             },
             ctrlgit_core::PullRequestItem {
@@ -953,6 +955,7 @@ fn e2e_forge_pull_requests_listing_and_checkout() {
                 state: ctrlgit_core::PullRequestState::Merged,
                 url: "https://github.com/example/repo/pull/101".to_string(),
                 updated_at: "yesterday".to_string(),
+                head_sha: String::new(),
                 is_draft: false,
             },
         ];
