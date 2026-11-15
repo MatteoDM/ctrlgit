@@ -99,8 +99,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`
   at each refresh: 30 ms instead of 330 ms and two git processes on a checkout of 4 000 of
-  100 000 files. A file of a folder left out that is on disk anyway, and a sparse index, are
-  still left to git.
+  100 000 files, and 58 ms instead of 188 ms with a sparse index. A file of a folder left out
+  that is on disk anyway is still left to git.
 
 ### Fixed
 - What runs in the repository (a background fetch, a push, a pull) is shown at the end of the

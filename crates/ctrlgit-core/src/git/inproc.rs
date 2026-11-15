@@ -1498,6 +1498,56 @@ fn skip_worktree_file_on_disk(workdir: &std::path::Path, index: &gix::index::Sta
     false
 }
 
+/// `index` with each of its sparse folder entries replaced by the files of the folder's tree,
+/// `skip-worktree`, with no stat data: the full index git reads for a sparse one. The other
+/// entries are kept as they are, stat data and flags included.
+fn expand_sparse_index(repo: &Repo, index: &gix::index::File) -> InprocResult<gix::index::File> {
+    use gix::index::entry::{Flags, Mode, Stat};
+    use gix::objs::tree::EntryKind;
+    let mut full = gix::index::State::new(index.object_hash());
+    // Folders still to read: the tree and its path with the trailing slash.
+    let mut folders: Vec<(gix::ObjectId, Vec<u8>)> = Vec::new();
+    for entry in index.entries() {
+        let path: &[u8] = entry.path(index);
+        if !entry.mode.is_sparse() {
+            full.dangerously_push_entry(entry.stat, entry.id, entry.flags, entry.mode, path.into());
+            continue;
+        }
+        let mut prefix = path.to_vec();
+        if !prefix.ends_with(b"/") {
+            prefix.push(b'/');
+        }
+        folders.push((entry.id, prefix));
+        while let Some((id, prefix)) = folders.pop() {
+            let tree = repo.find_tree(id).map_err(err)?;
+            for item in tree.decode().map_err(err)?.entries.iter() {
+                let mut item_path = prefix.clone();
+                item_path.extend_from_slice(item.filename);
+                let mode = match item.mode.kind() {
+                    EntryKind::Tree => {
+                        item_path.push(b'/');
+                        folders.push((item.oid.to_owned(), item_path));
+                        continue;
+                    }
+                    EntryKind::Blob => Mode::FILE,
+                    EntryKind::BlobExecutable => Mode::FILE_EXECUTABLE,
+                    EntryKind::Link => Mode::SYMLINK,
+                    EntryKind::Commit => Mode::COMMIT,
+                };
+                full.dangerously_push_entry(
+                    Stat::default(),
+                    item.oid.to_owned(),
+                    Flags::SKIP_WORKTREE | Flags::EXTENDED,
+                    mode,
+                    item_path.as_slice().into(),
+                );
+            }
+        }
+    }
+    full.sort_entries();
+    Ok(gix::index::File::from_state(full, index.path()))
+}
+
 /// Same output as `git` with [`crate::git::parse::STATUS_ARGS`]: `git status --porcelain=v1 -z
 /// --untracked-files=all --ignore-submodules=dirty`, run at the top of the working tree.
 ///
@@ -1534,10 +1584,15 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     } else {
         gix::status::UntrackedFiles::Files
     };
-    let index = repo.index_or_empty().map_err(err)?;
-    if index.is_sparse() {
-        return Err("sparse index".into());
-    }
+    let persisted = repo.index_or_empty().map_err(err)?;
+    // gix compares neither a sparse index with HEAD nor its folder entries with the disk: the
+    // folders are expanded in memory into the files of their trees, `skip-worktree` as git's
+    // `ensure_full_index` makes them, and the status reads that index.
+    let index = if persisted.is_sparse() {
+        gix::worktree::IndexPersistedOrInMemory::InMemory(expand_sparse_index(&repo, &persisted)?)
+    } else {
+        gix::worktree::IndexPersistedOrInMemory::Persisted(persisted)
+    };
     use gix::index::entry::Flags;
     if index
         .entries()
@@ -1561,7 +1616,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     let iter = repo
         .status(gix::progress::Discard)
         .map_err(err)?
-        .index(gix::worktree::IndexPersistedOrInMemory::Persisted(index))
+        .index(index)
         .untracked_files(untracked_files)
         .index_worktree_submodules(gix::status::Submodule::Given {
             ignore: gix::submodule::config::Ignore::Dirty,

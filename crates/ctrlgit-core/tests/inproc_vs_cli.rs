@@ -598,10 +598,14 @@ fn working_tree_status_matches_git() {
 
 /// A sparse checkout's `skip-worktree` entries are read in process, as git reads them: not
 /// compared with the disk. The one exception goes to git: a `skip-worktree` file of a sparse
-/// checkout found on disk, whose bit git clears (and writes) before comparing it.
-#[test]
-fn sparse_checkout_status_matches_git() {
-    let fx = Fixture::new("status_sparse");
+/// checkout found on disk, whose bit git clears before comparing it. With a sparse index the
+/// folders left out are expanded in memory first, as git expands them.
+fn sparse_checkout_status(sparse_index: bool) {
+    let fx = Fixture::new(if sparse_index {
+        "status_sparse_index"
+    } else {
+        "status_sparse"
+    });
     fx.write("root.txt", "root\n");
     fx.write("in/a.txt", "a\n");
     fx.write("in/sub/b.txt", "b\n");
@@ -610,6 +614,14 @@ fn sparse_checkout_status_matches_git() {
     fx.write("other/e.txt", "e\n");
     fx.commit("base");
     fx.git(&["sparse-checkout", "set", "--cone", "in"]);
+    if sparse_index {
+        fx.git(&["sparse-checkout", "init", "--cone", "--sparse-index"]);
+        let entries = fx.git(&["ls-files", "--sparse"]);
+        assert!(
+            entries.lines().any(|l| l == "out/"),
+            "a sparse index: {entries}"
+        );
+    }
     assert!(!fx.path().join("out").exists(), "out is left out");
     assert!(status_matches_git(&fx, "a clean sparse checkout"));
 
@@ -664,6 +676,16 @@ fn sparse_checkout_status_matches_git() {
         &fx,
         "a sparse checkout that is not cone mode"
     ));
+}
+
+#[test]
+fn sparse_checkout_status_matches_git() {
+    sparse_checkout_status(false);
+}
+
+#[test]
+fn sparse_index_status_matches_git() {
+    sparse_checkout_status(true);
 }
 
 /// `skip-worktree` and `assume-unchanged` set by hand, with no sparse checkout: git doesn't

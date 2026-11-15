@@ -10,7 +10,7 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 3 | fatta: `forge::create_pull_request` via REST con l'account di Settings per GitHub/GHE, GitLab/SM, Azure/Server, Bitbucket Cloud/DC (bozza, fork tranne Azure, PR già aperta restituita, errori parlanti, scope di GitLab detti prima dell'invio); `propose_pull_request` (titolo e descrizione dai commit e dai template, letti in process); `branch_publication` per *Publish and Create* (15 novembre 2026) |
 | 4 | fatta: finestra *Create Pull Request* (*Create Merge Request* su GitLab) dal menu di ogni branch, dal trascinamento e dalla palette; base con ricerca, titolo e descrizione proposti, template, bozza, contatore di Azure; *Publish and Create* con il push del repository; prerequisiti detti all'apertura; annullabile; link e *Open in Browser*, elenco PR riletto; *Open on Web* dentro la finestra (15 novembre 2026) |
 | 5 | fatta: status di un checkout sparse letto in process (le voci `skip-worktree` saltate come fa git; a git solo un file `skip-worktree` presente sul disco e l'indice sparse); `bench_repos.py sparse` e `bench_status`: 330 → 30 ms, 2 → 0 processi git (15 novembre 2026) |
-| 6 | da fare: status in process con indice sparse (se la fase 5 dice che conviene) |
+| 6 | fatta: indice sparse letto in process (le cartelle sparse espanse in memoria nei file dei loro alberi, `skip-worktree`, come `ensure_full_index` di git): 188 → 58 ms, 2 → 0 processi git (15 novembre 2026) |
 | 7 | da fare: con `core.fsmonitor` acceso su un repository grande lo status del refresh passa a git (decisione 4) |
 | 8 | da fare: chiusura (finestra vera, `verify`, Linux su omarchy, documenti, account reali) |
 
@@ -407,6 +407,26 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
 5. **Benchmark nuovo**: `scripts/bench_repos.py sparse <dir> [files] [kept] [sparse_index]` e
    `crates/ctrlgit-core/tests/bench_status.rs` (ignorato; `CTRLGIT_BENCH_REPO`), citati nella skill
    `performance` con il numero di riferimento.
+
+### Decisioni prese per la fase 6 (15 novembre 2026)
+
+1. **Come**: gix non confronta un indice sparse con HEAD (`gix-diff` rifiuta gli indici con voci
+   sparse) e gix-status non sa cosa farne sul disco. `expand_sparse_index` costruisce in memoria
+   l'indice pieno che git legge (`ensure_full_index`): ogni voce cartella (`Mode::DIR`) diventa i
+   file del suo albero, `skip-worktree`, senza stat; le altre voci restano com'erano (stat e flag
+   compresi). Poi tutto come senza indice sparse, compreso il controllo dei file
+   `skip-worktree` presenti sul disco della fase 5. L'indice su disco non si tocca.
+2. **Comportamento di git** (provato con 2.56.0.windows.4): con un indice sparse un file non
+   tracciato in una cartella esclusa è elencato (`??`, git espande l'indice e lo dice con un
+   *hint*) e un file di una cartella esclusa presente sul disco è confrontato: gli stessi casi
+   senza indice sparse, con lo stesso esito. Il test della fase 5 ora gira in tutte e due le
+   versioni (`sparse_checkout_status_matches_git`, `sparse_index_status_matches_git`).
+3. **Misure** (`bench_status`, 4 000 di 100 000 file, 48 cartelle sparse): **188 → 57,9 ms**,
+   **2 → 0 processi git** per lo status del refresh (`git status` da solo: 144 ms). L'espansione
+   (96 000 voci da 48 alberi) è il grosso dei 58 ms contro i 30 ms senza indice sparse: accettato,
+   resta 2,5 volte più veloce di git senza avviare processi.
+4. **Fuori dalla fase**: le altre letture in process (diff) restano a git con un indice sparse
+   solo per le voci cartella (`sparse directory entry`), come prima.
 
 ## 6. Punti aperti
 

@@ -161,6 +161,9 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; la causa va cercata la
   prossima volta che capita.
+- [ ] **Test instabile `e2e_repository_management_connects_a_server_and_lists_its_groups`**: con
+  altre sessioni che compilano in parallelo è andato in timeout (54 s, limite 30 s) il
+  15/11/2026; da solo passa in 10 s. Il limite di 30 s di `wait_until` è stretto sotto carico.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
 - [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.
