@@ -132,6 +132,8 @@ pub enum PaletteCommand {
     UnsetUpstream,
     CleanUpBranches,
     PreviewConflicts,
+    OpenCommitOnService,
+    CopyCommitLink,
     CreateTag,
     Commit,
     CommitAndPush,
@@ -269,6 +271,8 @@ impl PaletteCommand {
         PaletteCommand::UnsetUpstream,
         PaletteCommand::CleanUpBranches,
         PaletteCommand::PreviewConflicts,
+        PaletteCommand::OpenCommitOnService,
+        PaletteCommand::CopyCommitLink,
         PaletteCommand::ContinueOperation,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
@@ -390,6 +394,10 @@ impl PaletteCommand {
             PaletteCommand::PreviewConflicts => {
                 "Git: Preview Merge and Rebase Conflicts with Branch…"
             }
+            PaletteCommand::OpenCommitOnService => {
+                "Git: Open Commit on GitHub / GitLab / Bitbucket / Azure DevOps"
+            }
+            PaletteCommand::CopyCommitLink => "Git: Copy Link of Commit on Its Service",
             PaletteCommand::CreateTag => "Git: Create New Tag…",
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
@@ -638,6 +646,10 @@ impl PaletteCommand {
                 c.conflict_preview_unavailable
             }
             PreviewConflicts if !c.other_refs => Some("No other branch"),
+            OpenCommitOnService | CopyCommitLink if !c.has_commits => Some(NO_COMMITS),
+            OpenCommitOnService | CopyCommitLink if !c.forge_remote => {
+                Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
+            }
             CleanUpBranches if c.local_branches < 2 => {
                 Some("No branch to delete but the current one")
             }
@@ -734,6 +746,8 @@ impl PaletteCommand {
             SetUpstream | UnsetUpstream => Codicon::Cloud,
             CleanUpBranches => Codicon::Trash,
             PreviewConflicts => Codicon::GitMerge,
+            OpenCommitOnService => Codicon::Cloud,
+            CopyCommitLink => Codicon::Code,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
             UsePreviousCommitMessage => Codicon::History,

@@ -1860,3 +1860,71 @@ fn e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed() {
         }
     );
 }
+
+/// A commit opens on its service and its link is copied (the graph's menu, the commit's card,
+/// the palette), and the card links `#12` to the pull request or issue and a Jira key to the
+/// rule of Settings (GitKraken, Fork, GitLens autolinks).
+#[test]
+fn e2e_a_commit_opens_on_its_service_and_its_message_links_its_references() {
+    run_isolated!(
+        "e2e_a_commit_opens_on_its_service_and_its_message_links_its_references",
+        |area| {
+            use crate::modals::PaletteCommand;
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/octo/repo.git",
+                ],
+            );
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "Fix #12 and ABC-7"],
+            );
+            let head = head_hash(&repo);
+            let commit_page = format!("https://github.com/octo/repo/commit/{head}");
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.forge_autolinks = vec![ctrlgit_core::autolinks::AutolinkRule {
+                    prefix: "ABC-".into(),
+                    url: "https://jira.example.invalid/browse/ABC-<num>".into(),
+                }];
+            });
+            let _ = crate::external::take_opened();
+
+            d.context_click_label("Fix #12 and ABC-7");
+            d.click_label("\u{E0A0} Open Commit on GitHub");
+            assert_eq!(crate::external::take_opened(), [commit_page.as_str()]);
+
+            d.click_label("Fix #12 and ABC-7");
+            d.run_until("the commit's card", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == head)
+            });
+            d.settle();
+            assert!(d.has("On GitHub"), "{:?}", d.visible_labels());
+            d.click_label("#12");
+            d.click_label("ABC-7");
+            assert_eq!(
+                crate::external::take_opened(),
+                [
+                    "https://github.com/octo/repo/issues/12".to_string(),
+                    "https://jira.example.invalid/browse/ABC-7".to_string(),
+                ]
+            );
+            d.click_label(crate::inspector::commit_info::COPY_LINK);
+            d.settle();
+            assert_eq!(status_text(&d.app), format!("Copied {commit_page}"));
+
+            let context = d.app.palette_context();
+            assert_eq!(
+                PaletteCommand::OpenCommitOnService.unavailable(&context),
+                None
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::OpenCommitOnService);
+            assert_eq!(crate::external::take_opened(), [commit_page]);
+        }
+    );
+}

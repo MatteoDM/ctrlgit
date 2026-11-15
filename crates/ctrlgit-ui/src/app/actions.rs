@@ -1000,6 +1000,17 @@ impl CtrlGitApp {
                 self.unset_upstream_of(branch);
             }
             PaletteCommand::CleanUpBranches => self.open_branch_cleanup(),
+            PaletteCommand::OpenCommitOnService => {
+                if let Some(hash) = self.commit_for_links() {
+                    self.open_commit_on_service(&hash);
+                }
+            }
+            PaletteCommand::CopyCommitLink => {
+                if let Some(hash) = self.commit_for_links() {
+                    let ctx = self.repaint.clone();
+                    self.copy_commit_link(&ctx, &hash);
+                }
+            }
             PaletteCommand::PreviewConflicts => {
                 let items = self.branch_pick_items(true, true);
                 let title = format!(

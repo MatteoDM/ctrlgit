@@ -183,6 +183,96 @@ fn message_body(ui: &mut Ui, state: &mut InspectorState, hash: &str, description
     }
 }
 
+/// The links of a commit's card, found once: its page on the repository's service and the
+/// references of its message (`#123`, `!45`, the user's Jira keys).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommitLinks {
+    hash: String,
+    rules: Vec<ctrlgit_core::autolinks::AutolinkRule>,
+    remotes: Vec<ctrlgit_core::types::RemoteDetail>,
+    /// The service the commit has a page on (`GitHub`), if any.
+    service: Option<&'static str>,
+    links: Vec<ctrlgit_core::autolinks::Autolink>,
+}
+
+impl CommitLinks {
+    fn of(state: &InspectorState, repo: &RepoState, d: &CommitDetail) -> Self {
+        let info = ctrlgit_core::forge::forge_remote_from_remotes(&repo.remote_details)
+            .filter(|info| info.provider != ctrlgit_core::ForgeProvider::None);
+        let message = if d.body.is_empty() {
+            &d.subject
+        } else {
+            &d.body
+        };
+        Self {
+            hash: d.hash.clone(),
+            rules: state.autolink_rules.clone(),
+            remotes: repo.remote_details.clone(),
+            service: info.as_ref().map(|info| info.provider.name()),
+            links: ctrlgit_core::autolinks::autolinks(
+                message,
+                info.as_ref(),
+                &state.autolink_rules,
+            ),
+        }
+    }
+
+    fn fresh(&self, state: &InspectorState, repo: &RepoState, hash: &str) -> bool {
+        self.hash == hash
+            && self.rules == state.autolink_rules
+            && self.remotes == repo.remote_details
+    }
+}
+
+/// The card's *Links* row: the commit on its service (open, copy its address) and the
+/// references of its message, each opened in the browser.
+fn links_row(
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    repo: &RepoState,
+    d: &CommitDetail,
+) -> Option<InspectorAction> {
+    if !state
+        .commit_links
+        .as_ref()
+        .is_some_and(|links| links.fresh(state, repo, &d.hash))
+    {
+        state.commit_links = Some(CommitLinks::of(state, repo, d));
+    }
+    let found = state.commit_links.as_ref()?;
+    if found.service.is_none() && found.links.is_empty() {
+        return None;
+    }
+    let mut action = None;
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        small_heading(ui, "Links");
+        if let Some(service) = found.service {
+            let open = ui
+                .link(format!("On {service}"))
+                .on_hover_text(format!("Open the commit's page on {service}"));
+            if open.clicked() {
+                action = Some(InspectorAction::OpenCommitOnService(d.hash.clone()));
+            }
+            let copy = ui.small_button(COPY_LINK).on_hover_text(format!(
+                "Copy the address of the commit's page on {service}"
+            ));
+            if copy.clicked() {
+                action = Some(InspectorAction::CopyCommitLink(d.hash.clone()));
+            }
+        }
+        for link in &found.links {
+            if ui.link(&link.text).on_hover_text(&link.url).clicked() {
+                action = Some(InspectorAction::OpenLink(link.url.clone()));
+            }
+        }
+    });
+    action
+}
+
+/// The card's button that copies the address of the commit's page.
+pub const COPY_LINK: &str = "Copy Link";
+
 const MESSAGE_MIN_HEIGHT: f32 = 32.0;
 const MESSAGE_MAX_HEIGHT: f32 = 1200.0;
 
@@ -239,6 +329,12 @@ pub fn render_commit_info(
     if !description.is_empty() {
         ui.add_space(2.0);
         message_body(ui, state, &d.hash, description, panel_height * 0.35);
+    }
+    // A stash has no page, and its message is git's.
+    if !repo.stashes.iter().any(|stash| stash.hash == d.hash)
+        && let Some(chosen) = links_row(ui, state, repo, d)
+    {
+        action = Some(chosen);
     }
     ui.add_space(8.0);
 

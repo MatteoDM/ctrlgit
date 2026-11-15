@@ -953,6 +953,12 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.forge.ciStatus", default = "default_true")]
     pub forge_ci_status: bool,
 
+    /// The user's links in commit messages (Jira's `ABC-123`): a prefix, and the address with
+    /// `<num>` where the number goes (GitLens' autolinks). `#123` and `!45` link to the
+    /// repository's service without a rule.
+    #[serde(rename = "ctrlgit.forge.autolinks", default)]
+    pub forge_autolinks: Vec<crate::autolinks::AutolinkRule>,
+
     /// Unknown settings written by newer versions of CtrlGit, preserved across saves so
     /// downgrading or sharing config files never strips future keys.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1524,6 +1530,7 @@ impl Default for AppConfig {
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
             forge_ci_status: default_true(),
+            forge_autolinks: Vec::new(),
             unknown_settings: BTreeMap::new(),
         }
     }
@@ -2047,6 +2054,7 @@ mod tests {
         assert!(config.forge_ci_status);
         assert!(AppConfig::default().forge_ci_status);
         let off: AppConfig = serde_json::from_str(r#"{"ctrlgit.forge.ciStatus":false}"#).unwrap();
+        assert!(off.forge_autolinks.is_empty(), "an older file has no rules");
         assert!(!off.forge_ci_status);
         let saved = serde_json::to_string(&off).unwrap();
         assert!(

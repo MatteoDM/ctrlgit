@@ -58,6 +58,13 @@ pub(super) fn render_integrations_section(
             "pipeline",
             "build",
             "status",
+            "jira",
+            "autolink",
+            "autolinks",
+            "link",
+            "links",
+            "issue",
+            "commit",
         ],
     ) {
         return false;
@@ -131,6 +138,7 @@ pub(super) fn render_integrations_section(
     );
 
     changed |= render_pull_request_display(ui, config);
+    changed |= render_autolinks(ui, config);
     changed
 }
 
@@ -823,6 +831,63 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
             changed = true;
         }
     });
+    changed
+}
+
+/// *Links in Commit Messages*: the user's rules (`ctrlgit.forge.autolinks`), a prefix such as
+/// a Jira project's `ABC-` and the address with `<num>`, as GitLens writes them.
+fn render_autolinks(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    ui.add_space(16.0);
+    card_frame(
+        ui,
+        "Links in Commit Messages",
+        "#123 links to the repository's pull request or issue, !45 to a GitLab merge request. Add a rule for Jira keys such as ABC-123, or any other tracker (ctrlgit.forge.autolinks)",
+        |ui| {
+            let mut remove = None;
+            for (index, rule) in config.forge_autolinks.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let prefix = ui.add(
+                        egui::TextEdit::singleline(&mut rule.prefix)
+                            .hint_text("ABC-")
+                            .desired_width(ui_px(90.0)),
+                    );
+                    crate::icons::name_field(ui, &prefix, "Link prefix");
+                    let url = ui.add(
+                        egui::TextEdit::singleline(&mut rule.url)
+                            .hint_text("https://jira.example.com/browse/ABC-<num>")
+                            .desired_width(ui_px(320.0)),
+                    );
+                    crate::icons::name_field(ui, &url, "Link address");
+                    changed |= prefix.changed() || url.changed();
+                    if ui
+                        .small_button("Remove")
+                        .on_hover_text("Remove this rule")
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                });
+                if let Some(problem) = rule.problem() {
+                    setting_status(ui, false, problem);
+                }
+            }
+            if let Some(index) = remove {
+                config.forge_autolinks.remove(index);
+                changed = true;
+            }
+            if ui
+                .button("Add Link Rule")
+                .on_hover_text("A prefix, and the address with <num> where the number goes")
+                .clicked()
+            {
+                config
+                    .forge_autolinks
+                    .push(ctrlgit_core::autolinks::AutolinkRule::default());
+                changed = true;
+            }
+        },
+    );
     changed
 }
 

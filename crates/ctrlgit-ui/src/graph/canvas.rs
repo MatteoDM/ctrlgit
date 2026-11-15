@@ -1368,6 +1368,10 @@ pub enum GraphAction {
     },
     CopySha(String),
     CopySubject(String),
+    /// Open the commit's page on the repository's service (GitHub, GitLab, ...).
+    OpenCommitOnService(String),
+    /// Copy the address of the commit's page on the repository's service.
+    CopyCommitLink(String),
     /// Edit the message of a commit of the checked-out branch.
     RewordCommit(String),
     /// Edit the messages of several commits of the current branch in the rebase editor.
@@ -1891,6 +1895,17 @@ pub fn history_range(rows: &[Row], anchor: usize, end: usize) -> Vec<String> {
         .filter(|(_, r)| *r)
         .map(|(row, _)| row.hash.clone())
         .collect()
+}
+
+/// The menu entry that copies the address of a commit's page on the repository's service.
+pub const COPY_COMMIT_LINK: &str = "\u{E1CA} Copy Commit Link";
+
+/// The name of the service the repository's commits have a page on (`GitHub`, `GitLab`, ...),
+/// from its remotes and the servers of the accounts of Settings: in memory, no process.
+pub fn commit_service(repo: &RepoState) -> Option<&'static str> {
+    ctrlgit_core::forge::forge_remote_from_remotes(&repo.remote_details)
+        .filter(|info| info.provider != ctrlgit_core::ForgeProvider::None)
+        .map(|info| info.provider.name())
 }
 
 pub fn render_graph_canvas(
@@ -3205,6 +3220,17 @@ pub fn render_graph_canvas(
                     if ui.button("\u{E1CA} Copy Commit Message").clicked() {
                         requested_action = Some(GraphAction::CopySubject(row.subject.clone()));
                         ui.close();
+                    }
+                    if let Some(service) = commit_service(repo) {
+                        ui.separator();
+                        if ui.button(format!("\u{E0A0} Open Commit on {service}")).clicked() {
+                            requested_action = Some(GraphAction::OpenCommitOnService(row.hash.clone()));
+                            ui.close();
+                        }
+                        if ui.button(COPY_COMMIT_LINK).clicked() {
+                            requested_action = Some(GraphAction::CopyCommitLink(row.hash.clone()));
+                            ui.close();
+                        }
                     }
                 });
 

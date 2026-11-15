@@ -51,6 +51,11 @@ impl CtrlGitApp {
                     } else if let Some(ref repo) = self.repo_state {
                         self.inspector_state.message_height = self.config.commit_message_height;
                         self.inspector_state.rows_epoch = self.graph_rows_epoch;
+                        if self.inspector_state.autolink_rules != self.config.forge_autolinks {
+                            self.inspector_state
+                                .autolink_rules
+                                .clone_from(&self.config.forge_autolinks);
+                        }
                         self.inspector_state.keys_free = self.prompt_modal.is_none()
                             && !self.command_palette.is_open
                             && !self.clone_repo_modal.is_open
@@ -257,6 +262,13 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::CommitBlocked(reason) => self.set_status(reason),
                                 InspectorAction::ClearMessageHistory => self.clear_message_history(),
+                                InspectorAction::OpenCommitOnService(hash) => {
+                                    self.open_commit_on_service(&hash);
+                                }
+                                InspectorAction::CopyCommitLink(hash) => {
+                                    self.copy_commit_link(ui.ctx(), &hash);
+                                }
+                                InspectorAction::OpenLink(url) => self.open_web_link(url),
                                 InspectorAction::ShowGitConsole => {
                                     self.console_state.is_open = true;
                                     self.terminal_state.is_open = false;
@@ -1450,6 +1462,8 @@ impl CtrlGitApp {
                             ui.ctx().copy_text(subject);
                             self.set_status("Copied commit message");
                         }
+                        GraphAction::OpenCommitOnService(hash) => self.open_commit_on_service(&hash),
+                        GraphAction::CopyCommitLink(hash) => self.copy_commit_link(ui.ctx(), &hash),
                         GraphAction::CopySha(hash) => {
                             ui.ctx().copy_text(hash.clone());
                             self.set_status(format!("Copied {}", hash));

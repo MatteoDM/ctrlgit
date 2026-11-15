@@ -133,6 +133,16 @@ scelta (roadmap).
   (visto qui). Il filone B compila con `--config profile.<dev|release>.package.<crate>.codegen-units=251`
   sui tre crate del workspace: stessa cartella, nomi suoi. Nota per tutte le sessioni nelle note
   condivise (`target-condivisa-collisione.md`).
+- Filone C, commit sul servizio e link automatici (15/11/2026): *Open Commit on <servizio>* e
+  *Copy Commit Link* nel menu del commit, nella scheda del commit (riga *Links*) e nella palette
+  (commit selezionato, altrimenti HEAD); il remoto è quello delle pull request (`origin`, poi
+  `upstream`, poi il primo su un servizio), con i server degli account di Settings. I link del
+  messaggio non sono dentro il testo ma nella riga *Links* sotto di esso: egui non ha link dentro
+  un'etichetta che va a capo, e così il messaggio resta selezionabile e copiabile. `#123`: issue
+  o PR su GitHub (un'unica numerazione), issue su GitLab, PR su Bitbucket (i suoi commit di merge
+  dicono *pull request #12*), work item su Azure DevOps; `!45` solo GitLab. Regole Jira nel
+  formato di GitLens (prefisso e URL con `<num>`), in *Settings → Cloud & Forge Integrations*,
+  confrontate senza maiuscole come Jira; una regola vince sul `#` del servizio.
 
 ## 4. Merge su main
 

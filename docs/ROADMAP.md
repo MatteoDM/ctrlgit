@@ -58,10 +58,6 @@ Storia e ricerca:
   pickaxe (`-S` / `-G`) sui commit, non la ricerca nei file di un commit.
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
-Branch e remoti:
-- [ ] **Aprire un commit sul servizio** e copiarne il link (GitKraken, Fork, GitLens); **link
-  automatici** a `#123`, `!45` e alle chiavi di Jira nei messaggi (GitLens autolinks, Fork).
-
 Sicurezza e flusso:
 - [ ] **Discard nel cestino** (GitHub Desktop): le modifiche scartate vanno nel Cestino del
   sistema, così si possono riprendere. Oggi *Undo* non copre il Discard: il reflog non tiene i
