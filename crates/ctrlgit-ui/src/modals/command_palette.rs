@@ -242,6 +242,7 @@ pub enum PaletteCommand {
     SearchCode,
     ShowLineHistory,
     RangeDiffPrevious,
+    CheckForUpdates,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -324,6 +325,7 @@ impl PaletteCommand {
         PaletteCommand::OpenRecent,
         PaletteCommand::CloneRepo,
         PaletteCommand::InitRepo,
+        PaletteCommand::CheckForUpdates,
         PaletteCommand::RevealInFileManager,
         PaletteCommand::OpenInTerminal,
         PaletteCommand::OpenInEditor,
@@ -544,6 +546,7 @@ impl PaletteCommand {
             PaletteCommand::RangeDiffPrevious => {
                 "Git: Range-Diff Current Branch with Its Previous Version…"
             }
+            PaletteCommand::CheckForUpdates => "File: Check for Updates (Latest CtrlGit Release)",
         }
     }
 
@@ -587,6 +590,7 @@ impl PaletteCommand {
                 | OpenRecent
                 | CloneRepo
                 | InitRepo
+                | CheckForUpdates
                 | NewRepoTab
                 | CloseRepoTab
                 | NextRepoTab
@@ -839,6 +843,7 @@ impl PaletteCommand {
             SearchCode => Codicon::Search,
             ShowLineHistory => Codicon::History,
             RangeDiffPrevious => Codicon::GitCompare,
+            CheckForUpdates => Codicon::ArrowUp,
         }
     }
 }

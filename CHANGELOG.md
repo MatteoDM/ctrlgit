@@ -194,6 +194,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   shown. A repository that is gone since is skipped, and the status bar names it. *Settings →
   General → Startup → Reopen tabs at startup* (`ctrlgit.startup.reopenTabs`, on by default)
   turns it off: then only the last repository opens, as before.
+- **A new version is said in the status bar.** Once a day, on a thread, CtrlGit reads its latest
+  release on GitHub (with the github.com token it already has, from Settings, `GH_TOKEN` or the
+  GitHub CLI, since the repository may be private) and, when it is newer, shows *CtrlGit X.Y.Z* at
+  the right of the status bar: a click opens the release's page. It never updates itself.
+  *File → Check for Updates* (and *File: Check for Updates* in the palette) looks at once and says
+  what it found. *Settings → General → Startup & Updates → Check for new versions*
+  (`ctrlgit.updates.check`, on by default) turns the daily look off.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

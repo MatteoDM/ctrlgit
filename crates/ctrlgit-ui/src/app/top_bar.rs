@@ -167,6 +167,16 @@ impl CtrlGitApp {
                                     ui.menu_button("View", |ui| self.view_menu_entries(ui, &ctx));
                                 }
                                 ui.separator();
+                                if ui
+                                    .button("Check for Updates")
+                                    .on_hover_text(
+                                        "Look for a newer release of CtrlGit on GitHub now",
+                                    )
+                                    .clicked()
+                                {
+                                    self.check_for_updates();
+                                    ui.close();
+                                }
                                 if ui.button("Quit").clicked() {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }

@@ -1547,3 +1547,4 @@ mod settings;
 mod ssh;
 mod stash;
 mod tools;
+mod updates;

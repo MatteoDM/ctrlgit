@@ -22,6 +22,7 @@ impl CtrlGitApp {
         ctrlgit_core::git::exec::set_git_executable(self.config.custom_git_executable());
         self.keep_git_checked();
         self.keep_repo_health_checked();
+        self.tick_update_check();
         self.poll_save_version_pick();
         // Three string comparisons a frame; only a change rebuilds `GIT_SSH_COMMAND`.
         ctrlgit_core::ssh::set_ssh(

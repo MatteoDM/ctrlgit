@@ -187,6 +187,21 @@ scelta (roadmap).
   Impostazione `ctrlgit.startup.reopenTabs` (accesa) in *Settings → General → Startup*; spenta,
   come prima, solo l'ultimo repository. Nessun comando di palette: è una preferenza, e
   *Preferences: Open Settings* porta alla pagina General.
+- Filone D, avviso di nuova versione (15/11/2026): `GET /repos/MatteoDM/ctrlgit/releases/latest`
+  con `curl` (`forge::curl_request`) su un thread, quando la finestra si apre se l'ultimo
+  controllo ha più di un giorno e poi ogni 24 ore mentre resta aperta (un `Instant` confrontato
+  nel frame, nessun disco né rete). Il repository è **privato**: senza token GitHub risponde 404,
+  quindi la richiesta porta il token di github.com che CtrlGit usa già (account di Settings,
+  `GH_TOKEN`, la CLI `gh`, come lo stato della CI); senza token il 404 dice di aggiungere
+  l'account. Anche un controllo fallito conta per "una volta al giorno" (`ctrlgit.updates.lastCheck`);
+  l'ultima versione letta resta in `ctrlgit.updates.latest`, così dopo un riavvio lo stesso
+  giorno l'avviso c'è senza chiedere di nuovo. Avviso: *CtrlGit X.Y.Z* in blu a destra della barra
+  di stato (solo la freccia se stretta), il clic apre la pagina della release; niente
+  aggiornamento automatico né "salta questa versione". *File → Check for Updates* e *File: Check
+  for Updates* in palette controllano subito anche con l'impostazione spenta e dicono il
+  risultato. Solo la finestra di `CtrlGitApp::new` controlla da sé: i test mai (lettura
+  sostituibile, `UpdateCheck::fetch`). Impostazione `ctrlgit.updates.check` (accesa) nella scheda
+  *Startup & Updates* di *General*.
 
 ## 4. Merge su main
 

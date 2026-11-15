@@ -945,6 +945,20 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.startup.reopenTabs", default = "default_true")]
     pub reopen_tabs_at_startup: bool,
 
+    /// Look for a newer release of CtrlGit on GitHub, at most once a day, and say it in the
+    /// status bar. CtrlGit never updates itself.
+    #[serde(rename = "ctrlgit.updates.check", default = "default_true")]
+    pub update_check: bool,
+
+    /// When GitHub was last asked for the latest release (seconds since 1970), so it is asked
+    /// at most once a day across restarts.
+    #[serde(rename = "ctrlgit.updates.lastCheck", default)]
+    pub update_last_check: u64,
+
+    /// The latest release GitHub listed then.
+    #[serde(rename = "ctrlgit.updates.latest", default)]
+    pub update_latest: Option<crate::update_check::Release>,
+
     #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
     pub lfs_auto_prune: bool,
 
@@ -1539,6 +1553,9 @@ impl Default for AppConfig {
             last_opened_repo: None,
             open_repo_tabs: Vec::new(),
             reopen_tabs_at_startup: default_true(),
+            update_check: default_true(),
+            update_last_check: 0,
+            update_latest: None,
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
@@ -2015,6 +2032,8 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         repo_groups: current.repo_groups.clone(),
         last_opened_repo: current.last_opened_repo.clone(),
         open_repo_tabs: current.open_repo_tabs.clone(),
+        update_last_check: current.update_last_check,
+        update_latest: current.update_latest.clone(),
         trusted_repositories: current.trusted_repositories.clone(),
         speedup_note_dismissed: current.speedup_note_dismissed.clone(),
         graph_hidden_refs: current.graph_hidden_refs.clone(),
@@ -2553,6 +2572,24 @@ mod tests {
         assert!(!config.reopen_tabs_at_startup);
         config.remove_repo("/r/one");
         assert_eq!(config.open_repo_tabs, vec!["/r/two".to_string()]);
+    }
+
+    #[test]
+    fn older_config_files_look_for_new_versions_and_keep_what_was_found() {
+        let (config, _) = parse_config(r#"{"ctrlgit.lastOpenedRepo": "/r/one"}"#);
+        assert!(config.update_check);
+        assert_eq!(config.update_last_check, 0);
+        assert!(config.update_latest.is_none());
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.updates.check": false, "ctrlgit.updates.lastCheck": 5,
+                "ctrlgit.updates.latest": {"version": "0.22.0", "url": "https://github.com/MatteoDM/ctrlgit/releases/tag/v0.22.0"}}"#,
+        );
+        assert!(!config.update_check);
+        assert_eq!(config.update_last_check, 5);
+        assert_eq!(
+            config.update_latest.map(|release| release.version),
+            Some("0.22.0".to_string())
+        );
     }
 
     #[test]

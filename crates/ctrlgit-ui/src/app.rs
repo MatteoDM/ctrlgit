@@ -941,6 +941,8 @@ pub struct CtrlGitApp {
     read_answers_rx: crossbeam_channel::Receiver<click_reads::ReadAnswer>,
     /// How many of them are still reading.
     pub(crate) reads_pending: usize,
+    /// The latest release of CtrlGit, looked for once a day (`app/update_check.rs`).
+    pub(crate) update_check: update_check::UpdateCheck,
 }
 
 type SignatureAnswer = (
@@ -963,6 +965,8 @@ impl CtrlGitApp {
         if let Some(server) = app.askpass.as_ref() {
             server.set_program(std::env::current_exe().ok());
         }
+        // Only the window looks for new versions by itself: tests never reach GitHub.
+        app.update_check.automatic = true;
         app
     }
 
@@ -1098,6 +1102,7 @@ impl CtrlGitApp {
 
         let sidebar_state = SidebarState::with_saved_sections(&config);
         let initial_refresh_interval = config.repository_refresh_interval_seconds;
+        let update_check = update_check::UpdateCheck::from_config(&config);
         let mut app = Self {
             repo_root: root_str.clone(),
             repo_state: None,
@@ -1345,6 +1350,7 @@ impl CtrlGitApp {
             read_answers_tx,
             read_answers_rx,
             reads_pending: 0,
+            update_check,
         };
         app.inspector_state.push_after_commit = app.config.commit_push_after;
         if let Some(message) = not_reopened {
@@ -5761,6 +5767,7 @@ mod shortcuts;
 mod status_bar;
 mod tabs;
 mod top_bar;
+mod update_check;
 mod working_changes;
 pub use prompt_modal::*;
 use ref_picker::render_ref_picker;

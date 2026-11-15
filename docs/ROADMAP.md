@@ -53,8 +53,6 @@ Sicurezza e flusso:
   nella palette e nei menu.
 - [ ] **Più repository insieme** (GitKraken *Workspaces*, SourceTree): fetch e stato di tutti i
   repository di un gruppo della sidebar (avanti, indietro, modifiche) in una vista.
-- [ ] **Avviso di nuova versione**: leggere l'ultima release su GitHub e dirlo nella barra di
-  stato (senza aggiornarsi da sola).
 - [ ] **Integrazione col sistema**: *Open in CtrlGit* nel menu contestuale di Esplora risorse
   (l'installer oggi non scrive nulla nel registro per questo) e una cartella trascinata sulla
   finestra che si apre come repository (Fork, GitKraken). Da riga di comando `ctrlgit <cartella>`

@@ -67,6 +67,17 @@ impl CtrlGitApp {
                     if active_operation.is_some() {
                         tools_w += 210.0;
                     }
+                    // A newer CtrlGit: its version, linked to its page (an icon alone when narrow).
+                    let update = self
+                        .update_notice()
+                        .map(|release| (format!("CtrlGit {}", release.version), release.clone()));
+                    if let Some((label, _)) = &update {
+                        tools_w += if is_very_narrow {
+                            32.0
+                        } else {
+                            crate::fit::text_width(ui, label, font_body()) + 26.0 + 16.0
+                        } + 8.0;
+                    }
                     let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
 
                     // 2. Budget space for Left repo/branch info vs Center status notification
@@ -387,6 +398,40 @@ impl CtrlGitApp {
                                     } else {
                                         self.set_status(format!("Opened in {}", editor_name));
                                     }
+                                }
+                            }
+
+                            if let Some((label, release)) = &update {
+                                ui.separator();
+                                let tip = format!(
+                                    "{label} is available (you have {}). Click to open its page on GitHub; CtrlGit does not update itself",
+                                    ctrlgit_core::config::APP_VERSION
+                                );
+                                let button = if is_very_narrow {
+                                    codicon_icon_button(ui, Codicon::ArrowUp, 12.0, &tip)
+                                } else {
+                                    let button = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .font(font_small())
+                                                .color(info())
+                                                .strong(),
+                                        )
+                                        .fill(egui::Color32::TRANSPARENT),
+                                    );
+                                    let (icon_rect, _) =
+                                        ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                    paint_codicon(ui.painter(), icon_rect, Codicon::ArrowUp, info());
+                                    button
+                                };
+                                if button
+                                    .on_hover_text(tip)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    crate::external::open(ui.ctx(), release.url.clone(), |error| {
+                                        format!("Could not open the release page: {error}")
+                                    });
                                 }
                             }
                         },

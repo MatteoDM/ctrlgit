@@ -473,16 +473,38 @@ pub(super) fn render_general_section(
 
     if matches_filter(
         filter,
-        &["startup", "start", "tabs", "reopen", "restore", "session"],
+        &[
+            "startup",
+            "start",
+            "tabs",
+            "reopen",
+            "restore",
+            "session",
+            "update",
+            "version",
+            "release",
+            "new version",
+        ],
     ) {
-        card_frame(ui, "Startup", "What CtrlGit opens when it starts", |ui| {
-            changed |= setting_toggle_row(
-                ui,
-                "Reopen tabs at startup",
-                "Open the repository tabs of the last session again, in their order, with the same one shown. Off, only the last repository opens",
-                &mut config.reopen_tabs_at_startup,
-            );
-        });
+        card_frame(
+            ui,
+            "Startup & Updates",
+            "What CtrlGit opens when it starts, and the news of a new version",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Reopen tabs at startup",
+                    "Open the repository tabs of the last session again, in their order, with the same one shown. Off, only the last repository opens",
+                    &mut config.reopen_tabs_at_startup,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Check for new versions",
+                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; File > Check for Updates looks now",
+                    &mut config.update_check,
+                );
+            },
+        );
     }
 
     // Recent Repositories Management
