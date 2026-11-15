@@ -306,7 +306,15 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         );
         let heat = BlameHeat::from_config(&CtrlGitConfig::default());
         assert!(heat.is_some(), "the age heat-map is on by default");
-        render_interactive_blame(ui, "src/file.rs", &blame, heat, &mut selected_commit);
+        render_interactive_blame(
+            ui,
+            "src/file.rs",
+            &blame,
+            heat,
+            &mut selected_commit,
+            Ok(()),
+            &mut None,
+        );
         render_file_editor_view(
             ui,
             "/tmp",

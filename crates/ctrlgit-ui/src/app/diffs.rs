@@ -70,7 +70,7 @@ impl CtrlGitApp {
 
     /// The revision and path of `file` as the selected commits have it: the version before them
     /// for a file they deleted. `None` with no commit selected.
-    fn committed_version(&self, file: &FileChange) -> Option<(String, String)> {
+    pub(super) fn committed_version(&self, file: &FileChange) -> Option<(String, String)> {
         let deleted = file.status.contains('D');
         let rev = if let Some(md) = self.multi_commit_detail.as_ref() {
             if deleted {
@@ -177,6 +177,7 @@ impl CtrlGitApp {
             match contents {
                 Ok(contents) => {
                     let contents = contents.clone();
+                    self.diff_file_view.offer_line_history = true;
                     crate::inspector::blame_view::render_clean_code(
                         ui,
                         path,
@@ -184,6 +185,9 @@ impl CtrlGitApp {
                         self.config.diff_word_wrap,
                         &mut self.diff_file_view,
                     );
+                    if std::mem::take(&mut self.diff_file_view.line_history_asked) {
+                        self.show_selected_lines_history();
+                    }
                 }
                 Err(error) => message(ui, error),
             }
@@ -407,6 +411,15 @@ impl CtrlGitApp {
         history.diff_request = request;
         history.diff = None;
         history.diff_selection.clear();
+        // A line history has each commit's diff of the lines already.
+        if history.lines.is_some() {
+            let diff = history.line_diffs.get(history.selected).cloned();
+            history.diff = Some((
+                entry.hash,
+                diff.ok_or_else(|| "The diff of these lines was not read".to_string()),
+            ));
+            return;
+        }
         // An image's two versions are read when it is drawn: it has no text diff to wait for.
         if is_image_path(&entry.path) {
             return;
@@ -448,6 +461,9 @@ impl CtrlGitApp {
             }
             HistoryMessage::Entries { request, entries } if request == history.request => {
                 history.append(entries)
+            }
+            HistoryMessage::LineEntries { request, entries } if request == history.request => {
+                history.append_lines(entries)
             }
             HistoryMessage::Finished { request, result } if request == history.request => {
                 if let Some(error) = history.finish(result) {

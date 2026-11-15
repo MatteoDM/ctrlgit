@@ -112,6 +112,9 @@ pub struct PaletteContext {
     pub has_message_history: bool,
     /// The graph follows only first parents (`ctrlgit.graph.firstParent`).
     pub first_parent: bool,
+    /// Why the lines shown can't have their history read (none selected, not committed), or
+    /// `None` when they can.
+    pub line_history: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -237,6 +240,7 @@ pub enum PaletteCommand {
     OpenLargeRepoSettings,
     ToggleFirstParent,
     SearchCode,
+    ShowLineHistory,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -346,6 +350,7 @@ impl PaletteCommand {
         PaletteCommand::UnmuteAllBranches,
         PaletteCommand::ToggleFirstParent,
         PaletteCommand::SearchCode,
+        PaletteCommand::ShowLineHistory,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
@@ -533,6 +538,7 @@ impl PaletteCommand {
                 "View: Toggle First-Parent History (git log --first-parent)"
             }
             PaletteCommand::SearchCode => "Git: Search Code at a Commit… (git grep)",
+            PaletteCommand::ShowLineHistory => "File: Show History of Selected Lines (git log -L)",
         }
     }
 
@@ -728,6 +734,7 @@ impl PaletteCommand {
             }
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
+            ShowLineHistory if c.line_history.is_some() => c.line_history,
             _ => None,
         }
     }
@@ -823,6 +830,7 @@ impl PaletteCommand {
             OpenLargeRepoSettings => Codicon::Settings,
             ToggleFirstParent => Codicon::GitMerge,
             SearchCode => Codicon::Search,
+            ShowLineHistory => Codicon::History,
         }
     }
 }
@@ -1541,6 +1549,7 @@ mod tests {
             conflict_preview_unavailable: None,
             has_message_history: true,
             first_parent: false,
+            line_history: None,
         }
     }
 

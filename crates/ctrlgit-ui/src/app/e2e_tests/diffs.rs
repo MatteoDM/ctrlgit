@@ -2734,3 +2734,110 @@ fn e2e_the_whole_file_shows_its_change_in_the_middle() {
         },
     );
 }
+
+/// The history of the lines selected (`git log -L`): from a commit's diff through the palette,
+/// from the file as the commit has it through its menu, and from a line of the blame; each
+/// commit with its diff of just those lines.
+#[test]
+fn e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame() {
+    run_isolated!(
+        "e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame",
+        |area| {
+            use crate::inspector::code_view::{TextPos, TextSelection};
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").expect("write a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-qm", "change two"]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let expected = |range: &str| -> Vec<String> {
+                git_stdout(&repo, &["log", range, "--format=%s", "-s", "HEAD"])
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let line_history_of = |app: &CtrlGitApp, lines: (u32, u32)| {
+                app.diff_history_active
+                    && app.file_history.as_ref().is_some_and(|h| {
+                        h.lines == Some(lines)
+                            && !h.loading
+                            && h.diff.as_ref().is_some_and(|(_, d)| d.is_ok())
+                    })
+            };
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &head, "a.txt");
+            d.run_until("the diff's text", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("+TWO"))
+            });
+            d.settle();
+
+            // Nothing selected: the palette says why before anything runs.
+            assert_eq!(
+                d.app.line_history_target().err(),
+                Some(super::super::line_history::SELECT_LINES)
+            );
+            // The removed `two` and the added `TWO`: line 2 of the commit's file.
+            d.app.inspector_state.diff_selection.view.selection = Some(TextSelection {
+                side: 0,
+                anchor: TextPos::new(1, 0),
+                caret: TextPos::new(2, 3),
+            });
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.diff_selection.file_lines.1,
+                Some((2, 2))
+            );
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("history of selected lines");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the history of line 2", |app| line_history_of(app, (2, 2)));
+            assert_eq!(history_subjects(&d.app), expected("-L2,2:a.txt"));
+            assert_eq!(history_subjects(&d.app), vec!["change two", "second"]);
+            let history = d.app.file_history.as_ref().unwrap();
+            let diff = history.diff.as_ref().unwrap().1.as_deref().unwrap();
+            assert!(diff.contains("-two\n+TWO"), "{diff}");
+            assert!(!diff.contains("three"), "only the lines asked: {diff}");
+            d.settle();
+            assert!(d.has("2 commits of line 2"), "{:?}", d.visible_labels());
+
+            // The file as the commit has it: its lines 2 to 3, from its menu.
+            d.click_label("File History");
+            d.click_label("Show the File as Committed");
+            d.run_until("the committed file", |app| app.diff_file_mode);
+            d.settle();
+            d.app.diff_file_view.selection = Some(TextSelection {
+                side: 0,
+                anchor: TextPos::new(1, 0),
+                caret: TextPos::new(2, 5),
+            });
+            d.settle();
+            d.context_click_label("three");
+            d.click_label("Show History of Selected Lines");
+            d.run_until("the history of lines 2 to 3", |app| {
+                line_history_of(app, (2, 3))
+            });
+            assert_eq!(history_subjects(&d.app), expected("-L2,3:a.txt"));
+
+            // A line of the blame of the commit.
+            d.click_label("File History");
+            d.click_label("Toggle Git Blame");
+            d.run_until("the blame", |app| app.diff_blame_result.is_some());
+            d.settle();
+            d.context_click_label("one");
+            d.click_label("Show History of Line 1");
+            d.run_until("the history of line 1", |app| line_history_of(app, (1, 1)));
+            assert_eq!(history_subjects(&d.app), vec!["base"]);
+        }
+    );
+}

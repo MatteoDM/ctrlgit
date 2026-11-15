@@ -51,6 +51,11 @@ pub struct DiffSelectionState {
     anchor: Option<ScrollAnchor>,
     /// The line in the new file corresponding to the active selection/caret or top visible line.
     pub active_file_line: Option<usize>,
+    /// The lines of the file the selection covers, numbered on the old side and on the new
+    /// one (1-based, inclusive): what a line history reads.
+    pub file_lines: (Option<(u32, u32)>, Option<(u32, u32)>),
+    /// The selection and layout `file_lines` was derived from.
+    file_lines_seen: Option<(Option<TextSelection>, u64)>,
     /// Where the caret was placed on `active_file_line`, when that line is in the new file:
     /// the edit mode puts its caret on the same column.
     active_file_caret: Option<TextPos>,
@@ -100,6 +105,8 @@ impl DiffSelectionState {
         // The line clicked was in the other diff, maybe of another file.
         self.active_file_line = None;
         self.active_file_caret = None;
+        self.file_lines = (None, None);
+        self.file_lines_seen = None;
     }
 
     /// Drops the selection (and the caret) of the diff on screen, which stays where it is
@@ -166,6 +173,8 @@ pub enum DiffAction {
     DiscardHunk(usize),
     UnstageHunk(usize),
     ClearSelection,
+    /// Show the history of the lines selected (`git log -L`).
+    ShowLineHistory,
     /// Show the changes of whitespace at the start and end of lines again.
     ShowWhitespaceChanges,
 }
@@ -1701,6 +1710,36 @@ fn touched_lines(doc: &DiffDoc, selection: &TextSelection) -> HashSet<(usize, us
     lines
 }
 
+/// The lines of the file `selection` covers, on the old side and on the new one: the first and
+/// the last line that side has among the diff's lines it spans (not the line it ends at the
+/// very start of). A side with none of them has none.
+fn selected_file_lines(
+    doc: &DiffDoc,
+    selection: &TextSelection,
+) -> (Option<(u32, u32)>, Option<(u32, u32)>) {
+    let (start, end) = (selection.start(), selection.end());
+    let last = if end.line > start.line && end.col == 0 {
+        end.line - 1
+    } else {
+        end.line
+    };
+    let count = doc.line_count();
+    let (mut old, mut new): (Option<(u32, u32)>, Option<(u32, u32)>) = (None, None);
+    let widen = |range: &mut Option<(u32, u32)>, n: u32| {
+        *range = Some(range.map_or((n, n), |(a, b)| (a.min(n), b.max(n))));
+    };
+    for line in start.line..=last.min(count.saturating_sub(1)) {
+        let span = doc.layout.span(line);
+        if span.kind != LineKind::Add && span.old_num > 0 {
+            widen(&mut old, span.old_num);
+        }
+        if span.kind != LineKind::Del && span.new_num > 0 {
+            widen(&mut new, span.new_num);
+        }
+    }
+    (old, new)
+}
+
 /// The lines the stage actions take for `selection`: side by side, every line of the rows it
 /// covers, those with no line on its side included; unified, the lines it touches.
 fn selection_lines(
@@ -2128,6 +2167,14 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 .iter()
                 .filter(|&&(h, l)| doc.kind(layout.hunk_base(h) + l as u32) != LineKind::Context)
                 .count();
+        }
+        let lines_seen = (state.view.selection, layout.serial);
+        if state.file_lines_seen != Some(lines_seen) {
+            state.file_lines_seen = Some(lines_seen);
+            state.file_lines = state
+                .view
+                .selection
+                .map_or((None, None), |s| selected_file_lines(doc, &s));
         }
         selection_menu(&response, view, state, &mut requested_action);
     }
@@ -2584,6 +2631,20 @@ fn selection_menu(
             }
             ui.separator();
         }
+        let (old, new) = state.file_lines;
+        if ui
+            .add_enabled(
+                old.is_some() || new.is_some(),
+                egui::Button::new("Show History of Selected Lines"),
+            )
+            .on_hover_text("The commits that changed these lines (git log -L)")
+            .on_disabled_hover_text("Select lines first")
+            .clicked()
+        {
+            *requested_action = Some(DiffAction::ShowLineHistory);
+            ui.close();
+        }
+        ui.separator();
         let selected = state.view.selected(view.doc);
         if ui
             .add_enabled(

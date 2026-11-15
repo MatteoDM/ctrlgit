@@ -48,8 +48,6 @@ Pull request e CI (dallo stesso piano):
   sopra annuncia *Publish and Create* (visto nella finestra vera il 15/11/2026).
 
 Storia e ricerca:
-- [ ] **Storia di una riga o di una funzione** (`git log -L`; GitLens, Sublime Merge, SmartGit):
-  da una selezione nel diff, nel file o nel blame.
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
 Sicurezza e flusso:
