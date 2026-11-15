@@ -1450,13 +1450,61 @@ fn submodule_diff(
 /// `touch`) send the status to git, which rewrites the index so later reads are fast again.
 const STALE_STAT_LIMIT: usize = 64;
 
+/// Whether the file of a `skip-worktree` entry is on disk, as git's
+/// `clear_skip_worktree_from_present_files` looks for it: a folder found missing answers for
+/// every entry under it, so a cone-mode checkout costs one probe per folder left out (the
+/// entries are sorted by path), not one per file.
+fn skip_worktree_file_on_disk(workdir: &std::path::Path, index: &gix::index::State) -> bool {
+    use gix::index::entry::Flags;
+    let mut missing: Option<Vec<u8>> = None; // "folder/" known to be missing
+    let mut folders: std::collections::HashMap<Vec<u8>, bool> = Default::default();
+    let on_disk = |relative: &[u8]| {
+        gix::path::from_byte_slice(relative)
+            .map(|path| workdir.join(path).symlink_metadata().is_ok())
+            // A path the OS can't name can't be on disk under that name; git keeps its bit.
+            .unwrap_or(false)
+    };
+    for entry in index.entries() {
+        if !entry.flags.contains(Flags::SKIP_WORKTREE) {
+            continue;
+        }
+        let path: &[u8] = entry.path(index);
+        if missing.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+            continue;
+        }
+        // The first missing folder from the top, if any.
+        let mut gone = None;
+        for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            let folder = &path[..i];
+            let exists = match folders.get(folder) {
+                Some(&exists) => exists,
+                None => {
+                    let exists = on_disk(folder);
+                    folders.insert(folder.to_vec(), exists);
+                    exists
+                }
+            };
+            if !exists {
+                gone = Some(path[..=i].to_vec());
+                break;
+            }
+        }
+        match gone {
+            Some(dir) => missing = Some(dir),
+            None if on_disk(path) => return true,
+            None => {}
+        }
+    }
+    false
+}
+
 /// Same output as `git` with [`crate::git::parse::STATUS_ARGS`]: `git status --porcelain=v1 -z
 /// --untracked-files=all --ignore-submodules=dirty`, run at the top of the working tree.
 ///
 /// Unlike git it never writes the index. The cases it doesn't reproduce exactly fall back to
 /// git: possible staged renames (a staged deletion next to a staged addition), copy detection,
-/// sparse checkouts, `skip-worktree`, `assume-unchanged` and intent-to-add entries, and
-/// non-UTF-8 paths.
+/// a sparse index, a `skip-worktree` file of a sparse checkout that is on disk (git clears its
+/// bit), intent-to-add entries, and non-UTF-8 paths.
 pub fn status_porcelain(root: &str) -> InprocResult<String> {
     use gix::status::index_worktree::Item as Worktree;
     use gix::status::plumbing::index_as_worktree::{Change, Conflict, EntryStatus};
@@ -1491,9 +1539,23 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         return Err("sparse index".into());
     }
     use gix::index::entry::Flags;
-    let unusual = Flags::SKIP_WORKTREE | Flags::ASSUME_VALID | Flags::INTENT_TO_ADD;
-    if index.entries().iter().any(|e| e.flags.intersects(unusual)) {
-        return Err("skip-worktree, assume-unchanged or intent-to-add entries".into());
+    if index
+        .entries()
+        .iter()
+        .any(|e| e.flags.contains(Flags::INTENT_TO_ADD))
+    {
+        return Err("intent-to-add entries".into());
+    }
+    // `skip-worktree` and `assume-unchanged` entries are not compared with the disk, by git and
+    // by gix alike, except in one case: git (2.37+) reading the index of a sparse checkout
+    // clears the bit of each `skip-worktree` file it finds on disk, then compares it.
+    let config = repo.config_snapshot();
+    if config.boolean("core.sparseCheckout") == Some(true)
+        && config.boolean("sparse.expectFilesOutsideOfPatterns") != Some(true)
+        && let Some(workdir) = repo.workdir()
+        && skip_worktree_file_on_disk(workdir, &index)
+    {
+        return Err("a skip-worktree file is on disk".into());
     }
 
     let iter = repo

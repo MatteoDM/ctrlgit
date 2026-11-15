@@ -375,10 +375,13 @@ fn reads_stay_right(sparse_index: bool) {
             .any(|p| p.starts_with("lib") || p.starts_with("tools")),
         "the folders left out are not deleted: {unstaged:?}"
     );
-    assert!(
-        ctrlgit_core::git::inproc::status_porcelain(root).is_err(),
-        "the in-process status leaves a sparse checkout to git"
-    );
+    // In process without a sparse index (its `skip-worktree` entries are skipped, as git does);
+    // a sparse index is left to git.
+    match ctrlgit_core::git::inproc::status_porcelain(root) {
+        Ok(in_process) if !sparse_index => assert_eq!(in_process, expected),
+        Ok(_) => panic!("the in-process status leaves a sparse index to git"),
+        Err(e) => assert!(sparse_index, "a sparse checkout is read in process: {e}"),
+    }
 
     // The files list: what is on disk.
     assert_eq!(

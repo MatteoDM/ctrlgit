@@ -1,0 +1,75 @@
+//! What the refresh's working-tree status costs on a large repository: the in-process read
+//! against `git status`, and how many git processes a refresh's status starts. Built for the
+//! sparse checkouts (`scripts/bench_repos.py sparse`), works on any repository:
+//!
+//! `CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture`
+//!
+//! Like the UI benchmarks it reads with no user or system git configuration, unless
+//! `CTRLGIT_BENCH_USER_CONFIG=1`.
+
+use ctrlgit_core::git::exec::git_exec;
+use ctrlgit_core::git::{inproc, parse::STATUS_ARGS};
+use ctrlgit_core::repo::working_status;
+use ctrlgit_core::{clear_git_command_log, get_git_command_log};
+use std::time::{Duration, Instant};
+
+const RUNS: usize = 15;
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+fn time(mut read: impl FnMut()) -> Duration {
+    read(); // warm: the first read opens the repository and fills the OS cache
+    median(
+        (0..RUNS)
+            .map(|_| {
+                let started = Instant::now();
+                read();
+                started.elapsed()
+            })
+            .collect(),
+    )
+}
+
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_status() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        panic!("set CTRLGIT_BENCH_REPO to a repository (scripts/bench_repos.py sparse <dir>)");
+    };
+    let root = repo.to_string_lossy().to_string();
+    if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_none() {
+        let empty = std::env::temp_dir().join("ctrlgit_bench_empty_gitconfig");
+        std::fs::write(&empty, "").expect("write an empty git config");
+        // SAFETY: before any thread of this test binary reads the environment.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        }
+    }
+
+    let git = git_exec(&root, STATUS_ARGS).expect("git status");
+    match inproc::status_porcelain(&root) {
+        Ok(ours) => {
+            assert_eq!(ours, git, "in-process status (left) vs git (right)");
+            eprintln!("status read in process");
+        }
+        Err(e) => eprintln!("in-process status declines: {e}"),
+    }
+
+    clear_git_command_log();
+    let refresh = time(|| {
+        working_status(&root).expect("status");
+    });
+    let processes = get_git_command_log().len() as f64 / (RUNS + 1) as f64;
+    let with_git = time(|| {
+        git_exec(&root, STATUS_ARGS).expect("git status");
+    });
+    eprintln!(
+        "refresh status: {refresh:.1?} median, {processes:.1} git processes each; \
+         `git status` alone: {with_git:.1?} median ({} entries listed)",
+        git.split('\0').filter(|e| !e.is_empty()).count()
+    );
+}

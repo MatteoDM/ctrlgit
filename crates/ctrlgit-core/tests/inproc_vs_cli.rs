@@ -596,6 +596,102 @@ fn working_tree_status_matches_git() {
     assert!(!status_matches_git(&fx, "an intent-to-add entry"));
 }
 
+/// A sparse checkout's `skip-worktree` entries are read in process, as git reads them: not
+/// compared with the disk. The one exception goes to git: a `skip-worktree` file of a sparse
+/// checkout found on disk, whose bit git clears (and writes) before comparing it.
+#[test]
+fn sparse_checkout_status_matches_git() {
+    let fx = Fixture::new("status_sparse");
+    fx.write("root.txt", "root\n");
+    fx.write("in/a.txt", "a\n");
+    fx.write("in/sub/b.txt", "b\n");
+    fx.write("out/c.txt", "c\n");
+    fx.write("out/deep/d.txt", "d\n");
+    fx.write("other/e.txt", "e\n");
+    fx.commit("base");
+    fx.git(&["sparse-checkout", "set", "--cone", "in"]);
+    assert!(!fx.path().join("out").exists(), "out is left out");
+    assert!(status_matches_git(&fx, "a clean sparse checkout"));
+
+    fx.write("in/a.txt", "a changed\n");
+    fx.write("in/sub/b.txt", "b staged\n");
+    fx.git(&["add", "in/sub/b.txt"]);
+    fx.write("in/new.txt", "new\n");
+    fx.write("root.txt", "root changed\n");
+    assert!(status_matches_git(&fx, "edits inside the cone"));
+
+    // A file of a folder left out, written by hand: git clears its bit and compares it, on
+    // every read (it doesn't write the index for that), so the status goes to git while the
+    // file is there, changed or not.
+    fx.write("out/c.txt", "c written again, different\n");
+    assert!(!status_matches_git(&fx, "a skip-worktree file on disk"));
+    assert!(!status_matches_git(&fx, "the same file, read again"));
+    fs::remove_file(fx.path().join("out/c.txt")).unwrap();
+    fx.write("out/deep/d.txt", "d\n");
+    assert!(!status_matches_git(
+        &fx,
+        "a skip-worktree file with its content"
+    ));
+    fs::remove_dir_all(fx.path().join("out")).unwrap();
+    assert!(status_matches_git(&fx, "the folder left out removed again"));
+
+    // An untracked file in a folder left out is listed, by git and in process alike.
+    fx.write("other/new.txt", "untracked\n");
+    assert!(status_matches_git(
+        &fx,
+        "an untracked file in a folder left out"
+    ));
+
+    // Files outside the patterns that the user says to expect keep their bit in git.
+    fx.git(&["config", "sparse.expectFilesOutsideOfPatterns", "true"]);
+    fx.write("other/e.txt", "e on disk, different\n");
+    assert!(status_matches_git(
+        &fx,
+        "sparse.expectFilesOutsideOfPatterns=true"
+    ));
+    fx.git(&["config", "--unset", "sparse.expectFilesOutsideOfPatterns"]);
+    fs::remove_file(fx.path().join("other/e.txt")).unwrap();
+
+    // Patterns that are not cone mode.
+    fx.git(&[
+        "sparse-checkout",
+        "set",
+        "--no-cone",
+        "/in/a.txt",
+        "/root.txt",
+    ]);
+    assert!(status_matches_git(
+        &fx,
+        "a sparse checkout that is not cone mode"
+    ));
+}
+
+/// `skip-worktree` and `assume-unchanged` set by hand, with no sparse checkout: git doesn't
+/// compare those files, edited or deleted, and neither does the in-process read.
+#[test]
+fn skip_worktree_and_assume_unchanged_status_matches_git() {
+    let fx = Fixture::new("status_skip_worktree");
+    fx.write("skipped.txt", "s\n");
+    fx.write("assumed.txt", "a\n");
+    fx.write("normal.txt", "n\n");
+    fx.commit("base");
+    fx.git(&["update-index", "--skip-worktree", "skipped.txt"]);
+    fx.git(&["update-index", "--assume-unchanged", "assumed.txt"]);
+    fx.write("skipped.txt", "s edited\n");
+    fx.write("assumed.txt", "a edited\n");
+    fx.write("normal.txt", "n edited\n");
+    assert!(status_matches_git(
+        &fx,
+        "edited skip-worktree and assume-unchanged files"
+    ));
+    fs::remove_file(fx.path().join("skipped.txt")).unwrap();
+    fs::remove_file(fx.path().join("assumed.txt")).unwrap();
+    assert!(status_matches_git(
+        &fx,
+        "deleted skip-worktree and assume-unchanged files"
+    ));
+}
+
 #[test]
 fn status_follows_show_untracked_files_in_process_and_with_git() {
     // In process gix hid the untracked files under `status.showUntrackedFiles=no` while

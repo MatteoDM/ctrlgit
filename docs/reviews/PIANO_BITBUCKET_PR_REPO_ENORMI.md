@@ -9,9 +9,9 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 2 | fatta: CI di Bitbucket Cloud (commit statuses, Pipelines compreso) e Data Center (build-status 1.0, ripiego sui `builds` del repository) con `HostingApi` e l'account delle PR; STOPPED/CANCELLED falliti, UNKNOWN neutro; paginazione, 100 check al massimo; 50 commit l'ora senza token su Cloud; hash corto delle PR di Cloud completato in process (15 novembre 2026) |
 | 3 | fatta: `forge::create_pull_request` via REST con l'account di Settings per GitHub/GHE, GitLab/SM, Azure/Server, Bitbucket Cloud/DC (bozza, fork tranne Azure, PR già aperta restituita, errori parlanti, scope di GitLab detti prima dell'invio); `propose_pull_request` (titolo e descrizione dai commit e dai template, letti in process); `branch_publication` per *Publish and Create* (15 novembre 2026) |
 | 4 | fatta: finestra *Create Pull Request* (*Create Merge Request* su GitLab) dal menu di ogni branch, dal trascinamento e dalla palette; base con ricerca, titolo e descrizione proposti, template, bozza, contatore di Azure; *Publish and Create* con il push del repository; prerequisiti detti all'apertura; annullabile; link e *Open in Browser*, elenco PR riletto; *Open on Web* dentro la finestra (15 novembre 2026) |
-| 5 | da fare: status in process con `skip-worktree` (checkout sparse senza indice sparse), con le misure |
+| 5 | fatta: status di un checkout sparse letto in process (le voci `skip-worktree` saltate come fa git; a git solo un file `skip-worktree` presente sul disco e l'indice sparse); `bench_repos.py sparse` e `bench_status`: 330 → 30 ms, 2 → 0 processi git (15 novembre 2026) |
 | 6 | da fare: status in process con indice sparse (se la fase 5 dice che conviene) |
-| 7 | da fare: fsmonitor e untracked cache nelle letture in process (se la fase 5 dice che conviene) |
+| 7 | da fare: con `core.fsmonitor` acceso su un repository grande lo status del refresh passa a git (decisione 4) |
 | 8 | da fare: chiusura (finestra vera, `verify`, Linux su omarchy, documenti, account reali) |
 
 ## 1. Da dove si parte (il codice al 15 novembre 2026)
@@ -143,7 +143,12 @@ loro stato (log, riavvio).
    `glab mr create`.
 3. **Branch non pubblicato o avanti**: la finestra offre *Publish and Create* (push, con `-u`
    se manca l'upstream, poi la PR).
-4. **fsmonitor (fase 7)**: ancora da decidere, con le misure della fase 5.
+4. **fsmonitor (fase 7)**: deciso il 15 novembre con le misure della fase 5: la strada piccola.
+   Quando il repository ha `core.fsmonitor` acceso **ed è grande** (soglia di voci dell'indice
+   fissata con le misure), lo status del refresh passa a `git status`, che chiede al daemon solo i
+   file cambiati; altrimenti resta in process (su un repository piccolo un processo git sarebbe una
+   regressione). Il client fsmonitor in process (named pipe / socket) non si fa: torna in roadmap
+   alla chiusura. La fase 6 si fa (consigliata, nessuna obiezione).
 5. **Ordine**: Bitbucket → PR → repository enormi, come nella tabella.
 
 Le decisioni prese durante ogni fase vanno qui sotto, in una sezione "Decisioni prese per la
@@ -370,6 +375,38 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o G
     recente. Test `tests/config_forge_hosts.rs` per il primo caso; il secondo non ha un test
     deterministico. Non è la causa del test instabile, che era il server finto: rispondeva 200
     anche alle richieste di git, e il fetch in background con `--prune` cancellava `origin/main`.
+
+### Decisioni prese per la fase 5 (15 novembre 2026)
+
+1. **Cosa fa git con le voci `skip-worktree`** (provato con git 2.56.0.windows.4): non le confronta
+   con il disco, modificate o cancellate, come le `assume-unchanged`; gix-status fa lo stesso
+   (`index_as_worktree`, flag `SKIP_WORKTREE` / `ASSUME_VALID`). **Eccezione**: in un checkout
+   sparse (`core.sparseCheckout=true`, senza `sparse.expectFilesOutsideOfPatterns=true`) git a
+   ogni lettura dell'indice toglie il bit ai file `skip-worktree` che trova sul disco e li confronta
+   (`clear_skip_worktree_from_present_files`), **senza riscrivere l'indice**: il file resta
+   `skip-worktree` finché non lo si toglie o si riapplica il checkout sparse. Con un bit messo a mano
+   (`update-index --skip-worktree`, senza checkout sparse) git non lo toglie.
+2. **Ripiego che resta**: solo quel caso (`skip_worktree_file_on_disk`, cercato come git: una
+   cartella mancante risponde per tutte le voci sotto di lei, quindi in cone mode una prova per
+   cartella esclusa, non una per file), l'indice sparse (fase 6) e le voci intent-to-add. Le voci
+   `assume-unchanged` ora si leggono in process anche loro (stesso comportamento, provato).
+3. **Misure** (`bench_status`, release, questa macchina, nessuna configurazione git dell'utente):
+   - checkout sparse, 4 000 di 100 000 file (`bench_repos.py sparse`): **330,6 → 29,9 ms**,
+     **2 → 0 processi git** per lo status del refresh (`git status` da solo: 281 ms);
+   - indice sparse, stesso repository: 188 ms e 2 processi (ripiego; `git status` da solo 134 ms);
+   - checkout completo di 100 000 file, 1 050 modifiche, letto in process: 202 ms, `git status`
+     2,6 s. Con `core.fsmonitor=true` e `core.untrackedCache=true` (configurazione di Matteo):
+     in process 180 ms, `git status` 189 ms.
+   Su un Windows aziendale con antivirus ogni processo git costa da 100 ms a 1 s e ogni stat di
+   file è ispezionato: le misure qui sottostimano entrambi i lati (memoria del progetto).
+4. **Cosa dicono per le fasi 6 e 7**: la 6 conviene (con l'indice sparse ogni refresh avvia ancora
+   2 processi git, 188 ms qui). La 7 secondo la regola della decisione 4 (*farla se in process senza
+   fsmonitor è più lento di git con fsmonitor*) qui **non** conviene (180 contro 189 ms), ma la
+   lettura in process fa uno stat per ogni file tracciato (100 000), che sotto antivirus pesa più
+   del processo di git con fsmonitor: la decisione va a Matteo.
+5. **Benchmark nuovo**: `scripts/bench_repos.py sparse <dir> [files] [kept] [sparse_index]` e
+   `crates/ctrlgit-core/tests/bench_status.rs` (ignorato; `CTRLGIT_BENCH_REPO`), citati nella skill
+   `performance` con il numero di riferimento.
 
 ## 6. Punti aperti
 

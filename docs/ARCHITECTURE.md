@@ -242,7 +242,7 @@ the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`, binary detec
 attributes. Whatever is not reproduced faithfully (`patience`, which gitoxide would quietly
 replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers, textconv,
 `diff.interHunkContext`, non-UTF-8 commit encodings, type changes, mode-only changes, staged
-renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, sparse checkouts (any `skip-worktree` entry, and a sparse index: tested in `tests/large_repos.rs`), shallow clones, replace refs, CRLF already
+renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, a sparse index, and for the status a `skip-worktree` file of a sparse checkout found on disk (git clears its bit and compares it; the other `skip-worktree` entries are read in process, skipped as git skips them: tested in `tests/large_repos.rs` and `tests/inproc_vs_cli.rs`), shallow clones, replace refs, CRLF already
 in the index under `autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
 turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: callers check
 `inproc::enabled()`, and every read declines on its own when it is off (`open` /

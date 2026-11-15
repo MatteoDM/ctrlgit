@@ -15,6 +15,11 @@ skill), with `git fast-import`, in a few seconds:
   conflicts-code <dir> [files] [hunks]
                                    the same with `large/conflict_00000.rs`, a file of Rust the
                                    editor colours, to measure the merge output in colour
+  sparse   <dir> [files] [kept] [sparse_index]
+                                   a sparse checkout in cone mode: `files` files (default 100000)
+                                   in 50 top folders, `kept` of them checked out (default 2), 40
+                                   files of the cone edited and 2 untracked; `sparse_index` 1
+                                   writes the index sparse: the refresh's status
 
 Run the benchmarks against them, in release mode:
 
@@ -93,6 +98,44 @@ def history(repo, commits=30000, wide=5000):
                         else f"\tline {i} original text here {i * 7}\n" for i in range(100000)))
 
 
+def sparse(repo, files=100000, kept=2, sparse_index=0):
+    """A sparse checkout in cone mode: `files` files in 50 top folders, `kept` of them checked
+    out (the others are `skip-worktree` entries in the index); some files of the cone edited and
+    a few untracked ones; with `sparse_index` 1 the index is written sparse."""
+    importer = init(repo)
+    write = importer.stdin.write
+    areas = 50
+    write(b"commit refs/heads/main\ncommitter Bench <bench@example.invalid> 1700000000 +0000\n"
+          b"data 7\nsparse\n")
+    blob(write, "README.md", b"top level\n")
+    for i in range(files):
+        area = i % areas
+        blob(write, f"area{area:02d}/sub{(i // areas) % 20:02d}/file_{i:06d}.txt",
+             f"file {i} of area {area}\n".encode() * 5)
+    importer.stdin.close()
+    if importer.wait() != 0:
+        sys.exit("git fast-import failed")
+    # The sparse checkout before the first checkout, so the files left out are never written.
+    git = lambda *args: subprocess.run(["git", "-C", repo, *args], check=True)
+    git("config", "core.sparseCheckout", "true")
+    git("config", "core.sparseCheckoutCone", "true")
+    if sparse_index:
+        git("config", "index.sparse", "true")
+    cone = "".join(f"/area{a:02d}/\n" for a in range(kept))
+    with open(os.path.join(repo, ".git", "info", "sparse-checkout"), "w", newline="\n") as f:
+        f.write("/*\n!/*/\n" + cone)
+    git("reset", "-q", "--hard", "main")
+    git("sparse-checkout", "reapply")
+    git("repack", "-adq")
+    for a in range(kept):
+        folder = os.path.join(repo, f"area{a:02d}", "sub00")
+        for name in sorted(os.listdir(folder))[:20]:
+            with open(os.path.join(folder, name), "a") as f:
+                f.write("uncommitted edit\n")
+        with open(os.path.join(folder, f"untracked_{a}.txt"), "w") as f:
+            f.write("new\n")
+
+
 def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False):
     importer = init(repo)
     write = importer.stdin.write
@@ -136,7 +179,7 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False
 
 
 if __name__ == "__main__":
-    kinds = {"compare": compare, "history": history, "conflicts": conflicts,
+    kinds = {"compare": compare, "history": history, "conflicts": conflicts, "sparse": sparse,
              "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)

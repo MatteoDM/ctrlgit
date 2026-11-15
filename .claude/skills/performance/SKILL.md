@@ -268,6 +268,14 @@ many refs; the sidebar is timed shown and hidden, alternating):
 CTRLGIT_BENCH_REPO=<clone> cargo test --release -p ctrlgit-ui --features heap-count --lib bench_sidebar -- --ignored --nocapture
 ```
 
+The refresh's working-tree status, in process against `git status`, and the git processes it
+starts (`sparse <dir> [files] [kept] [sparse_index]` builds a sparse checkout; any repository works):
+
+```bash
+python scripts/bench_repos.py sparse <scratch>/big-sparse
+CTRLGIT_BENCH_REPO=<scratch>/big-sparse cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture
+```
+
 `bench_conflicts` restarts the merge each run (Save resolves files). Benchmarks run with
 AccessKit off, as the window does without a screen reader: with it on, a long `TextEdit` builds
 a node per row and the numbers are 2× too slow. Turn it on only for the untimed frame that
@@ -287,6 +295,7 @@ machine, after the work that introduced this skill:
 | Compare, 120 changed 12-megapixel PNGs: scroll frame / heap at its peak / after leaving (Linux) | 0.39 ms / 194 MB / 1.7 MB (whole images would hold 11 GB; each preview's decode stays on its worker) |
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
+| the refresh's status in a sparse checkout, 4 000 of 100 000 files (`bench_status`, `sparse`) | 30 ms, 0 git processes (was 330 ms, 2: every `skip-worktree` entry sent it to git) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
 | 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 1.0 ms / 1.5 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line, then 5.3 / 5.8 ms parsing the diff every frame, then 11.6 / 12.1 ms checking the whole diff for binary content three times a frame) |
 | idle graph frame with 9 399 refs and 50 001 changes (`big-wide`, Linux) | 3.45 ms (was 35 ms: every sidebar row and every changed file walked each frame) |
