@@ -10,9 +10,9 @@ principale finisce su `main` nel frattempo.
 
 | Filone | Voci, in ordine | Dove lavora | Stato |
 |---|---|---|---|
-| A. Box di commit | `commit.template` → cronologia dei messaggi (↑ / ↓, anche di un commit fallito o annullato) → trailer `Co-authored-by` con gli autori completati | box di commit dell'inspector, `config.rs`, core per leggere template e autori | ondata 1 |
-| B. Storia e ricerca | vista first-parent del grafo → cercare nel codice a una revisione (`git grep`) → storia di una riga o funzione (`git log -L`) → `range-diff` | `ops/history.rs`, `graph/`, `app/graph_tab.rs`, `app/compare_view.rs`, letture in process | ondata 1 |
-| C. Branch e remoti | upstream senza push (`--set-upstream-to` / `--unset-upstream`) → pulizia dei branch (uniti, *GONE*) → `rebase --update-refs` → anteprima dei conflitti (`merge-tree --write-tree`) → commit sul servizio e link automatici (`#123`, `!45`, chiavi Jira) | `ops/branch.rs`, `ops/replay.rs`, `branch_menu.rs`, `sidebar/`, `forge.rs` (solo URL dei commit) | ondata 1 |
+| A. Box di commit | `commit.template` → cronologia dei messaggi (↑ / ↓, anche di un commit fallito o annullato) → trailer `Co-authored-by` con gli autori completati | box di commit dell'inspector, `config.rs`, core per leggere template e autori | fatto |
+| B. Storia e ricerca | vista first-parent del grafo → cercare nel codice a una revisione (`git grep`) → storia di una riga o funzione (`git log -L`) → `range-diff` | `ops/history.rs`, `graph/`, `app/graph_tab.rs`, `app/compare_view.rs`, letture in process | fatto |
+| C. Branch e remoti | upstream senza push (`--set-upstream-to` / `--unset-upstream`) → pulizia dei branch (uniti, *GONE*) → `rebase --update-refs` → anteprima dei conflitti (`merge-tree --write-tree`) → commit sul servizio e link automatici (`#123`, `!45`, chiavi Jira) | `ops/branch.rs`, `ops/replay.rs`, `branch_menu.rs`, `sidebar/`, `forge.rs` (solo URL dei commit) | fatto |
 | D. Finestra e sistema | riaprire le schede all'avvio → avviso di nuova versione → cartella trascinata sulla finestra e *Open in CtrlGit* in Esplora risorse → Discard nel cestino | `app/repo_tabs.rs`, `app/latest.rs`, `app/status_bar.rs`, `scripts/package.ps1` e installer, `ops/index.rs`, `ops/undo.rs` | ondata 2, quando uno dei primi tre finisce |
 
 Dopo: comandi personalizzati e più repository insieme (toccano menu e sidebar di tutti: da soli),
@@ -191,3 +191,19 @@ Dopo i tre merge (15/11/2026): suite 1445 passati, 2 falliti sotto carico che da
 fermo su `tests/replay_hooks_setting.rs` (solo Unix: `ops::rebase` del filone C ora restituisce i
 branch spostati), corretto su `main`. Un test `#![cfg(unix)]` non si compila su Windows: solo
 clippy per macOS o Linux lo vede.
+
+| Filone | Branch | Merge | Esito |
+|---|---|---|---|
+| C (voce 5) | a `17df73f` | `86661a3` | conflitti con A tenendo entrambi |
+| A (voce 3) | a `f4254f6` | `5597f2c` | conflitti tenendo entrambi |
+| B (voce 2) | a `ad62c40` | `5b4a431` | conflitti tenendo entrambi |
+| C (test Unix allineato) | a `f058c8a` | `f899937` | senza conflitti |
+| B (voce 3) | a `a60cffd` | `f3a9e28` | senza conflitti |
+| B (voce 4) | a `7a1e233` | `a0d78d0` | conflitti; "tenere entrambi" ha lasciato aperto un test di C in coda a `e2e_tests/branches.rs` e rimesso in roadmap le voci fatte da C: corretto in `505887c` |
+
+Dopo tutti i merge (15/11/2026): suite 1470 passati, 0 falliti, 13 ignorati; fmt e clippy
+(Windows, macOS) puliti. I filoni A, B e C sono finiti e tutto il loro lavoro è su `main`.
+Lezione per i prossimi merge: quando entrambi i lati aggiungono un blocco in coda a un file (una
+funzione, un test) "tenere entrambi" può spezzare la chiusura in comune; e un branch che non ha
+mai preso `main` riporta in roadmap le voci tolte dagli altri. Dopo ogni merge: compilare e
+rileggere la roadmap.
