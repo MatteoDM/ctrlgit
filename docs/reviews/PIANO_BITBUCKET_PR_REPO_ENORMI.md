@@ -1,13 +1,13 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **in corso**, fasi 1 e 2 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **in corso**, fasi 1, 2 e 3 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
 |------|-------|
 | 1 | fatta: Bitbucket Cloud e Data Center riconosciuti come forge (nome, forma degli URL, server degli account di Settings anche per GHE / GitLab SM / Azure Server); elenco PR con stati e pagine, checkout (DC `refs/pull-requests`, Cloud branch sorgente o fork), pagina web di creazione, nota "serve un account" (15 novembre 2026) |
 | 2 | fatta: CI di Bitbucket Cloud (commit statuses, Pipelines compreso) e Data Center (build-status 1.0, ripiego sui `builds` del repository) con `HostingApi` e l'account delle PR; STOPPED/CANCELLED falliti, UNKNOWN neutro; paginazione, 100 check al massimo; 50 commit l'ora senza token su Cloud; hash corto delle PR di Cloud completato in process (15 novembre 2026) |
-| 3 | da fare: creare una PR via API, per i 5 servizi (core) |
+| 3 | fatta: `forge::create_pull_request` via REST con l'account di Settings per GitHub/GHE, GitLab/SM, Azure/Server, Bitbucket Cloud/DC (bozza, fork tranne Azure, PR già aperta restituita, errori parlanti, scope di GitLab detti prima dell'invio); `propose_pull_request` (titolo e descrizione dai commit e dai template, letti in process); `branch_publication` per *Publish and Create* (15 novembre 2026) |
 | 4 | da fare: finestra *Create Pull Request* (UI) |
 | 5 | da fare: status in process con `skip-worktree` (checkout sparse senza indice sparse), con le misure |
 | 6 | da fare: status in process con indice sparse (se la fase 5 dice che conviene) |
@@ -233,12 +233,95 @@ fase N" con la data.
    Bitbucket's CI status yet"; *Git: Refresh CI Status* ora dipende solo da un remoto di un servizio
    e dall'impostazione.
 
+### Decisioni prese per la fase 3 (15 novembre 2026)
+
+Nessuna domanda a Matteo: ogni scelta ha un precedente in GitHub, GitLab, Azure o VS Code.
+
+1. **Accesso**: `PullRequestAccess::for_remote` firma come l'elenco PR e la CI — Bitbucket con
+   `forge::bitbucket_api`, gli altri con `get_saved_forge_token` (account di Settings, token di GCM
+   senza finestra, variabile d'ambiente del servizio, password del portachiavi) dentro un
+   `HostingApi` del servizio giusto (`hosting_kind`: GHE, GitLab SM e Azure Server usano l'API del
+   loro server). Il token di `gh auth token`, che la CI di GitHub usa come ultimo ripiego, qui no:
+   decisione 2 (solo l'account). Tutto passa da `HostingApi::post_json` / `get_answer`, quindi il
+   token arriva a curl sullo standard input.
+2. **PR già aperta per quei branch**: si cerca e si restituisce con `already_open`, mai un errore.
+   GitHub 422 → `GET pulls?head=owner:branch&base=`; GitLab 409 → `!iid` dal messaggio, se no
+   l'elenco per `source_branch`/`target_branch`; Azure 409 (TF401179) → `searchCriteria`; Data
+   Center 409 `DuplicatePullRequestException` → `existingPullRequest` dell'errore, se no le PR aperte
+   verso il target. **Bitbucket Cloud non documenta** cosa risponde a un secondo POST con gli
+   stessi branch (né la documentazione né la community lo dicono): si cerca prima la PR aperta con
+   `q=source.branch.name="…" AND destination.branch.name="…"` e si crea solo se non c'è (una GET in
+   più; un 403 della ricerca, token senza `read:pullrequest`, non ferma la creazione).
+3. **Errori** (`CreatePullRequestError`): `NeedsAccount` (nessun token, 401/203, pagina di login),
+   `NoPermission` (403, con lo scope che serve su quel servizio), `BranchNotOnServer`,
+   `NothingToPropose` (stesso branch, nessun commit), `Failed`. **Detti prima dell'invio**
+   (`known_problem`, che la finestra può chiamare all'apertura): nessun token; su GitLab il token di
+   GCM (solo `read_repository write_repository`, mai `api`) e un PAT i cui scope, letti da
+   `GET /personal_access_tokens/self` (GitLab 15.5+), non hanno `api`; su un server più vecchio o con
+   un token OAuth non si sa e si invia. Prima dell'invio anche: stesso branch nei due lati, titolo
+   vuoto, descrizione oltre i 4 000 caratteri su Azure. GitHub, Azure e Bitbucket non dicono gli
+   scope di un token senza usarlo (GitHub li manda solo nell'header `X-OAuth-Scopes`, che il nostro
+   curl non restituisce): lì il 403 spiega dopo cosa serve.
+4. **Bozza**: GitHub `draft`, Azure `isDraft`, Bitbucket Cloud e DC `draft` (DC dalla 8.18; un
+   server più vecchio la crea pronta e `CreatedPullRequest::draft` lo dice), GitLab il prefisso
+   `Draft:` nel titolo se non ha già `Draft:` / `[Draft]` / `(Draft)`.
+5. **Fork**: GitHub `head = owner:branch`; GitLab si crea sul fork (`projects/<fork>/merge_requests`)
+   con `target_project_id` letto dal progetto di destinazione; Bitbucket Cloud
+   `source.repository.full_name`; DC `fromRef.repository` (anche `~utente/repo`). **Azure da un fork
+   no**: serve l'id del fork (`forkSource`), errore che rimanda a *Open on Web* (sezione 6).
+6. **Titolo e descrizione** (`propose_pull_request`): un commit → oggetto e corpo; più commit →
+   titolo dal nome del branch come GitHub (`-` e `_` diventano spazi, prima lettera maiuscola) e
+   descrizione `- oggetto` per commit, dal più vecchio, al massimo 100 righe più "… and N more
+   commits"; i merge non contano (come `%{all_commits}` di GitLab), quindi un branch con un commit e
+   un merge di `main` è "un commit". L'ordine si costruisce dai parent (prima i genitori, il lato del
+   primo parent per primo), non dalle date: uguale da gix e da git. Oltre 1 000 commit (base
+   sbagliata) solo il conteggio e il titolo dal branch. 0 commit: `commits == 0`, la finestra lo dice.
+7. **Template**: se c'è, **vince sulla descrizione dei commit** (GitHub mette il template nella
+   casella anche con un solo commit; l'estensione di VS Code usa il template prima del corpo del
+   commit); il titolo resta dal commit o dal branch. Dove si cerca, nel commit della **base** (GitHub,
+   GitLab e Azure li leggono dal branch di default): GitHub `.github/`, radice, `docs/`
+   (`pull_request_template.md`, maiuscole o minuscole) e le cartelle `PULL_REQUEST_TEMPLATE/` come
+   alternative; GitLab `.gitlab/merge_request_templates/*.md` con `Default.md` predefinito e le
+   variabili `%{source_branch}`, `%{target_branch}`, `%{first_commit}`, `%{first_multiline_commit}`,
+   `%{all_commits}` riempite come GitLab; Azure `.azuredevops/`, `.vsts/`, `docs/`, radice
+   (`pull_request_template.md` o `.txt`), con `pull_request_template/branches/<target>.md` che viene
+   prima e gli altri file di `pull_request_template/` come alternative. **Bitbucket**: Cloud legge
+   `.bitbucket/pull_request_template.md` dal **branch sorgente** (documentazione Atlassian), quindi
+   prima `head` poi base; Data Center non ha file (i suoi template di descrizione sono impostazioni
+   del server, non lette). Un template oltre 64 KiB si salta. Tutti i template trovati tornano in
+   `templates` (il predefinito per primo) per una scelta nella finestra.
+8. **Letture in process**: `inproc_state::range_commits` (`git log -z --encoding=UTF-8
+   --format=%H%x1f%P%x1f%s%x1f%b <head> ^<base>`) e `inproc_state::tree_entries` (`git ls-tree -z
+   --full-tree`, un comando per la radice e uno per le cartelle), i testi con `blob_texts` /
+   `cat-file --batch`; con le letture in process spente 4 processi git al massimo. Confronto con
+   git in `inproc_vs_cli.rs` (trovate e corrette due differenze: `%b` salta le righe vuote dopo
+   l'oggetto; `ls-tree -- sub/` di un submodule elenca il submodule) e impostazione spenta in
+   `inproc_setting.rs`; un solo controllo della configurazione per proposta (`config_checks.rs`).
+9. **"Va pubblicato prima"**: `branch_publication(root, branch)` dai ref della ricarica
+   (`repo::local_branches`, nessuna rete): `NotPublished` (nessun upstream → push `-u`),
+   `UpstreamGone`, `Ahead { ahead, behind }` (con `behind` > 0 il push sarà rifiutato finché non si
+   fa pull), `Published { behind }` (solo indietro: il server ha già tutto). Restituisce anche
+   `remote` e `remote_branch`: la testa della PR è il nome sul server, che può differire da quello
+   locale.
+10. **Visibile all'utente**: solo il suggerimento degli scope del token di Bitbucket Cloud in
+    Settings, che ora nomina `read:pullrequest` e `write:pullrequest` (senza il primo l'elenco delle
+    PR di un repository privato della fase 1 fallisce). Riga in `CHANGELOG.md` (*Fixed*) e in
+    `USER_GUIDE.md`. Nessun'altra voce: la creazione si vede dalla fase 4.
+
+**Per la fase 4**: sul thread della finestra `PullRequestAccess::for_remote` (remoto della base),
+`known_problem` all'apertura (nessun account → *Add Account…*; GitLab senza `api` → spiegato),
+`propose_pull_request` e `branch_publication` (*Publish and Create* se `needs_push()`, con la testa
+`remote_branch`); `head_repo` quando il remoto del push del branch è un altro repository dello
+stesso servizio; scelta tra `templates`; contatore dei 4 000 caratteri su Azure; a PR creata o
+`already_open`, link e *Open in Browser*.
+
 ## 6. Punti aperti
 
 - I token di Git Credential Manager: su GitHub (`repo`) bastano per creare una PR; su GitLab no
   (solo `read_repository write_repository`, serve un PAT con `api`); su Bitbucket Cloud non è
   verificato che lo scope del consumer di GCM comprenda `pullrequest:write`. La fase 3 lo dice
-  all'utente prima dell'invio, non dopo l'errore.
+  all'utente prima dell'invio, non dopo l'errore. (Fase 3: fatto per GitLab, GCM e PAT senza
+  `api`; per Bitbucket Cloud lo scope di GCM resta da verificare e il 403 lo spiega dopo.)
 - Bitbucket non è mai stato provato con un account reale (roadmap, sezione 2): le fasi 1–4 si
   fanno su server finti; la prova vera va in fase 8 se c'è un account, altrimenti resta in
   roadmap.
@@ -256,6 +339,19 @@ fase N" con la data.
 - (fase 2) Data Center: se una versione futura toglie `/rest/build-status/1.0`, il ripiego su
   `/commits/{sha}/builds` dà tutte le build solo se quella versione le elenca senza `key`
   (BSERV-19724). Da provare su un server vero in fase 8.
+- (fase 3) Bitbucket Cloud: non verificato cosa risponde a un secondo POST con gli stessi branch
+  (per questo si cerca prima la PR aperta), né che lo scope del consumer OAuth di GCM comprenda
+  `pullrequest:write` (se manca, il 403 lo dice dopo l'invio).
+- (fase 3) Testi d'errore non verificati su server veri, presi dalla documentazione e dai forum:
+  GitLab per un branch che non c'è (`Source branch "x" does not exist`), Data Center
+  (`NoSuchBranchException`, `existingPullRequest` dentro l'errore 409, `draft` ignorato prima della
+  8.18), Azure (TF401179, TF401398). Un testo diverso finisce in `Failed` con il messaggio del
+  server, non in un errore sbagliato.
+- (fase 3) Azure DevOps: PR da un fork non create (serve `forkSource` con l'id del repository);
+  template per branch con `/` nel nome (`release/1.0`) non riconosciuti; `api-version=6.0`, come
+  elenco PR e CI, esclude Azure DevOps Server 2019.
+- (fase 3) GitHub: gli scope di un token classico si saprebbero prima dell'invio dall'header
+  `X-OAuth-Scopes`, che `curl_request` non restituisce (servirebbe `%header{}` di curl 7.84+).
 - (fase 2) Un DC con molte build esterne: il segno apre la pagina del commit su Bitbucket, mai
   Jenkins o Bamboo (la stessa regola degli altri servizi). Se Matteo vuole aprire la build esterna,
   è una scelta da fare per tutti i servizi insieme (con un'impostazione o una conferma).

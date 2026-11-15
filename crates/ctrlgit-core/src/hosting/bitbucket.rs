@@ -330,7 +330,7 @@ fn first_name(texts: [String; 2]) -> String {
 }
 
 /// A pull request of Bitbucket Cloud's list.
-pub(super) fn cloud_pull_request(pr: &serde_json::Value) -> Option<PullRequestItem> {
+pub(crate) fn cloud_pull_request(pr: &serde_json::Value) -> Option<PullRequestItem> {
     let number = pr.get("id")?.as_u64()?;
     let source_repo = text_at(pr, &["source", "repository", "full_name"]);
     let target_repo = text_at(pr, &["destination", "repository", "full_name"]);
@@ -365,7 +365,7 @@ pub(super) fn cloud_pull_request(pr: &serde_json::Value) -> Option<PullRequestIt
 }
 
 /// A pull request of Bitbucket Data Center's list.
-pub(super) fn server_pull_request(pr: &serde_json::Value) -> Option<PullRequestItem> {
+pub(crate) fn server_pull_request(pr: &serde_json::Value) -> Option<PullRequestItem> {
     let number = pr.get("id")?.as_u64()?;
     let repo_of = |side: &str| {
         let key = text_at(pr, &[side, "repository", "project", "key"]);

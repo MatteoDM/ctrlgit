@@ -87,6 +87,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - What runs in the repository (a background fetch, a push, a pull) is shown at the end of the
   toolbar with its spinner and *Cancel* in one piece: when the buttons fill the row it moves to
   the next one whole, instead of the spinner staying behind and the label starting a new row.
+- The scopes *Settings → Cloud & Forge Integrations* asks of a Bitbucket Cloud API token now
+  include `read:pullrequest` and `write:pullrequest`: without the first the pull requests of a
+  private repository can't be listed.
 
 ## [0.21.0] - 2026-11-14
 

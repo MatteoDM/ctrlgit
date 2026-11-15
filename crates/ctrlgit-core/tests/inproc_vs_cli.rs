@@ -1971,3 +1971,132 @@ fn a_file_at_a_commit_matches_git_show() {
         "git resolves a name"
     );
 }
+
+/// What the proposal of a new pull request reads: the commits of `base..head` (`%s` and `%b`
+/// of odd messages, merges, an empty message) and the entries of a few folders of a tree
+/// (files, executables, links, submodules, folders; folders that are missing or files).
+#[test]
+fn pull_request_reads_match_git() {
+    use ctrlgit_core::forge::{range_commits_with_git, tree_entries_with_git};
+    use ctrlgit_core::git::inproc_state::{range_commits, tree_entries};
+    let fx = Fixture::new("pr_reads");
+    fx.write("base.txt", "base\n");
+    fx.commit("base");
+    let base = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.write("a.txt", "a\n");
+    fx.git(&["add", "-A"]);
+    fx.write(
+        "message.txt",
+        "\n\n  Subject  \nwrapped\t\n\nbody  \n\n\nmore\n\n",
+    );
+    fx.git(&["commit", "-q", "--cleanup=verbatim", "-F", "message.txt"]);
+    fx.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--allow-empty-message",
+        "-m",
+        "",
+    ]);
+    fx.git(&["switch", "-q", "-c", "side", "main"]);
+    fx.write("side.txt", "s\n");
+    fx.commit("Side work\n\nwith a body");
+    fx.git(&["switch", "-q", "feature"]);
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    fx.write(".github/a.md", "a\n");
+    fx.write(".github/run.sh", "#!/bin/sh\n");
+    fx.write(".github/T/x.md", "x\n");
+    fx.write("README.md", "readme\n");
+    fx.git(&["add", "-A"]);
+    fx.git(&["update-index", "--chmod=+x", ".github/run.sh"]);
+    let blob = fx.git(&["hash-object", "-w", "message.txt"]);
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{},.github/link", blob.trim()),
+    ]);
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{base},.github/sub"),
+    ]);
+    fx.git(&["commit", "-q", "-m", "Files"]);
+    let head = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let root = fx.root();
+
+    let sorted = |mut commits: Vec<ctrlgit_core::git::inproc_state::RangeCommit>| {
+        commits.sort_by(|a, b| a.id.cmp(&b.id));
+        commits
+    };
+    let in_process = sorted(range_commits(root, &base, &head, 100).expect("in process"));
+    let with_git = sorted(range_commits_with_git(root, &base, &head, 100).expect("git"));
+    assert_eq!(in_process.len(), 5);
+    assert_eq!(in_process, with_git);
+    assert!(
+        in_process
+            .iter()
+            .any(|c| c.subject == "  Subject wrapped" && c.body.starts_with("body")),
+        "{in_process:#?}"
+    );
+    // Past the bound only the count is used: both read one more than it.
+    assert_eq!(range_commits(root, &base, &head, 2).unwrap().len(), 3);
+    assert_eq!(
+        range_commits_with_git(root, &base, &head, 2).unwrap().len(),
+        3
+    );
+    assert!(range_commits(root, &head, &head, 2).unwrap().is_empty());
+    assert!(
+        range_commits_with_git(root, &head, &head, 2)
+            .unwrap()
+            .is_empty()
+    );
+
+    for dirs in [
+        &["", ".github"][..],
+        &[".github/T", "missing", "README.md", ".github/sub"],
+        &[".github/"],
+        &[""],
+    ] {
+        let in_process = tree_entries(root, &head, dirs).expect("in process");
+        assert_eq!(
+            in_process,
+            tree_entries_with_git(root, &head, dirs).expect("git"),
+            "{dirs:?}"
+        );
+        assert!(!in_process.is_empty() || dirs.contains(&"missing"));
+    }
+    let github = tree_entries(root, &head, &[".github"]).unwrap();
+    let kinds: Vec<(&str, &str, &str)> = github
+        .iter()
+        .map(|e| (e.path.as_str(), e.mode.as_str(), e.kind.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (".github/T", "040000", "tree"),
+            (".github/a.md", "100644", "blob"),
+            (".github/link", "120000", "blob"),
+            (".github/run.sh", "100755", "blob"),
+            (".github/sub", "160000", "commit"),
+        ]
+    );
+
+    // A message in another encoding is left to git, which re-encodes it.
+    fx.write("latin.txt", [b'C', b'a', b'f', 0xE8, b'\n']);
+    fx.git(&["add", "latin.txt"]);
+    fx.git(&[
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "-q",
+        "-F",
+        "latin.txt",
+    ]);
+    let latin = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert!(range_commits(root, &head, &latin, 10).is_err());
+    let with_git = range_commits_with_git(root, &head, &latin, 10).unwrap();
+    assert_eq!(with_git[0].subject, "Cafè");
+}

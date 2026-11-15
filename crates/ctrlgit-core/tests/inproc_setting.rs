@@ -593,3 +593,67 @@ fn reading_a_file_at_a_commit_follows_the_setting() {
     inproc::set_enabled(true);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pull_requests_proposal_follows_the_setting() {
+    use ctrlgit_core::forge::{ForgeProvider, propose_pull_request};
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir =
+        std::env::temp_dir().join(format!("ctrlgit_inproc_pr_proposal_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create repository");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "user.name", "CtrlGit Test"]);
+    git(
+        &dir,
+        &["config", "user.email", "ctrlgit-test@example.invalid"],
+    );
+    fs::create_dir_all(dir.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+    fs::write(dir.join(".github/pull_request_template.md"), "## What\n").unwrap();
+    fs::write(dir.join(".github/PULL_REQUEST_TEMPLATE/bug.md"), "## Bug\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "templates"]);
+    git(&dir, &["switch", "-q", "-c", "feature"]);
+    fs::write(dir.join("a.txt"), "a\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "First"]);
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "Second"]);
+    let root = dir.to_str().unwrap();
+    let propose = || {
+        propose_pull_request(
+            root,
+            ForgeProvider::GitHub,
+            "main",
+            "feature",
+            "main",
+            "feature",
+        )
+        .expect("a proposal")
+    };
+
+    inproc::set_enabled(true);
+    clear_git_command_log();
+    let in_process = propose();
+    assert!(
+        !ran(&["log"]) && !ran(&["ls-tree"]) && !ran(&["cat-file"]),
+        "{:?} {:?}",
+        get_git_command_log(),
+        fallbacks()
+    );
+    inproc::set_enabled(false);
+    clear_git_command_log();
+    let with_git = propose();
+    assert!(
+        ran(&["log", "--encoding=UTF-8"]),
+        "{:?}",
+        get_git_command_log()
+    );
+    assert!(ran(&["ls-tree"]) && ran(&["cat-file", "--batch"]));
+    inproc::set_enabled(true);
+    assert_eq!(in_process.body, "## What");
+    assert_eq!(in_process.templates.len(), 2);
+    assert_eq!(with_git, in_process);
+    let _ = fs::remove_dir_all(&dir);
+}

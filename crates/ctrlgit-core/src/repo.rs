@@ -1074,6 +1074,14 @@ impl From<Option<String>> for ReadOutput {
     }
 }
 
+/// The local branches with their upstreams and how far ahead and behind them they are, as the
+/// refresh reads them (`git for-each-ref`, in process when possible): no network.
+pub fn local_branches(root: &str) -> AppResult<Vec<Branch>> {
+    let format = format!("--format={}", REF_FORMAT);
+    let out = read_or_git(root, inproc_state::refs_output, &["for-each-ref", &format])?;
+    Ok(parse_refs(&out).branches)
+}
+
 /// `git status` with [`STATUS_ARGS`], read in process when possible: the periodic refresh runs
 /// it every few seconds, and a `git` process can cost a second on Windows.
 pub fn working_status(root: &str) -> AppResult<String> {

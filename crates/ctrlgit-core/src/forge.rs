@@ -6,6 +6,12 @@
 //! Forge Integrations* first ([`ForgeHosts`], kept by [`known_forge_hosts`] whenever the settings
 //! are read or saved, so nothing reads them per frame), then the host's name and the URL's shape.
 
+mod create_pr;
+mod proposal;
+
+pub use create_pr::*;
+pub use proposal::*;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

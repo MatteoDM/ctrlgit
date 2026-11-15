@@ -113,6 +113,19 @@ fn a_request_checks_the_configuration_files_once() {
         refresh_repo_state(root, 100, None, None, &config, None).expect("refresh");
     });
     assert_eq!(refresh, one_check);
+    // The proposal of a pull request: two revisions, the commits between, a tree's folders.
+    let proposal = probes(&mut || {
+        ctrlgit_core::forge::propose_pull_request(
+            root,
+            ctrlgit_core::forge::ForgeProvider::GitHub,
+            "theirs",
+            "main",
+            "theirs",
+            "main",
+        )
+        .expect("proposal");
+    });
+    assert_eq!(proposal, one_check);
 
     let _ = fs::remove_dir_all(&dir);
 }

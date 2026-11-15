@@ -157,6 +157,146 @@ impl LogWalk {
     }
 }
 
+/// One commit of a range, as `git log -z --encoding=UTF-8 --format=%H%x1f%P%x1f%s%x1f%b` writes
+/// it ([`range_commits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeCommit {
+    pub id: String,
+    pub parents: Vec<String>,
+    /// `%s`: the first paragraph, its lines joined with spaces.
+    pub subject: String,
+    /// `%b`: what follows the subject's paragraph.
+    pub body: String,
+}
+
+/// The commits `head` has and `base` lacks (`git log <head> --not <base>`; both full commit
+/// ids), at most `max + 1` of them, so a caller tells "more than `max`" apart. Which commits
+/// past `max` are read, and their order, are not git's: a caller orders them itself and uses
+/// only the count past `max`.
+pub fn range_commits(
+    root: &str,
+    base: &str,
+    head: &str,
+    max: usize,
+) -> InprocResult<Vec<RangeCommit>> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let head = gix::ObjectId::from_hex(head.as_bytes()).map_err(err)?;
+    let base = gix::ObjectId::from_hex(base.as_bytes()).map_err(err)?;
+    let walk = repo
+        .rev_walk([head])
+        .with_hidden([base])
+        .all()
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for info in walk {
+        if out.len() > max {
+            break;
+        }
+        let info = info.map_err(err)?;
+        let commit = repo.find_commit(info.id).map_err(err)?;
+        let decoded = commit.decode().map_err(err)?;
+        if decoded
+            .encoding
+            .is_some_and(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
+        {
+            return Err("commit message is not UTF-8; git re-encodes it".into());
+        }
+        out.push(RangeCommit {
+            id: info.id.to_string(),
+            parents: decoded.parents().map(|id| id.to_string()).collect(),
+            subject: subject(decoded.message),
+            body: lossy(body_without_leading_blank_lines(decoded.message)),
+        });
+    }
+    Ok(out)
+}
+
+/// `%b` as `git log --format` prints it: [`body`] without the blank lines between the subject's
+/// paragraph and the next (git's `skip_blank_lines`).
+fn body_without_leading_blank_lines(message: &BStr) -> &BStr {
+    let rest = body(message);
+    let blank = |line: &[u8]| line.iter().all(|b| b" \t\n\r".contains(b));
+    let skip: usize = rest
+        .lines_with_terminator()
+        .take_while(|line| blank(line))
+        .map(<[u8]>::len)
+        .sum();
+    rest[skip..].as_bstr()
+}
+
+/// One entry of a tree, as `git ls-tree -z --full-tree` writes it: its mode (`100644`,
+/// `040000`), its type (`blob`, `tree`, `commit`), its object id and its path from the root.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TreeEntry {
+    pub path: String,
+    pub mode: String,
+    pub kind: String,
+    pub id: String,
+}
+
+/// The entries directly in each folder of `dirs` (`""` for the root, `.github`) of the tree of
+/// `commit` (a full id): `git ls-tree -z --full-tree <commit>` for the root and
+/// `git ls-tree -z --full-tree <commit> -- <dir>/…` for the others. A folder the tree lacks,
+/// or a path that is not a folder, has none. Sorted by path; a path that is not UTF-8 is left to
+/// git.
+pub fn tree_entries(root: &str, commit: &str, dirs: &[&str]) -> InprocResult<Vec<TreeEntry>> {
+    let repo = open(root)?;
+    let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+    let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
+    let mut out = Vec::new();
+    for dir in dirs {
+        let dir = dir.trim_matches('/');
+        let folder = if dir.is_empty() {
+            tree.clone()
+        } else {
+            match tree.lookup_entry_by_path(dir).map_err(err)? {
+                Some(entry) if entry.mode().is_tree() => {
+                    entry.object().map_err(err)?.try_into_tree().map_err(err)?
+                }
+                // `git ls-tree -- sub/` of a submodule lists the submodule itself.
+                Some(entry) if entry.mode().is_commit() => {
+                    out.push(TreeEntry {
+                        path: dir.to_string(),
+                        mode: "160000".to_string(),
+                        kind: "commit".to_string(),
+                        id: entry.object_id().to_string(),
+                    });
+                    continue;
+                }
+                _ => continue,
+            }
+        };
+        let decoded = folder.decode().map_err(err)?;
+        for entry in &decoded.entries {
+            let name =
+                std::str::from_utf8(entry.filename).map_err(|_| "a path that is not UTF-8")?;
+            use gix::objs::tree::EntryKind;
+            // The canonical modes git prints, whatever an old tree recorded (`100664`).
+            let (mode, kind) = match entry.mode.kind() {
+                EntryKind::Tree => ("040000", "tree"),
+                EntryKind::Blob => ("100644", "blob"),
+                EntryKind::BlobExecutable => ("100755", "blob"),
+                EntryKind::Link => ("120000", "blob"),
+                EntryKind::Commit => ("160000", "commit"),
+            };
+            out.push(TreeEntry {
+                path: if dir.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{dir}/{name}")
+                },
+                mode: mode.to_string(),
+                kind: kind.to_string(),
+                id: entry.oid.to_string(),
+            });
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// An error where git's walk gives other parents than the commits record: a shallow clone,
 /// grafts or replace refs.
 fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {

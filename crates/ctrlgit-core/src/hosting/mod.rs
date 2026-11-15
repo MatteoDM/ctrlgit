@@ -32,6 +32,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use azure::{detect_api_version, list_collections};
 pub use bitbucket::PULL_REQUEST_LIMIT;
+pub(crate) use bitbucket::{cloud_pull_request, server_pull_request};
 pub use create_repo::{
     NewRemoteRepository, create_repository, create_repository_on_account, creation_namespaces,
     creation_namespaces_of_account, push_url,
@@ -167,7 +168,7 @@ impl HostingKind {
             ),
             HostingKind::Bitbucket => (
                 "https://id.atlassian.com/manage-profile/security/api-tokens".to_string(),
-                "An API token with scopes: read:user, read:workspace, read:repository, write:repository, read:project, write:ssh-key. The user name is your Atlassian account's email.",
+                "An API token with scopes: read:user, read:workspace, read:repository, write:repository, read:pullrequest, write:pullrequest, read:project, write:ssh-key. The user name is your Atlassian account's email.",
             ),
             HostingKind::BitbucketDataCenter => (
                 format!("{base}/plugins/servlet/access-tokens/users/add"),
@@ -658,7 +659,7 @@ impl HostingApi {
     }
 
     /// What to tell the user about an answer that is not the data asked for.
-    fn http_error(&self, status: u16, effective_url: &str, body: &[u8]) -> HostingError {
+    pub(crate) fn http_error(&self, status: u16, effective_url: &str, body: &[u8]) -> HostingError {
         let service = self.kind.label();
         let detail = server_message(body);
         let message = if status == 401
