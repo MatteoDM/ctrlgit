@@ -1372,6 +1372,8 @@ pub enum GraphAction {
     OpenCommitOnService(String),
     /// Copy the address of the commit's page on the repository's service.
     CopyCommitLink(String),
+    /// Search the files of this commit (`git grep`).
+    SearchCode(String),
     /// Edit the message of a commit of the checked-out branch.
     RewordCommit(String),
     /// Edit the messages of several commits of the current branch in the rebase editor.
@@ -3210,6 +3212,14 @@ pub fn render_graph_canvas(
                     }
                     if ui.button("\u{E00C} Export Commit as Archive...").clicked() {
                         requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
+                        ui.close();
+                    }
+                    if ui
+                        .button("\u{E30C} Search Code at This Commit…")
+                        .on_hover_text("Find text in the files as this commit has them (git grep)")
+                        .clicked()
+                    {
+                        requested_action = Some(GraphAction::SearchCode(row.hash.clone()));
                         ui.close();
                     }
                     ui.separator();

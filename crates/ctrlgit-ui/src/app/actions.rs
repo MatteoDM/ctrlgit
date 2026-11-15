@@ -1474,6 +1474,11 @@ impl CtrlGitApp {
             PaletteCommand::ToggleFirstParent => {
                 self.set_first_parent_history(!self.first_parent_history());
             }
+            PaletteCommand::SearchCode => {
+                if let Some(commit) = self.code_search_target() {
+                    self.open_code_search(commit);
+                }
+            }
             PaletteCommand::RerereToggle => {
                 self.queue_local_job("Toggling rerere", None, |root| {
                     let next = !ctrlgit_core::ops::get_rerere_info(root).enabled;

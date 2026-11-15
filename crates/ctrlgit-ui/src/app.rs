@@ -786,6 +786,8 @@ pub struct CtrlGitApp {
     pub repaint: egui::Context,
     /// The *Create Pull Request* window, while open (`app/create_pull_request.rs`).
     pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
+    /// *Search Code* (`git grep` at a commit), while open (`app/code_search.rs`).
+    pub(crate) code_search: Option<code_search::CodeSearch>,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
     /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
@@ -1252,6 +1254,7 @@ impl CtrlGitApp {
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
             create_pr: None,
+            code_search: None,
             take_file_path: None,
             upstream_of: None,
             save_version_pick: None,
@@ -4134,6 +4137,7 @@ impl eframe::App for CtrlGitApp {
                             && !self.clone_repo_modal.is_open
                             && self.large_repo.sparse_window.is_none()
                             && self.create_pr.is_none()
+                            && self.code_search.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) =
                             render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
@@ -4392,6 +4396,7 @@ impl eframe::App for CtrlGitApp {
 
         self.render_sparse_window(&ctx);
         self.render_create_pr_window(&ctx);
+        self.render_code_search(&ctx);
         let repo_action =
             self.clone_repo_modal
                 .render(&ctx, &mut self.config, &mut self.settings_state);
@@ -5731,6 +5736,7 @@ mod repo_view;
 mod repo_work;
 mod restore_file;
 pub(crate) use repo_work::run_caught;
+mod code_search;
 mod shortcuts;
 mod status_bar;
 mod tabs;

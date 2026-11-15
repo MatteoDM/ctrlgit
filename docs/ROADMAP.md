@@ -54,8 +54,6 @@ Pull request e CI (dallo stesso piano):
 Storia e ricerca:
 - [ ] **Storia di una riga o di una funzione** (`git log -L`; GitLens, Sublime Merge, SmartGit):
   da una selezione nel diff, nel file o nel blame.
-- [ ] **Cercare nel codice a una revisione** (`git grep`; Sublime Merge, lazygit): oggi c'è il
-  pickaxe (`-S` / `-G`) sui commit, non la ricerca nei file di un commit.
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
 Sicurezza e flusso:

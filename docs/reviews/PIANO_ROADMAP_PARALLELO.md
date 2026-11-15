@@ -153,6 +153,15 @@ scelta (roadmap).
   l'utente stesso. Pulsante con la persona accanto ad *Amend* (menu con campo di ricerca, Invio
   prende il primo, `Nome <email>` scritto a mano si aggiunge) e *Git: Add Co-Author
   (Co-authored-by)…* nella palette.
+- Filone B, cercare nel codice (15/11/2026): una finestra *Search Code* (risultati a sinistra,
+  il file della riga scelta a destra, com'è nel commit), dal menu del commit e dalla palette (il
+  commit selezionato, altrimenti HEAD), come Sublime Merge. `git grep -I -n --column -z` sul
+  commit, testo (`-F`) o espressione regolare estesa (`-E`), maiuscole ignorate se non si chiede
+  *Match Case*; le impostazioni `grep.*` dell'utente non cambiano il risultato. Al massimo 20 000
+  righe per ricerca (si dice, e si può fermare prima). Ultima ricerca ricordata per repository solo
+  nella sessione. Nessuna lettura in process: `git grep` è un comando solo, e gix non ha un grep.
+- Filone B, build (15/11/2026): numeri assegnati dalla principale (B 252); clippy in
+  `target/clippy-filone-b`, perché con clippy gli override di profilo non cambiano l'hash.
 
 ## 4. Merge su main
 

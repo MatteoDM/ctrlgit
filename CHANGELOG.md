@@ -168,6 +168,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the description, in its trailer block (after a `Signed-off-by`), once. The authors are read once
   for each repository, on a thread, from the last 5,000 commits of its branches. Also *Git: Add
   Co-Author (Co-authored-by)…* in the palette.
+- **Search Code at a commit** (`git grep`, as Sublime Merge and lazygit): *Search Code at This
+  Commit…* in a commit's menu, or *Git: Search Code at a Commit… (git grep)* in the palette (the
+  commit selected, else HEAD), finds text in every file as that commit has them, not as they are
+  on disk: *Match Case*, *Match Whole Word*, *Use Regular Expression*, binary files left out.
+  The lines found fill in as git finds them (up to 20 000, *Stop* to end sooner); picking one,
+  with a click or ↑ / ↓, shows its file as the commit has it, scrolled to the match.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`
