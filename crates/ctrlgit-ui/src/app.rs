@@ -5708,6 +5708,7 @@ mod bisect;
 mod branch_tools;
 mod ci_status;
 mod click_reads;
+mod coauthors;
 mod commit_links;
 mod compare_view;
 mod conflict_preview;

@@ -77,6 +77,8 @@ pub enum InspectorAction {
     OpenIdentitySettings,
     /// *Clear History* in the commit box's menu of previous messages.
     ClearMessageHistory,
+    /// The co-author menu opened before the repository's authors were read.
+    LoadCoauthors,
     /// Ctrl+Enter in the message while nothing can be committed: the sentence that says why.
     CommitBlocked(&'static str),
     /// Open the Git Console, where the refused commit's whole output is.
@@ -172,6 +174,12 @@ pub struct InspectorState {
     pub history_pos: Option<usize>,
     /// The message being written when ↑ first went back, which ↓ past the newest gives back.
     pub history_draft: (String, String),
+    /// The authors offered as co-authors, read once for a repository: (its root, the authors).
+    pub coauthors: Option<(String, Vec<ctrlgit_core::commit_message::Author>)>,
+    /// The repository whose authors are being read.
+    pub coauthors_loading: Option<String>,
+    /// What is typed in the co-author menu.
+    pub coauthor_query: String,
     pub is_working_tree: bool,
     pub is_staged: bool,
     pub conflict_editor: Option<ConflictEditorState>,
@@ -259,6 +267,9 @@ impl Default for InspectorState {
             message_history: Default::default(),
             history_pos: None,
             history_draft: (String::new(), String::new()),
+            coauthors: None,
+            coauthors_loading: None,
+            coauthor_query: String::new(),
             is_working_tree: false,
             is_staged: false,
             conflict_editor: None,
@@ -379,6 +390,23 @@ impl InspectorState {
         self.commit_message = summary;
         self.commit_description = description;
         self.history_pos = next;
+    }
+
+    /// Adds `Co-authored-by: <ident>` at the end of the description, in its trailer block.
+    pub fn add_coauthor(&mut self, ident: &str) {
+        self.commit_description = ctrlgit_core::commit_message::with_trailer(
+            &self.commit_description,
+            ctrlgit_core::commit_message::CO_AUTHORED_BY,
+            ident,
+        );
+    }
+
+    /// The authors of the repository at `root`, once read.
+    pub fn coauthors_of(&self, root: &str) -> Option<&[ctrlgit_core::commit_message::Author]> {
+        self.coauthors
+            .as_ref()
+            .filter(|(read_for, _)| read_for == root)
+            .map(|(_, authors)| authors.as_slice())
     }
 
     /// Puts `message` in the box (from the box's menu or the palette), in place of what is there.
@@ -2208,6 +2236,9 @@ pub fn render_inspector(
                         if let Some(action) = previous_messages_menu(ui, state, &repo.root) {
                             requested_action = Some(action);
                         }
+                        if let Some(action) = coauthors_menu(ui, state, repo) {
+                            requested_action = Some(action);
+                        }
                     },
                     |ui| {
                         ui.add(
@@ -2404,6 +2435,111 @@ fn previous_messages_menu(
             ui.close();
         }
     });
+    action
+}
+
+/// How many authors the co-author menu lists at once.
+const COAUTHORS_LISTED: usize = 8;
+
+/// The person button of the commit box's header: the repository's authors, found as a name or an
+/// email is typed, each added as a `Co-authored-by` trailer (as GitHub Desktop and GitKraken
+/// do); `Name <email>` typed by hand is added too. The authors are read on a thread the first
+/// time the menu opens in a repository.
+fn coauthors_menu(
+    ui: &mut Ui,
+    state: &mut InspectorState,
+    repo: &RepoState,
+) -> Option<InspectorAction> {
+    let button = crate::icons::codicon_icon_button(
+        ui,
+        Codicon::Account,
+        14.0,
+        "Add a Co-Author (Co-authored-by)",
+    );
+    let mut action = None;
+    let opened = button.clicked();
+    if opened {
+        state.coauthor_query.clear();
+        if state.coauthors_of(&repo.root).is_none()
+            && state.coauthors_loading.as_deref() != Some(repo.root.as_str())
+        {
+            action = Some(InspectorAction::LoadCoauthors);
+        }
+    }
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(ui_px(320.0));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut state.coauthor_query)
+                    .hint_text("Name or email, or Name <email>")
+                    .desired_width(f32::INFINITY),
+            );
+            crate::icons::name_field(ui, &field, "Co-author");
+            if opened {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let typed = ctrlgit_core::commit_message::typed_ident(&state.coauthor_query);
+            let mut chosen = None;
+            let mut first = None;
+            match state.coauthors_of(&repo.root) {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Reading the repository's authors…")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                    });
+                }
+                Some(authors) => {
+                    let found = ctrlgit_core::commit_message::matching_authors(
+                        authors,
+                        &state.coauthor_query,
+                        &repo.identity.email,
+                        COAUTHORS_LISTED,
+                    );
+                    for author in &found {
+                        let ident = author.ident();
+                        let row = ui
+                            .add(egui::Button::new(ident.as_str()).truncate())
+                            .on_hover_text(format!(
+                                "{} commit{} among the last {} read",
+                                author.commits,
+                                if author.commits == 1 { "" } else { "s" },
+                                ctrlgit_core::commit_message::AUTHORS_COMMITS_READ
+                            ));
+                        if row.clicked() {
+                            chosen = Some(ident.clone());
+                        }
+                        first.get_or_insert(ident);
+                    }
+                    if found.is_empty() && typed.is_none() {
+                        ui.label(
+                            egui::RichText::new("No author matches: type Name <email>")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                    }
+                }
+            }
+            if let Some(typed) = &typed
+                && first.as_deref() != Some(typed.as_str())
+                && ui.button(format!("Add {typed}")).clicked()
+            {
+                chosen = Some(typed.clone());
+            }
+            if enter && chosen.is_none() {
+                chosen = first.or(typed);
+            }
+            if let Some(ident) = chosen {
+                state.add_coauthor(&ident);
+                state.coauthor_query.clear();
+                ui.close();
+            }
+        });
     action
 }
 

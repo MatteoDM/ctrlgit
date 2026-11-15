@@ -1,5 +1,5 @@
 //! The commit box's message: the template git starts a message from (`commit.template`), and
-//! the messages written before, kept for each repository.
+//! the messages written before, kept for each repository, and the co-authors it names.
 
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_without_prompts};
@@ -254,6 +254,153 @@ impl MessageHistory {
     }
 }
 
+/// How many commits are read for the authors offered as co-authors: the recent ones, so a
+/// repository of millions of commits is read in a moment.
+pub const AUTHORS_COMMITS_READ: usize = 5000;
+
+/// The trailer GitHub, GitLab and Bitbucket read for the other authors of a commit.
+pub const CO_AUTHORED_BY: &str = "Co-authored-by";
+
+/// Someone who wrote commits of the repository, as `.mailmap` names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+    /// Commits among those read.
+    pub commits: usize,
+}
+
+impl Author {
+    /// `Name <email>`, as a trailer names them.
+    pub fn ident(&self) -> String {
+        format!("{} <{}>", self.name, self.email)
+    }
+}
+
+/// The authors of the last `limit` commits of the branches (local and remote), the one with
+/// most commits first, once each (by email, as `.mailmap` gives it). One `git log`.
+pub fn repository_authors(root: &str, limit: usize) -> AppResult<Vec<Author>> {
+    let count = format!("--max-count={limit}");
+    let out = git_exec_without_prompts(
+        root,
+        &[
+            "log",
+            "--branches",
+            "--remotes",
+            &count,
+            "--no-show-signature",
+            "--format=%aN%x09%aE",
+        ],
+    )?;
+    Ok(authors_of(&out))
+}
+
+/// The authors of `git log --format=%aN%x09%aE`, most commits first.
+pub fn authors_of(log: &str) -> Vec<Author> {
+    let mut authors: Vec<Author> = Vec::new();
+    let mut index = std::collections::HashMap::new();
+    for line in log.lines() {
+        let Some((name, email)) = line.split_once('\t') else {
+            continue;
+        };
+        let (name, email) = (name.trim(), email.trim());
+        if email.is_empty() {
+            continue;
+        }
+        let key = email.to_lowercase();
+        match index.get(&key) {
+            Some(&at) => {
+                let author: &mut Author = &mut authors[at];
+                author.commits += 1;
+            }
+            None => {
+                index.insert(key, authors.len());
+                authors.push(Author {
+                    name: name.to_string(),
+                    email: email.to_string(),
+                    commits: 1,
+                });
+            }
+        }
+    }
+    authors.sort_by(|a, b| {
+        b.commits
+            .cmp(&a.commits)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    authors
+}
+
+/// The authors whose name or email contains every word of `query` (any case), but `me` (an
+/// email), at most `max`.
+pub fn matching_authors<'a>(
+    authors: &'a [Author],
+    query: &str,
+    me: &str,
+    max: usize,
+) -> Vec<&'a Author> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    authors
+        .iter()
+        .filter(|author| !author.email.eq_ignore_ascii_case(me.trim()))
+        .filter(|author| {
+            let text = format!("{} {}", author.name, author.email).to_lowercase();
+            words.iter().all(|word| text.contains(word.as_str()))
+        })
+        .take(max)
+        .collect()
+}
+
+/// `Name <email>` typed by hand, as a co-author git and the services read: a name, and an email
+/// with an `@` between `<` and `>` at the end.
+pub fn typed_ident(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (name, rest) = text.split_once('<')?;
+    let email = rest.strip_suffix('>')?.trim();
+    let name = name.trim();
+    let valid = !name.is_empty()
+        && email.contains('@')
+        && !email.contains(['<', '>', ' '])
+        && !name.contains(['<', '>']);
+    valid.then(|| format!("{name} <{email}>"))
+}
+
+/// `description` with the trailer `key: value` at its end: in the trailer block already there
+/// (a last paragraph of `Key: value` lines, as `git interpret-trailers` reads it), else in a new
+/// paragraph. A trailer already there (any case) is not added twice.
+pub fn with_trailer(description: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}: {value}");
+    let body = description.trim_end();
+    if body
+        .lines()
+        .any(|existing| existing.trim().eq_ignore_ascii_case(&line))
+    {
+        return body.to_string();
+    }
+    if body.is_empty() {
+        return line;
+    }
+    // `Key: value` lines, one of them at least a key with a hyphen (`Signed-off-by`,
+    // `Change-Id`): a paragraph of prose such as "Note: it was slow" stays prose.
+    let last_paragraph = body.rsplit("\n\n").next().unwrap_or(body);
+    let token = |line: &str| {
+        line.split_once(": ")
+            .map(|(token, _)| token.to_string())
+            .filter(|token| {
+                !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+    };
+    let is_trailer_block = last_paragraph.lines().all(|line| token(line).is_some())
+        && last_paragraph
+            .lines()
+            .any(|line| token(line).is_some_and(|token| token.contains('-')));
+    if is_trailer_block {
+        format!("{body}\n{line}")
+    } else {
+        format!("{body}\n\n{line}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +510,71 @@ mod tests {
         std::fs::write(&path, "not json").expect("write");
         assert_eq!(MessageHistory::load(&path), MessageHistory::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn authors_are_counted_once_by_email_most_commits_first() {
+        let log = "Ada\tada@example.com\nBob\tbob@example.com\nAda L.\tADA@example.com\n\
+                   no tab here\nCy\t\nBob\tbob@example.com\nAda\tada@example.com\n";
+        let authors = authors_of(log);
+        let shown: Vec<(&str, usize)> = authors
+            .iter()
+            .map(|a| (a.email.as_str(), a.commits))
+            .collect();
+        assert_eq!(shown, [("ada@example.com", 3), ("bob@example.com", 2)]);
+        assert_eq!(authors[0].ident(), "Ada <ada@example.com>");
+
+        let found = matching_authors(&authors, "BOB exam", "", 10);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Bob");
+        // Not yourself, and at most `max`.
+        assert_eq!(
+            matching_authors(&authors, "", "Ada@Example.com", 10).len(),
+            1
+        );
+        assert_eq!(matching_authors(&authors, "", "", 1).len(), 1);
+    }
+
+    #[test]
+    fn a_co_author_goes_in_the_trailer_block_once() {
+        let line = "Co-authored-by: Ada <ada@example.com>";
+        assert_eq!(
+            with_trailer("", CO_AUTHORED_BY, "Ada <ada@example.com>"),
+            line
+        );
+        // After the body, in a paragraph of its own.
+        assert_eq!(
+            with_trailer("Why it changed.\n", CO_AUTHORED_BY, "Ada <ada@example.com>"),
+            format!("Why it changed.\n\n{line}")
+        );
+        // In the trailer block already there.
+        let signed = "Why.\n\nSigned-off-by: Me <me@example.com>";
+        assert_eq!(
+            with_trailer(signed, CO_AUTHORED_BY, "Ada <ada@example.com>"),
+            format!("{signed}\n{line}")
+        );
+        // Once.
+        let twice = with_trailer(
+            &format!("Why.\n\n{line}"),
+            CO_AUTHORED_BY,
+            "Ada <ada@example.com>",
+        );
+        assert_eq!(twice, format!("Why.\n\n{line}"));
+        // A last paragraph of prose is not a trailer block, even with a colon.
+        assert_eq!(
+            with_trailer(
+                "Note: the parser was slow, now it isn't",
+                CO_AUTHORED_BY,
+                "B <b@x.org>"
+            ),
+            "Note: the parser was slow, now it isn't\n\nCo-authored-by: B <b@x.org>"
+        );
+
+        assert_eq!(
+            typed_ident(" Ada  <ada@example.com> "),
+            Some("Ada <ada@example.com>".into())
+        );
+        assert_eq!(typed_ident("Ada"), None);
+        assert_eq!(typed_ident("<ada@example.com>"), None);
+        assert_eq!(typed_ident("Ada <not an email>"), None);
     }
 }

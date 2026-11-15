@@ -264,6 +264,8 @@ In the tree view (**Tree View** in the lists' header), right-click a folder of t
 
 **Previous messages.** `↑` and `↓` in the summary bring back the messages written before in this repository, the newest first (summary and description), as in VS Code's message box; `↓` past the newest gives back what you were writing, and a message brought back and edited becomes the one you are writing. A message is kept as soon as you ask for the commit, so the message of a commit git refused, or of one you cancelled, is there too. The clock button beside *Amend* lists them (hover for the whole message) and has **Clear History**; *Git: Use a Previous Commit Message…* in the command palette does the same. They are kept for each repository in `commit-messages.json`, beside `config.json`: up to 64 KB for a repository and 1 MB in all, the oldest going first.
 
+**Co-authors.** The person button beside *Amend* adds someone who wrote the commit with you, as a `Co-authored-by: Name <email>` trailer that GitHub, GitLab and Bitbucket show: type part of a name or an email and the repository's authors that match are listed (most commits first, as `.mailmap` names them, without you); click one or press Enter for the first. Someone who never committed here is added by typing `Name <email>`. The trailer goes at the end of the description, with any other trailer, and only once. The authors are read the first time you open the list in a repository, in the background, from the last 5,000 commits of its branches. *Git: Add Co-Author (Co-authored-by)…* in the command palette lists them too.
+
 ---
 
 ## 5. Stash Operations & Management

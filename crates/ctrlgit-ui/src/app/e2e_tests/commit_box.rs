@@ -1,4 +1,4 @@
-//! The commit box's message: the commit template, the messages written before.
+//! The commit box's message: the commit template, the messages written before, co-authors.
 
 use super::*;
 
@@ -165,14 +165,7 @@ fn e2e_the_commit_template_is_set_up_in_settings() {
 /// Stages every change with git and commits it with `message`, typed in the box; waits until
 /// git answered.
 fn commit_typed(d: &mut Driver, repo: &Path, file: &str, message: &str) {
-    fs::write(
-        repo.join(file),
-        format!(
-            "{message}
-"
-        ),
-    )
-    .expect("change a file");
+    fs::write(repo.join(file), format!("{message}\n")).expect("change a file");
     git(repo, &["add", "-A"]);
     d.app.refresh_incremental();
     d.run_until("the change to be staged", |app| {
@@ -213,14 +206,7 @@ fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palet
             );
             // Refused by the hook: kept all the same.
             fs::write(repo.join(".git/block"), "").expect("block commits");
-            commit_typed(
-                &mut d,
-                &repo,
-                "two.txt",
-                "Second, refused
-
-Its body",
-            );
+            commit_typed(&mut d, &repo, "two.txt", "Second, refused\n\nIts body");
             assert!(d.app.inspector_state.commit_error.is_some());
             let file = ctrlgit_core::commit_message::MessageHistory::default_path();
             d.run_until("the history to be saved", |_| {
@@ -266,12 +252,7 @@ Its body",
             let saved = ctrlgit_core::commit_message::MessageHistory::load(&file);
             assert_eq!(
                 saved.messages(&d.app.repo_root),
-                [
-                    "Second, refused
-
-Its body",
-                    "First message"
-                ]
+                ["Second, refused\n\nIts body", "First message"]
             );
 
             d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");
@@ -286,6 +267,122 @@ Its body",
             d.run_until("the cleared history to be saved", |_| {
                 fs::read_to_string(&file).is_ok_and(|text| !text.contains("First message"))
             });
+        }
+    );
+}
+
+/// As GitHub Desktop and GitKraken: the person button of the commit box finds the repository's
+/// authors as a name is typed (read on a thread, not yourself) and adds a `Co-authored-by`
+/// trailer, once; `Name <email>` typed by hand too; and the palette lists them.
+#[test]
+fn e2e_co_authors_are_found_as_typed_and_added_as_trailers() {
+    run_isolated!(
+        "e2e_co_authors_are_found_as_typed_and_added_as_trailers",
+        |area| {
+            let repo = fixture_repo(area);
+            for (name, email) in [
+                ("Ada Lovelace", "ada@example.com"),
+                ("Bob", "bob@example.com"),
+            ] {
+                git(
+                    &repo,
+                    &[
+                        "-c",
+                        &format!("user.name={name}"),
+                        "-c",
+                        &format!("user.email={email}"),
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        "work",
+                    ],
+                );
+            }
+            let mut d = Driver::open_trusted(&repo);
+            open_working_changes(&mut d.app);
+            d.settle();
+            let button = "Add a Co-Author (Co-authored-by)";
+            d.click_label(button);
+            d.run_until("the authors to be read", |app| {
+                app.inspector_state.coauthors_of(&app.repo_root).is_some()
+            });
+            d.settle();
+            assert!(
+                d.has("Ada Lovelace <ada@example.com>"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.has("CtrlGit UI E2E <ui-e2e@example.invalid>"),
+                "yourself is not offered"
+            );
+            d.type_text("ada");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.commit_description,
+                "Co-authored-by: Ada Lovelace <ada@example.com>"
+            );
+
+            // Typed by hand.
+            d.click_label(button);
+            d.settle();
+            d.type_text("Bea <bea@example.org>");
+            d.settle();
+            d.click_label("Add Bea <bea@example.org>");
+            assert_eq!(
+                d.app.inspector_state.commit_description,
+                "Co-authored-by: Ada Lovelace <ada@example.com>\nCo-authored-by: Bea <bea@example.org>"
+            );
+
+            // The palette lists them, most commits first; one already there is not added twice.
+            d.app.execute_palette_command(PaletteCommand::AddCoAuthor);
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .commit_description
+                    .matches("Co-authored-by: Ada Lovelace")
+                    .count(),
+                1
+            );
+
+            // Committed: git reads them as trailers.
+            git(&repo, &["add", "-A"]);
+            d.app.refresh_incremental();
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            let staged = d
+                .app
+                .repo_state
+                .as_ref()
+                .map_or(0, |r| r.working.staged.len());
+            d.app.inspector_state.commit_message = "Pair on the parser".into();
+            d.settle();
+            let s = if staged == 1 { "" } else { "s" };
+            d.click_label(&format!("Commit changes to {staged} file{s}"));
+            d.run_until("the commit", |app| {
+                app.local_jobs_pending == 0 && app.inspector_state.commit_description.is_empty()
+            });
+            assert_eq!(
+                git_stdout(
+                    &repo,
+                    &[
+                        "log",
+                        "-1",
+                        "--format=%(trailers:key=Co-authored-by,valueonly)"
+                    ]
+                )
+                .trim()
+                .replace("\r\n", "\n"),
+                "Ada Lovelace <ada@example.com>\nBea <bea@example.org>"
+            );
         }
     );
 }

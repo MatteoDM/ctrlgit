@@ -269,6 +269,7 @@ impl CtrlGitApp {
                                     self.copy_commit_link(ui.ctx(), &hash);
                                 }
                                 InspectorAction::OpenLink(url) => self.open_web_link(url),
+                                InspectorAction::LoadCoauthors => self.load_coauthors(false),
                                 InspectorAction::ShowGitConsole => {
                                     self.console_state.is_open = true;
                                     self.terminal_state.is_open = false;

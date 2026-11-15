@@ -1,5 +1,6 @@
 //! The commit template (`commit.template`): read with the repository's identity, in process and
-//! with git alike, as `git commit` resolves and strips it; and written by Settings.
+//! with git alike, as `git commit` resolves and strips it; and written by Settings. Also the
+//! authors offered as co-authors.
 
 use ctrlgit_core::commit_message::{CommitTemplate, set_commit_template};
 use ctrlgit_core::config::AppConfig;
@@ -169,4 +170,58 @@ fn settings_write_the_template_where_asked_and_refuse_a_missing_file() {
     set_commit_template(root, false, "").expect("remove the template");
     assert!(!local("commit.template"));
     set_commit_template(root, false, "  ").expect("nothing to remove");
+}
+
+#[test]
+fn the_co_authors_offered_are_the_repository_s_authors_as_mailmap_names_them() {
+    let repo = TestRepo::new("authors");
+    let commit = |name: &str, email: &str| {
+        git(
+            repo.path(),
+            &[
+                "-c",
+                &format!("user.name={name}"),
+                "-c",
+                &format!("user.email={email}"),
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "work",
+            ],
+        );
+    };
+    commit("Ada", "ada@example.com");
+    commit("Bob", "bob@example.com");
+    commit("ada", "ada@old.example.com");
+    // `.mailmap` gives one name and email to both of Ada's.
+    std::fs::write(
+        repo.path().join(".mailmap"),
+        "Ada Lovelace <ada@example.com> <ada@old.example.com>\nAda Lovelace <ada@example.com>\n",
+    )
+    .expect("write .mailmap");
+    git(repo.path(), &["checkout", "-q", "-b", "side"]);
+    commit("Cy", "cy@example.com");
+    git(repo.path(), &["checkout", "-q", "main"]);
+
+    let authors = ctrlgit_core::commit_message::repository_authors(repo.root(), 100)
+        .expect("read the authors");
+    let idents: Vec<String> = authors.iter().map(|a| a.ident()).collect();
+    assert_eq!(idents[0], "Ada Lovelace <ada@example.com>", "{idents:?}");
+    assert_eq!(authors[0].commits, 2);
+    assert!(idents.contains(&"Bob <bob@example.com>".to_string()));
+    assert!(
+        idents.contains(&"Cy <cy@example.com>".to_string()),
+        "the other branches too"
+    );
+    // The limit: only the last commits are read.
+    let last = ctrlgit_core::commit_message::repository_authors(repo.root(), 1).expect("read");
+    assert_eq!(last.len(), 1);
+
+    let empty = TestRepo::new("no_commits");
+    assert!(
+        ctrlgit_core::commit_message::repository_authors(empty.root(), 100)
+            .expect("no commit is no author")
+            .is_empty()
+    );
 }
