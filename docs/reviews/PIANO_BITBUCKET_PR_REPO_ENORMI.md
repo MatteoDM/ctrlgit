@@ -1,6 +1,6 @@
 # Piano: Bitbucket nelle PR e nella CI, creare la PR nell'app, letture in process sui repository enormi
 
-Stato: **in corso**, fasi 1, 2 e 3 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
+Stato: **in corso**, fasi 1–4 fatte (scritto il 15 novembre 2026, su `main` a `64965fa`). Una fase = un commit
 su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, sezione 1).
 
 | Fase | Stato |
@@ -8,7 +8,7 @@ su `main`. Sono le tre voci ad alta priorità della roadmap (`docs/ROADMAP.md`, 
 | 1 | fatta: Bitbucket Cloud e Data Center riconosciuti come forge (nome, forma degli URL, server degli account di Settings anche per GHE / GitLab SM / Azure Server); elenco PR con stati e pagine, checkout (DC `refs/pull-requests`, Cloud branch sorgente o fork), pagina web di creazione, nota "serve un account" (15 novembre 2026) |
 | 2 | fatta: CI di Bitbucket Cloud (commit statuses, Pipelines compreso) e Data Center (build-status 1.0, ripiego sui `builds` del repository) con `HostingApi` e l'account delle PR; STOPPED/CANCELLED falliti, UNKNOWN neutro; paginazione, 100 check al massimo; 50 commit l'ora senza token su Cloud; hash corto delle PR di Cloud completato in process (15 novembre 2026) |
 | 3 | fatta: `forge::create_pull_request` via REST con l'account di Settings per GitHub/GHE, GitLab/SM, Azure/Server, Bitbucket Cloud/DC (bozza, fork tranne Azure, PR già aperta restituita, errori parlanti, scope di GitLab detti prima dell'invio); `propose_pull_request` (titolo e descrizione dai commit e dai template, letti in process); `branch_publication` per *Publish and Create* (15 novembre 2026) |
-| 4 | da fare: finestra *Create Pull Request* (UI) |
+| 4 | fatta: finestra *Create Pull Request* (*Create Merge Request* su GitLab) dal menu di ogni branch, dal trascinamento e dalla palette; base con ricerca, titolo e descrizione proposti, template, bozza, contatore di Azure; *Publish and Create* con il push del repository; prerequisiti detti all'apertura; annullabile; link e *Open in Browser*, elenco PR riletto; *Open on Web* dentro la finestra (15 novembre 2026) |
 | 5 | da fare: status in process con `skip-worktree` (checkout sparse senza indice sparse), con le misure |
 | 6 | da fare: status in process con indice sparse (se la fase 5 dice che conviene) |
 | 7 | da fare: fsmonitor e untracked cache nelle letture in process (se la fase 5 dice che conviene) |
@@ -315,6 +315,62 @@ Nessuna domanda a Matteo: ogni scelta ha un precedente in GitHub, GitLab, Azure 
 stesso servizio; scelta tra `templates`; contatore dei 4 000 caratteri su Azure; a PR creata o
 `already_open`, link e *Open in Browser*.
 
+### Decisioni prese per la fase 4 (15 novembre 2026)
+
+Nessuna domanda a Matteo: ogni scelta ha un precedente in GitKraken, VS Code o GitHub Desktop.
+
+1. **La finestra sostituisce l'apertura nel browser** nel menu del branch, nel trascinamento e
+   nella palette, come in GitKraken (modulo nell'app dal menu e dal trascinamento) e nell'estensione
+   di VS Code; *Open on Web* resta dentro la finestra, con gli stessi branch, per chi preferisce la
+   pagina del servizio (GitHub Desktop apre solo il browser). Il vecchio secondo passo della palette
+   ("in quale branch?") è tolto: la base si sceglie nella finestra.
+2. **Dove si apre**: menu di **ogni** branch locale di un repository su un servizio (prima solo dei
+   branch pubblicati: ora un branch non pubblicato si pubblica dalla finestra), il trascinamento di
+   un branch su un altro (*Create Pull Request ('a' → 'b')…*, con quella base già scelta; una base
+   locale diventa il suo branch remoto) e *Git: Create Pull Request…* della palette per il branch
+   corrente (il prefisso `Branch:` del piano non esiste tra i `TITLE_PREFIXES`; il titolo resta).
+   **Nessun pulsante nella toolbar** né nell'intestazione PULL REQUESTS (il suo unico pulsante è
+   Refresh): GitHub Desktop la mette nel menu Branch, GitKraken nel menu del branch.
+3. **Base**: tutti i branch remoti dei remoti riconosciuti come servizio, `upstream` per primo
+   (flusso dei fork), poi il remoto della testa, poi `origin`; in ognuno `main`/`master`, poi
+   `develop`/`dev`, poi in ordine alfabetico. Ricerca con `fuzzy_search`, rifatta solo quando cambia
+   il filtro; righe con `show_rows`. Il repository della base è il destinatario; se il remoto della
+   testa è un altro repository dello stesso servizio, quello è `head_repo` (fork).
+4. **Titolo e descrizione**: dalla proposta della fase 3; una proposta che arriva dopo che l'utente
+   ha scritto non sostituisce il testo. Cambiare template sostituisce la descrizione con quel
+   template (le variabili di GitLab sono riempite solo nel template predefinito, come le restituisce
+   il core).
+5. **Publish and Create** (decisione 3 del piano): `NotPublished` → push sul remoto che `git push`
+   sceglie (`ops::push_remote`, letto con la proposta) con `-u`; `UpstreamGone` → push sul nome
+   dell'upstream con `-u`; `Ahead` → push sull'upstream; **divergente** (`behind > 0` e avanti) →
+   nessun push, la finestra dice di fare pull; `Published { behind }` → si crea senza push (il server
+   ha già tutto). Il push è `ops::push_branch_to` sulla coda del repository con
+   `run_git_action_async` (hook, credenziali, *Cancel* della barra e della finestra); il suo esito
+   torna alla finestra (`create_pr_published`), che resta aperta su un errore o un annullamento.
+6. **Prerequisiti all'apertura**, con il pulsante che li risolve: nessun account / token senza
+   permesso → **Add Account…** (Settings → Cloud & Forge Integrations, la finestra si chiude); Azure
+   da un fork; nessun commit da proporre; titolo vuoto; descrizione oltre 4 000 caratteri su Azure
+   (contatore accanto a *Draft*). Il pulsante principale resta disabilitato con il motivo nel
+   tooltip. *Create* anche con Ctrl+Invio.
+7. **Annullamento**: *Cancel* durante il push chiama `cancel_repo_work`; durante la richiesta
+   imposta il flag di `HostingApi::with_cancel` (curl si ferma). Chiudere la finestra annulla la
+   richiesta in corso; Esc non la chiude mentre qualcosa gira.
+8. **A PR creata**: numero e link, **Open in Browser**, stato nella barra, elenco PR della sidebar
+   riletto (`load_pull_requests_async`). Già aperta: "A pull request for these branches was already
+   open: #N".
+9. **Trovato dai test**: un messaggio lungo andava a capo sopra *Add Account…* (ora il pulsante sta
+   sotto); nella finestra vera le etichette From/Into/Title/Template erano centrate e *Description*
+   a sinistra (ora tutte a sinistra).
+10. **Server degli account in memoria (difetto della fase 1, trovato ragionando mentre si cercava un
+    test instabile)**: `load_config_checked` sostituiva i server in memoria anche quando non riusciva
+    a leggere il file (su Windows una lettura durante il rename di un salvataggio dà un errore di
+    condivisione: restavano i valori predefiniti, senza account) e quando un salvataggio era
+    avvenuto dopo l'inizio della lettura (rimetteva la versione vecchia). Ora una lettura illeggibile
+    non li tocca, e un contatore dei salvataggi sotto lock fa vincere sempre il salvataggio più
+    recente. Test `tests/config_forge_hosts.rs` per il primo caso; il secondo non ha un test
+    deterministico. Non è la causa del test instabile, che era il server finto: rispondeva 200
+    anche alle richieste di git, e il fetch in background con `--prune` cancellava `origin/main`.
+
 ## 6. Punti aperti
 
 - I token di Git Credential Manager: su GitHub (`repo`) bastano per creare una PR; su GitLab no
@@ -350,6 +406,14 @@ stesso servizio; scelta tra `templates`; contatore dei 4 000 caratteri su Azure;
 - (fase 3) Azure DevOps: PR da un fork non create (serve `forkSource` con l'id del repository);
   template per branch con `/` nel nome (`release/1.0`) non riconosciuti; `api-version=6.0`, come
   elenco PR e CI, esclude Azure DevOps Server 2019.
+- (fase 4) Non provata con un account vero: la creazione è verificata solo contro server finti (e2e
+  con GitHub Enterprise e GitLab finti, push su un repository bare locale). Da fare in fase 8 se c'è
+  un account di prova.
+- (fase 4) Nessuna scelta del remoto di destinazione oltre alla lista delle basi (che comprende
+  tutti i remoti); un fork su un altro servizio o host del remoto della testa non è proposto come
+  `head_repo` (resta vuoto: la PR punterebbe a un branch dello stesso repository).
+- (fase 4) Il push di *Publish and Create* rifiutato non apre *Push Rejected* (che è per il branch
+  corrente): la finestra dice di fare pull.
 - (fase 3) GitHub: gli scope di un token classico si saprebbero prima dell'invio dall'header
   `X-OAuth-Scopes`, che `curl_request` non restituisce (servirebbe `%header{}` di curl 7.84+).
 - (fase 2) Un DC con molte build esterne: il segno apre la pagina del commit su Bitbucket, mai

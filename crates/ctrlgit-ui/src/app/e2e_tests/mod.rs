@@ -1533,6 +1533,7 @@ mod jobs;
 mod large_repos;
 mod layout;
 mod palette;
+mod pull_request_window;
 mod remotes;
 mod repo_management;
 mod repos;

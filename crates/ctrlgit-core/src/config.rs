@@ -1766,6 +1766,11 @@ pub fn remove_secrets_from_files(path: &Path) {
 /// file don't overwrite each other.
 static CONFIG_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How many times the settings were saved, under its lock: a read remembers the servers of the
+/// accounts only when no save came after it started (a background read of the file as it was
+/// before a new account was saved would otherwise forget the account's server).
+static SAVES: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
 /// Extracts the `(schema_version, app_version)` recorded in a raw JSON config string.
 /// Legacy files without `ctrlgit.configVersion` return schema version `1`.
 fn inspect_raw_versions(content: &str) -> Option<(u32, Option<String>)> {
@@ -1792,6 +1797,7 @@ pub fn load_config() -> AppConfig {
 /// [`load_config`], and what it could not keep of the file, if anything. The file as it was
 /// goes to a backup next to it before the next save rewrites it.
 pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
+    let saves_before = *SAVES.lock().unwrap_or_else(|e| e.into_inner());
     let path = get_config_path();
     let (mut config, problem) = match fs::read(&path) {
         Ok(bytes) => read_config_file(&path, bytes),
@@ -1816,8 +1822,16 @@ pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
         }
     };
     config.sanitize();
-    // The servers of the accounts, for the remotes' services: read from memory from now on.
-    crate::forge::remember_forge_hosts(&config.integrations);
+    // The servers of the accounts, for the remotes' services: read from memory from now on. A
+    // file that could not be read (on Windows, read while a save renames it into place) gave
+    // only the defaults: the servers known stay, or every company remote would lose its service
+    // until the next save.
+    if !problem.as_ref().is_some_and(|p| p.unreadable) {
+        let saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+        if *saves == saves_before {
+            crate::forge::remember_forge_hosts(&config.integrations);
+        }
+    }
     (config, problem)
 }
 
@@ -1879,7 +1893,11 @@ fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
 /// Saves `config` in `config.json`, and its secrets in the keychain ([`crate::secrets::save`]).
 pub fn save_config(config: &AppConfig) -> AppResult<()> {
     crate::secrets::save(config);
-    crate::forge::remember_forge_hosts(&config.integrations);
+    {
+        let mut saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+        *saves += 1;
+        crate::forge::remember_forge_hosts(&config.integrations);
+    }
     let path = get_config_path();
     let json = export_config_to_string(config)?;
     let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());

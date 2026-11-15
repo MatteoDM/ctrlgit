@@ -635,7 +635,7 @@ impl CtrlGitApp {
                 self.open_export_archive_prompt(&name);
             }
             BranchAction::Delete(name) => self.delete_local_branch(name),
-            BranchAction::CreatePullRequest(head) => self.open_pull_request_pick(head),
+            BranchAction::CreatePullRequest(head) => self.open_create_pull_request(&head, None),
             BranchAction::Compare { base, head } => {
                 self.compare_base = base;
                 self.compare_target = head;
@@ -726,7 +726,7 @@ impl CtrlGitApp {
                 self.checkout_branch(&remote_branch);
             }
             DropAction::CreatePullRequest { head, base } => {
-                self.create_pull_request_web(&head, &base);
+                self.open_create_pull_request(&head, Some(&base));
             }
         }
     }
@@ -839,48 +839,6 @@ impl CtrlGitApp {
         items
     }
 
-    /// Asks which branch a pull request of `head` goes into (the palette's second step).
-    fn open_pull_request_pick(&mut self, head: String) {
-        let items = self.pull_request_base_items(&head);
-        let title = format!("Create a pull request of '{head}' into");
-        self.pull_request_head = Some(head);
-        self.command_palette
-            .open_pick(PickKind::PullRequestBase, title, items);
-    }
-
-    /// The branches a pull request of `head` can go into: the remote branches first, the usual
-    /// targets (`main`, `master`, `develop`) at the top, then the local ones.
-    fn pull_request_base_items(&self, head: &str) -> Vec<PickItem> {
-        let current = head.to_string();
-        let upstream = self.repo_state.as_ref().and_then(|repo| {
-            repo.branches
-                .iter()
-                .find(|b| b.name == head)
-                .and_then(|b| b.upstream.as_ref().map(|u| u.name.clone()))
-        });
-        let mut items: Vec<PickItem> = self
-            .branch_pick_items(false, true)
-            .into_iter()
-            .filter(|item| Some(&item.value) != upstream.as_ref())
-            .collect();
-        let rank = |item: &PickItem| {
-            let name = item.value.rsplit('/').next().unwrap_or(&item.value);
-            match name {
-                "main" | "master" => 0,
-                "develop" | "dev" => 1,
-                _ => 2,
-            }
-        };
-        items.sort_by_key(rank);
-        items.extend(
-            self.branch_pick_items(true, false)
-                .into_iter()
-                .filter(|item| item.value != current),
-        );
-        items.retain(|item| item.value != current);
-        items
-    }
-
     /// A pull in `mode`, whatever Settings → Pull mode says.
     fn pull_with(&mut self, mode: PullMode) {
         let (_, options) = self.configured_pull();
@@ -939,13 +897,6 @@ impl CtrlGitApp {
                 self.handle_branch_action(ctx, BranchAction::RebaseCurrentOnto(value))
             }
             PickKind::DeleteBranch => self.delete_local_branch(value),
-            PickKind::PullRequestBase => {
-                let head = self
-                    .pull_request_head
-                    .take()
-                    .unwrap_or_else(|| self.current_branch_name());
-                self.create_pull_request_web(&head, &value);
-            }
             PickKind::OpenRecent => self.open_repository(value),
             PickKind::TakeFileFrom => {
                 if let Some(path) = self.take_file_path.take() {
@@ -1010,7 +961,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::CreatePullRequest => {
                 let head = self.current_branch_name();
-                self.open_pull_request_pick(head);
+                self.open_create_pull_request(&head, None);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),

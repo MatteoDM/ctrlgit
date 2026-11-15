@@ -408,9 +408,9 @@ fn e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box() {
 }
 
 #[test]
-fn e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked() {
+fn e2e_a_branch_opens_the_create_pull_request_window_from_its_menu_and_the_palette() {
     run_isolated!(
-        "e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked",
+        "e2e_a_branch_opens_the_create_pull_request_window_from_its_menu_and_the_palette",
         |area| {
             let (_origin, me) = origin_and_clone(area, "me");
             git(&me, &["checkout", "-q", "-b", "feature"]);
@@ -419,7 +419,8 @@ fn e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked() {
             git(&me, &["commit", "-qm", "feature work"]);
             git(&me, &["push", "-q", "-u", "origin", "feature"]);
             git(&me, &["checkout", "-q", "main"]);
-            // A GitHub remote whose host never answers: nothing here goes on the network.
+            // A GitHub remote whose host never answers, and no account for it: nothing here
+            // goes on the network.
             git(
                 &me,
                 &[
@@ -436,19 +437,52 @@ fn e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked() {
             d.context_click_label("Local branch feature");
             d.settle();
             d.click_label("\u{E0A0} Create Pull Request…");
+            d.run_until("the proposal", |app| {
+                app.create_pr.as_ref().is_some_and(|w| !w.reading)
+            });
+            d.settle();
+            let window = d.app.create_pr.as_ref().expect("the window");
             assert_eq!(
-                d.app.command_palette.pick_kind,
-                Some(PickKind::PullRequestBase)
-            );
-            assert_eq!(
-                d.app.command_palette.pick_items[0].value, "origin/main",
+                window.chosen_base().map(|b| b.label()).as_deref(),
+                Some("origin/main"),
                 "the usual target first"
             );
-            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(window.title, "feature work", "one commit: its subject");
+            // No account for the server: said before trying, with the way to add one.
+            assert!(d.has("Add Account…"), "{:?}", d.visible_labels());
+            assert!(
+                d.has_text_starting_with(
+                    "GitHub Enterprise: creating a pull request needs an account"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The service's page stays one click away.
+            d.click_label("Open on Web");
             assert_eq!(
                 crate::external::take_opened(),
                 ["https://github.example.invalid/acme/widgets/compare/main...feature?expand=1"]
             );
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.create_pr.is_none(), "Esc closes it");
+
+            // A branch dropped on another one: the window opens with that base chosen.
+            d.app
+                .run_drop_action(crate::branch_menu::DropAction::CreatePullRequest {
+                    head: "feature".into(),
+                    base: "main".into(),
+                });
+            assert_eq!(
+                d.app
+                    .create_pr
+                    .as_ref()
+                    .and_then(|w| w.chosen_base())
+                    .map(|b| b.label())
+                    .as_deref(),
+                Some("origin/main"),
+                "a local base is its remote branch"
+            );
+            d.app.create_pr = None;
 
             // From the palette, for the branch checked out.
             git(&me, &["checkout", "-q", "feature"]);
@@ -456,16 +490,28 @@ fn e2e_a_published_branch_opens_its_pull_request_into_the_branch_picked() {
             d.run_until("feature checked out", current_branch_is("feature"));
             d.app
                 .execute_palette_command(PaletteCommand::CreatePullRequest);
+            d.run_until("the proposal", |app| {
+                app.create_pr.as_ref().is_some_and(|w| !w.reading)
+            });
             d.settle();
-            d.key(Key::Enter, Modifiers::NONE);
             assert_eq!(
-                crate::external::take_opened(),
-                ["https://github.example.invalid/acme/widgets/compare/main...feature?expand=1"]
+                d.app
+                    .create_pr
+                    .as_ref()
+                    .and_then(|w| w.head.local.clone())
+                    .as_deref(),
+                Some("feature")
+            );
+            d.click_label("Add Account…");
+            d.settle();
+            assert!(d.app.create_pr.is_none());
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::Integrations
             );
         }
     );
 }
-
 #[test]
 fn e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing() {
     run_isolated!(

@@ -31,8 +31,6 @@ pub enum PickKind {
     MergeIntoCurrent,
     RebaseCurrentOnto,
     DeleteBranch,
-    /// The branch a pull request of the current branch goes into.
-    PullRequestBase,
     OpenRecent,
     /// The branch or tag a file is taken from (*Take File from Branch…*).
     TakeFileFrom,

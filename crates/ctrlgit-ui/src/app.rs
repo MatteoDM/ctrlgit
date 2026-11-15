@@ -784,9 +784,8 @@ pub struct CtrlGitApp {
     pub open_first_file_on_detail: bool,
     /// Wakes the window when a background read finishes, instead of waiting for the next poll.
     pub repaint: egui::Context,
-    /// The branch whose pull request waits for the branch it goes into (the palette's second
-    /// step, from a branch's menu or the palette).
-    pull_request_head: Option<String>,
+    /// The *Create Pull Request* window, while open (`app/create_pull_request.rs`).
+    pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
     /// A *Save This Version As…* waiting for its place (`app/restore_file.rs`).
@@ -1247,7 +1246,7 @@ impl CtrlGitApp {
             commit_detail_loading: None,
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
-            pull_request_head: None,
+            create_pr: None,
             take_file_path: None,
             save_version_pick: None,
             git_check: git_check::GitCheck::default(),
@@ -4089,6 +4088,7 @@ impl eframe::App for CtrlGitApp {
                             && !self.command_palette.is_open
                             && !self.clone_repo_modal.is_open
                             && self.large_repo.sparse_window.is_none()
+                            && self.create_pr.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         if let Some(action) =
                             render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
@@ -4345,6 +4345,7 @@ impl eframe::App for CtrlGitApp {
         }
 
         self.render_sparse_window(&ctx);
+        self.render_create_pr_window(&ctx);
         let repo_action =
             self.clone_repo_modal
                 .render(&ctx, &mut self.config, &mut self.settings_state);
@@ -5648,6 +5649,7 @@ mod ci_status;
 mod click_reads;
 mod compare_view;
 mod conflicts;
+mod create_pull_request;
 mod diffs;
 mod git_check;
 mod graph_search;

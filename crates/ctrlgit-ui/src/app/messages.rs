@@ -700,6 +700,10 @@ impl CtrlGitApp {
                 ctx.request_repaint();
                 continue;
             }
+            // *Publish and Create*: the window goes on with the request, or says why not.
+            if label == create_pull_request::PUBLISH_FOR_PULL_REQUEST {
+                self.create_pr_published(&result);
+            }
             // What a stash brought back is a working-tree change: show the changes, not the
             // stash details still selected (its untracked files would otherwise seem missing).
             // Conflicts make git fail, and they are working-tree changes to resolve too.

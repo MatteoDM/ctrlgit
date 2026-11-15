@@ -55,6 +55,7 @@ impl CtrlGitApp {
                             && !self.command_palette.is_open
                             && !self.clone_repo_modal.is_open
                             && self.large_repo.sparse_window.is_none()
+                            && self.create_pr.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
                         let action = render_inspector(
                             ui,
@@ -374,6 +375,7 @@ impl CtrlGitApp {
                     && !self.command_palette.is_open
                     && !self.clone_repo_modal.is_open
                     && self.large_repo.sparse_window.is_none()
+                            && self.create_pr.is_none()
                     && !egui::Popup::is_any_open(ui.ctx());
                 if let Some(action) = crate::bisect_panel::render_bisect_view(
                     ui,
@@ -1173,6 +1175,7 @@ impl CtrlGitApp {
                 let keyboard = self.prompt_modal.is_none()
                     && !self.clone_repo_modal.is_open
                     && self.large_repo.sparse_window.is_none()
+                            && self.create_pr.is_none()
                     && !self.command_palette.is_open;
                 self.graph_state.show_avatars = self.config.graph_avatars;
                 if let Some(action) = render_graph_canvas(

@@ -133,7 +133,7 @@ impl DropAction {
                 format!("\u{E182} Check out '{local_name}' (tracking '{remote_branch}')")
             }
             DropAction::CreatePullRequest { head, base } => {
-                format!("\u{E288} Create Pull Request ('{head}' → '{base}')")
+                format!("\u{E288} Create Pull Request ('{head}' → '{base}')…")
             }
         }
     }
@@ -1030,12 +1030,9 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             );
         }
     }
-    // A published branch on GitHub, GitLab, Bitbucket or Azure DevOps: its pull request.
-    let published = branch
-        .upstream
-        .as_ref()
-        .is_some_and(|upstream| !upstream.gone);
-    if published && has_forge_remote(repo) {
+    // A branch of a repository on GitHub, GitLab, Bitbucket or Azure DevOps: its pull request
+    // (a branch the server lacks is published first, from the window).
+    if has_forge_remote(repo) {
         item(
             ui,
             "\u{E0A0} Create Pull Request…".into(),

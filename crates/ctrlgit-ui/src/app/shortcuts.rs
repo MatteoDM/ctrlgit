@@ -18,6 +18,7 @@ impl CtrlGitApp {
             && !self.command_palette.is_open
             && !self.clone_repo_modal.is_open
             && self.large_repo.sparse_window.is_none()
+            && self.create_pr.is_none()
             && !egui::Popup::is_any_open(&ctx);
         let lists_have_keys = !typing && nothing_on_top;
         // F7 types nothing, so the merge tool takes it from its output and its find bar too.
@@ -363,6 +364,8 @@ impl CtrlGitApp {
                 self.command_palette.close();
             } else if self.large_repo.sparse_window.is_some() {
                 self.large_repo.sparse_window = None;
+            } else if self.create_pr.is_some() {
+                // The window takes its own Esc: it stays while a push or a request runs.
             } else if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {

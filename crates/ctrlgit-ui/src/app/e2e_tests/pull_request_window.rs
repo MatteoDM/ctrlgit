@@ -1,0 +1,507 @@
+//! The *Create Pull Request* window against a hosting service on 127.0.0.1: what it proposes,
+//! the request it sends, a pull request already open, *Publish and Create* through a local bare
+//! repository, cancelling, and what it says before trying. No request leaves the machine.
+
+use super::*;
+use crate::modals::create_pull_request::CreatePrPhase;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::{Arc, Mutex};
+
+/// A request the server got: `METHOD /path HTTP/1.1`, its `Authorization` and its body.
+#[derive(Debug, Clone)]
+struct Asked {
+    line: String,
+    authorization: String,
+    body: String,
+}
+
+/// A hosting service's REST API on 127.0.0.1: each request is answered by `answer(line, body)`
+/// with a status, a JSON body and a delay in milliseconds, on a thread of its own.
+struct FakeForge {
+    base: String,
+    asked: Arc<Mutex<Vec<Asked>>>,
+}
+
+impl FakeForge {
+    fn start(answer: impl Fn(&str, &str) -> (u16, String, u64) + Send + Sync + 'static) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let answer = Arc::new(answer);
+        let record = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let (record, answer) = (record.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+                    let mut first = String::new();
+                    let _ = reader.read_line(&mut first);
+                    let (mut length, mut authorization) = (0usize, String::new());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(value) = lower.strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                        if lower.starts_with("authorization:") {
+                            authorization = line["authorization:".len()..].trim().to_string();
+                        }
+                        line.clear();
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let body = String::from_utf8_lossy(&body).into_owned();
+                    let first = first.trim().to_string();
+                    // Not a git server: git's own requests (the background fetch) fail, so
+                    // `--prune` never takes an empty answer for a remote without branches.
+                    let (status, json, delay) = if first.contains(".git/") {
+                        (404, "{}".to_string(), 0)
+                    } else {
+                        answer(&first, &body)
+                    };
+                    record.lock().unwrap().push(Asked {
+                        line: first,
+                        authorization,
+                        body,
+                    });
+                    std::thread::sleep(Duration::from_millis(delay));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                        json.len()
+                    );
+                });
+            }
+        });
+        Self { base, asked }
+    }
+
+    /// The requests whose line starts with `start` (`POST /api/v3/…`).
+    fn asked(&self, start: &str) -> Vec<Asked> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.line.starts_with(start))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A clone whose `origin` is `project` on the service at `server` for reads and the web, and
+/// the local bare repository for pushes; an account of `kind` for the server in Settings.
+fn repo_on_service(
+    area: &Path,
+    server: &str,
+    project: &str,
+    kind: ctrlgit_core::hosting::HostingKind,
+) -> (PathBuf, PathBuf, Driver) {
+    let (origin, me) = origin_and_clone(area, "me");
+    git(
+        &me,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("{server}/{project}.git"),
+        ],
+    );
+    git(
+        &me,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            origin.to_str().expect("UTF-8"),
+        ],
+    );
+    // The driver opens once the working tree has a change to show.
+    fs::write(
+        me.join("a.txt"),
+        "changed
+",
+    )
+    .expect("edit a.txt");
+    let mut d = Driver::open(&me);
+    d.app.config.forge_ci_status = false;
+    d.app
+        .config
+        .integrations
+        .custom_hosts
+        .push(ctrlgit_core::config::ForgeAccountConfig {
+            host: server.to_string(),
+            username: "ada".to_string(),
+            token: "srv-token".to_string(),
+            kind: Some(kind),
+            ..Default::default()
+        });
+    ctrlgit_core::config::save_config(&d.app.config).expect("save the account");
+    d.app.refresh_state();
+    d.settle_until_still();
+    (origin, me, d)
+}
+
+/// Waits until the sidebar has read the pull request list, so nothing behind a dialog changes
+/// while the dialog's own texts are checked.
+fn wait_for_the_pull_request_list(d: &mut Driver) {
+    d.run_until("the pull request list", |app| {
+        app.sidebar_state.pull_requests_loaded && !app.sidebar_state.pull_requests_loading
+    });
+    d.settle_until_still();
+}
+
+fn wait_for_proposal(d: &mut Driver) {
+    d.run_until("the proposal", |app| {
+        app.create_pr.as_ref().is_some_and(|w| !w.reading)
+    });
+    d.settle();
+}
+
+fn wait_until_done(d: &mut Driver) {
+    d.run_until("the pull request", |app| {
+        app.create_pr.as_ref().is_some_and(|w| {
+            matches!(w.phase, CreatePrPhase::Done(_) | CreatePrPhase::Editing) && w.answer.is_none()
+        })
+    });
+    d.settle();
+}
+
+const CREATED: &str =
+    r#"{"number":12,"html_url":"https://ghe.example.invalid/acme/app/pull/12","draft":true}"#;
+
+#[test]
+fn e2e_a_pull_request_is_proposed_from_the_commits_and_the_template_and_created_on_the_server() {
+    run_isolated!(
+        "e2e_a_pull_request_is_proposed_from_the_commits_and_the_template_and_created_on_the_server",
+        |area| {
+            let posts = Arc::new(Mutex::new(0usize));
+            let counted = posts.clone();
+            let server = FakeForge::start(move |line, _| {
+                if line.starts_with("POST /api/v3/repos/acme/app/pulls") {
+                    let mut posts = counted.lock().unwrap();
+                    *posts += 1;
+                    if *posts == 1 {
+                        return (201, CREATED.to_string(), 0);
+                    }
+                    // The second time GitHub says it exists: the open one is returned.
+                    return (
+                        422,
+                        r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for acme:feature."}]}"#.to_string(),
+                        0,
+                    );
+                }
+                if line.starts_with("GET /api/v3/repos/acme/app/pulls?state=open&head=") {
+                    return (200, format!("[{CREATED}]"), 0);
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (_origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            // The template is on the base; two commits on the branch.
+            git(&me, &["checkout", "-q", "main"]);
+            fs::create_dir_all(me.join(".github")).unwrap();
+            fs::write(
+                me.join(".github/pull_request_template.md"),
+                "## What\n\n## Why\n",
+            )
+            .unwrap();
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "template"]);
+            git(&me, &["push", "-q", "origin", "main"]);
+            git(&me, &["checkout", "-q", "-b", "feature"]);
+            for (file, subject) in [("one.txt", "First step"), ("two.txt", "Second step")] {
+                fs::write(me.join(file), file).unwrap();
+                git(&me, &["add", file]);
+                git(&me, &["commit", "-qm", subject]);
+            }
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            wait_for_the_pull_request_list(&mut d);
+            let before = d.texts.clone();
+
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            assert!(d.has("Create Pull Request"), "{:?}", d.visible_labels());
+            {
+                let window = d.app.create_pr.as_ref().unwrap();
+                assert_eq!(
+                    window.title, "Feature",
+                    "several commits: the branch's name"
+                );
+                assert_eq!(window.body, "## What\n\n## Why", "the template wins");
+                assert_eq!(window.commits, Some((2, false)));
+                assert_eq!(window.problem, None, "the account answers for the server");
+            }
+            assert!(d.has("pull_request_template"), "the template is named");
+            assert!(
+                d.has("2 commits of 'feature' into 'origin/main'"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+            d.click_label("Draft");
+            d.click_label("Create Pull Request");
+            wait_until_done(&mut d);
+            assert!(
+                d.has("Created draft pull request #12"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let sent = server.asked("POST /api/v3/repos/acme/app/pulls");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].authorization, "Bearer srv-token");
+            for field in [
+                r#""title":"Feature""#,
+                "\"body\":\"## What\\n\\n## Why\"",
+                r#""head":"feature""#,
+                r#""base":"main""#,
+                r#""draft":true"#,
+            ] {
+                assert!(sent[0].body.contains(field), "{field} in {}", sent[0].body);
+            }
+            let _ = crate::external::take_opened();
+            d.click_label("Open in Browser");
+            assert_eq!(
+                crate::external::take_opened(),
+                ["https://ghe.example.invalid/acme/app/pull/12"]
+            );
+            assert!(
+                d.app.sidebar_state.pull_requests_loading
+                    || d.app.sidebar_state.pull_requests_loaded,
+                "the sidebar's list is read again"
+            );
+            d.click_label("Close");
+            assert!(d.app.create_pr.is_none());
+
+            // Once more: the one already open is shown, not an error.
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            d.click_label("Create Pull Request");
+            wait_until_done(&mut d);
+            assert!(
+                d.has("A pull request for these branches was already open: #12"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_publish_and_create_pushes_the_branch_first_and_a_request_can_be_cancelled() {
+    run_isolated!(
+        "e2e_publish_and_create_pushes_the_branch_first_and_a_request_can_be_cancelled",
+        |area| {
+            let slow = Arc::new(Mutex::new(false));
+            let slow_now = slow.clone();
+            let server = FakeForge::start(move |line, _| {
+                if line.starts_with("POST /api/v3/repos/acme/app/pulls") {
+                    let delay = if *slow_now.lock().unwrap() { 20_000 } else { 0 };
+                    return (201, r#"{"number":3,"html_url":"https://ghe.example.invalid/acme/app/pull/3","draft":false}"#.to_string(), delay);
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            git(&me, &["checkout", "-q", "-b", "topic"]);
+            fs::write(me.join("t.txt"), "t\n").unwrap();
+            git(&me, &["add", "t.txt"]);
+            git(&me, &["commit", "-qm", "Topic work\n\nWhy it matters"]);
+            d.app.refresh_state();
+            d.run_until("topic checked out", current_branch_is("topic"));
+
+            d.context_click_label("Local branch topic");
+            d.settle();
+            d.click_label("\u{E0A0} Create Pull Request…");
+            wait_for_proposal(&mut d);
+            assert_eq!(
+                d.app.create_pr.as_ref().unwrap().head.remote,
+                "origin",
+                "git push's remote"
+            );
+            assert!(d.has("Publish and Create"), "{:?}", d.visible_labels());
+            assert!(
+                d.has_text_starting_with("'topic' is not published"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.app.create_pr.as_ref().unwrap().body, "Why it matters");
+            d.click_label("Publish and Create");
+            wait_until_done(&mut d);
+            assert!(d.has("Created pull request #3"), "{:?}", d.visible_labels());
+            // Pushed to the remote's push URL, with its upstream set (`-u`).
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "refs/heads/topic"]).trim(),
+                git_stdout(&me, &["rev-parse", "topic"]).trim()
+            );
+            assert_eq!(
+                git_stdout(&me, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).trim(),
+                "origin/topic"
+            );
+            let sent = server.asked("POST /api/v3/repos/acme/app/pulls");
+            assert_eq!(sent.len(), 1);
+            assert!(
+                sent[0].body.contains(r#""head":"topic""#),
+                "{}",
+                sent[0].body
+            );
+            d.click_label("Close");
+
+            // A request the server is slow to answer stops at Cancel; the window stays.
+            *slow.lock().unwrap() = true;
+            d.app.refresh_state();
+            d.run_until("topic's upstream to be read", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.branches
+                        .iter()
+                        .any(|b| b.name == "topic" && b.upstream.is_some())
+                })
+            });
+            d.settle_until_still();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            assert_eq!(
+                d.app.create_pr.as_ref().unwrap().create_label(),
+                "Create Pull Request",
+                "published now"
+            );
+            d.click_label("Create Pull Request");
+            // A click that starts nothing says why in the window: looked at after a few frames.
+            for _ in 0..50 {
+                d.settle();
+                if d.app
+                    .create_pr
+                    .as_ref()
+                    .is_some_and(|w| w.phase == CreatePrPhase::Creating || w.error.is_some())
+                {
+                    break;
+                }
+            }
+            {
+                let w = d.app.create_pr.as_ref().unwrap();
+                assert_eq!(
+                    w.phase,
+                    CreatePrPhase::Creating,
+                    "error {:?}, blocker {:?}, bases {:?}, remotes {:?}",
+                    w.error,
+                    w.blocker(),
+                    w.bases.len(),
+                    d.app
+                        .repo_state
+                        .as_ref()
+                        .map(|r| (r.remote_branches.len(), r.remote_details.clone()))
+                );
+            }
+            d.run_until("the server to be asked", |_| {
+                server.asked("POST /api/v3/repos/acme/app/pulls").len() == 2
+            });
+            d.click_label("Cancel");
+            wait_until_done(&mut d);
+            let window = d.app.create_pr.as_ref().expect("the window stays");
+            assert_eq!(window.phase, CreatePrPhase::Editing);
+            assert!(
+                window
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("cancelled")),
+                "{:?}",
+                window.error
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_what_stops_a_merge_request_is_said_when_the_window_opens() {
+    run_isolated!(
+        "e2e_what_stops_a_merge_request_is_said_when_the_window_opens",
+        |area| {
+            let server = FakeForge::start(|line, _| {
+                if line.starts_with("GET /api/v4/personal_access_tokens/self") {
+                    return (
+                        200,
+                        r#"{"id":1,"scopes":["read_api","read_repository"]}"#.to_string(),
+                        0,
+                    );
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (_origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "g/p",
+                ctrlgit_core::hosting::HostingKind::GitLabSelfManaged,
+            );
+            // A branch with nothing the base lacks, and a name long enough to need shortening,
+            // in a small window.
+            git(&me, &["checkout", "-q", "-b", LONG_BRANCH]);
+            git(&me, &["push", "-q", "-u", "origin", LONG_BRANCH]);
+            d.viewport = vec2(860.0, 600.0);
+            d.app.refresh_state();
+            d.run_until(
+                "the long branch checked out",
+                current_branch_is(LONG_BRANCH),
+            );
+            wait_for_the_pull_request_list(&mut d);
+            let before = d.texts.clone();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            assert_eq!(d.overlay_problems(&before), Vec::<String>::new());
+            assert!(d.has("Add Account…"), "the button stays in the window");
+            assert!(
+                d.has("Create Merge Request"),
+                "GitLab's name: {:?}",
+                d.visible_labels()
+            );
+            let window = d.app.create_pr.as_ref().unwrap();
+            assert_eq!(window.commits, Some((0, false)));
+            let blocker = window.blocker().expect("a reason");
+            assert!(
+                blocker.contains("read_api, read_repository") && blocker.contains("'api'"),
+                "{blocker}"
+            );
+            assert!(
+                d.has(&blocker),
+                "said in the window: {:?}",
+                d.visible_labels()
+            );
+            // Nothing was sent to create it.
+            assert!(server.asked("POST").is_empty());
+            // The scope fixed, what remains is said: nothing to propose.
+            let window = d.app.create_pr.as_mut().unwrap();
+            let problem = window.problem.take();
+            assert!(
+                window
+                    .blocker()
+                    .is_some_and(|b| b.contains("nothing to propose"))
+            );
+            window.problem = problem;
+            d.settle();
+            d.click_label("Add Account…");
+            d.settle();
+            assert_eq!(
+                d.app.settings_state.active_category,
+                crate::settings::SettingsCategory::Integrations
+            );
+        }
+    );
+}

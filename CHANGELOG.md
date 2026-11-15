@@ -13,6 +13,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Create pull requests in the app** (GitHub and GitHub Enterprise, GitLab and GitLab
+  Self-Managed, Bitbucket Cloud and Data Center, Azure DevOps and Azure DevOps Server).
+  *Create Pull Request…* in a branch's menu, on dropping a branch on another and in the command
+  palette opens a window (*Create Merge Request* on GitLab) with the branch it goes into,
+  searched by name, a title and a description proposed from the commits (one commit: its subject
+  and body; several: the branch's name and their subjects) or from the repository's template
+  (GitHub's, GitLab's with its variables, Azure DevOps', Bitbucket Cloud's), *Draft*, and the
+  account of Settings through the service's REST API. A branch the server lacks, or whose
+  commits it lacks, is pushed first (*Publish and Create*, `-u` when it has no upstream); a
+  pull request already open for the same branches is shown instead of an error. What stops it
+  is said when the window opens: no account (**Add Account…**), a GitLab token without `api`,
+  a fork on Azure DevOps, nothing to propose. Once created: its link, **Open in Browser**, and
+  the PULL REQUESTS section read again. **Open on Web** still opens the service's page.
 - **Bitbucket pull requests** (Bitbucket Cloud and Bitbucket Data Center). A repository on
   bitbucket.org, or on a Data Center server (its `…/scm/<project>/<repo>` clone URLs, SSH on port
   7999), lists its pull requests in the sidebar and in the *Pull Requests* dialog, in every state
@@ -87,6 +100,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - What runs in the repository (a background fetch, a push, a pull) is shown at the end of the
   toolbar with its spinner and *Cancel* in one piece: when the buttons fill the row it moves to
   the next one whole, instead of the spinner staying behind and the label starting a new row.
+- A remote on a company server of *Settings → Cloud & Forge Integrations* could lose its service
+  (no pull requests, no CI status) until the settings were saved again, when a background read of
+  the settings happened while they were being saved.
 - The scopes *Settings → Cloud & Forge Integrations* asks of a Bitbucket Cloud API token now
   include `read:pullrequest` and `write:pullrequest`: without the first the pull requests of a
   private repository can't be listed.
