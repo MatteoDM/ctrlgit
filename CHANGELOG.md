@@ -200,6 +200,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- A disabled main button of a dialog (*Create Pull Request*, *Clone*, *Commit* and the other
+  colored ones) is washed out, so it no longer looks ready to click; the reason stays in its
+  tooltip. The *Create Pull Request* window says *Publish and Create* as soon as the branch
+  needs pushing, before a base is chosen.
 - A click outside an open dialog no longer reaches what is behind it: with *Create Branch* open,
   a click on the toolbar's *Stash* stashed the changes. The dimmed backdrop now takes the clicks
   and drags outside the dialog (found by the native Linux test run).

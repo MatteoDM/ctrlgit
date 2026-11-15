@@ -43,9 +43,6 @@ Pull request e CI (dallo stesso piano):
   senza porta né path, che dall'URL SSH non si sanno.
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
-- [ ] *Create Pull Request*: il pulsante principale disabilitato si vede quasi come quello attivo
-  (blu attenuato), e prima di scegliere la base dice *Create Pull Request* anche quando la nota
-  sopra annuncia *Publish and Create* (visto nella finestra vera il 15/11/2026).
 
 Sicurezza e flusso:
 - [ ] **Discard nel cestino** (GitHub Desktop): le modifiche scartate vanno nel Cestino del

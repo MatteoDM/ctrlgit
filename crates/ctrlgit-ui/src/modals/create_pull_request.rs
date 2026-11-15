@@ -72,6 +72,18 @@ impl HeadBranch {
         }
     }
 
+    /// Whether the server lacks the branch or some of its commits, so *Publish and Create* will
+    /// push it first: known from where the branch stands, before the remote the push goes to is
+    /// read (with the proposal, once a base is chosen). A diverged branch is not pushed.
+    pub fn will_publish(&self) -> bool {
+        self.local.is_some()
+            && self.publication.as_ref().is_some_and(|p| match p.state {
+                PublishState::NotPublished | PublishState::UpstreamGone => true,
+                PublishState::Ahead { behind, .. } => behind == 0,
+                PublishState::Published { .. } => false,
+            })
+    }
+
     /// The push *Publish and Create* runs: `(local, remote, remote branch, set upstream)`, or
     /// `None` when nothing is to be pushed.
     pub fn push(&self) -> Option<(String, String, String, bool)> {
@@ -338,7 +350,8 @@ impl CreatePullRequestWindow {
     /// The label of the main button.
     pub fn create_label(&self) -> String {
         let item = self.item_name();
-        if self.head.push().is_some() {
+        // As the note above it says, before a base is chosen too.
+        if self.head.will_publish() {
             "Publish and Create".to_string()
         } else {
             format!("Create {item}")
@@ -893,6 +906,29 @@ mod tests {
         });
         assert_eq!(w.head.push(), None, "a diverged branch is not pushed");
         assert!(w.blocker().unwrap().contains("diverged"));
+        assert_eq!(w.create_label(), "Create Pull Request");
+    }
+
+    #[test]
+    fn the_button_says_publish_before_the_remote_is_known() {
+        // The remote the push goes to is read with the proposal, after a base is chosen; the
+        // note over the button already says the branch is published first.
+        for state in [
+            PublishState::NotPublished,
+            PublishState::UpstreamGone,
+            PublishState::Ahead {
+                ahead: 1,
+                behind: 0,
+            },
+        ] {
+            let mut w = window(state.clone());
+            w.head.remote.clear();
+            assert_eq!(w.head.push(), None, "{state:?}: no remote to push to yet");
+            assert_eq!(w.create_label(), "Publish and Create", "{state:?}");
+        }
+        let mut w = window(PublishState::Published { behind: 0 });
+        w.head.remote.clear();
+        assert_eq!(w.create_label(), "Create Pull Request");
     }
 
     #[test]

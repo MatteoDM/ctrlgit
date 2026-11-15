@@ -79,6 +79,15 @@ impl From<egui::Button<'static>> for ToneButton {
 impl egui::Widget for ToneButton {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let response = ui.add(self.button);
+        // Disabled, egui only fades a colored button a little, and a dialog's main action still
+        // looked ready: the fill is washed toward the window's background as well.
+        if self.colored && !response.enabled() && ui.is_rect_visible(response.rect) {
+            ui.painter().rect_filled(
+                response.rect,
+                CornerRadius::same(RADIUS),
+                ui.visuals().window_fill.gamma_multiply(0.6),
+            );
+        }
         if self.colored && response.enabled() && ui.is_rect_visible(response.rect) {
             let radius = CornerRadius::same(RADIUS);
             if response.is_pointer_button_down_on() {
