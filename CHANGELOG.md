@@ -115,6 +115,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   renames, each with the diff of just those lines, in the place of the file's history. In a
   diff of the working tree the lines are those of the last commit (the left side); lines not
   committed yet say they have no history.
+- **Range-Diff** (`git range-diff`, as GitLens): two versions of a branch, after a rebase, an
+  amend or a force push, compared commit by commit: the same, changed (with the difference
+  between the two changes, its message included), only in the old version, only in the new one.
+  *Range-Diff with Previous Version…* (the branch before its last rewrite, `<branch>@{1}`) and
+  *Range-Diff with '<upstream>'…* in a local branch's menu, and *Git: Range-Diff Current Branch
+  with Its Previous Version…* in the palette. Both versions are compared since the repository's
+  main line (`main`, `master`, `trunk` or `develop`), so the commits a rebase went over don't
+  count as new; the window lets you change the two versions and that base.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

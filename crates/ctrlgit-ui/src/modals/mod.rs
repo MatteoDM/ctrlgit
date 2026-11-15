@@ -6,6 +6,7 @@ pub mod create_pull_request;
 pub mod hosting_browser;
 pub mod init_repo;
 pub mod preferences;
+pub mod range_diff;
 pub mod sparse_checkout;
 
 pub use add_worktree::*;

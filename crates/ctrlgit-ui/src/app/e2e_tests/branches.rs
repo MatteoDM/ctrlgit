@@ -2373,3 +2373,75 @@ fn e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out() {
         },
     );
 }
+
+/// *Range-Diff* (`git range-diff`) of a branch with its version before its last rewrite: from
+/// the branch's menu and from the palette (the branch checked out).
+#[test]
+fn e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version() {
+    run_isolated!(
+        "e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version",
+        |area| {
+            let repo = fixture_repo(area);
+            // `topic`: a commit, then the same commit with another message (topic@{1} is the
+            // first one).
+            git(&repo, &["branch", "topic"]);
+            git(&repo, &["checkout", "-q", "topic"]);
+            fs::write(repo.join("t.txt"), "topic\n").expect("write t.txt");
+            git(&repo, &["add", "t.txt"]);
+            git(&repo, &["commit", "-qm", "topic work"]);
+            git(
+                &repo,
+                &["commit", "-q", "--amend", "-m", "topic work, reworded"],
+            );
+            git(&repo, &["checkout", "-q", "main"]);
+            let changed = |app: &CtrlGitApp| {
+                app.range_diff.as_ref().is_some_and(|r| {
+                    matches!(&r.window.pairs, Some(Ok(pairs))
+                        if pairs.len() == 1 && pairs[0].kind == ctrlgit_core::ops::RangeDiffKind::Changed)
+                })
+            };
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label("Local branch topic");
+            d.click_label("\u{E0A0} Range-Diff with Previous Version…");
+            d.run_until("the two versions compared", changed);
+            let window = &d.app.range_diff.as_ref().unwrap().window;
+            assert_eq!(
+                (window.old.as_str(), window.new.as_str()),
+                ("topic@{1}", "topic")
+            );
+            assert_eq!(window.base, "main", "since the main line");
+            d.settle();
+            assert!(
+                d.has("0 the same, 1 changed, 0 only in the old version, 0 only in the new one"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.range_diff.is_none());
+
+            // The palette, on the branch checked out: main's previous version is its first
+            // commit, and with no other main line the two are compared from where they part.
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("range-diff current branch");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("main compared with main@{1}", |app| {
+                app.range_diff.as_ref().is_some_and(|r| {
+                    r.window.old == "main@{1}"
+                        && r.window.base.is_empty()
+                        && matches!(&r.window.pairs, Some(Ok(pairs))
+                            if pairs.len() == 1 && pairs[0].kind == ctrlgit_core::ops::RangeDiffKind::Added)
+                })
+            });
+        }
+    );
+}

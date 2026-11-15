@@ -44,9 +44,6 @@ Box di commit:
 - [ ] **Trailer `Co-authored-by`** (GitHub Desktop, GitKraken), con gli autori del repository
   completati mentre si scrive.
 
-Storia e ricerca:
-- [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
-
 Branch e remoti:
 - [ ] **Branch impilati: `rebase --update-refs`** (GitKraken, Tower). Un rebase sposta anche i
   branch che stanno sopra; oggi restano indietro.

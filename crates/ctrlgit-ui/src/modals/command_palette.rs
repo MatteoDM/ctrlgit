@@ -217,6 +217,7 @@ pub enum PaletteCommand {
     ToggleFirstParent,
     SearchCode,
     ShowLineHistory,
+    RangeDiffPrevious,
 }
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
@@ -319,6 +320,7 @@ impl PaletteCommand {
         PaletteCommand::ToggleFirstParent,
         PaletteCommand::SearchCode,
         PaletteCommand::ShowLineHistory,
+        PaletteCommand::RangeDiffPrevious,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
@@ -493,6 +495,9 @@ impl PaletteCommand {
             }
             PaletteCommand::SearchCode => "Git: Search Code at a Commit… (git grep)",
             PaletteCommand::ShowLineHistory => "File: Show History of Selected Lines (git log -L)",
+            PaletteCommand::RangeDiffPrevious => {
+                "Git: Range-Diff Current Branch with Its Previous Version…"
+            }
         }
     }
 
@@ -665,6 +670,8 @@ impl PaletteCommand {
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
+            RangeDiffPrevious if !c.has_commits => Some(NO_COMMITS),
+            RangeDiffPrevious if !c.on_branch => Some(DETACHED),
             _ => None,
         }
     }
@@ -754,6 +761,7 @@ impl PaletteCommand {
             ToggleFirstParent => Codicon::GitMerge,
             SearchCode => Codicon::Search,
             ShowLineHistory => Codicon::History,
+            RangeDiffPrevious => Codicon::GitCompare,
         }
     }
 }

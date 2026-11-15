@@ -92,6 +92,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
 - **Top Toolbar**:
   - **Integrated Commit Search**: Instant filtering by commit subject, author, or SHA directly from the top bar.
   - **Solo Branch View**: Restrict graph view to show only commits reachable from the selected branch.
+  - **Range-Diff**: a branch against its previous version or its remote after a rebase or a force push, commit by commit (`git range-diff`), from the branch's menu or the palette.
   - **History of Lines**: the commits that changed the lines selected in a diff, a committed file or the blame (`git log -L`), each with the diff of just those lines.
   - **Search Code at a Commit**: `git grep` in the files as a commit has them, from the commit's menu or the palette, the file of the line picked shown beside the results.
   - **First-Parent History**: *View → First-Parent History* shows only each branch's own line and its merges (`git log --first-parent`, as Sublime Merge), kept for each repository.
