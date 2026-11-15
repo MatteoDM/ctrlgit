@@ -352,7 +352,13 @@ fn e2e_ci_status_marks_bitbucket_commits_and_pull_requests() {
             d.click_label(&head_mark);
             assert_eq!(crate::external::take_opened(), [commit_page]);
 
-            // A pull request whose head is feature's tip.
+            // A pull request whose head is feature's tip. The app's own read of the pull
+            // requests fails on the host that never answers: where that is quick its late
+            // answer would replace the list below with its error, between finding the mark and
+            // clicking it.
+            d.run_until("the pull requests read", |app| {
+                app.sidebar_state.pull_requests_loaded
+            });
             d.app.sidebar_state.pull_requests_loading = false;
             d.app.sidebar_state.pull_requests_error = None;
             d.app.sidebar_state.pull_requests_open = true;
