@@ -189,6 +189,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   with Its Previous Version…* in the palette. Both versions are compared since the repository's
   main line (`main`, `master`, `trunk` or `develop`), so the commits a rebase went over don't
   count as new; the window lets you change the two versions and that base.
+- **The tabs come back at startup.** The repository tabs open when CtrlGit closed open again, in
+  their order, with the same one shown; a repository given on the command line joins them and is
+  shown. A repository that is gone since is skipped, and the status bar names it. *Settings →
+  General → Startup → Reopen tabs at startup* (`ctrlgit.startup.reopenTabs`, on by default)
+  turns it off: then only the last repository opens, as before.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

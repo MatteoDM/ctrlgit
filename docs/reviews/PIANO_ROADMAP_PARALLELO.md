@@ -177,6 +177,17 @@ scelta (roadmap).
 - Filone B, build (15/11/2026): numeri assegnati dalla principale (B 252); clippy in
   `target/clippy-filone-b`, perché con clippy gli override di profilo non cambiano l'hash.
 
+- Filone D, riaprire le schede all'avvio (15/11/2026): le schede si salvano in
+  `ctrlgit.openRepoTabs` a ogni apertura o chiusura (non al frame, non all'uscita: un crash non le
+  perde), quella attiva resta `ctrlgit.lastOpenedRepo`. Un repository dato da riga di comando si
+  aggiunge alle schede e diventa quella attiva, come Fork e GitKraken che lo aprono in una scheda
+  della finestra. Un repository sparito si salta e la barra di stato lo nomina, senza toglierlo
+  da *Recent* (un disco di rete può tornare); la lista salvata si ripulisce alla prossima
+  scheda aperta o chiusa. Un repository da fidare all'avvio lascia le altre schede al loro posto.
+  Impostazione `ctrlgit.startup.reopenTabs` (accesa) in *Settings → General → Startup*; spenta,
+  come prima, solo l'ultimo repository. Nessun comando di palette: è una preferenza, e
+  *Preferences: Open Settings* porta alla pagina General.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |

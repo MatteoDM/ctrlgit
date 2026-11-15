@@ -471,6 +471,20 @@ pub(super) fn render_general_section(
         );
     }
 
+    if matches_filter(
+        filter,
+        &["startup", "start", "tabs", "reopen", "restore", "session"],
+    ) {
+        card_frame(ui, "Startup", "What CtrlGit opens when it starts", |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Reopen tabs at startup",
+                "Open the repository tabs of the last session again, in their order, with the same one shown. Off, only the last repository opens",
+                &mut config.reopen_tabs_at_startup,
+            );
+        });
+    }
+
     // Recent Repositories Management
     if matches_filter(
         filter,

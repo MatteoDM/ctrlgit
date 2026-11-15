@@ -275,6 +275,88 @@ fn e2e_startup_reopens_the_last_opened_repository() {
 }
 
 #[test]
+fn e2e_startup_reopens_the_tabs_and_says_which_are_gone() {
+    run_isolated!(
+        "e2e_startup_reopens_the_tabs_and_says_which_are_gone",
+        |area| {
+            let repo = fixture_repo(area);
+            let new_repo = |name: &str| {
+                let path = area.join(name);
+                fs::create_dir_all(&path).unwrap();
+                git(&path, &["init", "-q", "-b", "main"]);
+                canonical_path(&path)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let (second, third) = (new_repo("second"), new_repo("third"));
+            let first = canonical_path(&repo)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let mut d = Driver::open(&repo);
+            d.app.open_repository(second.clone());
+            d.settle();
+            d.app.open_repository(third.clone());
+            d.settle();
+            d.app.switch_to_repo_tab(1);
+            d.settle();
+            let start = |config| {
+                let mut app = CtrlGitApp::from_context(&egui::Context::default(), None, config);
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while app.trust_check.is_some() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                    app.take_trust_check();
+                }
+                app
+            };
+
+            // The tabs come back in their order, with the one shown last shown again.
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(
+                saved.open_repo_tabs,
+                [first.clone(), second.clone(), third.clone()]
+            );
+            let app = start(saved);
+            assert_eq!(
+                app.open_repo_tabs,
+                [first.clone(), second.clone(), third.clone()]
+            );
+            assert_eq!(app.repo_root, second);
+
+            // Closing a tab that is not shown is kept too.
+            d.app.close_repo_tab(0);
+            d.settle();
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.open_repo_tabs, [second.clone(), third.clone()]);
+
+            // A repository gone since is skipped, and the status bar says which.
+            fs::remove_dir_all(Path::new(&third).join(".git")).unwrap();
+            let app = start(ctrlgit_core::config::load_config());
+            assert_eq!(app.open_repo_tabs, std::slice::from_ref(&second));
+            let status = app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status.as_deref().is_some_and(|m| m.contains(&third)),
+                "{status:?}"
+            );
+
+            // Turned off in Settings, only the last repository opens.
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("\u{E30C} Filter settings...");
+            d.type_text("reopen");
+            d.click_label("Reopen tabs at startup");
+            assert!(!d.app.config.reopen_tabs_at_startup);
+            let saved = ctrlgit_core::config::load_config();
+            assert!(!saved.reopen_tabs_at_startup);
+            git(Path::new(&third), &["init", "-q", "-b", "main"]);
+            let app = start(saved);
+            assert_eq!(app.open_repo_tabs, std::slice::from_ref(&second));
+            assert_eq!(app.repo_root, second);
+        }
+    );
+}
+
+#[test]
 fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
     run_isolated!(
         "e2e_quitting_asks_while_git_runs_or_work_is_unsaved",

@@ -936,6 +936,15 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.lastOpenedRepo", default)]
     pub last_opened_repo: Option<String>,
 
+    /// The repository tabs open when the app last changed them, in order; the active one is
+    /// `last_opened_repo`. Reopened at startup with `reopen_tabs_at_startup`.
+    #[serde(rename = "ctrlgit.openRepoTabs", default)]
+    pub open_repo_tabs: Vec<String>,
+
+    /// Reopen the tabs of the last session at startup; off, only the last repository opens.
+    #[serde(rename = "ctrlgit.startup.reopenTabs", default = "default_true")]
+    pub reopen_tabs_at_startup: bool,
+
     #[serde(rename = "ctrlgit.lfs.autoPrune", default = "default_false")]
     pub lfs_auto_prune: bool,
 
@@ -1218,6 +1227,7 @@ impl AppConfig {
         if let Some(last) = &mut self.last_opened_repo {
             *last = plain_path(last);
         }
+        normalize(&mut self.open_repo_tabs);
         for group in &mut self.repo_groups {
             normalize(&mut group.repos);
         }
@@ -1249,6 +1259,7 @@ impl AppConfig {
         if self.last_opened_repo.as_deref() == Some(repo_path) {
             self.last_opened_repo = None;
         }
+        self.open_repo_tabs.retain(|p| p != repo_path);
         for group in &mut self.repo_groups {
             group.repos.retain(|p| p != repo_path);
         }
@@ -1526,6 +1537,8 @@ impl Default for AppConfig {
             recent_repos: Vec::new(),
             repo_groups: Vec::new(),
             last_opened_repo: None,
+            open_repo_tabs: Vec::new(),
+            reopen_tabs_at_startup: default_true(),
             lfs_auto_prune: default_false(),
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
@@ -1967,6 +1980,9 @@ pub fn import_config_from_str(
         if config.last_opened_repo.is_none() && curr.last_opened_repo.is_some() {
             config.last_opened_repo = curr.last_opened_repo.clone();
         }
+        if config.open_repo_tabs.is_empty() && !curr.open_repo_tabs.is_empty() {
+            config.open_repo_tabs = curr.open_repo_tabs.clone();
+        }
         config.sanitize();
     }
 
@@ -1998,6 +2014,7 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         recent_repos: current.recent_repos.clone(),
         repo_groups: current.repo_groups.clone(),
         last_opened_repo: current.last_opened_repo.clone(),
+        open_repo_tabs: current.open_repo_tabs.clone(),
         trusted_repositories: current.trusted_repositories.clone(),
         speedup_note_dismissed: current.speedup_note_dismissed.clone(),
         graph_hidden_refs: current.graph_hidden_refs.clone(),
@@ -2022,6 +2039,7 @@ mod tests {
                 repos: vec!["/r/one".into()],
             }],
             last_opened_repo: Some("/r/one".into()),
+            open_repo_tabs: vec!["/r/one".into()],
             trusted_repositories: vec!["key".into()],
             ..AppConfig::default()
         };
@@ -2038,6 +2056,7 @@ mod tests {
         assert_eq!(reset.recent_repos, current.recent_repos);
         assert_eq!(reset.repo_groups.len(), 1);
         assert_eq!(reset.last_opened_repo, current.last_opened_repo);
+        assert_eq!(reset.open_repo_tabs, current.open_repo_tabs);
         assert_eq!(reset.trusted_repositories, current.trusted_repositories);
         assert_eq!(
             reset.ai_repository_instructions,
@@ -2521,6 +2540,19 @@ mod tests {
         assert!(!config.commit_push_after);
         let (config, _) = parse_config(r#"{"ctrlgit.commit.pushAfterCommit": true}"#);
         assert!(config.commit_push_after);
+    }
+
+    #[test]
+    fn older_config_files_reopen_their_tabs_and_a_removed_repository_leaves_them() {
+        let (config, _) = parse_config(r#"{"ctrlgit.lastOpenedRepo": "/r/one"}"#);
+        assert!(config.reopen_tabs_at_startup);
+        assert!(config.open_repo_tabs.is_empty());
+        let (mut config, _) = parse_config(
+            r#"{"ctrlgit.startup.reopenTabs": false, "ctrlgit.openRepoTabs": ["/r/one", "/r/two"]}"#,
+        );
+        assert!(!config.reopen_tabs_at_startup);
+        config.remove_repo("/r/one");
+        assert_eq!(config.open_repo_tabs, vec!["/r/two".to_string()]);
     }
 
     #[test]
