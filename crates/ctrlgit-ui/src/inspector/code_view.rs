@@ -861,6 +861,10 @@ pub struct CodeViewState {
     /// Scroll the caret into view on the next frame.
     pub reveal: bool,
     pub find: FindState,
+    /// The view offers *Show History of Selected Lines* in its menu (a committed file).
+    pub offer_line_history: bool,
+    /// It was chosen: the app reads the history of the selection.
+    pub line_history_asked: bool,
 }
 
 impl CodeViewState {

@@ -788,6 +788,7 @@ impl CtrlGitApp {
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
             first_parent: self.first_parent_history(),
+            line_history: self.line_history_target().err(),
         }
     }
 
@@ -1415,6 +1416,7 @@ impl CtrlGitApp {
             PaletteCommand::ToggleFirstParent => {
                 self.set_first_parent_history(!self.first_parent_history());
             }
+            PaletteCommand::ShowLineHistory => self.show_selected_lines_history(),
             PaletteCommand::SearchCode => {
                 if let Some(commit) = self.code_search_target() {
                     self.open_code_search(commit);

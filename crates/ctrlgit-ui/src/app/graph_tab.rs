@@ -836,7 +836,15 @@ impl CtrlGitApp {
                         self.keep_diff_blame_on(file);
                         if let Some(ref blame) = self.diff_blame_result {
                             let heat = BlameHeat::from_config(&self.config);
-                            render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit);
+                            let line_history = match &self.diff_blame_source {
+                                Some((Some(_), _)) => Ok(()),
+                                _ => Err("This is the blame of the working tree: a line's history is read in a commit"),
+                            };
+                            let mut asked = None;
+                            render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit, line_history, &mut asked);
+                            if let (Some(line), Some((Some(rev), blamed))) = (asked, self.diff_blame_source.clone()) {
+                                self.open_line_history(super::line_history::LineHistoryTarget { rev, path: blamed, start: line, end: line });
+                            }
                         } else {
                             ui.centered_and_justified(|ui| {
                                 ui.spinner();
@@ -912,6 +920,7 @@ impl CtrlGitApp {
                         DiffAction::ShowWhitespaceChanges => {
                             self.toggle_trim_whitespace();
                         }
+                        DiffAction::ShowLineHistory => self.show_selected_lines_history(),
                         DiffAction::StageSelectedLines => {
                             let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Stage);
                             if let Some(patch) = patch_opt {

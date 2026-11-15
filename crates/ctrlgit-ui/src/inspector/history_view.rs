@@ -43,6 +43,10 @@ pub struct FileHistoryState {
     pub diff_request: u64,
     /// Ends the reading.
     pub cancel: Arc<AtomicBool>,
+    /// A line history (`git log -L`): the lines (1-based, inclusive) as `start` has them.
+    pub lines: Option<(u32, u32)>,
+    /// Its diff of the lines in each commit, beside `entries`.
+    pub line_diffs: Vec<Arc<str>>,
     /// Scroll the list to the selected row on the next frame.
     reveal: bool,
     /// Scroll the list to the selected row wherever it is: one that isn't drawn can't reveal
@@ -83,6 +87,8 @@ impl FileHistoryState {
             request,
             diff_request: 0,
             cancel: Arc::new(AtomicBool::new(false)),
+            lines: None,
+            line_diffs: Vec::new(),
             reveal: true,
             jump: true,
             jump_retries: 0,
@@ -105,6 +111,16 @@ impl FileHistoryState {
             Some(Ok(entries)) => Arc::make_mut(entries).extend(new),
             _ => self.entries = Some(Ok(Arc::new(new))),
         }
+    }
+
+    /// Adds commits of a line history, with their diffs of the lines.
+    pub fn append_lines(&mut self, new: Vec<ctrlgit_core::ops::LineHistoryEntry>) {
+        let mut entries = Vec::with_capacity(new.len());
+        for line in new {
+            self.line_diffs.push(Arc::from(line.diff.as_str()));
+            entries.push(line.entry);
+        }
+        self.append(entries);
     }
 
     /// The reading ended. An error after some commits is for the caller to tell.
@@ -345,9 +361,13 @@ pub fn render_file_history(
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
                     ui.label(
-                        egui::RichText::new("No commit has this file yet.")
-                            .font(font_body())
-                            .color(text_muted()),
+                        egui::RichText::new(if state.lines.is_some() {
+                            "No commit changed these lines."
+                        } else {
+                            "No commit has this file yet."
+                        })
+                        .font(font_body())
+                        .color(text_muted()),
                     );
                 });
             }
@@ -386,11 +406,16 @@ pub fn render_file_history(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
         ui.horizontal(|ui| {
-            let count = format!(
+            let mut count = format!(
                 "{} commit{}",
                 entries.len(),
                 if entries.len() == 1 { "" } else { "s" }
             );
+            match state.lines {
+                Some((start, end)) if start == end => count.push_str(&format!(" of line {start}")),
+                Some((start, end)) => count.push_str(&format!(" of lines {start}–{end}")),
+                None => {}
+            }
             ui.label(
                 egui::RichText::new(count)
                     .font(font_small())

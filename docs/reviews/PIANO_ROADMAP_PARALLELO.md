@@ -69,6 +69,13 @@ scelta (roadmap).
   *Match Case*; le impostazioni `grep.*` dell'utente non cambiano il risultato. Al massimo 20 000
   righe per ricerca (si dice, e si può fermare prima). Ultima ricerca ricordata per repository solo
   nella sessione. Nessuna lettura in process: `git grep` è un comando solo, e gix non ha un grep.
+- Filone B, storia di righe (15/11/2026): nella vista *File History* (stesso posto, stessi tasti),
+  con l'intestazione "N commits of lines a–b" e la patch di `git log -L` di ogni commit come diff.
+  Righe di un diff di commit: lato nuovo, in quel commit (file cancellato: lato vecchio, nel
+  genitore). Diff del working tree: lato vecchio, HEAD, solo se il lato sinistro è HEAD (diff
+  staged, o unstaged di un file senza nulla in stage), altrimenti il motivo detto prima. Blame:
+  per riga, solo nel blame di un commit. La "funzione" è la selezione delle sue righe (niente
+  `-L :funzione:`, che dipende dalle regole `diff=` di git per ogni linguaggio).
 - Filone B, build (15/11/2026): numeri assegnati dalla principale (B 252); clippy in
   `target/clippy-filone-b`, perché con clippy gli override di profilo non cambiano l'hash.
 

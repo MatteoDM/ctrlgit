@@ -108,6 +108,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   on disk: *Match Case*, *Match Whole Word*, *Use Regular Expression*, binary files left out.
   The lines found fill in as git finds them (up to 20 000, *Stop* to end sooner); picking one,
   with a click or ↑ / ↓, shows its file as the commit has it, scrolled to the match.
+- **History of a line or a function** (`git log -L`, as GitLens, Sublime Merge and SmartGit):
+  *Show History of Selected Lines* in the right-click menu of a diff and of a file as a commit
+  has it, *Show History of Line N* on a line of the blame, or *File: Show History of Selected
+  Lines* in the palette, lists the commits that changed those lines, newest first and across
+  renames, each with the diff of just those lines, in the place of the file's history. In a
+  diff of the working tree the lines are those of the last commit (the left side); lines not
+  committed yet say they have no history.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

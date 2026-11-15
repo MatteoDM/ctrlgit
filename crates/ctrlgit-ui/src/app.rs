@@ -179,6 +179,11 @@ enum HistoryMessage {
         request: u64,
         entries: Vec<ctrlgit_core::types::FileHistoryEntry>,
     },
+    /// Commits of a line history, each with its diff of the lines.
+    LineEntries {
+        request: u64,
+        entries: Vec<ctrlgit_core::ops::LineHistoryEntry>,
+    },
     Finished {
         request: u64,
         result: Result<(), String>,
@@ -5672,6 +5677,7 @@ mod repo_work;
 mod restore_file;
 pub(crate) use repo_work::run_caught;
 mod code_search;
+mod line_history;
 mod shortcuts;
 mod status_bar;
 mod tabs;

@@ -176,7 +176,15 @@ pub fn render_file_editor_view(
             other_body(ui);
         } else if is_blame_active {
             if let Some(blame) = blame_result {
-                render_interactive_blame(ui, file_path, blame, blame_heat, on_select_commit);
+                render_interactive_blame(
+                    ui,
+                    file_path,
+                    blame,
+                    blame_heat,
+                    on_select_commit,
+                    Err("Open the file's diff in a commit to read a line's history"),
+                    &mut None,
+                );
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.label(
@@ -592,6 +600,21 @@ pub fn render_clean_code(
                     state.dragging = None;
                 }
                 response.context_menu(|ui| {
+                    if state.offer_line_history {
+                        if ui
+                            .add_enabled(
+                                state.selection.is_some(),
+                                egui::Button::new("Show History of Selected Lines"),
+                            )
+                            .on_hover_text("The commits that changed these lines (git log -L)")
+                            .on_disabled_hover_text("Select lines first")
+                            .clicked()
+                        {
+                            state.line_history_asked = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
                     let selected = state.selected(&doc);
                     if ui
                         .add_enabled(
@@ -866,6 +889,8 @@ pub fn render_interactive_blame(
     blame: &FileBlameResult,
     heat: Option<BlameHeat>,
     on_select_commit: &mut Option<String>,
+    line_history: Result<(), &'static str>,
+    on_line_history: &mut Option<u32>,
 ) {
     let lines_count = blame.lines.len().max(blame.content.len());
     let max_len = blame.content.iter().map(|l| l.len()).max().unwrap_or(40);
@@ -897,7 +922,24 @@ pub fn render_interactive_blame(
                 let code_text = blame.content.get(idx).map(|s| s.as_str()).unwrap_or("");
                 let blame_line = blame.lines.get(idx);
 
-                let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_height), Sense::hover());
+                let (row_rect, row_response) =
+                    ui.allocate_exact_size(vec2(content_w, row_height), Sense::click());
+                row_response.context_menu(|ui| {
+                    let button = ui
+                        .add_enabled(
+                            line_history.is_ok(),
+                            egui::Button::new(format!("Show History of Line {line_num}")),
+                        )
+                        .on_hover_text("The commits that changed this line (git log -L)");
+                    let button = match line_history {
+                        Err(why) => button.on_disabled_hover_text(why),
+                        Ok(()) => button,
+                    };
+                    if button.clicked() {
+                        *on_line_history = Some(line_num as u32);
+                        ui.close();
+                    }
+                });
                 let draw_bottom = row_rect.bottom();
 
                 let view_left = ui.clip_rect().left();

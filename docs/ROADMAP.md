@@ -45,8 +45,6 @@ Box di commit:
   completati mentre si scrive.
 
 Storia e ricerca:
-- [ ] **Storia di una riga o di una funzione** (`git log -L`; GitLens, Sublime Merge, SmartGit):
-  da una selezione nel diff, nel file o nel blame.
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
 Branch e remoti:
