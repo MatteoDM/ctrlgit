@@ -1,6 +1,7 @@
 //! Branches, tags, worktrees, submodules and the sidebar.
 
 use super::*;
+use crate::modals::command_palette::{PaletteCommand, PickKind};
 
 #[test]
 fn e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch() {
@@ -2371,5 +2372,200 @@ fn e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out() {
             d.settle();
             assert!(!d.app.sidebar_state.keys.active);
         },
+    );
+}
+
+/// The upstream of `branch` in the loaded state, as the sidebar shows it.
+fn upstream_in_app(app: &CtrlGitApp, branch: &str) -> Option<String> {
+    app.repo_state
+        .as_ref()?
+        .branches
+        .iter()
+        .find(|b| b.name == branch)?
+        .upstream
+        .as_ref()
+        .map(|u| u.name.clone())
+}
+
+/// *Set Upstream...* in a branch's menu, and the palette for the branch checked out, track a
+/// remote branch without pushing anything; *Unset Upstream* stops it (Fork, Tower, GitKraken).
+#[test]
+fn e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push() {
+    run_isolated!(
+        "e2e_the_upstream_of_a_branch_is_set_and_unset_without_a_push",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            // 'topic' is on the remote, but was pushed without -u: it tracks nothing.
+            git(&me, &["checkout", "-q", "-b", "topic"]);
+            fs::write(me.join("t.txt"), "topic\n").expect("write t.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "topic work"]);
+            git(&me, &["push", "-q", "origin", "topic"]);
+            git(&me, &["checkout", "-q", "main"]);
+            let on_origin = git_stdout(&origin, &["for-each-ref"]);
+            // Driver::open waits for a change to show.
+            fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+            d.run_until("the remote branches", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_branches.iter().any(|b| b.name == "origin/topic"))
+            });
+
+            // The sidebar's row: the same menu as the graph's label.
+            d.context_click_label("Local branch topic");
+            assert!(
+                !d.has(crate::branch_menu::UNSET_UPSTREAM),
+                "nothing to unset: {:?}",
+                d.visible_labels()
+            );
+            d.click_label(crate::branch_menu::SET_UPSTREAM);
+            assert_eq!(d.app.command_palette.pick_kind, Some(PickKind::SetUpstream));
+            assert!(d.has("Upstream of 'topic' (nothing is pushed)"));
+            let offered: Vec<&str> = d
+                .app
+                .command_palette
+                .pick_items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect();
+            assert_eq!(
+                offered,
+                ["origin/topic", "origin/main"],
+                "its own name first"
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("'topic' to track 'origin/topic'", |app| {
+                upstream_in_app(app, "topic").as_deref() == Some("origin/topic")
+            });
+            assert_eq!(
+                git_stdout(&me, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).trim(),
+                "origin/topic"
+            );
+
+            d.context_click_label("Local branch topic");
+            d.click_label(crate::branch_menu::UNSET_UPSTREAM);
+            d.run_until("'topic' to track nothing", |app| {
+                upstream_in_app(app, "topic").is_none()
+            });
+            assert!(!git_output_ok(
+                &me,
+                &["config", "--get", "branch.topic.merge"]
+            ));
+
+            // The palette works on the branch checked out.
+            let context = d.app.palette_context();
+            assert_eq!(PaletteCommand::UnsetUpstream.unavailable(&context), None);
+            d.app.execute_palette_command(PaletteCommand::UnsetUpstream);
+            d.run_until("'main' to track nothing", |app| {
+                upstream_in_app(app, "main").is_none()
+            });
+            assert_eq!(
+                PaletteCommand::UnsetUpstream.unavailable(&d.app.palette_context()),
+                Some("The current branch has no upstream")
+            );
+            d.app.execute_palette_command(PaletteCommand::SetUpstream);
+            d.settle();
+            d.type_text("origin/main");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("'main' to track 'origin/main' again", |app| {
+                upstream_in_app(app, "main").as_deref() == Some("origin/main")
+            });
+            assert_eq!(
+                git_stdout(&origin, &["for-each-ref"]),
+                on_origin,
+                "nothing was pushed"
+            );
+        }
+    );
+}
+/// *Clean Up Branches…* (the LOCAL section's menu, and the palette) lists the branches merged
+/// into the one checked out and those whose remote branch is gone, ticked as git would delete
+/// them with `-d`; Cancel deletes nothing, and the not merged go only with `-D` ticked.
+#[test]
+fn e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation() {
+    run_isolated!(
+        "e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(&me, &["branch", "merged"]);
+            git(&me, &["checkout", "-q", "-b", "squashed"]);
+            fs::write(me.join("s.txt"), "squashed\n").expect("write s.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "squashed work"]);
+            git(&me, &["push", "-q", "-u", "origin", "squashed"]);
+            git(&me, &["checkout", "-q", "main"]);
+            git(&origin, &["branch", "-D", "squashed"]);
+            git(&me, &["fetch", "-q", "--prune"]);
+            fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+
+            d.context_click_label("LOCAL section");
+            d.click_label(crate::sidebar::CLEAN_UP_BRANCHES);
+            d.run_until("the clean-up dialog", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::CleanUpBranches(_)))
+            });
+            assert!(d.has("Delete 1 Branch"), "{:?}", d.visible_labels());
+            assert!(d.has("merged"));
+            assert!(d.has("squashed"));
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(local_branches(&me), ["main", "merged", "squashed"]);
+
+            assert_eq!(
+                PaletteCommand::CleanUpBranches.unavailable(&d.app.palette_context()),
+                None
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::CleanUpBranches);
+            d.run_until("the clean-up dialog again", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::CleanUpBranches(_)))
+            });
+            d.click_label("Also delete the 1 not merged (git branch -D): their commits stay only in the reflog");
+            d.click_label("Delete 2 Branches (1 with -D)");
+            d.run_until("the branches to go", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.len() == 1)
+            });
+            assert_eq!(local_branches(&me), ["main"]);
+        }
+    );
+}
+/// *Preview Merge and Rebase Conflicts...* in a branch's menu says what a merge or a rebase
+/// would leave in conflict, without touching the files, and its buttons run either.
+#[test]
+fn e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there() {
+    run_isolated!(
+        "e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            let head = head_hash(&repo);
+            let other = "incoming";
+            fs::write(repo.join("scratch.txt"), "untracked\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+
+            d.context_click_label(&format!("Local branch {other}"));
+            d.click_label(crate::branch_menu::PREVIEW_CONFLICTS);
+            d.run_until("the preview", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::ConflictPreview(_)))
+            });
+            assert!(d.has("1 file(s) in conflict:"), "{:?}", d.visible_labels());
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Stops at commit 1 of 1")),
+                "the rebase too: {:?}",
+                d.visible_labels()
+            );
+            assert_eq!(head_hash(&repo), head, "nothing ran");
+            assert!(!has_unmerged_files(&repo));
+
+            d.click_label(&format!("Merge '{other}'"));
+            d.run_until("the merge to stop on its conflict", in_merge_with_conflicts);
+        }
     );
 }

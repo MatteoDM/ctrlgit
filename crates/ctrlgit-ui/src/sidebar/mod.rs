@@ -126,6 +126,8 @@ pub enum SidebarAction {
     // Rows picked together (Ctrl/Shift+click), from their menu or the Delete key.
     DropStashes(Vec<String>),
     DeleteBranches(Vec<String>),
+    /// *Clean Up Branches…*: the merged and gone ones, listed to tick and delete together.
+    CleanUpBranches,
     DeleteTags(Vec<String>),
     PushTags(Vec<String>),
     DeleteRemoteBranches(Vec<String>),
@@ -617,7 +619,12 @@ struct SectionHeaderResponse {
     title_clicked: bool,
     eye_clicked: bool,
     dropped_payload: Option<crate::branch_menu::BranchDragPayload>,
+    /// The title's response, for a menu of the whole section.
+    title_response: Option<egui::Response>,
 }
+
+/// The LOCAL section's menu entry that deletes the merged and gone branches together.
+pub const CLEAN_UP_BRANCHES: &str = "\u{E4A6} Clean Up Branches...";
 
 /// Remote branch `name` (`origin/fix/a`) without its remote `remote`: `fix/a`.
 fn name_in_remote<'a>(remote: &str, name: &'a str) -> &'a str {
@@ -900,6 +907,7 @@ fn render_collapsing_section_header(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response.title_clicked = title_resp.clicked();
+    response.title_response = Some(title_resp.clone());
     if title == "LOCAL" {
         let droppable = |payload: &crate::branch_menu::BranchDragPayload| payload.remote;
         if title_resp
@@ -1879,6 +1887,17 @@ pub fn render_sidebar(
                     source,
                     target: "LOCAL".to_string(),
                 }));
+            }
+            if let Some(title) = header.title_response {
+                title.context_menu(|ui| {
+                    let clean_up = ui.button(CLEAN_UP_BRANCHES).on_hover_text(
+                        "Delete together the branches merged into the one checked out, or whose remote branch is gone: listed first, to tick",
+                    );
+                    if clean_up.clicked() {
+                        requested_action = Some(SidebarAction::CleanUpBranches);
+                        ui.close();
+                    }
+                });
             }
         });
         if branches_title_clicked {

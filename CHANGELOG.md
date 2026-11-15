@@ -95,6 +95,37 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   dropped stash goes back in the list with *Restore to Stash List* (`git stash store`); any lost
   commit can get a branch again. Also from *Find dropped stashes* in the sidebar's Stashes
   section and *Git: Find Lost Commits and Dropped Stashes* in the palette.
+- **Set or unset a branch's upstream without pushing** (Fork, Tower, GitKraken). *Set
+  Upstream...* in a local branch's menu (sidebar and graph) picks the remote branch it tracks
+  from a searchable list, the one with its name first (`git branch --set-upstream-to`); *Unset
+  Upstream* stops it tracking (`git branch --unset-upstream`). Nothing is pushed; pull, push and
+  the ↑ / ↓ counts follow the new upstream. In the palette for the branch checked out: *Git: Set
+  Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
+- **Clean up branches** (Tower, SmartGit, GitKraken). *Clean Up Branches...* in the LOCAL
+  section's menu, and *Git: Clean Up Merged and Gone Branches…* in the palette, list the local
+  branches merged into the one checked out (`git branch --merged`) and those whose branch on the
+  remote is gone, each with why, to tick and delete together with `git branch -d`. The merged
+  ones are ticked; `main`, `master`, `develop`, `trunk` and the branch a remote's HEAD names are
+  listed unticked; a branch not merged goes only with *Also delete the … not merged (git branch
+  -D)* ticked. Never the branch checked out, nor one checked out in another worktree (named
+  apart). What git kept is said with its reason.
+- **Stacked branches move with a rebase** (`git rebase --update-refs`, GitKraken, Tower). A
+  rebase (from a branch's menu, by dropping a branch on another, from the graph or the palette)
+  and an interactive rebase move the local branches that point at the commits they replay, so
+  a branch stacked under the one rebased stays under it; the status bar names them. A fixup or
+  squash melded into a stacked branch's commit stays in it. `rebase.updateRefs` decides when it
+  is set (`false` keeps them where they are), in *Settings → Git & Identity → Stacked Branches on
+  Rebase*, for the repository or every repository. Not the branch checked out elsewhere, which
+  git refuses to move, nor commits picked onto HEAD from another branch. Needs Git 2.38 or newer;
+  an older git rebases as before.
+- **Preview the conflicts of a merge or a rebase** (GitKraken, Tower). *Preview Merge and
+  Rebase Conflicts...* in the menu of a branch or remote branch the checked-out one does not
+  contain, and *Git: Preview Merge and Rebase Conflicts with Branch…* in the palette, say
+  without touching the working tree, the index or a branch (`git merge-tree --write-tree`)
+  which files merging it would leave in conflict, and at which commit, on which files, rebasing
+  onto it would stop (its commits replayed one by one, the first 20). **Merge** and **Rebase**
+  in the window run them. Needs Git 2.38 or newer (2.40 to replay a rebase): with an older git
+  the entry is greyed out and says why.
 
 ### Changed
 - The status of a sparse checkout is read by the built-in reader, without starting `git status`

@@ -65,15 +65,6 @@ Storia e ricerca:
 - [ ] **`range-diff`** fra due versioni di un branch, dopo un rebase o un force push (GitLens).
 
 Branch e remoti:
-- [ ] **Branch impilati: `rebase --update-refs`** (GitKraken, Tower). Un rebase sposta anche i
-  branch che stanno sopra; oggi restano indietro.
-- [ ] **Anteprima dei conflitti prima di un merge o rebase** (GitKraken, Tower), con `git
-  merge-tree --write-tree`, senza toccare la cartella di lavoro.
-- [ ] **Pulizia dei branch** (Tower, SmartGit, GitKraken): eliminare in blocco i branch locali
-  già uniti o il cui upstream non esiste più (*GONE* si vede già nella sidebar).
-- [ ] **Impostare o cambiare l'upstream** di un branch esistente senza fare push (`git branch
-  --set-upstream-to`, `--unset-upstream`; Fork, Tower, GitKraken). Oggi l'upstream si imposta
-  solo con il primo push.
 - [ ] **Aprire un commit sul servizio** e copiarne il link (GitKraken, Fork, GitLens); **link
   automatici** a `#123`, `!45` e alle chiavi di Jira nei messaggi (GitLens autolinks, Fork).
 

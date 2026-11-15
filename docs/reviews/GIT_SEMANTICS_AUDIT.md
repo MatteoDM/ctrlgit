@@ -1189,6 +1189,32 @@ chiave senza valore è vera) e lascia a git un valore che git rifiuterebbe. Test
 `tests/commit_signing.rs`, `refresh_reads_match_git_test` (`tests/inproc_vs_cli.rs`),
 `e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box`.
 
+### 34. Rebase senza `--update-refs`: i branch impilati restavano indietro
+
+Trovato il 15/11/2026 (filone C del piano parallelo). **Corretto.**
+
+Dove: `ops/replay.rs` (`rebase`), `interactive_rebase.rs` (`run_interactive_rebase`, `build_todo`).
+
+Cosa succedeva: `git rebase <onto>` e il rebase interattivo spostavano solo il branch corrente.
+Con `part1` sotto `feature`, un rebase di `feature` su `main` lasciava `part1` sui commit
+vecchi: due copie degli stessi commit, e la pila da ricostruire a mano. In più CtrlGit ignorava
+`rebase.updateRefs`: il rebase interattivo sostituisce la todo di git con la propria (`cp` come
+`GIT_SEQUENCE_EDITOR`), che non aveva le righe `update-ref`, così anche con
+`rebase.updateRefs=true` git non spostava nulla (filtra i ref senza la loro riga).
+
+Canonico: `git rebase --update-refs` (git 2.38+, o `rebase.updateRefs=true`) aggiunge dopo ogni
+commit (e dopo i fixup e squash fusi in esso) un `update-ref refs/heads/<branch>` per i branch
+locali che puntano lì, tranne il branch corrente e quelli aperti in un altro worktree; GitKraken
+e Tower spostano i branch impilati.
+
+Correzione: `ops::StackedBranches` decide: `rebase.updateRefs` se impostato, altrimenti CtrlGit
+passa `--update-refs`; con git più vecchio di 2.38 niente. La todo di CtrlGit scrive le righe
+`update-ref` come git (mai per i commit presi su HEAD da un altro branch). Il messaggio di stato
+nomina i branch spostati. *Settings → Git & Identity → Stacked Branches on Rebase* imposta
+`rebase.updateRefs` nel repository o globalmente. Test: `tests/stacked_branches.rs`,
+`stacked_branches_get_an_update_ref_after_their_commit_and_its_fixups`,
+`e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`.
+
 ---
 
 ## Verificato e corretto

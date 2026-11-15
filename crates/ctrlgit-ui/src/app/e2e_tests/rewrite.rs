@@ -999,7 +999,7 @@ fn e2e_instant_squash_and_autosquash() {
         .unwrap();
         assert_eq!(
             outcome,
-            ctrlgit_core::interactive_rebase::RebaseOutcome::Finished
+            ctrlgit_core::interactive_rebase::RebaseOutcome::Finished { moved: Vec::new() }
         );
 
         let log_after = Command::new("git")
@@ -1216,6 +1216,106 @@ fn e2e_a_squash_commit_is_created_only_when_confirmed() {
                 "squash! base\n\nb changed for base"
             );
             assert_eq!(git_stdout(&repo, &["status", "--porcelain"]), "");
+        }
+    );
+}
+
+/// A rebase moves the branches stacked on the commits it replays, as GitKraken and Tower do,
+/// and says which; `rebase.updateRefs` set to false in Settings keeps them where they are.
+#[test]
+fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
+    run_isolated!(
+        "e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "-q"]);
+            let commit = |file: &str, message: &str| {
+                fs::write(repo.join(file), format!("{message}\n")).expect("write a file");
+                git(&repo, &["add", "--", file]);
+                git(&repo, &["commit", "-qm", message]);
+            };
+            git(&repo, &["checkout", "-q", "-b", "part1"]);
+            commit("p1.txt", "p1");
+            git(&repo, &["checkout", "-q", "-b", "feature"]);
+            commit("p2.txt", "p2");
+            git(&repo, &["checkout", "-q", "main"]);
+            commit("m.txt", "main moved");
+            git(&repo, &["checkout", "-q", "feature"]);
+            // Untracked: the rebase goes on with it, and Driver::open has a change to wait for.
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            let on_main = |repo: &Path, branch: &str| {
+                git_output_ok(repo, &["merge-base", "--is-ancestor", "main", branch])
+            };
+
+            d.app
+                .execute_palette_command(PaletteCommand::RebaseCurrentOnto);
+            d.settle();
+            d.type_text("main");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the rebase", |app| {
+                status_text(app).starts_with("Rebased onto 'main'")
+            });
+            assert!(on_main(&repo, "feature"));
+            assert!(on_main(&repo, "part1"), "the stacked branch moved too");
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "feature~1"]),
+                git_stdout(&repo, &["rev-parse", "part1"])
+            );
+            assert!(
+                status_text(&d.app).contains("'part1', stacked on its commits, moved with them."),
+                "{}",
+                status_text(&d.app)
+            );
+
+            // rebase.updateRefs=false, chosen in Settings: the next rebase leaves it.
+            d.app
+                .execute_palette_command(PaletteCommand::OpenIdentitySettings);
+            d.app.settings_state.search_query = "updateRefs".into();
+            d.settle();
+            assert!(
+                d.has("Stacked Branches on Rebase (rebase.updateRefs)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let this_repository_false = d
+                .widget_matches("false")
+                .into_iter()
+                .filter(|widget| widget.role == Role::RadioButton)
+                .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
+                .expect("the repository's false")
+                .center;
+            d.click(this_repository_false);
+            d.settle();
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "rebase.updateRefs"]).trim(),
+                "false"
+            );
+            let part1 = git_stdout(&repo, &["rev-parse", "part1"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            commit("m2.txt", "main moved again");
+            git(&repo, &["checkout", "-q", "feature"]);
+            d.app.execute_palette_command(PaletteCommand::ShowGraph);
+            d.app.refresh_state();
+            d.settle();
+            d.app
+                .execute_palette_command(PaletteCommand::RebaseCurrentOnto);
+            d.settle();
+            d.type_text("main");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the second rebase", |app| {
+                status_text(app).starts_with("Rebased onto 'main'")
+                    && !status_text(app).contains("part1")
+            });
+            assert!(on_main(&repo, "feature"));
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "part1"]),
+                part1,
+                "left where it was"
+            );
         }
     );
 }

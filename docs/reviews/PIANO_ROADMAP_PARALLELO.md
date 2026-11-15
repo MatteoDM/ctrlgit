@@ -61,6 +61,40 @@ scelta (roadmap).
 
 (Ogni filone aggiunge qui "Filone X, voce: …" con la data.)
 
+- Filone C, upstream senza push (15/11/2026): *Set Upstream...* e *Unset Upstream* nel menu
+  del branch locale (sidebar e grafo, lo stesso menu) e nella palette per il branch corrente. Il
+  branch remoto si sceglie nel secondo passo della palette, come *Take File from Branch…*:
+  si cerca per nome e la lista è virtualizzata, quindi regge migliaia di branch remoti; quello
+  con lo stesso nome viene per primo, l'upstream attuale è segnato *upstream now*. Solo branch
+  remoti (Fork e Tower fanno così; un upstream locale resta possibile con git). *Unset* non
+  chiede conferma: non perde lavoro e si rimette in due clic, come in Fork e Tower.
+- Filone C, pulizia dei branch (15/11/2026): *Clean Up Branches...* nel menu del titolo della
+  sezione LOCAL (che prima non aveva menu) e nella palette. "Uniti" vuol dire uniti nel branch
+  corrente (`git branch --merged`, il significato di git), non in un branch scelto come in Tower.
+  `main`, `master`, `develop`, `trunk` e il branch di `origin/HEAD` compaiono non spuntati: da un
+  feature branch sono "uniti", ma cancellarli sorprenderebbe. Un branch *GONE* non unito (PR
+  chiusa con squash) richiede `-D`: si spunta solo dopo la casella esplicita *Also delete the …
+  not merged*, che li spunta tutti. I branch di altri worktree sono nominati a parte. Nessuna
+  conferma ulteriore: il dialogo con l'elenco è la conferma.
+- Filone C, `rebase --update-refs` (15/11/2026): attivo per ogni rebase (menu, trascinamento,
+  grafo, palette, editor interattivo) quando `rebase.updateRefs` non è impostato; se è
+  impostato decide lui (`false` li lascia fermi). Impostabile in *Settings → Git & Identity*, nel
+  repository o globale, come `core.autocrlf`. Niente casella per singolo rebase: Tower e
+  GitKraken non chiedono ogni volta. Il rebase interattivo scrive da sé le righe `update-ref`
+  nella todo, perché la sostituisce a quella di git. Con git < 2.38 si comporta come prima,
+  senza avviso (il banner di git vecchio c'è già per < 2.35). Registrato come punto 34 di
+  `GIT_SEMANTICS_AUDIT.md`.
+- Filone C, anteprima dei conflitti (15/11/2026): una voce *Preview Merge and Rebase
+  Conflicts...* nei menu dei branch (locali e remoti) che il branch corrente non contiene, e un
+  comando di palette con il branch come secondo passo; apre una finestra con merge e rebase e i
+  pulsanti *Merge* / *Rebase*. Non si calcola a ogni apertura di menu o ogni drop: costerebbe
+  processi git per niente sui PC con antivirus. Il rebase si simula commit per commit
+  (`merge-tree --merge-base=<parent>` con alberi, git 2.40), fino ai primi 20 commit (un
+  processo l'uno); con git 2.38–2.39 si mostra solo il merge come guida. La versione di git si
+  legge dal controllo all'avvio (nessun processo dal menu); prima di 2.38 la voce è grigia con il
+  motivo. `merge-tree` che esce con 1 e ha scritto l'albero è una risposta, non un errore, anche
+  nella console di git.
+
 ## 4. Merge su main
 
 | Filone | Branch | Merge | Esito |

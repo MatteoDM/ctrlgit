@@ -34,6 +34,10 @@ pub enum PickKind {
     OpenRecent,
     /// The branch or tag a file is taken from (*Take File from Branch…*).
     TakeFileFrom,
+    /// The remote branch a local branch tracks (*Set Upstream…*).
+    SetUpstream,
+    /// The branch whose merge and rebase conflicts are previewed.
+    PreviewConflicts,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -94,6 +98,12 @@ pub struct PaletteContext {
     pub maintenance_unavailable: Option<&'static str>,
     pub fsmonitor_on: bool,
     pub fsmonitor_unavailable: Option<&'static str>,
+    /// A remote branch was fetched (`origin/HEAD` aside), which a local branch can track.
+    pub has_remote_branches: bool,
+    /// The branch checked out tracks an upstream.
+    pub has_upstream: bool,
+    /// Why the conflict preview can't run with this git (older than 2.38).
+    pub conflict_preview_unavailable: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -112,6 +122,10 @@ pub enum PaletteCommand {
     DeleteBranch,
     MergeIntoCurrent,
     RebaseCurrentOnto,
+    SetUpstream,
+    UnsetUpstream,
+    CleanUpBranches,
+    PreviewConflicts,
     CreateTag,
     Commit,
     CommitAndPush,
@@ -242,6 +256,10 @@ impl PaletteCommand {
         PaletteCommand::DeleteBranch,
         PaletteCommand::MergeIntoCurrent,
         PaletteCommand::RebaseCurrentOnto,
+        PaletteCommand::SetUpstream,
+        PaletteCommand::UnsetUpstream,
+        PaletteCommand::CleanUpBranches,
+        PaletteCommand::PreviewConflicts,
         PaletteCommand::ContinueOperation,
         PaletteCommand::SkipCommit,
         PaletteCommand::AbortOperation,
@@ -356,6 +374,12 @@ impl PaletteCommand {
             PaletteCommand::DeleteBranch => "Git: Delete Branch…",
             PaletteCommand::MergeIntoCurrent => "Git: Merge Branch into Current…",
             PaletteCommand::RebaseCurrentOnto => "Git: Rebase Current Branch onto…",
+            PaletteCommand::SetUpstream => "Git: Set Upstream of Current Branch (no push)…",
+            PaletteCommand::UnsetUpstream => "Git: Unset Upstream of Current Branch",
+            PaletteCommand::CleanUpBranches => "Git: Clean Up Merged and Gone Branches…",
+            PaletteCommand::PreviewConflicts => {
+                "Git: Preview Merge and Rebase Conflicts with Branch…"
+            }
             PaletteCommand::CreateTag => "Git: Create New Tag…",
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
@@ -582,6 +606,22 @@ impl PaletteCommand {
                 Some(NO_COMMITS)
             }
             MergeIntoCurrent | RebaseCurrentOnto if !c.on_branch => Some(DETACHED),
+            SetUpstream if !c.has_remotes => Some(NO_REMOTE),
+            SetUpstream | UnsetUpstream if !c.on_branch => Some(DETACHED),
+            SetUpstream if !c.has_remote_branches => {
+                Some("No remote branch to track yet: push the branch, or fetch")
+            }
+            UnsetUpstream if !c.has_upstream => Some("The current branch has no upstream"),
+            CleanUpBranches if !c.has_commits => Some(NO_COMMITS),
+            PreviewConflicts if !c.has_commits => Some(NO_COMMITS),
+            PreviewConflicts if !c.on_branch => Some(DETACHED),
+            PreviewConflicts if c.conflict_preview_unavailable.is_some() => {
+                c.conflict_preview_unavailable
+            }
+            PreviewConflicts if !c.other_refs => Some("No other branch"),
+            CleanUpBranches if c.local_branches < 2 => {
+                Some("No branch to delete but the current one")
+            }
             DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
             ContinueOperation | AbortOperation if !in_operation => {
                 Some("No merge, rebase, cherry-pick or revert in progress")
@@ -670,6 +710,9 @@ impl PaletteCommand {
             SwitchBranch | CreateBranch | RenameCurrentBranch | DeleteBranch => Codicon::GitBranch,
             MergeIntoCurrent | RerereRun | ContinueOperation => Codicon::GitMerge,
             RebaseCurrentOnto => Codicon::GitCommit,
+            SetUpstream | UnsetUpstream => Codicon::Cloud,
+            CleanUpBranches => Codicon::Trash,
+            PreviewConflicts => Codicon::GitMerge,
             CreateTag => Codicon::Tag,
             Commit | AmendLastCommit => Codicon::GitCommit,
             StashSave | StashStaged => Codicon::Stash,
@@ -1442,6 +1485,9 @@ mod tests {
             maintenance_unavailable: None,
             fsmonitor_on: false,
             fsmonitor_unavailable: None,
+            has_remote_branches: true,
+            has_upstream: true,
+            conflict_preview_unavailable: None,
         }
     }
 

@@ -136,6 +136,24 @@ git push --set-upstream origin <branch>
 ```
 For branches that already track a remote, the row shows `↑N` commits to push and `↓N` commits to pull; hover the badge to see the upstream and both counts. A `SYNC` badge means the local and remote branches are aligned.
 
+**Set Upstream...** in a local branch's menu (its sidebar row or graph label) makes it track a remote branch without pushing anything (`git branch --set-upstream-to=<remote branch> <branch>`), as Fork, Tower and GitKraken do: the remote branches are listed in the palette, searchable, the one with the branch's name first and the current upstream marked *upstream now*. A branch never pushed has no remote branch to track yet: push it with *Push and set upstream*. **Unset Upstream** stops it tracking one (`git branch --unset-upstream`); both branches stay where they are. The palette has both for the branch checked out: *Git: Set Upstream of Current Branch (no push)…* and *Git: Unset Upstream of Current Branch*.
+
+### Previewing Conflicts Before a Merge or a Rebase
+Right-click a branch (local or remote, in the sidebar or the graph) that the checked-out branch does not contain for **Preview Merge and Rebase Conflicts...** (in the palette: *Git: Preview Merge and Rebase Conflicts with Branch…*, then the branch), as GitKraken and Tower offer. Without touching your files, the index or any branch (`git merge-tree --write-tree`), the window says:
+- **Merge '\<branch\>' into '\<current\>'**: *No conflicts*, or the files the merge would leave in conflict;
+- **Rebase '\<current\>' onto '\<branch\>'**: the commits git would replay (merges and those the branch already has left out), replayed one by one as the rebase does, and the first that would stop on a conflict with its files; the first 20 commits are checked.
+
+**Merge** and **Rebase** run them from there, as the branch's menu does. Uncommitted changes are not counted. It needs Git 2.38 or newer, and 2.40 to replay a rebase commit by commit (with 2.38 and 2.39 the merge is shown as a guide); with an older git the menu entry is greyed out and says so.
+
+### Cleaning Up Branches
+Right-click the **LOCAL** section's title for **Clean Up Branches...** (in the palette: *Git: Clean Up Merged and Gone Branches…*), as in Tower, SmartGit and GitKraken. It lists the local branches merged into the branch checked out (`git branch --merged`) and those whose branch on the remote is gone (*GONE* in the sidebar, after a fetch with prune), each with why, to tick:
+- the merged ones are ticked and deleted with `git branch -d`, which keeps a branch whose commits are found nowhere else and says why;
+- `main`, `master`, `develop`, `trunk` and the branch a remote's HEAD names (`origin/HEAD`) are listed unticked: they go only if you tick them;
+- a branch whose remote branch is gone but whose commits are not in yours (a pull request merged with *squash* or *rebase* on the server) needs `git branch -D`: it can be ticked only after **Also delete the … not merged (git branch -D)**, which ticks them; their commits then stay only in the reflog (*Find Lost Commits* brings them back);
+- the branch checked out is never listed, and one checked out in another worktree is named apart and kept.
+
+The button says how many branches go and how many with `-D`; the status bar says which ones git kept and why.
+
 ### Local Branch Actions
 Right-click a local branch — its row in the sidebar or its label in the graph — for the actions that apply to it right now: checkout (or pull/push for the current branch), merge into / fast-forward / rebase the current branch, create a branch or tag there, solo, **rename**, copy the name and delete. Actions that would do nothing are hidden: fast-forward only appears when it is possible, and merge/rebase disappear when the current branch already contains the branch. The right-click menu of a commit also lists *Rename branch* for every local branch on it.
 
@@ -302,6 +320,8 @@ For each commit choose an action from its menu or with a key on the selected row
 Reorder rows by dragging them (anywhere on the row, `⠿` marks it) or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything, and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed in this editor, so a range that contains one is refused.
 
 **Reverting or cherry-picking a merge commit.** **Revert N commit(s)** runs at once for ordinary commits (it has no `...`). When the selection has a merge commit, **Revert N commit(s)...** and **Cherry-Pick N commit(s)...** first ask which parent's side to keep, as `git revert -m` / `git cherry-pick -m` need: *Parent 1*, the branch it was merged into (the usual choice: a revert then undoes what the merge brought in, a cherry-pick applies what it brought), or *Parent 2*, the branch that was merged; each is shown with its commit and the branches on it. The number applies to every merge selected.
+
+**Stacked branches.** A rebase moves the local branches that point at the commits it replays, as `git rebase --update-refs` does (GitKraken and Tower do the same): with `part1` under `feature`, rebasing `feature` onto `main` brings `part1` along, still under it, and the status bar names the branches that moved. In the interactive editor a stacked branch ends on its commit with what is melded into it (a *Fixup* or *Squash* below it), or where a dropped commit was. It applies to every rebase: the branch menus, a branch dropped on another, the graph's *Rebase onto this*, the palette and the interactive editor; not to commits picked onto HEAD from another branch, nor to a branch checked out in another worktree, which git refuses to move. `rebase.updateRefs` decides when it is set: **Settings → Git & Identity → Stacked Branches on Rebase** sets it for this repository or for all of them (`false` leaves the branches where they are, in CtrlGit and in a terminal); not set, CtrlGit moves them. It needs Git 2.38 or newer: an older git rebases as before.
 
 The plan runs as one `git rebase -i` with uncommitted changes stashed and restored meanwhile. If a commit conflicts, the rebase stops like any other: resolve it in the conflicts panel and **Continue Rebase** (the remaining rewords, commands and stops are still applied) or **Abort**.
 

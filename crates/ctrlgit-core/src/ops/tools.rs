@@ -48,6 +48,7 @@ pub fn check_git_installation() -> GitInstallation {
     match command.output() {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            super::remember_git_version(git.clone(), parse_git_version(&version));
             match parse_git_version(&version) {
                 Some((major, minor, _)) if (major, minor) < RECOMMENDED_GIT => {
                     GitInstallation::Old { version }

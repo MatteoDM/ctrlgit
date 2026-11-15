@@ -1,4 +1,5 @@
-//! Merge, rebase, reset, cherry-pick and revert, and the order commits are replayed in.
+//! Merge, rebase (moving the branches stacked on its commits), reset, cherry-pick and revert,
+//! and the order commits are replayed in.
 
 use super::*;
 
@@ -8,17 +9,186 @@ pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<()> {
+/// The git that first knows `rebase --update-refs`, `rebase.updateRefs` and the todo's
+/// `update-ref` command.
+pub const UPDATE_REFS_GIT: (u32, u32) = (2, 38);
+
+/// The version of each git executable CtrlGit ran, by its path: one entry per executable
+/// chosen in Settings (the one on PATH, a custom one), so a handful at most.
+type GitVersions = std::sync::Mutex<std::collections::HashMap<PathBuf, Option<(u32, u32, u32)>>>;
+static GIT_VERSIONS: std::sync::OnceLock<GitVersions> = std::sync::OnceLock::new();
+
+/// Remembers the version of `git` the window's git check read, so [`git_version`] starts no
+/// process for it.
+pub(crate) fn remember_git_version(git: PathBuf, version: Option<(u32, u32, u32)>) {
+    if let Ok(mut versions) = GIT_VERSIONS.get_or_init(Default::default).lock() {
+        versions.insert(git, version);
+    }
+}
+
+/// The version of the git CtrlGit runs, asked once per executable (`git --version`, or the
+/// window's git check).
+pub fn git_version(root: &str) -> Option<(u32, u32, u32)> {
+    let git = crate::git::exec::find_git().ok()?;
+    let versions = GIT_VERSIONS.get_or_init(Default::default);
+    if let Some(known) = versions.lock().ok()?.get(&git) {
+        return *known;
+    }
+    let version = git_exec(root, &["--version"])
+        .ok()
+        .and_then(|output| parse_git_version(&output));
+    versions.lock().ok()?.insert(git, version);
+    version
+}
+
+/// `rebase.updateRefs` of the repository's own configuration (`global`: the user's), as
+/// Settings shows it; `None` when that file does not set it.
+pub fn get_rebase_update_refs(root: &str, global: bool) -> Option<bool> {
+    let scope = if global { "--global" } else { "--local" };
+    let dir = if root.is_empty() { "." } else { root };
+    git_exec(
+        dir,
+        &["config", scope, "--type=bool", "--get", "rebase.updateRefs"],
+    )
+    .ok()
+    .map(|value| value.trim() == "true")
+}
+
+/// Sets `rebase.updateRefs` in the repository's configuration or the user's; `None` removes
+/// it, so the other file, or CtrlGit's default, applies.
+pub fn set_rebase_update_refs(root: &str, global: bool, value: Option<bool>) -> AppResult<()> {
+    let scope = if global { "--global" } else { "--local" };
+    let dir = if root.is_empty() { "." } else { root };
+    match value {
+        Some(value) => git_exec(
+            dir,
+            &[
+                "config",
+                scope,
+                "--type=bool",
+                "rebase.updateRefs",
+                if value { "true" } else { "false" },
+            ],
+        )
+        .map(|_| ()),
+        None => {
+            if get_rebase_update_refs(root, global).is_some() {
+                git_exec(dir, &["config", scope, "--unset", "rebase.updateRefs"])?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// How a rebase treats the branches stacked on the commits it replays, from git's version and
+/// `rebase.updateRefs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackedBranches {
+    /// They move with the commits (`--update-refs`, GitKraken's and Tower's way): CtrlGit's
+    /// default while `rebase.updateRefs` is not set.
+    Move,
+    /// `rebase.updateRefs` says so: git moves them by itself.
+    MoveAsConfigured,
+    /// `rebase.updateRefs=false`: they stay where they are.
+    StayAsConfigured,
+    /// Git older than 2.38 has no `--update-refs`: they stay where they are.
+    StayOldGit,
+}
+
+impl StackedBranches {
+    pub fn read(root: &str) -> Self {
+        let configured = config_bool(root, "rebase.updateRefs");
+        let has_update_refs =
+            git_version(root).is_some_and(|(major, minor, _)| (major, minor) >= UPDATE_REFS_GIT);
+        match (has_update_refs, configured) {
+            (false, _) => StackedBranches::StayOldGit,
+            (true, None) => StackedBranches::Move,
+            (true, Some(true)) => StackedBranches::MoveAsConfigured,
+            (true, Some(false)) => StackedBranches::StayAsConfigured,
+        }
+    }
+
+    pub fn moves(self) -> bool {
+        matches!(
+            self,
+            StackedBranches::Move | StackedBranches::MoveAsConfigured
+        )
+    }
+
+    /// The option the rebase command gets: only when git would not move them by itself.
+    pub fn option(self) -> Option<&'static str> {
+        (self == StackedBranches::Move).then_some("--update-refs")
+    }
+}
+
+/// The tip of every local branch, `refs/heads/<name>` → commit, to tell what a rebase moved.
+pub(crate) fn local_branch_tips(
+    root: &str,
+) -> AppResult<std::collections::HashMap<String, String>> {
+    Ok(git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:strip=2)%00%(objectname)",
+            "refs/heads",
+        ],
+    )?
+    .lines()
+    .filter_map(|line| {
+        let (name, hash) = line.split_once('\0')?;
+        Some((name.to_string(), hash.to_string()))
+    })
+    .collect())
+}
+
+/// The branches whose tip changed from `before` to `after`, but `rebased`, sorted.
+pub(crate) fn moved_branches(
+    before: &std::collections::HashMap<String, String>,
+    after: &std::collections::HashMap<String, String>,
+    rebased: &str,
+) -> Vec<String> {
+    let mut moved: Vec<String> = before
+        .iter()
+        .filter(|(name, hash)| {
+            name.as_str() != rebased && after.get(name.as_str()).is_some_and(|now| now != *hash)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    moved.sort();
+    moved
+}
+
+/// Rebases `branch` (the one checked out when `None`) onto `onto`. The branches stacked on
+/// its commits move with them (`--update-refs`) unless `rebase.updateRefs=false` or git is
+/// older than 2.38; returns the ones that moved, sorted.
+pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<String>> {
     not_an_option(onto, "reference")?;
     if let Some(value) = branch {
         not_an_option(value, "branch")?;
     }
-    let mut args = vec!["rebase", onto];
+    let stacked = StackedBranches::read(root);
+    let before = if stacked.moves() {
+        Some(local_branch_tips(root)?)
+    } else {
+        None
+    };
+    let mut args = vec!["rebase"];
+    args.extend(stacked.option());
+    args.push(onto);
     if let Some(b) = branch {
         args.push(b);
     }
     git_exec(root, &args)?;
-    Ok(())
+    let Some(before) = before else {
+        return Ok(Vec::new());
+    };
+    let rebased = match branch {
+        Some(branch) => branch.to_string(),
+        None => git_exec(root, &["branch", "--show-current"])?
+            .trim()
+            .to_string(),
+    };
+    Ok(moved_branches(&before, &local_branch_tips(root)?, &rebased))
 }
 
 pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {

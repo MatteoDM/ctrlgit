@@ -110,6 +110,100 @@ fn render_commit_signing_card(
     );
 }
 
+/// *Stacked Branches on Rebase*: `rebase.updateRefs` of the repository and of every
+/// repository, written as git writes it. Not set, CtrlGit moves them (`--update-refs`).
+fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
+    if state
+        .update_refs
+        .as_ref()
+        .is_none_or(|(root, ..)| root != repo_root)
+    {
+        let local = (!repo_root.is_empty())
+            .then(|| ctrlgit_core::ops::get_rebase_update_refs(repo_root, false))
+            .flatten();
+        let global = ctrlgit_core::ops::get_rebase_update_refs(repo_root, true);
+        state.update_refs = Some((repo_root.to_string(), local, global));
+    }
+    let (_, local, global) = state.update_refs.clone().unwrap_or_default();
+    card_frame(
+        ui,
+        "Stacked Branches on Rebase (rebase.updateRefs)",
+        "A rebase moves the branches stacked on the commits it replays (git rebase --update-refs, Git 2.38 or newer)",
+        |ui| {
+            let mut apply = |ui: &mut Ui, global_scope: bool, current: Option<bool>| {
+                let mut selected = current;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(if global_scope {
+                            "All repositories (--global):"
+                        } else {
+                            "This repository:"
+                        })
+                        .strong()
+                        .color(text_primary()),
+                    );
+                    for (value, label) in [
+                        (None, "Not set"),
+                        (Some(true), "true"),
+                        (Some(false), "false"),
+                    ] {
+                        ui.radio_value(&mut selected, value, label);
+                    }
+                });
+                if selected != current {
+                    let root = if repo_root.is_empty() { "." } else { repo_root };
+                    let message = match ctrlgit_core::ops::set_rebase_update_refs(
+                        root,
+                        global_scope,
+                        selected,
+                    ) {
+                        Ok(()) => format!(
+                            "rebase.updateRefs {} {}",
+                            if global_scope {
+                                "globally"
+                            } else {
+                                "in this repository"
+                            },
+                            selected.map_or("removed".to_string(), |v| format!("set to {v}"))
+                        ),
+                        Err(e) => format!("Could not change rebase.updateRefs: {e}"),
+                    };
+                    state.feedback_message = Some((message, Instant::now()));
+                    state.update_refs = None;
+                }
+            };
+            // Said before a rebase leaves the branches behind (one `git --version` per git).
+            let root = if repo_root.is_empty() { "." } else { repo_root };
+            if let Some((major, minor, _)) = ctrlgit_core::ops::git_version(root)
+                && (major, minor) < ctrlgit_core::ops::UPDATE_REFS_GIT
+            {
+                setting_status(
+                    ui,
+                    false,
+                    &format!(
+                        "This Git is {major}.{minor}: stacked branches move from Git {}.{} on; until then they stay where they are",
+                        ctrlgit_core::ops::UPDATE_REFS_GIT.0,
+                        ctrlgit_core::ops::UPDATE_REFS_GIT.1
+                    ),
+                );
+            }
+            if !repo_root.is_empty() {
+                apply(ui, false, local);
+            }
+            apply(ui, true, global);
+            ui.label(
+                egui::RichText::new(
+                    "The repository setting wins over the global one. Not set in either, CtrlGit moves \
+                     the stacked branches anyway (git alone would not); false leaves them where they are, \
+                     for every rebase, in CtrlGit and in a terminal.",
+                )
+                .font(font_small())
+                .color(text_muted()),
+            );
+        },
+    );
+}
+
 pub(super) fn render_git_identity_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -265,6 +359,22 @@ pub(super) fn render_git_identity_section(
                 );
             },
         );
+    }
+
+    if matches_filter(
+        filter,
+        &[
+            "rebase",
+            "stacked",
+            "stack",
+            "update-refs",
+            "updaterefs",
+            "rebase.updaterefs",
+            "branches",
+            "git config",
+        ],
+    ) {
+        render_update_refs_card(ui, state, repo_root);
     }
 
     if matches_filter(

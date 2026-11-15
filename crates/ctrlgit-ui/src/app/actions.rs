@@ -220,6 +220,7 @@ impl CtrlGitApp {
             SidebarAction::DeleteBranches(names) => {
                 self.request_destructive(DestructiveAction::DeleteBranches { names });
             }
+            SidebarAction::CleanUpBranches => self.open_branch_cleanup(),
             SidebarAction::DeleteTags(names) => {
                 self.request_destructive(DestructiveAction::DeleteTags { names });
             }
@@ -352,9 +353,10 @@ impl CtrlGitApp {
             SidebarAction::RebaseOnto(branch) => {
                 self.queue_local_job(&format!("Rebasing onto '{branch}'"), None, move |root| {
                     rebase(root, &branch, None)
-                        .map(|_| {
+                        .map(|moved| {
                             format!(
-                                "Rebased onto '{branch}'. Remote branch may require force-push."
+                                "Rebased onto '{branch}'.{} Remote branch may require force-push.",
+                                super::branch_tools::stacked_note(&moved)
                             )
                         })
                         .map_err(|e| format!("Rebase failed: {e}"))
@@ -572,9 +574,10 @@ impl CtrlGitApp {
             BranchAction::RebaseCurrentOnto(name) => {
                 self.queue_local_job(&format!("Rebasing onto '{name}'"), None, move |root| {
                     rebase(root, &name, None)
-                        .map(|_| {
+                        .map(|moved| {
                             format!(
-                                "Rebased onto '{name}'. The remote branch may need a force push."
+                                "Rebased onto '{name}'.{} The remote branch may need a force push.",
+                                super::branch_tools::stacked_note(&moved)
                             )
                         })
                         .map_err(|e| format!("Rebase failed: {e}"))
@@ -648,6 +651,9 @@ impl CtrlGitApp {
                     unmerged: true,
                 });
             }
+            BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
+            BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
+            BranchAction::PreviewConflicts(branch) => self.open_conflict_preview(branch),
             BranchAction::Dropped { source, target } => {
                 if let Some(repo) = self.repo_state.as_ref() {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
@@ -690,7 +696,12 @@ impl CtrlGitApp {
                             .map_err(|e| format!("Could not check out '{branch}': {e}"))?;
                     }
                     rebase(root, &onto, None)
-                        .map(|_| format!("Rebased '{branch}' onto '{onto}'"))
+                        .map(|moved| {
+                            format!(
+                                "Rebased '{branch}' onto '{onto}'.{}",
+                                super::branch_tools::stacked_note(&moved)
+                            )
+                        })
                         .map_err(|e| format!("Rebase failed: {e}"))
                 });
             }
@@ -787,6 +798,13 @@ impl CtrlGitApp {
             maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
             fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
+            has_remote_branches: repo
+                .is_some_and(|r| r.remote_branches.iter().any(|b| !b.name.ends_with("/HEAD"))),
+            conflict_preview_unavailable: self
+                .conflict_preview_unavailable()
+                .map(|_| "Needs Git 2.38 or newer (git merge-tree --write-tree)"),
+            has_upstream: repo
+                .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
         }
     }
 
@@ -903,6 +921,8 @@ impl CtrlGitApp {
                     self.restore_file_version(value, path, false);
                 }
             }
+            PickKind::SetUpstream => self.set_upstream_to(value),
+            PickKind::PreviewConflicts => self.open_conflict_preview(value),
         }
     }
 
@@ -962,6 +982,24 @@ impl CtrlGitApp {
             PaletteCommand::CreatePullRequest => {
                 let head = self.current_branch_name();
                 self.open_create_pull_request(&head, None);
+            }
+            PaletteCommand::SetUpstream => {
+                let branch = self.current_branch_name();
+                self.set_upstream_prompt(branch);
+            }
+            PaletteCommand::UnsetUpstream => {
+                let branch = self.current_branch_name();
+                self.unset_upstream_of(branch);
+            }
+            PaletteCommand::CleanUpBranches => self.open_branch_cleanup(),
+            PaletteCommand::PreviewConflicts => {
+                let items = self.branch_pick_items(true, true);
+                let title = format!(
+                    "Conflicts of a merge or a rebase of '{}' with",
+                    self.current_branch_name()
+                );
+                self.command_palette
+                    .open_pick(PickKind::PreviewConflicts, title, items);
             }
             PaletteCommand::Commit => self.commit_from_palette(false),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),

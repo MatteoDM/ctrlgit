@@ -788,6 +788,8 @@ pub struct CtrlGitApp {
     pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
     /// The file *Take File from Branch…* replaces, while the palette asks the branch.
     take_file_path: Option<String>,
+    /// The local branch *Set Upstream…* sets, while the palette asks the remote branch.
+    upstream_of: Option<String>,
     /// A *Save This Version As…* waiting for its place (`app/restore_file.rs`).
     save_version_pick: Option<restore_file::SaveVersionPick>,
     /// The git CtrlGit runs: missing or too old, the graph says so in a banner.
@@ -1248,6 +1250,7 @@ impl CtrlGitApp {
             repaint: ctx.clone(),
             create_pr: None,
             take_file_path: None,
+            upstream_of: None,
             save_version_pick: None,
             git_check: git_check::GitCheck::default(),
             large_repo: large_repo::LargeRepo::default(),
@@ -2667,7 +2670,10 @@ impl CtrlGitApp {
             RebaseEditorKind::Branch { .. } => "Interactive rebase",
         };
         self.queue_local_job(label, None, move |root| match run_interactive_rebase(root, &target, &steps) {
-            Ok(RebaseOutcome::Finished) => Ok(format!("{label} completed")),
+            Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
+                "{label} completed.{}",
+                branch_tools::stacked_note(&moved)
+            )),
             Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                 "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
             )),
@@ -4245,6 +4251,7 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
+            Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved(paths, true);
@@ -5645,9 +5652,11 @@ mod tests {
 
 mod actions;
 mod bisect;
+mod branch_tools;
 mod ci_status;
 mod click_reads;
 mod compare_view;
+mod conflict_preview;
 mod conflicts;
 mod create_pull_request;
 mod diffs;

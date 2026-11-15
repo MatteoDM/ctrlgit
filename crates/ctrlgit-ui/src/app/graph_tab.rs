@@ -1417,7 +1417,13 @@ impl CtrlGitApp {
                         GraphAction::Rebase(hash) => {
                             self.queue_local_job("Rebasing", None, move |root| {
                                 rebase(root, &hash, None)
-                                    .map(|_| format!("Rebased onto {}", &hash[..7.min(hash.len())]))
+                                    .map(|moved| {
+                                        format!(
+                                            "Rebased onto {}.{}",
+                                            &hash[..7.min(hash.len())],
+                                            super::branch_tools::stacked_note(&moved)
+                                        )
+                                    })
                                     .map_err(|e| format!("Rebase failed: {e}"))
                             });
                         }

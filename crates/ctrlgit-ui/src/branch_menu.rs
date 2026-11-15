@@ -52,6 +52,13 @@ pub enum BranchAction {
     CreatePullRequest(String),
     Delete(String),
     ForceDeletePrompt(String),
+    /// Pick the remote branch the local branch tracks (`git branch --set-upstream-to`).
+    SetUpstreamPrompt(String),
+    /// Stop the local branch tracking its upstream (`git branch --unset-upstream`).
+    UnsetUpstream(String),
+    /// Show what merging the branch into the checked-out one, or rebasing onto it, would
+    /// leave in conflict (`git merge-tree --write-tree`), then offer to run either.
+    PreviewConflicts(String),
     /// `source` was dropped on local branch `target`: open the drop menu there.
     Dropped {
         source: BranchDragPayload,
@@ -252,6 +259,7 @@ pub fn remote_branch_menu(
             ui.close();
         }
     };
+    let mut preview_action = None;
     let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
     let local_exists = repo.branches.iter().any(|b| b.name == local);
     let checkout_label = if local_exists {
@@ -301,6 +309,7 @@ pub fn remote_branch_menu(
                     BranchAction::RebaseCurrentOnto(name.to_string()),
                 );
             }
+            preview_action = preview_conflicts_item(ui, name);
         }
         if head != hash {
             item(
@@ -366,7 +375,7 @@ pub fn remote_branch_menu(
         "",
         BranchAction::CopyName(name.to_string()),
     );
-    action
+    action.or(preview_action)
 }
 
 fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&'a str> {
@@ -938,6 +947,7 @@ pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bo
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
 pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
     let mut action = None;
+    let mut preview_action = None;
     let name = &branch.name;
     let mut item = |ui: &mut Ui, text: egui::WidgetText, chosen: BranchAction| {
         if ui.button(text).clicked() {
@@ -1013,6 +1023,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                         BranchAction::RebaseCurrentOnto(name.clone()),
                     );
                 }
+                preview_action = preview_conflicts_item(ui, name);
             } else {
                 ui.label(
                     egui::RichText::new(format!("'{current}' already contains '{name}'"))
@@ -1039,6 +1050,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             BranchAction::CreatePullRequest(name.clone()),
         );
     }
+    let upstream_action = upstream_items(ui, repo, branch);
     ui.separator();
     item(
         ui,
@@ -1111,6 +1123,77 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
                 .into(),
             BranchAction::ForceDeletePrompt(name.clone()),
         );
+    }
+    action.or(upstream_action).or(preview_action)
+}
+
+/// The menu entry that previews the conflicts of a merge or a rebase with a branch.
+pub const PREVIEW_CONFLICTS: &str = "\u{E0A0} Preview Merge and Rebase Conflicts...";
+
+/// Why the conflict preview can't run with the git CtrlGit runs (older than 2.38), set by the
+/// window once its git check has read the version, so a menu says it before anything runs.
+static CONFLICT_PREVIEW_UNAVAILABLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_conflict_preview_unavailable(reason: Option<String>) {
+    if let Ok(mut unavailable) = CONFLICT_PREVIEW_UNAVAILABLE.lock() {
+        *unavailable = reason;
+    }
+}
+
+/// *Preview Merge and Rebase Conflicts...* of `branch` against the one checked out: greyed out,
+/// saying why, when git is too old for it.
+fn preview_conflicts_item(ui: &mut Ui, branch: &str) -> Option<BranchAction> {
+    let unavailable = CONFLICT_PREVIEW_UNAVAILABLE
+        .lock()
+        .ok()
+        .and_then(|reason| reason.clone());
+    let button = ui.add_enabled(unavailable.is_none(), egui::Button::new(PREVIEW_CONFLICTS));
+    let button = match unavailable {
+        Some(reason) => button.on_disabled_hover_text(reason),
+        None => button.on_hover_text(
+            "What a merge or a rebase would leave in conflict (git merge-tree), without touching your files",
+        ),
+    };
+    if button.clicked() {
+        ui.close();
+        return Some(BranchAction::PreviewConflicts(branch.to_string()));
+    }
+    None
+}
+
+/// The menu entry that sets or changes the upstream of a local branch.
+pub const SET_UPSTREAM: &str = "\u{E2E2} Set Upstream...";
+/// The menu entry that stops a local branch tracking its upstream.
+pub const UNSET_UPSTREAM: &str = "\u{E4F6} Unset Upstream";
+
+/// The upstream of `branch`, set or changed without a push, and taken away (Fork, Tower,
+/// GitKraken): *Set Upstream...* when the repository has a remote, *Unset Upstream* when the
+/// branch tracks one.
+fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
+    let mut action = None;
+    if !repo.remotes.is_empty() {
+        let hover = match &branch.upstream {
+            Some(upstream) => format!(
+                "Track another remote branch instead of '{}' (git branch --set-upstream-to); nothing is pushed",
+                upstream.name
+            ),
+            None => "Track a remote branch (git branch --set-upstream-to); nothing is pushed"
+                .to_string(),
+        };
+        if ui.button(SET_UPSTREAM).on_hover_text(hover).clicked() {
+            action = Some(BranchAction::SetUpstreamPrompt(branch.name.clone()));
+            ui.close();
+        }
+    }
+    if let Some(upstream) = &branch.upstream {
+        let hover = format!(
+            "Stop tracking '{}' (git branch --unset-upstream); both branches stay",
+            upstream.name
+        );
+        if ui.button(UNSET_UPSTREAM).on_hover_text(hover).clicked() {
+            action = Some(BranchAction::UnsetUpstream(branch.name.clone()));
+            ui.close();
+        }
     }
     action
 }

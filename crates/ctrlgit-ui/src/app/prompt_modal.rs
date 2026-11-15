@@ -296,6 +296,10 @@ pub enum PromptModal {
         commit_hash: String,
         tags: Vec<String>,
     },
+    /// Local branches merged or whose remote branch is gone, to tick and delete together.
+    CleanUpBranches(Box<super::branch_tools::BranchCleanupForm>),
+    /// What a merge with a branch, or a rebase onto it, would leave in conflict.
+    ConflictPreview(Box<super::conflict_preview::ConflictPreviewForm>),
     /// Leaving the repository, or quitting, would lose unsaved work or stop a running Git
     /// command midway.
     LeaveConfirm {
@@ -339,6 +343,8 @@ pub(super) enum DialogRun {
     },
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
+    /// Run this action of a branch's menu (Merge or Rebase from the conflict preview).
+    Branch(crate::branch_menu::BranchAction),
     /// Trust the repository at `path` (under `key`) and open it.
     TrustRepository {
         path: String,
@@ -636,7 +642,7 @@ fn enter_submits(ui: &egui::Ui) -> bool {
 /// The button of a confirmation that leaves things as they are. It takes the keyboard when
 /// the dialog opens (`focus`), so Enter and Space give the safe answer and Tab reaches the
 /// other one.
-fn safe_choice(ui: &mut egui::Ui, label: &str, focus: bool) -> bool {
+pub(super) fn safe_choice(ui: &mut egui::Ui, label: &str, focus: bool) -> bool {
     let button = ui.button(label);
     if focus {
         button.request_focus();
@@ -866,6 +872,8 @@ pub(super) fn render_prompt_modal(
             PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
             PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
             PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
+            PromptModal::CleanUpBranches(_) => "Clean Up Branches",
+            PromptModal::ConflictPreview(_) => "Conflict Preview",
             PromptModal::LeaveConfirm {
                 target: LeaveTarget::Quit,
                 ..
@@ -884,7 +892,9 @@ pub(super) fn render_prompt_modal(
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
         let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
         // The commands of an untrusted repository are long lines of code.
-        let is_trust = matches!(m, PromptModal::TrustRepository { .. });
+        let is_trust = matches!(m, PromptModal::TrustRepository { .. })
+            || matches!(m, PromptModal::CleanUpBranches(_))
+            || matches!(m, PromptModal::ConflictPreview(_));
         let prompt_w = if is_pr_modal {
             640.0
         } else if is_locally_ignored || is_trust {
@@ -3377,6 +3387,29 @@ Commits on your local branches will not be affected."
                                 }
                             });
                         });
+                    }
+                    PromptModal::CleanUpBranches(form) => {
+                        match super::branch_tools::render_branch_cleanup(ui, form, focus_now) {
+                            Some(super::branch_tools::CleanupAnswer::Cancel) => close = true,
+                            Some(super::branch_tools::CleanupAnswer::Delete { merged, forced }) => {
+                                let label = format!("Deleting {} branches", merged.len() + forced.len());
+                                *run = DialogRun::job(queue(label, None, move |root| {
+                                    super::branch_tools::run_branch_cleanup(root, &merged, &forced)
+                                }));
+                                close = true;
+                            }
+                            None => {}
+                        }
+                    }
+                    PromptModal::ConflictPreview(form) => {
+                        match super::conflict_preview::render_conflict_preview(ui, form, focus_now) {
+                            Some(super::conflict_preview::PreviewAnswer::Close) => close = true,
+                            Some(super::conflict_preview::PreviewAnswer::Run(action)) => {
+                                *run = Some(DialogRun::Branch(action));
+                                close = true;
+                            }
+                            None => {}
+                        }
                     }
                 }
             });
