@@ -95,7 +95,9 @@ sistemi che mancavano. I passi dettagliati sono in
   DevOps e Azure DevOps Server, GitHub Enterprise, GitLab Self-Managed (solo server finti).
   Per Azure: creazione con `project.id`, chiavi SSH solo RSA.
 - [ ] **PR e CI di Bitbucket, creazione delle PR** (piano Bitbucket, PR e repository enormi): con
-  account veri sui 5 servizi la creazione di una PR, la bozza, una PR già aperta, un fork; su
+  account veri sui 5 servizi la creazione di una PR, la bozza, una PR già aperta, un fork (la
+  creazione è provata da Matteo su Linux, il 16/11/2026, su GitHub e GitLab: restano Bitbucket,
+  Azure DevOps e i casi *Publish and Create* da `origin/main` e *Cancel* durante il push); su
   Bitbucket Cloud che il consumer OAuth di Git Credential Manager abbia `pullrequest` in lettura e
   scrittura e legga gli statuses, che `/commit/{hash}/statuses` accetti l'hash di 12 caratteri, cosa
   risponde un secondo POST con gli stessi branch; su Data Center il ripiego di
