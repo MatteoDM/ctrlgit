@@ -198,9 +198,17 @@ pub fn clone_repository_with_options(
 
     let mut args = vec!["clone".to_string(), "--progress".to_string()];
     args.extend(options.args());
+    // A plain path is cloned locally, and git then ignores `--depth` and `--filter` (with only
+    // a warning): as `file://` the clone is the shallow or partial one asked for.
+    let wants_transport =
+        options.depth.is_some_and(|depth| depth > 0) || options.filter != CloneFilter::Everything;
+    let url = match wants_transport.then(|| file_url(clean_url)).flatten() {
+        Some(url) => url,
+        None => clean_url.to_string(),
+    };
     // `--`: a URL that starts with `-` (`--upload-pack=<command>`) is not an option.
     args.push("--".to_string());
-    args.push(clean_url.to_string());
+    args.push(url);
     args.push(clean_target.to_string());
     let str_args: Vec<&str> = args.iter().map(String::as_str).collect();
 
@@ -357,4 +365,31 @@ fn log_git_command_for_clone(
         "",
         stderr,
     );
+}
+
+/// `url` as a `file://` URL when it is the path of a folder on this machine (a share's
+/// `\\server\repos` too), `None` for a URL of any kind.
+fn file_url(url: &str) -> Option<String> {
+    if url.contains("://") || url.starts_with('-') {
+        return None;
+    }
+    let path = Path::new(url);
+    if !path.is_dir() {
+        return None;
+    }
+    let absolute = std::fs::canonicalize(path).ok()?;
+    let text = absolute.to_string_lossy().replace('\\', "/");
+    // Windows: `\\?\C:\…` and `\\?\UNC\server\share\…` from canonicalize.
+    let text = if let Some(share) = text.strip_prefix("//?/UNC/") {
+        format!("//{share}")
+    } else {
+        text.strip_prefix("//?/").unwrap_or(&text).to_string()
+    };
+    Some(if let Some(share) = text.strip_prefix("//") {
+        format!("file://{share}")
+    } else if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    })
 }

@@ -278,11 +278,13 @@ fn the_folders_of_a_sparse_checkout_are_read_set_added_and_disabled() {
     assert!(!state.enabled, "{state:?}");
     assert_eq!(get_repo_files(root).unwrap().len(), 5);
 
-    // `\`, slashes around and repeated folders are written as git writes a cone.
+    // Slashes around and repeated folders are written as git writes a cone; on Windows a `\`
+    // is a separator (on Linux and macOS it can be part of a name, and is kept).
+    let app_src = if cfg!(windows) { "app\\src" } else { "app/src" };
     sparse_checkout_set(
         root,
         &[
-            "app\\src".to_string(),
+            app_src.to_string(),
             "/tools/".to_string(),
             "tools".to_string(),
         ],
@@ -427,4 +429,99 @@ fn status_files_and_diffs_stay_right_in_a_sparse_checkout() {
 #[test]
 fn status_files_and_diffs_stay_right_with_a_sparse_index() {
     reads_stay_right(true);
+}
+
+/// Folder names git quotes are read and written as they are: accents, a `"`, and on Linux and
+/// macOS a `\` (review 2026-11-16, M11, M35); a changed file kept out of the folders is named
+/// (B30).
+#[test]
+fn folders_with_any_name_round_trip_and_kept_files_are_named() {
+    let scratch = Scratch::new("sparse_names");
+    let dir = scratch.0.join("repo");
+    fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "user.name", "T"]);
+    git(&dir, &["config", "user.email", "t@example.invalid"]);
+    let mut names = vec!["café".to_string(), "q\"x".to_string(), "a b".to_string()];
+    if cfg!(unix) {
+        names.push("back\\slash".to_string());
+    }
+    for name in &names {
+        write(&dir, &format!("{name}/f.txt"), "x\n");
+    }
+    write(&dir, "lib/core.rs", "core\n");
+    write(&dir, "top.txt", "top\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "names"]);
+    let root = dir.to_str().unwrap();
+
+    write(&dir, "lib/core.rs", "changed\n");
+    let left = sparse_checkout_set(root, &names).unwrap();
+    assert_eq!(
+        left.as_deref(),
+        Some("lib/core.rs"),
+        "the kept file is named"
+    );
+    let mut listed = sparse_checkout(root).unwrap().patterns;
+    listed.sort();
+    let mut expected = names.clone();
+    expected.sort();
+    assert_eq!(listed, expected);
+    for name in &names {
+        assert!(
+            dir.join(name).join("f.txt").is_file(),
+            "{name} is checked out"
+        );
+    }
+}
+
+/// A sparse checkout turned on by hand without `core.sparseCheckoutCone` is read as git reads
+/// it: not cone mode (review 2026-11-16, M14).
+#[test]
+fn a_sparse_checkout_without_the_cone_key_is_not_cone_mode() {
+    let scratch = Scratch::new("sparse_no_cone_key");
+    let dir = scratch.0.join("repo");
+    fs::create_dir_all(&dir).unwrap();
+    source_repo(&dir);
+    let root = dir.to_str().unwrap();
+    assert!(
+        sparse_checkout(root).unwrap().cone,
+        "off: turned on in cone mode"
+    );
+    git(&dir, &["config", "core.sparseCheckout", "true"]);
+    let info = dir.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("sparse-checkout"), "/*\n!/*/\n*.md\n").unwrap();
+    let state = sparse_checkout(root).unwrap();
+    assert!(state.enabled && !state.cone, "{state:?}");
+}
+
+/// A shallow clone from a plain path is shallow: git ignores `--depth` for a local clone, so
+/// the path goes as `file://` (review 2026-11-16, B3).
+#[test]
+fn a_shallow_clone_from_a_plain_path_is_shallow() {
+    let scratch = Scratch::new("shallow_local");
+    let source = scratch.0.join("source");
+    fs::create_dir_all(&source).unwrap();
+    source_repo(&source);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "three"]);
+    let target = scratch.0.join("clone");
+    let options = CloneOptions {
+        depth: Some(1),
+        ..CloneOptions::default()
+    };
+    clone_repository_with_options(
+        source.to_str().unwrap(),
+        target.to_str().unwrap(),
+        &options,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        is_shallow(target.to_str().unwrap()),
+        "the clone has the whole history"
+    );
+    assert_eq!(git(&target, &["rev-list", "--count", "HEAD"]).trim(), "1");
 }

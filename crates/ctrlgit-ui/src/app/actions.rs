@@ -799,9 +799,17 @@ impl CtrlGitApp {
             sparse_checkout: health.is_some_and(|h| h.sparse),
             shallow: health.is_some_and(|h| h.shallow),
             maintenance_on: health.is_some_and(|h| h.maintenance),
-            maintenance_unavailable: health.and_then(|h| h.maintenance_unavailable()),
+            // Until the repository's speed-ups are read, git's version and what is on are not
+            // known: nothing is offered that would write the configuration blind.
+            maintenance_unavailable: match health {
+                Some(h) => h.maintenance_unavailable(),
+                None => Some("Reading the repository's speed-ups…"),
+            },
             fsmonitor_on: health.is_some_and(|h| h.fsmonitor_on() && h.untracked_cache_on()),
-            fsmonitor_unavailable: health.and_then(|h| h.fsmonitor_unavailable()),
+            fsmonitor_unavailable: match health {
+                Some(h) => h.fsmonitor_unavailable(),
+                None => Some("Reading the repository's speed-ups…"),
+            },
             has_remote_branches: repo
                 .is_some_and(|r| r.remote_branches.iter().any(|b| !b.name.ends_with("/HEAD"))),
             conflict_preview_unavailable: self

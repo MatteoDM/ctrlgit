@@ -43,16 +43,23 @@ pub fn sparse_checkout(root: &str) -> AppResult<SparseCheckout> {
         }
     }
     if !state.cone_configured {
-        // git 2.37 and later: cone mode unless said otherwise.
-        state.cone = true;
+        // Not set: git reads the patterns of a sparse checkout that is on as non-cone ones (a
+        // file written by hand, or by an old guide); `set` and `init` of git 2.37 and later
+        // write cone mode, so a sparse checkout turned on here starts in cone mode.
+        state.cone = !state.enabled;
     }
     if state.enabled {
-        let list = git_exec(root, &["sparse-checkout", "list"])?;
+        // Names as they are (`café`, not `"caf\303\251"`); a name git quotes anyway (a `\`, a
+        // `"`, a tab) is unquoted.
+        let list = git_exec(
+            root,
+            &["-c", "core.quotePath=false", "sparse-checkout", "list"],
+        )?;
         state.patterns = list
             .lines()
             .map(str::trim_end)
             .filter(|line| !line.is_empty())
-            .map(str::to_string)
+            .map(c_unquoted)
             .collect();
     }
     Ok(state)
@@ -85,13 +92,84 @@ pub(crate) fn is_true(value: &str) -> bool {
     )
 }
 
-/// The folders, as git writes them to a cone: no leading or trailing `/`, `\` turned to `/`,
-/// none empty and each once.
+/// `line` as git C-quotes a path (`"a\\b"`, `"caf\303\251"`), unquoted; any other line as it is.
+fn c_unquoted(line: &str) -> String {
+    let Some(inner) = line
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return line.to_string();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes().peekable();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match chars.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(b'a') => bytes.push(0x07),
+            Some(b'b') => bytes.push(0x08),
+            Some(b'f') => bytes.push(0x0c),
+            Some(b'v') => bytes.push(0x0b),
+            Some(digit @ b'0'..=b'3') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    if let Some(next @ b'0'..=b'7') = chars.peek().copied() {
+                        value = value * 8 + u32::from(next - b'0');
+                        chars.next();
+                    }
+                }
+                bytes.push(value as u8);
+            }
+            Some(other) => bytes.push(other),
+            None => bytes.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// `name` as a line of `--stdin`, which git C-unquotes when it starts with `"`: quoted when it
+/// has a `"`, a `\` or a control character, or space at either end, so git reads it as it is.
+fn stdin_line(name: &str) -> String {
+    let plain = !name.starts_with('"')
+        && !name.contains(['"', '\\'])
+        && !name.chars().any(char::is_control)
+        && name.trim() == name;
+    if plain {
+        return name.to_string();
+    }
+    let mut quoted = String::from("\"");
+    for c in name.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => quoted.push_str(&format!("\\{:03o}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The folders, as git writes them to a cone: no leading or trailing `/`, none empty and each
+/// once, each a line git reads as it is ([`stdin_line`]). The names come from the tree, so they
+/// are kept whole: a `\` is part of a name on Linux and macOS (on Windows, where no name has
+/// one, it is a separator typed by hand and becomes `/`).
 fn cone_folders(folders: &[String]) -> AppResult<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut input = String::new();
     for folder in folders {
-        let folder = folder.trim().replace('\\', "/");
+        let folder = if cfg!(windows) {
+            folder.replace('\\', "/")
+        } else {
+            folder.clone()
+        };
         let folder = folder.trim_matches('/');
         if folder.is_empty() {
             continue;
@@ -102,7 +180,7 @@ fn cone_folders(folders: &[String]) -> AppResult<String> {
             )));
         }
         if seen.insert(folder.to_string()) {
-            input.push_str(folder);
+            input.push_str(&stdin_line(folder));
             input.push('\n');
         }
     }
@@ -114,15 +192,29 @@ fn cone_folders(folders: &[String]) -> AppResult<String> {
 /// go on its standard input, so any number of them fits and none is read as an option.
 /// With no folder, only the files at the top stay.
 ///
-/// git refuses, and changes nothing, when a file it would remove has changes.
-pub fn sparse_checkout_set(root: &str, folders: &[String]) -> AppResult<()> {
+/// git refuses, and changes nothing, when a file it would remove has changes. A changed file
+/// outside the folders is left where it is with a warning, which is returned: the paths git
+/// names, for the user to see why the file is still there.
+pub fn sparse_checkout_set(root: &str, folders: &[String]) -> AppResult<Option<String>> {
     let input = cone_folders(folders)?;
-    git_exec_stdin(
+    let (_, stderr) = crate::git::exec::git_exec_stdin_with_stderr(
         root,
         &["sparse-checkout", "set", "--cone", "--stdin"],
         &input,
     )?;
-    Ok(())
+    Ok(left_despite_patterns(&stderr))
+}
+
+/// The files git kept out of a sparse checkout's patterns because they have changes, from its
+/// warning ("The following paths are not up to date and were left despite sparse patterns").
+fn left_despite_patterns(stderr: &str) -> Option<String> {
+    let mut lines = stderr.lines().map(str::trim);
+    lines.find(|line| line.contains("left despite sparse patterns"))?;
+    let paths: Vec<&str> = lines
+        .take_while(|line| !line.is_empty())
+        .filter(|line| !line.starts_with("After fixing") && !line.contains("reapply"))
+        .collect();
+    (!paths.is_empty()).then(|| paths.join(", "))
 }
 
 /// Adds `folders` to the sparse checkout (`git sparse-checkout add`), keeping those it has.

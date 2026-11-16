@@ -1109,28 +1109,41 @@ pub fn local_branches(root: &str) -> AppResult<Vec<Branch>> {
 /// it every few seconds, and a `git` process can cost a second on Windows.
 pub fn working_status(root: &str) -> AppResult<String> {
     use crate::git::status_choice::{self, Reader};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     if !crate::git::inproc::enabled() {
         return working_status_with_git(root);
     }
-    // With git's file system monitor on, `git status` asks its daemon what changed: the faster
-    // of the two, timed in this repository, reads (`status_choice`).
-    let monitored = crate::git::inproc::fsmonitor_on(root).unwrap_or(false);
-    if !monitored || status_choice::next_reader(root) == Reader::InProcess {
+    // With git's file system monitor on, `git status` asks its daemon what changed; with a
+    // sparse index it reads only the cone, while the in-process read expands the whole index
+    // (16 times slower than git with 600 000 files). Then the faster of the two, timed in this
+    // repository, reads (`status_choice`).
+    let timed = crate::git::inproc::fsmonitor_on(root).unwrap_or(false)
+        || crate::git::inproc::config_string(root, "index.sparse")
+            .ok()
+            .flatten()
+            .is_some_and(|value| crate::ops::is_true(&value));
+    if !timed || status_choice::next_reader(root) == Reader::InProcess {
         let started = Instant::now();
         match crate::git::inproc::status_porcelain(root) {
             Ok(out) => {
-                if monitored {
+                if timed {
                     status_choice::record(root, Reader::InProcess, started.elapsed());
                 }
                 return Ok(out);
             }
-            Err(e) => log::debug!("in-process status fell back to git: {e}"),
+            Err(e) => {
+                log::debug!("in-process status fell back to git: {e}");
+                // Read by git anyway: counted as the slower, so it is not tried on every
+                // refresh (only when the other reader is timed again).
+                if timed {
+                    status_choice::record(root, Reader::InProcess, Duration::from_secs(3600));
+                }
+            }
         }
     }
     let started = Instant::now();
     let out = working_status_with_git(root)?;
-    if monitored {
+    if timed {
         status_choice::record(root, Reader::Git, started.elapsed());
     }
     Ok(out)

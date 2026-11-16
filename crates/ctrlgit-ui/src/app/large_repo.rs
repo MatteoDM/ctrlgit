@@ -124,14 +124,23 @@ impl CtrlGitApp {
     pub(crate) fn enable_fsmonitor(&mut self) {
         use ctrlgit_core::ops::Speedup;
         let wanted: Vec<Speedup> = match self.repo_health() {
-            Some(health) => [
+            Some(health) if health.fsmonitor_unavailable().is_none() => [
                 (!health.fsmonitor_on()).then_some(Speedup::FsMonitor),
                 (!health.untracked_cache_on()).then_some(Speedup::UntrackedCache),
             ]
             .into_iter()
             .flatten()
             .collect(),
-            None => vec![Speedup::FsMonitor, Speedup::UntrackedCache],
+            Some(health) => {
+                let reason = health.fsmonitor_unavailable().unwrap_or_default();
+                self.set_status(reason);
+                return;
+            }
+            // Not read yet: git's version and the platform decide, so nothing is written.
+            None => {
+                self.set_status("Reading the repository's speed-ups: try again in a moment");
+                return;
+            }
         };
         self.run_speedup(SpeedupAction::All(wanted));
     }
@@ -263,10 +272,20 @@ impl CtrlGitApp {
                     Some(JobFollowUp::RepoLayout),
                     move |root| {
                         ctrlgit_core::ops::sparse_checkout_set(root, &folders)
-                            .map(|()| match count {
-                                0 => "Sparse checkout: only the files at the top".to_string(),
-                                1 => "Sparse checkout: 1 folder checked out".to_string(),
-                                n => format!("Sparse checkout: {n} folders checked out"),
+                            .map(|left| {
+                                let done = match count {
+                                    0 => "Sparse checkout: only the files at the top".to_string(),
+                                    1 => "Sparse checkout: 1 folder checked out".to_string(),
+                                    n => format!("Sparse checkout: {n} folders checked out"),
+                                };
+                                match left {
+                                    // git keeps a changed file outside the folders: said, or
+                                    // it would seem the folders were not applied.
+                                    Some(paths) => format!(
+                                        "{done}; kept because they have changes: {paths} (commit, stash or discard them, then apply again)"
+                                    ),
+                                    None => done,
+                                }
                             })
                             .map_err(|e| format!("Could not change the sparse checkout: {e}"))
                     },

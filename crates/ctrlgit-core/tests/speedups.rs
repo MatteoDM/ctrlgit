@@ -235,3 +235,97 @@ fn the_shape_of_a_repository_is_read_with_its_health() {
     );
     assert!(ctrlgit_core::ops::is_shallow(&root));
 }
+
+/// Review 2026-11-16: a shallow clone is not offered a commit-graph git won't write (M12);
+/// stopping maintenance gives `gc --auto` back (M15); a global value a repository overrides is
+/// said (B31); `maintenance.repo` is the repository's real path (B22).
+#[test]
+fn speed_ups_say_what_git_actually_does() {
+    let Some(dir) = isolated("speed_ups_say_what_git_actually_does") else {
+        return;
+    };
+    let root = repo(&dir);
+    set_large_repository_thresholds(1, u64::MAX);
+    let path = Path::new(&root);
+
+    // A shallow clone of it.
+    git(path, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let shallow = dir.join("shallow");
+    git(
+        &dir,
+        &[
+            "clone",
+            "-q",
+            "--depth=1",
+            &format!("file://{}", path.display()),
+            shallow.to_str().unwrap(),
+        ],
+    );
+    let shallow_root = shallow.to_str().unwrap().to_string();
+    let health = read(&shallow_root);
+    assert!(health.shallow);
+    assert!(!health.suggestions().contains(&Speedup::CommitGraph));
+    assert!(
+        SpeedupAction::WriteCommitGraph
+            .run(&shallow_root)
+            .unwrap_err()
+            .to_string()
+            .contains("shallow")
+    );
+
+    // Maintenance started then stopped: git's automatic gc is back.
+    if read(&root).maintenance_unavailable().is_none() {
+        // `git maintenance start` asks the system's scheduler; register writes the same
+        // repository configuration without it.
+        git(path, &["maintenance", "register"]);
+        assert_eq!(
+            git(path, &["config", "--local", "maintenance.auto"]).trim(),
+            "false"
+        );
+        SpeedupAction::StopMaintenance.run(&root).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["config", "--local", "--get", "maintenance.auto"])
+                .current_dir(path)
+                .output()
+                .unwrap()
+                .stdout
+                .is_empty(),
+            "maintenance.auto=false left behind"
+        );
+    }
+
+    // On for every repository, off in this one: said.
+    SpeedupAction::UntrackedCache {
+        scope: ConfigScope::Repository,
+        on: false,
+    }
+    .run(&root)
+    .unwrap();
+    let said = SpeedupAction::UntrackedCache {
+        scope: ConfigScope::Global,
+        on: true,
+    }
+    .run(&root)
+    .unwrap();
+    assert!(said.contains("this repository sets it to false"), "{said}");
+
+    // Registered under its real path, opened through a symlink: maintenance is on.
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(path, &link).unwrap();
+        let real = fs::canonicalize(path).unwrap();
+        git(
+            path,
+            &[
+                "config",
+                "--global",
+                "--add",
+                "maintenance.repo",
+                real.to_str().unwrap(),
+            ],
+        );
+        assert!(read(link.to_str().unwrap()).maintenance);
+    }
+}

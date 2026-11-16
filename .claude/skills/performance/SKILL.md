@@ -296,6 +296,7 @@ machine, after the work that introduced this skill:
 | heap after leaving Compare | 5 MB (was 235 MB) |
 | idle refresh tick, 5 000 changes / full refresh | 44 ms / 92 ms (was 222 ms / 347 ms) |
 | the refresh's status in a sparse checkout, 4 000 of 100 000 files (`bench_status`, `sparse`) | 30 ms, 0 git processes (was 330 ms, 2: every `skip-worktree` entry sent it to git); with a sparse index 58 ms, 0 (was 188 ms, 2) |
+| the refresh's status with a sparse index, 600 000 files, 2 of 50 folders (`sparse <dir> 600000 2 1`, Linux) | 18.9 ms, `git status` chosen by `status_choice` (was 299 ms in process: the whole index expanded on every refresh; review 2026-11-16, M13) |
 | 100k-line diff, side by side | 7 ms per frame (was 17 ms) |
 | 100k-line diff, unified: idle / scroll frame (Linux dev machine) | 1.0 ms / 1.5 ms (was 27.8 ms / 23.4 ms with a ruler rectangle per line, then 5.3 / 5.8 ms parsing the diff every frame, then 11.6 / 12.1 ms checking the whole diff for binary content three times a frame) |
 | idle graph frame with 9 399 refs and 50 001 changes (`big-wide`, Linux) | 3.45 ms (was 35 ms: every sidebar row and every changed file walked each frame) |

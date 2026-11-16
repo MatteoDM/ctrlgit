@@ -801,6 +801,11 @@ pub fn fsmonitor_on(root: &str) -> InprocResult<bool> {
     let Some(value) = snapshot.string("core.fsmonitor") else {
         return Ok(false);
     };
+    if value.is_empty() {
+        // `[core] fsmonitor` with no `=` is true to git, `fsmonitor =` false: the boolean
+        // reading tells them apart.
+        return Ok(snapshot.boolean("core.fsmonitor").unwrap_or(false));
+    }
     let value = value.to_ascii_lowercase();
     Ok(!matches!(
         value.as_slice(),

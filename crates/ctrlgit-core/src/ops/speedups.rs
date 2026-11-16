@@ -132,7 +132,8 @@ impl RepoHealth {
             return Vec::new();
         }
         let mut found = Vec::new();
-        if !self.commit_graph && self.commit_graph_config.is_none() {
+        // git writes no commit-graph in a shallow clone (it exits 0 and writes nothing).
+        if !self.commit_graph && self.commit_graph_config.is_none() && !self.shallow {
             found.push(Speedup::CommitGraph);
         }
         if !self.maintenance && self.maintenance_unavailable().is_none() {
@@ -237,6 +238,11 @@ fn repo_health_from(
         ..RepoHealth::default()
     };
     let here = comparable_path(root);
+    // git writes `maintenance.repo` with the repository's real path: one opened through a
+    // symlink is the same repository.
+    let real = std::fs::canonicalize(root)
+        .ok()
+        .map(|path| comparable_path(&path.to_string_lossy()));
     let read_in_process = || {
         crate::git::inproc::speedup_config(root)
             .map_err(|e| log::debug!("in-process health configuration fell back to git: {e}"))
@@ -253,7 +259,10 @@ fn repo_health_from(
             "core.untrackedcache" => health.untracked_cache = Some(value),
             "core.sparsecheckout" => health.sparse = super::sparse::is_true(&value),
             "feature.manyfiles" => health.many_files = super::sparse::is_true(&value),
-            "maintenance.repo" => health.maintenance |= comparable_path(&value) == here,
+            "maintenance.repo" => {
+                let value = comparable_path(&value);
+                health.maintenance |= value == here || real.as_ref() == Some(&value);
+            }
             key if key.starts_with("remote.") && key.ends_with(".promisor") => {
                 health.partial |= super::sparse::is_true(&value)
             }
@@ -323,6 +332,14 @@ impl SpeedupAction {
     pub fn run(&self, root: &str) -> AppResult<String> {
         match self {
             SpeedupAction::WriteCommitGraph => {
+                // git exits 0 and writes nothing in a shallow clone: said, not "Wrote".
+                let shallow = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+                    .is_some_and(|dirs| dirs.common_dir.join("shallow").is_file());
+                if shallow {
+                    return Err(AppError::General(
+                        "A shallow clone has no commit-graph: git writes one once the whole history is here (Fetch Full History)".to_string(),
+                    ));
+                }
                 write_commit_graph(root)?;
                 Ok("Wrote the commit-graph".to_string())
             }
@@ -332,23 +349,30 @@ impl SpeedupAction {
             }
             SpeedupAction::StopMaintenance => {
                 git_exec(root, &["maintenance", "unregister"])?;
-                Ok("Background maintenance stopped for this repository".to_string())
+                // `maintenance start` also turned off `gc --auto` and chose the incremental
+                // strategy, in this repository's config: put back as they were, or the
+                // repository would be left with no maintenance at all.
+                let local = |key: &str| {
+                    git_exec(root, &["config", "--local", "--get", key])
+                        .ok()
+                        .map(|value| value.trim().to_string())
+                };
+                if local("maintenance.auto").is_some_and(|value| is_false(&value)) {
+                    git_exec(root, &["config", "--local", "--unset", "maintenance.auto"])?;
+                }
+                if local("maintenance.strategy").as_deref() == Some("incremental") {
+                    git_exec(
+                        root,
+                        &["config", "--local", "--unset", "maintenance.strategy"],
+                    )?;
+                }
+                Ok("Background maintenance stopped for this repository; git's automatic gc is back".to_string())
             }
             SpeedupAction::FsMonitor { scope, on } => {
-                let value = if *on { "true" } else { "false" };
-                git_exec(root, &["config", scope.flag(), "core.fsmonitor", value])?;
-                Ok(format!("core.fsmonitor = {value} ({})", scope_name(*scope)))
+                write_setting(root, "core.fsmonitor", *scope, *on)
             }
             SpeedupAction::UntrackedCache { scope, on } => {
-                let value = if *on { "true" } else { "false" };
-                git_exec(
-                    root,
-                    &["config", scope.flag(), "core.untrackedCache", value],
-                )?;
-                Ok(format!(
-                    "core.untrackedCache = {value} ({})",
-                    scope_name(*scope)
-                ))
+                write_setting(root, "core.untrackedCache", *scope, *on)
             }
             SpeedupAction::All(speedups) => {
                 // Each one, the others even when one fails: said together at the end.
@@ -405,4 +429,23 @@ pub fn write_commit_graph(root: &str) -> AppResult<()> {
         &["commit-graph", "write", "--reachable", "--changed-paths"],
     )?;
     Ok(())
+}
+
+/// Writes `key` as `on` in `scope`, and says so. Written for every repository, it changes
+/// nothing in one whose own configuration sets it otherwise (the repository's value wins):
+/// the message says that too, or the setting would seem not to take.
+fn write_setting(root: &str, key: &str, scope: ConfigScope, on: bool) -> AppResult<String> {
+    let value = if on { "true" } else { "false" };
+    git_exec(root, &["config", scope.flag(), key, value])?;
+    let mut said = format!("{key} = {value} ({})", scope_name(scope));
+    if scope == ConfigScope::Global
+        && let Ok(own) = git_exec(root, &["config", "--local", "--get", key])
+        && is_false(own.trim()) == on
+    {
+        said.push_str(&format!(
+            "; this repository sets it to {} itself, which wins here: use the buttons for this repository",
+            own.trim()
+        ));
+    }
+    Ok(said)
 }

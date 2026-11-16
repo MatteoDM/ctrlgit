@@ -245,6 +245,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- With a sparse index the refresh's status no longer costs as much as the whole repository:
+  `git status` and the read in process are timed and the faster used (600 000 files: 19 ms
+  instead of 299 ms).
+- Sparse checkout: folders with accents, a `"` or (on Linux and macOS) a `\` in their name show
+  ticked and are written as they are, not as another folder; a changed file git keeps out of the
+  folders is named; a sparse checkout without `core.sparseCheckoutCone` is read as non-cone, as
+  git reads it.
+- A shallow clone is no longer offered a commit-graph git does not write, and *Write
+  Commit-Graph* says why instead of claiming it wrote one.
+- *Stop for This Repository* (background maintenance) gives back git's automatic gc.
+- A shallow or partial clone from a plain path or a share is shallow or partial (sent as
+  `file://`, which git does not ignore); the next clone starts as a normal clone; a sparse clone
+  into a folder reached through a symlink opens the folder window.
+- *Turn On Globally* says when the repository's own value still wins.
+- The file system monitor commands wait until the repository's speed-ups are read, so they never
+  write `core.fsmonitor` on Linux; `core.fsmonitor` with no value counts as on, and a repository
+  opened through a symlink sees its background maintenance.
 - *Publish and Create* no longer pushes a branch made from `origin/main` (and tracking it) onto
   `main`: it publishes it under its own name, as a branch of its own.
 - Cancelling the push of *Publish and Create* gives the form back instead of leaving the window

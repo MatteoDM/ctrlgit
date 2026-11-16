@@ -769,6 +769,28 @@ pub fn git_exec_env<P: AsRef<Path>, S: AsRef<str>>(
 }
 
 /// Executes a git command in the given repository path, passing standard input.
+/// [`git_exec_stdin`], with what git wrote on its standard error too: a warning of a command
+/// that succeeded (`(stdout, stderr)`).
+pub(crate) fn git_exec_stdin_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    stdin_data: &str,
+) -> AppResult<(String, String)> {
+    git_exec_raw(
+        repo_path.as_ref(),
+        args,
+        Some(stdin_data.as_bytes()),
+        &[],
+        false,
+    )
+    .map(|(stdout, stderr)| {
+        (
+            String::from_utf8_lossy(&stdout).into_owned(),
+            String::from_utf8_lossy(&stderr).into_owned(),
+        )
+    })
+}
+
 pub fn git_exec_stdin<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
     args: &[S],

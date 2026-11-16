@@ -553,6 +553,9 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 | W10 | — | B8: installer, togliere il task *explorermenu* in un aggiornamento | |
 | W11 | 3 | *Create Pull Request* verso un Azure DevOps Server vero (http e https, porta propria): proposta, creazione, *Open on Web* | |
 | W12 | 3 | *Publish and Create* da un branch creato da `origin/main`, e *Cancel* durante il push con l'antivirus (il push lento) | |
+| W13 | 4 | Clone shallow o parziale da una share (`\\server\repos\big.git`): `file://` costruito bene, il clone è shallow | |
+| W14 | 4 | `bench_status` con indice sparse grande sotto l'antivirus: `git status` scelto, tempi | |
+| W15 | 4 | *Stop for This Repository* (manutenzione) con Task Scheduler: `maintenance.auto` tolto | |
 
 ## 12. Piano di correzione
 
@@ -565,7 +568,7 @@ durante la review.
 | 1 | Sicurezza: A7, A8, M1, M2 | fatta |
 | 2 | Perdita di lavoro: A4 e M27 (scorciatoie e drop sotto un dialogo), A5, A6, M8, M19 | fatta |
 | 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34, e B41 trovato correggendo | fatta |
-| 4 | Repository enormi: M11, M12, M13 (misura prima), M14, M15, M35, B3, B4, B21, B22, B29–B32 | da fare |
+| 4 | Repository enormi: M11, M12, M13 (misurato: 299 → 19 ms con 600 000 file), M14, M15, M35, B3, B4, B21, B22, B29–B32 | fatta |
 | 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | da fare |
 | 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | da fare |
 | 7 | Git, rete e CI: M6, M9, M10, M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | da fare |

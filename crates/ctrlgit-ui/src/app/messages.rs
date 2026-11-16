@@ -839,6 +839,16 @@ impl CtrlGitApp {
             match res {
                 Ok(_) => {
                     self.clone_repo_modal.finish_success();
+                    // Compared with the repository opened, whose path is the real one: a folder
+                    // reached through a symlink or a junction is the same folder.
+                    if let Some(path) = self.large_repo.sparse_after_clone.take() {
+                        let real = ctrlgit_core::git::discover::canonical_path(
+                            std::path::Path::new(&path),
+                        )
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or(path);
+                        self.large_repo.sparse_after_clone = Some(real);
+                    }
                     self.set_status(format!("Cloned into {target_path}"));
                     self.open_repository(target_path);
                 }

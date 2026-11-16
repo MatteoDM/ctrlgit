@@ -200,7 +200,8 @@ impl CloneRepoModal {
         (self.cancel.clone(), self.progress.clone())
     }
 
-    /// The clone is done: the next one starts from an empty form, in the same parent folder.
+    /// The clone is done: the next one starts from an empty form, in the same parent folder,
+    /// and a normal clone (a partial, sparse or shallow one is chosen for one repository).
     pub fn finish_success(&mut self) {
         self.is_cloning = false;
         self.is_open = false;
@@ -209,6 +210,9 @@ impl CloneRepoModal {
         self.folder_name_input.clear();
         self.last_derived_url.clear();
         self.error_msg = None;
+        self.filter = Default::default();
+        self.sparse = false;
+        self.shallow = false;
     }
 
     /// The clone failed or was cancelled: the form stays as it was, to try again.
