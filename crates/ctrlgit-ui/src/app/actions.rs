@@ -1180,6 +1180,9 @@ impl CtrlGitApp {
             PaletteCommand::OpenSshSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::Ssh)
             }
+            PaletteCommand::OpenConfirmationsSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::Confirmations)
+            }
             PaletteCommand::OpenThemeSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::Appearance)
             }

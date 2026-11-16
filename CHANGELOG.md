@@ -245,6 +245,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- macOS: discarded files go to the Trash through `NSFileManager`, in process, instead of asking
+  Finder through `osascript` (which needed the *Automation* permission and failed on thousands
+  of files).
+- Windows: a discard on a network drive, which has no Recycle Bin, stops and says so instead of
+  deleting the files for good while saying they are in the bin.
+- When the bin refuses a discard, the message says how to go on without it, and the palette has
+  *Preferences: Confirmations (Discard to the Recycle Bin)*.
+- *Open in CtrlGit* on a drive's root opens that drive's repository; a folder given at startup
+  that is not there is said; a folder name that is not Unicode no longer stops the start.
+- Windows installer: unticking *Open in CtrlGit* in an update removes the Explorer entries.
 - With a sparse index the refresh's status no longer costs as much as the whole repository:
   `git status` and the read in process are timed and the faster used (600 000 files: 19 ms
   instead of 299 ms).

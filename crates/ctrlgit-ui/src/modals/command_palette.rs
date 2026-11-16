@@ -187,6 +187,7 @@ pub enum PaletteCommand {
     OpenIdentitySettings,
     OpenAccountsSettings,
     OpenSshSettings,
+    OpenConfirmationsSettings,
     OpenThemeSettings,
     OpenAiSettings,
     OpenShortcuts,
@@ -337,6 +338,7 @@ impl PaletteCommand {
         PaletteCommand::OpenIdentitySettings,
         PaletteCommand::OpenAccountsSettings,
         PaletteCommand::OpenSshSettings,
+        PaletteCommand::OpenConfirmationsSettings,
         PaletteCommand::OpenThemeSettings,
         PaletteCommand::OpenAiSettings,
         PaletteCommand::OpenShortcuts,
@@ -465,6 +467,9 @@ impl PaletteCommand {
             }
             PaletteCommand::OpenAccountsSettings => "Preferences: Cloud & Forge Accounts",
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
+            PaletteCommand::OpenConfirmationsSettings => {
+                "Preferences: Confirmations (Discard to the Recycle Bin)"
+            }
             PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",
             PaletteCommand::OpenAiSettings => "Preferences: AI Assistant",
             PaletteCommand::OpenShortcuts => "Preferences: Keyboard Shortcuts",
@@ -599,6 +604,7 @@ impl PaletteCommand {
                 | OpenIdentitySettings
                 | OpenAccountsSettings
                 | OpenSshSettings
+                | OpenConfirmationsSettings
                 | OpenThemeSettings
                 | OpenAiSettings
                 | OpenShortcuts
@@ -811,6 +817,7 @@ impl PaletteCommand {
             OpenSettings | OpenAiSettings | LfsOpenSettings | RerereToggle => Codicon::Settings,
             OpenIdentitySettings | OpenAccountsSettings => Codicon::Account,
             OpenSshSettings => Codicon::Lock,
+            OpenConfirmationsSettings => Codicon::Settings,
             OpenThemeSettings => Codicon::Eye,
             OpenShortcuts => Codicon::Keyboard,
             ClearPathFilter => Codicon::Filter,

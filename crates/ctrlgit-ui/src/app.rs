@@ -1031,6 +1031,16 @@ impl CtrlGitApp {
                 startup.skipped.join(", ")
             )
         });
+        // A folder given that is not there (a mistyped path, a share not mounted): said, not
+        // replaced by the last repository without a word.
+        let not_found = initial_repo
+            .as_ref()
+            .filter(|path| canonical_path(path).is_err())
+            .map(|path| format!("Not opened, not found: {}", path.display()));
+        let not_reopened = match (not_found, not_reopened) {
+            (Some(missing), Some(skipped)) => Some(format!("{missing}. {skipped}")),
+            (missing, skipped) => missing.or(skipped),
+        };
         let mut config = config;
         config.open_repo_tabs = open_repo_tabs.clone();
         let blame_options = (

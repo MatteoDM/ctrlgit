@@ -82,7 +82,8 @@ fn trash_before_restoring(root: &str, paths: &[String]) -> AppResult<()> {
         .collect();
     crate::trash::move_to_trash(&files).map_err(|error| {
         AppError::General(format!(
-            "Restore stopped before git ran: the files could not be moved to the {}: {error}",
+            "Restore stopped before git ran: the files could not be moved to the {}: {error}. To go on without it, turn off Settings → Confirmations → Move discarded files to the {} (the palette's Preferences: Confirmations).",
+            crate::trash::bin_name(),
             crate::trash::bin_name()
         ))
     })

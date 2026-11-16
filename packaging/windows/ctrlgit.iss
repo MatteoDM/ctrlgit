@@ -76,6 +76,10 @@ Root: HKA; Subkey: "Software\Classes\Directory\shell\CtrlGit\command"; ValueType
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit"; ValueType: string; ValueName: ""; ValueData: "Open in CtrlGit"; Flags: uninsdeletekey; Tasks: explorermenu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\ctrlgit.exe"",0"; Tasks: explorermenu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ctrlgit.exe"" ""%V"""; Tasks: explorermenu
+; Unticked in an update: the entries an earlier install wrote go (Inno skips an unselected
+; task's entries, so without these they would stay until the uninstall).
+Root: HKA; Subkey: "Software\Classes\Directory\shell\CtrlGit"; ValueType: none; Flags: deletekey; Tasks: not explorermenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\CtrlGit"; ValueType: none; Flags: deletekey; Tasks: not explorermenu
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ctrlgit.exe"; Flags: ignoreversion

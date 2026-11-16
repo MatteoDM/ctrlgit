@@ -1017,3 +1017,27 @@ fn e2e_a_destructive_confirmation_never_acts_on_another_repository() {
         }
     );
 }
+
+/// A folder given at startup that is not there is said, not replaced by another repository
+/// without a word (review 2026-11-16, M17).
+#[test]
+fn e2e_a_folder_given_at_startup_that_is_not_there_is_said() {
+    run_isolated!(
+        "e2e_a_folder_given_at_startup_that_is_not_there_is_said",
+        |area| {
+            let missing = area.join("not-mounted");
+            let app = CtrlGitApp::started(
+                &egui::Context::default(),
+                Some(missing.clone()),
+                CtrlGitConfig::default(),
+            );
+            let status = app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                status.as_deref().is_some_and(
+                    |m| m.starts_with("Not opened, not found: ") && m.contains("not-mounted")
+                ),
+                "{status:?}"
+            );
+        }
+    );
+}

@@ -53,7 +53,10 @@ fn main() -> eframe::Result {
         let _ = writeln!(std::io::stderr(), "{}", msg);
     }));
 
-    let repo_arg = match std::env::args().nth(1).as_deref() {
+    // `args_os`: a folder whose name is not Unicode (*Open With* on Linux) is a folder, not a
+    // panic of `args`.
+    let first = std::env::args_os().nth(1);
+    let repo_arg = match first.as_ref().and_then(|arg| arg.to_str()) {
         Some("--version" | "-V") => {
             let _ = writeln!(std::io::stdout(), "ctrlgit {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -62,7 +65,7 @@ fn main() -> eframe::Result {
             let _ = writeln!(std::io::stdout(), "{HELP}");
             return Ok(());
         }
-        other => other.map(PathBuf::from),
+        _ => first.map(folder_argument),
     };
 
     env_logger::init();
@@ -158,5 +161,41 @@ mod tests {
         assert!(icon.width > 0);
         assert!(icon.height > 0);
         assert!(!icon.rgba.is_empty());
+    }
+}
+
+/// The folder given on the command line. On Windows a quoted folder that ends with `\`
+/// (Explorer's *Open in CtrlGit* on a drive's root gives `"D:\"`) reaches the program as
+/// `D:"`: the C runtime's rules read `\"` as a quote. A Windows path has no `"`, so a last `"`
+/// was that `\`.
+fn folder_argument(arg: std::ffi::OsString) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = arg.to_str()
+        && let Some(folder) = text.strip_suffix('"')
+    {
+        return PathBuf::from(format!("{folder}\\"));
+    }
+    PathBuf::from(arg)
+}
+
+#[cfg(test)]
+mod folder_argument_tests {
+    use super::*;
+
+    /// A folder whose name is not Unicode is taken as it is (review 2026-11-16, B7).
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_name_that_is_not_unicode_is_a_folder() {
+        use std::os::unix::ffi::OsStringExt;
+        let name = std::ffi::OsString::from_vec(b"/tmp/caf\xe9".to_vec());
+        assert_eq!(folder_argument(name.clone()), PathBuf::from(name));
+    }
+
+    #[test]
+    fn a_plain_folder_is_kept() {
+        assert_eq!(
+            folder_argument("some/folder".into()),
+            PathBuf::from("some/folder")
+        );
     }
 }

@@ -493,7 +493,8 @@ fn trash_before_discarding(
         .collect();
     crate::trash::move_to_trash(&paths).map_err(|error| {
         crate::error::AppError::General(format!(
-            "Discard stopped before git ran: the files could not be moved to the {}: {error}",
+            "Discard stopped before git ran: the files could not be moved to the {}: {error}. To go on without it, turn off Settings → Confirmations → Move discarded files to the {} (the palette's Preferences: Confirmations).",
+            crate::trash::bin_name(),
             crate::trash::bin_name()
         ))
     })

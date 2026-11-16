@@ -49,8 +49,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
   cargo clippy -p ctrlgit-core -p ctrlgit-ui --all-targets --locked --target aarch64-apple-darwin -- -D warnings
   ```
   The `ctrlgit` binary is left out: `mimalloc`'s build script needs a C compiler for macOS.
-  Its `cfg(target_os = "macos")` lines (`apps/ctrlgit/src/main.rs`) and any `cfg(windows)`
-  code when you are not on Windows are checked by reading.
+  Its `cfg(target_os = "macos")` lines (`apps/ctrlgit/src/main.rs`) are checked by reading.
+- Lint the Windows code the same way from Linux or macOS (`rustup target add x86_64-pc-windows-msvc`;
+  no MSVC is needed to lint the two libraries):
+  ```bash
+  cargo clippy -p ctrlgit-core -p ctrlgit-ui --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+  ```
+  Without rustup (Arch's packaged Rust has neither target), install a rustup toolchain of the same version in
+  a scratch folder (`RUSTUP_HOME`/`CARGO_HOME` there, `--no-modify-path`) and run its `cargo` with its own
+  `CARGO_TARGET_DIR`.
 - If you changed dependencies, `cargo deny check` (licenses, advisories; `deny.toml`) is what the
   *Dependencies* workflow runs.
 

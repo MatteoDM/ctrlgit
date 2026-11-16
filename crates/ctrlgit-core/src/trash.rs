@@ -53,16 +53,66 @@ pub fn move_to_trash(paths: &[PathBuf]) -> Result<(), String> {
 }
 
 fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
+    // A network drive has no Recycle Bin: Windows deletes the files there for good, and would
+    // still say they were moved. Refused before anything is touched, with why.
+    #[cfg(windows)]
+    if let Some(path) = paths.iter().find(|path| on_a_network_drive(path)) {
+        return Err(format!(
+            "the Recycle Bin does not take files on a network drive ({}): they would be deleted for good",
+            path.display()
+        ));
+    }
     // On a thread of its own: on Windows the bin is a COM object, and the thread that asks
     // must not be one whose COM was set up otherwise (the window's runs OLE for drag and drop).
     let paths = paths.to_vec();
     let moved = std::thread::Builder::new()
         .name("ctrlgit-trash".into())
-        .spawn(move || trash::delete_all(&paths))
+        .spawn(move || delete_all(&paths))
         .map_err(|error| format!("Could not start moving to the {}: {error}", bin_name()))?
         .join()
         .map_err(|_| format!("Moving to the {} stopped unexpectedly", bin_name()))?;
     moved.map_err(|error| describe(&error))
+}
+
+/// The system's bin. On macOS through `NSFileManager`, in process: the crate's default asks
+/// Finder through `osascript`, a process per discard that needs the *Automation* permission
+/// (refused, every discard fails) and takes every path in one argument (a discard of thousands
+/// of files is over the system's limit). Finder's *Put Back* is what that way loses.
+fn delete_all(paths: &[PathBuf]) -> Result<(), trash::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut context = trash::TrashContext::new();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        context.delete_all(paths)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete_all(paths)
+    }
+}
+
+/// Whether `path` is on a network drive (a share's `\\server\share` path, or a drive letter
+/// mapped to one), where Windows has no Recycle Bin.
+#[cfg(windows)]
+fn on_a_network_drive(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    // `GetDriveTypeW`'s answer for a network drive (`DRIVE_REMOTE`).
+    const REMOTE: u32 = 4;
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if text.starts_with(r"\\") || text.starts_with("UNC\\") {
+        return true;
+    }
+    let Some(root) = text.get(..3).filter(|root| root.ends_with(":\\")) else {
+        return false;
+    };
+    let wide: Vec<u16> = std::ffi::OsStr::new(root)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: a NUL-terminated wide string that lives across the call.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) == REMOTE }
 }
 
 fn describe(error: &trash::Error) -> String {
