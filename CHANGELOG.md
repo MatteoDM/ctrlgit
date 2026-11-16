@@ -43,8 +43,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   access token); a public repository without one. A double click checks one out: on Data Center
   from `refs/pull-requests/<n>/from` into `pr-<n>`, moved forward later, never reset; on Bitbucket
   Cloud, which keeps no ref for a pull request, its source branch tracking the remote one, or from
-  the fork it comes from into `pr-<n>`. *Create Pull Request…* opens Bitbucket's own page
-  (`/pull-requests/new` on Cloud, the server's create page on Data Center). Without an account
+  the fork it comes from into `pr-<n>`. *Create Pull Request…* creates it in the app; its *Open on Web*
+  opens Bitbucket's own page (`/pull-requests/new` on Cloud, the server's create page on Data
+  Center). Without an account
   for the server, the PULL REQUESTS section says what is missing, with **Add Account…**.
 - **CI status of Bitbucket** (Cloud and Data Center): the ✓ / ✗ / ● / ○ marks of the commits,
   branches and pull requests come from Bitbucket Cloud's commit statuses (Bitbucket Pipelines
@@ -245,6 +246,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- The palette's *Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)* is found
+  by the page's name; *Git: Range-Diff Current Branch with Its Upstream…* is in the palette; the
+  sign-off and signing toggles are offered only with a repository open; the rebase editor's
+  keys are on the Shortcuts page and in the README.
+- Docs: the README's settings example, icons and back navigation, the user guide's menu names
+  and lost commits, and the architecture's module lists are up to date.
 - *Line History* on a file with a space or a quote in its name restores and saves its versions
   (git ended the path with a tab, or quoted it).
 - *Preview Conflicts* replays a rebase commit by commit from Git 2.44, the first that takes

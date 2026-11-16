@@ -80,7 +80,7 @@ Aree della correttezza:
 | 7. Passata avversaria | fatta (Fable): 3 punti nuovi riprodotti e una nota; diventa un controllo fisso della skill |
 | 8. Documentazione | fatta |
 | 9. UX | fatta |
-| 10. Piano di correzione | sotto, da approvare |
+| 10. Piano di correzione | fasi 0–8 fatte (sezione 12); restano le verifiche su Windows (sezione 13) |
 
 ## Il bug che la review non ha trovato
 
@@ -580,4 +580,4 @@ durante la review.
 | 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | fatta (codice Windows controllato con clippy `x86_64-pc-windows-msvc`, provato solo su Linux) |
 | 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | fatta; B20 rimandato alla ROADMAP |
 | 7 | Git, rete e CI: M6, M9, M10 (2.44: patch di gennaio 2024, fine verificata in rete), M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | fatta |
-| 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | da fare |
+| 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | fatta (B38 resta: il conteggio del menu non conta i due nomi di un rename) |

@@ -617,3 +617,62 @@ fn e2e_a_palette_row_and_its_reason_never_overlap_in_a_narrow_window() {
         }
     );
 }
+
+/// The palette path of the commands that had none (review 2026-11-16, B14): each runs from the
+/// palette, or says why not before running.
+#[test]
+fn e2e_the_newer_commands_run_from_the_palette_or_say_why_not() {
+    run_isolated!(
+        "e2e_the_newer_commands_run_from_the_palette_or_say_why_not",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "other", "HEAD~1"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the health of the repository", |app| {
+                app.repo_health().is_some()
+            });
+            let context = d.app.palette_context();
+
+            // A second step: the branch to preview with.
+            d.app
+                .execute_palette_command(PaletteCommand::PreviewConflicts);
+            d.settle();
+            assert!(d.app.command_palette.is_open);
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            d.app.command_palette.close();
+
+            // Written: the commit-graph of a repository that is not shallow.
+            d.app
+                .execute_palette_command(PaletteCommand::WriteCommitGraph);
+            d.run_until("the commit-graph", |app| {
+                app.status_message
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.contains("Wrote the commit-graph"))
+            });
+            assert!(
+                repo.join(".git/objects/info/commit-graph").is_file()
+                    || repo.join(".git/objects/info/commit-graphs").is_dir()
+            );
+
+            // Said before they run: no hosting service, a full history, no lines selected,
+            // and (on Linux) no file system monitor.
+            for (command, why) in [
+                (PaletteCommand::CopyCommitLink, "remote"),
+                (PaletteCommand::FetchFullHistory, ""),
+                (PaletteCommand::ShowLineHistory, ""),
+            ] {
+                let reason = command
+                    .unavailable(&context)
+                    .unwrap_or_else(|| panic!("{command:?} offered where it can't run"));
+                assert!(reason.to_lowercase().contains(why), "{command:?}: {reason}");
+            }
+            if cfg!(target_os = "linux") {
+                assert!(
+                    PaletteCommand::EnableFsMonitor
+                        .unavailable(&context)
+                        .is_some()
+                );
+            }
+        }
+    );
+}

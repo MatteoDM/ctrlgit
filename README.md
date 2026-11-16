@@ -163,7 +163,7 @@ ctrlgit-app/
 │           │   ├── canvas.rs     # GPU-painted commit graph, interactive chips & splitters
 │           │   ├── lanes.rs      # Graph topology, merge convergence, and Bézier curves
 │           │   └── mod.rs        # Graph view state and controls
-│           ├── icons.rs          # Vector-painted Codicons (GitBranch, Stash, Tag, Sync, etc.)
+│           ├── icons.rs          # Icons (bundled Phosphor font) and status badges
 │           ├── inspector/
 │           │   ├── blame_view.rs # File editor and interactive blame viewer
 │           │   ├── conflict_merge/   # In-place two-sided merge conflict editor (state, layout, ai, find, render)
@@ -174,7 +174,7 @@ ctrlgit-app/
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
-│           └── theme.rs          # VS Code Dark+ color palette & typography
+│           └── theme.rs          # Theme presets (13), palette tokens & typography
 └── docs/                         # Detailed architectural & user guides
     ├── ARCHITECTURE.md           # Deep dive into engine internals, lanes, and memory model
     ├── DEVELOPMENT.md            # Building, running, testing and packaging; the VS Code tasks
@@ -218,6 +218,7 @@ ctrlgit-app/
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view |
+| **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X`, `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |
 | **Select Multiple Commits** | `Ctrl + Click` | Commit Graph |
@@ -233,7 +234,7 @@ ctrlgit-app/
 | **Stage Selected Lines** | Right-Click Selection → Stage | Diff Viewer |
 | **Discard Selected Lines**| Right-Click Selection → Discard | Diff Viewer |
 | **Resize Columns** | Click & Drag Splitter Line | Graph / SHA / Date / Author |
-| **Back Navigation** | Mouse Button 4 | Settings / Submodule |
+| **Back Navigation** | Mouse Button 4 | Diff / Settings / Submodule |
 
 The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and
 `Shift` is `⇧`: the menus, the command palette and the cheat sheet write the keys that way there.
@@ -388,11 +389,11 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.conflicts.panesShare": 0.5,
   "ctrlgit.diff.hideSidebar": true,
   "ctrlgit.cherryPick.promptConfirmation": true,
-  "ctrlgit.pull.rebase": true,
+  "ctrlgit.pull.mode": "gitConfig",
   "ctrlgit.commit.pushAfterCommit": false,
   "ctrlgit.pull.autostash": true,
   "ctrlgit.checkout.autostash": true,
-  "ctrlgit.submodules.updateOnCheckout": true,
+  "ctrlgit.submodules.updateAfterCheckout": false,
   "ctrlgit.editor.command": "code",
   "ctrlgit.editor.fontSize": 14,
   "ctrlgit.editor.tabSize": 4,

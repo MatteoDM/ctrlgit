@@ -243,6 +243,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Open contextual actions for branches, tags, commits, submodules, or worktrees",
     },
     ShortcutDef {
+        keys: Keys::Text("P / R / E / S / F / C / D / X  ·  Ctrl + ↑ / ↓"),
+        action: "Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run, Move",
+        context: "Rebase Editor",
+        description: "Set the action of the selected row, or move it up and down, in the interactive rebase editor",
+    },
+    ShortcutDef {
         keys: Keys::Text("G / B / S"),
         action: "Bisect: Good / Bad / Skip",
         context: "Bisect",

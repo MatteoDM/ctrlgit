@@ -31,6 +31,7 @@ ctrlgit/
     │   │   ├── lib.rs            # Crate root and re-exports
     │   │   ├── ai.rs             # AI assistant: providers (CLI agents, Ollama, HTTP APIs), commit messages, conflict resolutions and their checks
     │   │   ├── askpass.rs        # Questions of git and ssh (passwords, passphrases, host keys) answered in the window
+    │   │   ├── autolinks.rs      # Links in commit messages: issue references and the rules of Settings
     │   │   ├── avatars.rs        # Authors' profile pictures: lookup, download and cache
     │   │   ├── bisect.rs         # git bisect: start, mark, reset, and where the search stands
     │   │   ├── ci_status.rs      # CI status of a commit (GitHub, GitLab, Bitbucket, Azure DevOps) and its bounded cache (CiCache)
@@ -39,6 +40,7 @@ ctrlgit/
     │   │   ├── credential_cache.rs # Credentials the remote accepted, in memory and in the system keychain
     │   │   ├── encoding.rs       # Text encodings offered by the views, and guessing one
     │   │   ├── error.rs          # AppError & AppResult error types
+    │   │   ├── forge/            # create_pr.rs (a pull request through the REST APIs), proposal.rs (its title and description); their tests
     │   │   ├── forge.rs          # GitHub, GitLab, Azure DevOps, Bitbucket: a remote's service (ForgeHosts), pull / merge requests through gh, glab and the REST APIs; forge/create_pr.rs creates one through the REST APIs, forge/proposal.rs proposes its title and description (the window: modals/create_pull_request.rs)
     │   │   ├── fuzzy.rs          # Fuzzy matching for the command palette and the file search
     │   │   ├── git/
@@ -48,7 +50,7 @@ ctrlgit/
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
-    │   │   │   ├── status_choice.rs # With core.fsmonitor on: the faster of the in-process status and git's, timed per repository
+    │   │   │   ├── status_choice.rs # With core.fsmonitor or a sparse index: the faster of the in-process status and git's, timed per repository
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # Parsers of git's output into the domain types
     │   │   ├── hex_diff.rs       # Hex dump diff of binary files: aligned 16-byte rows
@@ -64,17 +66,23 @@ ctrlgit/
     │   │   │   ├── conflict.rs   # Conflicts: versions, resolving, markers left, line endings, rerere
     │   │   │   ├── diff.rs       # Diffs of the working tree, of commits and of a comparison
     │   │   │   ├── gitignore.rs  # Adding paths to .gitignore
+    │   │   │   ├── grep.rs       # Search Code: git grep at a commit, streamed, with a limit
     │   │   │   ├── init.rs       # Creating a repository (Init): git init -b, files, first commit, remote, push -u
     │   │   │   ├── history.rs    # Blame, files at a revision, a file's history, the reflog, commit search
     │   │   │   ├── index.rs      # Stage, unstage, discard, assume-unchanged, skip-worktree, commit
     │   │   │   ├── lfs.rs        # Git LFS: install, track, locks, prune, pull
+    │   │   │   ├── line_history.rs # The history of some lines (git log -L), streamed
     │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
+    │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
+    │   │   │   ├── range_diff.rs # Two versions of a branch compared (git range-diff)
     │   │   │   ├── remote.rs     # Fetch, pull, push (with its lease), the remotes
     │   │   │   ├── replay.rs     # Merge, rebase, reset, cherry-pick, revert
     │   │   │   ├── restore.rs    # A file restored as a revision has it, or saved elsewhere
     │   │   │   ├── reword.rs     # Rewording a commit and rewriting the commits after it
+    │   │   │   ├── sparse.rs     # Sparse checkout (cone folders) and shallow clones
+    │   │   │   ├── speedups.rs   # Large repositories: health, commit-graph, maintenance, fsmonitor, untracked cache
     │   │   │   ├── stash.rs      # The stash
     │   │   │   ├── submodule.rs  # Submodules
     │   │   │   ├── tag.rs        # Tags, their signatures, tags on remotes
@@ -89,8 +97,10 @@ ctrlgit/
     │   │   ├── ssh/              # SSH mode of every git (GIT_SSH_COMMAND), key pairs made and read in process, known_hosts
     │   │   ├── templates/        # The Init tab's .gitignore and license templates, built in (index.rs written by scripts/update_templates.py)
     │   │   ├── text_diff.rs      # Line diffs between two texts in memory
+    │   │   ├── trash.rs          # The system's Recycle Bin / Trash for discards (a folder of their own for tests)
     │   │   ├── trust.rs          # Which repositories may run their own commands (config, hooks)
     │   │   ├── types.rs          # Domain data models
+    │   │   ├── update_check.rs   # The latest CtrlGit release on GitHub, once a day
     │   │   └── watcher.rs        # Filesystem watcher of the Git directories, debounced
     │   └── tests/                # Integration tests on temporary repositories
     └── ctrlgit-ui/               # Immediate-mode desktop UI
@@ -100,31 +110,47 @@ ctrlgit/
         │   ├── app/
         │   │   ├── actions.rs    # What sidebar, branch, drop and command palette actions do
         │   │   ├── bisect.rs     # Bisect: start, mark, the view kept in step, the banner
+        │   │   ├── branch_tools.rs # Upstream set / unset, Clean Up Branches
+        │   │   ├── ci_status.rs  # CI status: batches read on a thread, the marks' data
         │   │   ├── click_reads.rs # Reads a click asks for (rebase plan, commit message, reflog): git on a thread, the answer applied in logic()
+        │   │   ├── coauthors.rs  # Co-authors of a commit, picked from the repository's authors
+        │   │   ├── code_search.rs # Search Code: the grep thread and the file shown
+        │   │   ├── commit_links.rs # A commit on its service, and the links of commit messages
         │   │   ├── compare_view.rs # Compare tab: virtualized diff stream, prioritized diff reads, image previews
+        │   │   ├── conflict_preview.rs # Preview Conflicts: the read and the dialog
+        │   │   ├── create_pull_request.rs # The Create Pull Request window's reads, push and request
         │   │   ├── conflicts.rs  # Operations stopped on conflicts: banner, mark resolved, restart, merge tool, AI
         │   │   ├── diffs.rs      # A file's diff, contents, blame and history: read, settings, patches, drawn
         │   │   ├── e2e_tests/    # Headless end-to-end tests, one file per topic, harness in mod.rs
+        │   │   ├── git_check.rs  # Which git is installed, read once
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
+        │   │   ├── large_repo.rs # Large repositories: health read on a thread, the note, the Sparse Checkout window
         │   │   ├── latest.rs     # A reader thread that reads only the latest request
+        │   │   ├── line_history.rs # History of the selected lines
+        │   │   ├── message_history.rs # Previous commit messages, ↑ / ↓ in the summary
         │   │   ├── messages.rs   # What `logic()` does each frame: settings, timers, background threads' answers
         │   │   ├── prompt_modal.rs # Prompt and confirmation dialogs (PromptModal, DestructiveAction)
+        │   │   ├── range_diff.rs # Range-Diff: its base and the read
         │   │   ├── ref_picker.rs # Compare tab's revision picker
         │   │   ├── reflog_view.rs # Reflog tab
         │   │   ├── refresh.rs    # Refreshes, history pages, auto-fetch, hidden refs, solo
         │   │   ├── repo_tabs.rs  # Opening, switching and closing repositories and the window
         │   │   ├── repo_view.rs  # What belongs to one repository: searches, filters, commit message, comparison
         │   │   ├── repo_work.rs  # One write at a time per repository; the local Git worker
+        │   │   ├── restore_file.rs # Restore a file or files as a revision has them; save a version
         │   │   ├── shortcuts.rs  # Keyboard shortcuts
         │   │   ├── status_bar.rs # Status bar
         │   │   ├── tabs.rs       # Tabs of the title bar and the bars below it
-        │   │   └── top_bar.rs    # Title bar: menus, primary tabs, zoom; the repository tabs bar
+        │   │   ├── top_bar.rs    # Title bar: menus, primary tabs, zoom; the repository tabs bar
+        │   │   ├── update_check.rs # The daily update check and its notice
+        │   │   └── working_changes.rs # Working changes: stage, discard, the commit
         │   ├── askpass_dialog.rs # The dialog that answers git's and ssh's questions
         │   ├── avatars.rs        # Authors' avatars: picture or initials
         │   ├── bisect_panel.rs   # Bisect view (replaces the graph while a bisect runs)
         │   ├── branch_menu.rs    # A local branch's menu and drag, shared by the graph and the sidebar
         │   ├── buttons.rs        # Solid, tinted and segment buttons
+        │   ├── ci_marks.rs       # The ✓ / ✗ / ● / ○ marks of CI status
         │   ├── console.rs        # Live Git diagnostic command log drawer
         │   ├── dialog.rs         # Safe native dialog launcher
         │   ├── external.rs       # Opens folders, files and links with the system's program, on a thread
@@ -134,6 +160,7 @@ ctrlgit/
         │   │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
         │   │   └── mod.rs        # Graph view state
         │   ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
+        │   ├── keys.rs           # Every keyboard shortcut, one source for the code, the palette and Settings
         │   ├── inspector/
         │   │   ├── mod.rs        # The right panel: commit details, working changes, stage controls
         │   │   ├── blame_view.rs # Interactive blame viewer and the file view
@@ -149,17 +176,19 @@ ctrlgit/
         │   │   ├── operation_panel.rs # The conflicts panel while an operation is in progress
         │   │   ├── panel_kit.rs  # Building blocks shared by the right-hand panels
         │   │   └── word_completion.rs # Completion from the words of the text being edited
-        │   ├── modals/           # Add Worktree, Repository Management (clone_repo.rs, hosting_browser.rs, init_repo.rs), command palette and preferences dialogs
+        │   ├── modals/           # Add Worktree, Repository Management (clone_repo.rs, hosting_browser.rs, init_repo.rs), command palette, preferences, Search Code, Range-Diff, Create Pull Request and Sparse Checkout windows
         │   │                     # (prompt/confirmation dialogs live in app/prompt_modal.rs)
         │   ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
         │   ├── settings/         # Settings page: mod.rs (categories, state, sidebar), widgets.rs, and
-        │   │                     # general, appearance, git, lfs, shortcuts, ai, integrations, ssh sections
-        │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders
+        │   │                     # general, appearance, git, large_repos, lfs, shortcuts, ai, integrations, ssh sections
+        │   ├── popup.rs          # Closing the menu or popup the code is in (Ui::close is disallowed)
+        │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders; keys.rs: its arrow keys
         │   ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
         │   ├── terminal.rs       # Integrated terminal: shells in pseudo-terminals, in a drawer
         │   ├── theme.rs          # Theme presets, derived palette, egui visuals, fonts
         │   ├── theme_picker.rs   # Settings > Appearance theme gallery and custom editor
-        │   └── toolbar.rs        # The file bars' controls: one icon, tooltip and place per action
+        │   ├── toolbar.rs        # The file bars' controls: one icon, tooltip and place per action; filter fields
+        │   └── worker.rs         # The answer of a thread started for one piece of work, read a frame at a time
         └── tests/                # Public-API UI tests and the conflict editor's
 ```
 

@@ -1497,6 +1497,24 @@ impl CtrlGitApp {
                     self.open_range_diff_of_previous_version(&branch);
                 }
             }
+            PaletteCommand::RangeDiffUpstream => {
+                // As the branch's menu: the remote branch, the old version after a force push.
+                let target = self.repo_state.as_ref().and_then(|repo| {
+                    let name = repo.branch.clone()?;
+                    let upstream = repo
+                        .branches
+                        .iter()
+                        .find(|b| b.name == name)?
+                        .upstream
+                        .as_ref()
+                        .filter(|u| !u.gone)?;
+                    Some((upstream.name.clone(), name))
+                });
+                if let Some((old, new)) = target {
+                    let base = self.range_diff_base(&new);
+                    self.open_range_diff(old, new, base);
+                }
+            }
             PaletteCommand::SearchCode => {
                 if let Some(commit) = self.code_search_target() {
                     self.open_code_search(commit);

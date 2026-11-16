@@ -243,6 +243,7 @@ pub enum PaletteCommand {
     SearchCode,
     ShowLineHistory,
     RangeDiffPrevious,
+    RangeDiffUpstream,
     CheckForUpdates,
 }
 
@@ -357,6 +358,7 @@ impl PaletteCommand {
         PaletteCommand::SearchCode,
         PaletteCommand::ShowLineHistory,
         PaletteCommand::RangeDiffPrevious,
+        PaletteCommand::RangeDiffUpstream,
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
@@ -465,7 +467,9 @@ impl PaletteCommand {
             PaletteCommand::OpenIdentitySettings => {
                 "Preferences: Git Identity, Commit Signing and Template"
             }
-            PaletteCommand::OpenAccountsSettings => "Preferences: Cloud & Forge Accounts",
+            PaletteCommand::OpenAccountsSettings => {
+                "Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)"
+            }
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
             PaletteCommand::OpenConfirmationsSettings => {
                 "Preferences: Confirmations (Discard to the Recycle Bin)"
@@ -551,6 +555,9 @@ impl PaletteCommand {
             PaletteCommand::RangeDiffPrevious => {
                 "Git: Range-Diff Current Branch with Its Previous Version…"
             }
+            PaletteCommand::RangeDiffUpstream => {
+                "Git: Range-Diff Current Branch with Its Upstream… (after a force push)"
+            }
             PaletteCommand::CheckForUpdates => "File: Check for Updates (Latest CtrlGit Release)",
         }
     }
@@ -618,8 +625,6 @@ impl PaletteCommand {
                 | ZoomIn
                 | ZoomOut
                 | ActualSize
-                | ToggleCommitSignoff
-                | ToggleCommitGpgSign
                 | ToggleCiStatus
         );
         if needs_repo && !c.has_repo {
@@ -750,8 +755,9 @@ impl PaletteCommand {
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
-            RangeDiffPrevious if !c.has_commits => Some(NO_COMMITS),
-            RangeDiffPrevious if !c.on_branch => Some(DETACHED),
+            RangeDiffPrevious | RangeDiffUpstream if !c.has_commits => Some(NO_COMMITS),
+            RangeDiffPrevious | RangeDiffUpstream if !c.on_branch => Some(DETACHED),
+            RangeDiffUpstream if !c.has_upstream => Some("The current branch has no upstream"),
             _ => None,
         }
     }
@@ -849,7 +855,7 @@ impl PaletteCommand {
             ToggleFirstParent => Codicon::GitMerge,
             SearchCode => Codicon::Search,
             ShowLineHistory => Codicon::History,
-            RangeDiffPrevious => Codicon::GitCompare,
+            RangeDiffPrevious | RangeDiffUpstream => Codicon::GitCompare,
             CheckForUpdates => Codicon::ArrowUp,
         }
     }
@@ -1649,9 +1655,8 @@ mod tests {
                         || command.title().starts_with("Preferences: ")
                         || matches!(
                             command,
+                            // Opens a page of Settings, as the `Preferences:` commands do.
                             PaletteCommand::LfsOpenSettings
-                                | PaletteCommand::ToggleCommitSignoff
-                                | PaletteCommand::ToggleCommitGpgSign
                         ),
                     "{command:?} is offered without a repository"
                 );
