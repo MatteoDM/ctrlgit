@@ -93,7 +93,7 @@ pub(crate) fn is_true(value: &str) -> bool {
 }
 
 /// `line` as git C-quotes a path (`"a\\b"`, `"caf\303\251"`), unquoted; any other line as it is.
-fn c_unquoted(line: &str) -> String {
+pub(crate) fn c_unquoted(line: &str) -> String {
     let Some(inner) = line
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))

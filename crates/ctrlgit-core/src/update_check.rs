@@ -42,6 +42,14 @@ pub fn latest_release() -> Result<Release, String> {
         headers.push(("Authorization", authorization.as_str()));
     }
     let (body, status, _) = crate::forge::curl_request(&url, &headers, None, true, TIMEOUT_SECS)?;
+    if status == 401 && token.is_some() {
+        // An expired token: the releases of a public repository are read without one, as CI
+        // status does, rather than failing every day.
+        headers.retain(|(name, _)| *name != "Authorization");
+        let (body, status, _) =
+            crate::forge::curl_request(&url, &headers, None, true, TIMEOUT_SECS)?;
+        return answer(status, &body, false);
+    }
     answer(status, &body, token.is_some())
 }
 

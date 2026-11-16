@@ -996,6 +996,30 @@ pub fn step_line(doc: &dyn CodeDocument, side: u8, line: u32, forward: bool) -> 
     }
 }
 
+/// Where byte `at` of a line's text as it is falls in the text with tabs expanded: the
+/// inverse of [`raw_offset`] (`git grep --column` counts bytes of the text as it is).
+pub fn expanded_offset(raw: &str, at: usize) -> usize {
+    if !raw.contains('\t') {
+        return at;
+    }
+    let tab = editor_tab_size().max(1);
+    let (mut expanded, mut column) = (0, 0);
+    for (index, c) in raw.char_indices() {
+        if index >= at {
+            break;
+        }
+        if c == '\t' {
+            let spaces = tab - column % tab;
+            expanded += spaces;
+            column += spaces;
+        } else {
+            expanded += c.len_utf8();
+            column += 1;
+        }
+    }
+    expanded
+}
+
 /// Where byte `col` of a line's text with tabs expanded is in the text as it is.
 pub fn raw_offset(raw: &str, col: usize) -> usize {
     if !raw.contains('\t') {

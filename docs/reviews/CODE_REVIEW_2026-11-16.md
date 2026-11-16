@@ -402,7 +402,7 @@ Ogni punto ha file e riga nelle tabelle sopra e nei rapporti dei subagenti; qui 
 | B19 | `reflog_view.rs:835-838` | aprire il dettaglio o dire perché no |
 | B20 | `actions.rs:574-584` | dire prima quali branch si spostano |
 | B21, B22 | `git/inproc.rs`; `ops/speedups.rs` | da verificare prima di correggere |
-| B23 | grafo, frame idle | trovare cosa aggiunge 0,03 ms (palette, CI) con le misure della skill `performance` |
+| B23 | grafo, frame idle | analizzato nella fase 7: la logica del frame costa 5 µs, il disegno 255 µs; i 0,04 ms in più sono il disegno degli elementi aggiunti (icone del commit box, indicatore dei lavori, segni della CI), nessun lavoro per frame nuovo: accettato |
 | B24 | sezione 10 | correggere i documenti |
 | M26 | `forge.rs:416,558,947` | per Azure DevOps Server usare `server.base` con lo schema, come gli altri self-hosted |
 | M27 | `app/shortcuts.rs:127` | Ctrl+Tab / Ctrl+W / Ctrl+T fermi con una finestra modale aperta (`nothing_on_top`) — con A4 |
@@ -562,6 +562,8 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 | W19 | 5 | M16 (macOS, se c'è un Mac): discard nel Cestino senza il dialogo Automazione, anche con migliaia di file | |
 | W20 | 6 | Il commit box alla dimensione di avvio e a 125%/150% di scala: pulsante *Commit* intero | |
 | W21 | 6 | Finestre e dialoghi in una finestra stretta (meno di 500 px) e bassa: niente fuori schermo | |
+| W22 | 7 | *Preview Conflicts* di un rebase con il git di Windows installato (versione ≥ 2.44): passo per passo | |
+| W23 | 7 | Due schede su GitHub senza token: cambiare scheda non riapre le letture della CI | |
 
 ## 12. Piano di correzione
 
@@ -577,5 +579,5 @@ durante la review.
 | 4 | Repository enormi: M11, M12, M13 (misurato: 299 → 19 ms con 600 000 file), M14, M15, M35, B3, B4, B21, B22, B29–B32 | fatta |
 | 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | fatta (codice Windows controllato con clippy `x86_64-pc-windows-msvc`, provato solo su Linux) |
 | 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | fatta; B20 rimandato alla ROADMAP |
-| 7 | Git, rete e CI: M6, M9, M10, M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | da fare |
+| 7 | Git, rete e CI: M6, M9, M10 (2.44: patch di gennaio 2024, fine verificata in rete), M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | fatta |
 | 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | da fare |

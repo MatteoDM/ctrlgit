@@ -133,7 +133,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   without touching the working tree, the index or a branch (`git merge-tree --write-tree`)
   which files merging it would leave in conflict, and at which commit, on which files, rebasing
   onto it would stop (its commits replayed one by one, the first 20). **Merge** and **Rebase**
-  in the window run them. Needs Git 2.38 or newer (2.40 to replay a rebase): with an older git
+  in the window run them. Needs Git 2.38 or newer (2.44 to replay a rebase): with an older git
   the entry is greyed out and says why.
 - **Commit template** (`commit.template`): the commit box starts from git's message template,
   as `git commit` starts its editor from it and VS Code its message box: when the repository
@@ -245,6 +245,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- *Line History* on a file with a space or a quote in its name restores and saves its versions
+  (git ended the path with a tab, or quoted it).
+- *Preview Conflicts* replays a rebase commit by commit from Git 2.44, the first that takes
+  trees (2.40 to 2.43 failed every time; they now show the merge as a guide).
+- *Search Code* and *Line History* in a partial clone keep CtrlGit's credentials for the
+  contents git fetches; exactly as many lines as the limit are no longer said to be cut.
+- *Search Code* selects the match where it is on a tab-indented line, and after *Stop* says it
+  stopped instead of "No line matches".
+- The update check retries without a GitHub token the server refuses (an expired one).
+- Switching tabs no longer forgets the CI statuses read or restarts the pause after GitHub's
+  rate limit (which made the next requests hit it again).
+- A merge, rebase or pull git refuses because files are still in conflict is said as such,
+  not as "Stopped on N conflicted files"; *Preview Conflicts* during one shows its buttons
+  disabled with why.
+- *Clean Up Branches* no longer ticks a branch ahead of its own remote branch, which `git
+  branch -d` refuses, and gives git's reason whole; a lost commit a branch is made at leaves
+  the list.
+- *Range-Diff with Previous Version* compares since the remote main line when the local one is
+  behind it, so a rebase onto `origin/main` does not count upstream's commits as new.
 - At the size the window opens with, the commit box's *Commit* button is whole again, above the
   status bar.
 - Esc in *Search Code* or *Range-Diff* closes only that window, not the diff or the search behind

@@ -961,6 +961,21 @@ impl CtrlGitApp {
                     self.checkout_branch(&hash);
                 }
                 ReflogAction::CreateBranch { hash, name } => {
+                    // A lost commit a branch is made at is found again: it leaves the list, as
+                    // one put back in the stash list does (Reload lists it again if the branch
+                    // is not made).
+                    let lost_view = self
+                        .reflog_state
+                        .loaded_key
+                        .as_deref()
+                        .is_some_and(|key| key.ends_with(LOST_COMMITS));
+                    if lost_view {
+                        self.reflog_state
+                            .entries
+                            .retain(|entry| entry.full_hash != hash);
+                        self.reflog_state.last_filter.clear();
+                        self.reflog_state.filtered_indices.clear();
+                    }
                     self.prompt_modal =
                         Some(crate::app::PromptModal::CreateBranch { at: hash, name });
                 }

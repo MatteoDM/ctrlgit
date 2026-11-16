@@ -115,3 +115,27 @@ fn the_commits_that_changed_the_lines_are_the_ones_git_log_l_gives() {
     assert!(line_history(repo.root(), "HEAD", "new.rs", 40, 41).is_err());
     assert!(line_history(repo.root(), "--output=x", "new.rs", 1, 1).is_err());
 }
+
+/// A file whose name has a space or a quote: git ends the diff's path lines with a tab, and
+/// quotes a name with a `"`; the entries name the file as it is, so a version can be restored
+/// (review 2026-11-16, M9).
+#[test]
+fn a_name_with_a_space_or_a_quote_is_read_as_it_is() {
+    let repo = TestRepo::new();
+    let names: Vec<&str> = if cfg!(windows) {
+        vec!["my file.txt"]
+    } else {
+        vec!["my file.txt", "q\"x.txt"]
+    };
+    for name in &names {
+        repo.commit(name, "a\nb\nc\n", "one");
+        repo.commit(name, "a\nB\nc\n", "two");
+        let entries = line_history(repo.root(), "HEAD", name, 2, 2).expect("git log -L");
+        assert!(!entries.is_empty());
+        for entry in &entries {
+            assert_eq!(entry.entry.path, *name, "{entry:?}");
+        }
+        ctrlgit_core::ops::restore_file_from(repo.root(), &entries[0].entry.hash, name, false)
+            .expect("restore that version");
+    }
+}

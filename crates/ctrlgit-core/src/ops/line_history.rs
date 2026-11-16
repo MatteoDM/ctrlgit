@@ -40,6 +40,11 @@ pub fn read_line_history(
     git_exec_stream(
         root,
         &[
+            // The paths of the diffs as they are, not quoted ("café.txt" would come out as
+            // "caf\303\251.txt"): on the command line, not in `GIT_CONFIG_*`, which would replace
+            // the credential helper CtrlGit gives git there (a partial clone fetches contents).
+            "-c",
+            "core.quotePath=false",
             "log",
             &range,
             "--no-color",
@@ -49,13 +54,7 @@ pub fn read_line_history(
             "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
             rev,
         ],
-        // The paths of the diffs as they are, not quoted ("café.txt" would come out as
-        // "caf\303\251.txt").
-        &[
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.quotePath"),
-            ("GIT_CONFIG_VALUE_0", "false"),
-        ],
+        &[],
         cancel,
         &mut |bytes| {
             let entries = parser.feed(bytes);
@@ -155,14 +154,29 @@ fn parse_record(record: &[u8]) -> Option<LineHistoryEntry> {
 
 /// What a commit's diff says it did to the file (`A` added, `R` renamed, else `M`), the file's
 /// path in the commit and, after a rename, before it: from the `---` / `+++` lines.
+/// A path of a `---` / `+++` line as the file is named: git ends the line with a tab when the
+/// name has a space, and quotes a name with a `"`, a `\` or a control character
+/// (`"a/q\"x.txt"`), even with `core.quotePath=false`.
+fn diff_path(path: &str, prefix: &str) -> String {
+    let path = path.trim_end_matches('\t');
+    let path = if path.starts_with('"') {
+        super::sparse::c_unquoted(path)
+    } else {
+        path.to_string()
+    };
+    path.strip_prefix(prefix)
+        .map(str::to_string)
+        .unwrap_or(path)
+}
+
 fn diff_paths(diff: &str) -> (String, String, Option<String>) {
     let mut old = None;
     let mut new = None;
     for line in diff.lines().take_while(|l| !l.starts_with("@@")) {
         if let Some(path) = line.strip_prefix("--- ") {
-            old = Some(path.strip_prefix("a/").unwrap_or(path).to_string());
+            old = Some(diff_path(path, "a/"));
         } else if let Some(path) = line.strip_prefix("+++ ") {
-            new = Some(path.strip_prefix("b/").unwrap_or(path).to_string());
+            new = Some(diff_path(path, "b/"));
         }
     }
     let old = old.filter(|p| p != "/dev/null");

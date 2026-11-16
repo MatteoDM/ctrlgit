@@ -276,3 +276,36 @@ fn the_main_line_is_the_one_the_remote_head_names() {
         .collect();
     assert_eq!(main_lines, [("main", true), ("stable", true)]);
 }
+
+/// A branch merged into HEAD but ahead of its own remote branch is one `git branch -d` refuses
+/// (it checks the upstream): not offered as merged; and git's two-line refusal is said whole
+/// (review 2026-11-16, B28).
+#[test]
+fn a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged() {
+    let area = Area::new("cleanup_ahead");
+    let me = area.me();
+    git(&me, &["checkout", "-q", "-b", "ahead"]);
+    area.commit("a.txt", "pushed work");
+    git(&me, &["push", "-q", "-u", "origin", "ahead"]);
+    area.commit("b.txt", "work not pushed");
+    git(&me, &["checkout", "-q", "main"]);
+    git(&me, &["merge", "-q", "--ff-only", "ahead"]);
+
+    let cleanup = branch_cleanup(&area.root()).expect("read the clean-up");
+    assert!(
+        !cleanup
+            .branches
+            .iter()
+            .any(|b| b.name == "ahead" && b.merged),
+        "{:?}",
+        cleanup.branches
+    );
+    let done = delete_branches(&area.root(), &["ahead".to_string()], false).unwrap();
+    let (_, reason) = &done.kept[0];
+    // git words it by version ("is not fully merged", or a warning "not yet merged to" that goes
+    // on on a second line naming the remote branch): either way the reason says it.
+    assert!(
+        reason.contains("merged") && !reason.ends_with(" to"),
+        "{reason}"
+    );
+}

@@ -858,6 +858,23 @@ fn a_finished_status_is_never_read_again_and_a_pending_one_after_a_growing_pause
     assert!(cache.set_root("/other"));
     assert!(cache.is_empty());
     assert!(!cache.set_root("/other"));
+    // Back to the first tab: its statuses are still known, nothing to read again (review
+    // 2026-11-16, M6).
+    assert!(cache.set_root("/repo"));
+    assert_eq!(cache.status("b").unwrap().state, Some(CiState::Pending));
+}
+
+/// A rate limit holds across a tab switch: the address is limited, not the repository.
+#[test]
+fn a_rate_limit_outlasts_a_switch_of_repository() {
+    let mut cache = CiCache::default();
+    cache.set_root("/one");
+    let t0 = Instant::now();
+    cache.record("a", Err(CiError::RateLimited("limit".into())), t0);
+    assert!(cache.paused(t0));
+    cache.set_root("/two");
+    assert!(cache.paused(t0), "the pause started again from nothing");
+    assert_eq!(cache.due(&shas(&["x"]), t0, 10), Vec::<String>::new());
 }
 
 #[test]

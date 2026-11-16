@@ -494,7 +494,9 @@ pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
             cleanup.head = Some(name.to_string());
             continue;
         }
-        let is_merged = merged.contains(refname);
+        // `git branch -d` wants a branch with an upstream merged into that upstream, not HEAD:
+        // one ahead of its remote branch is refused, so it is not offered as merged.
+        let is_merged = merged.contains(refname) && !track.contains("ahead");
         let gone = track.trim() == "[gone]";
         if !is_merged && !gone {
             continue;
@@ -555,10 +557,25 @@ pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<D
             continue;
         }
         let quoted = format!("'{name}'");
-        let reason = refusals
-            .lines()
-            .find(|line| line.contains(&quoted))
-            .map(|line| line.trim().trim_start_matches("error: ").to_string())
+        // git's `error:` line for the branch; else its warning, which goes on on the next line
+        // ("…that is not yet merged to" / "'refs/remotes/origin/x', even though…").
+        let lines: Vec<&str> = refusals.lines().map(str::trim).collect();
+        let reason = lines
+            .iter()
+            .find(|line| line.starts_with("error:") && line.contains(&quoted))
+            .map(|line| line.trim_start_matches("error: ").to_string())
+            .or_else(|| {
+                let at = lines.iter().position(|line| line.contains(&quoted))?;
+                let mut said = lines[at].trim_start_matches("warning: ").to_string();
+                if let Some(next) = lines
+                    .get(at + 1)
+                    .filter(|next| !next.starts_with("error:") && !next.starts_with("warning:"))
+                {
+                    said.push(' ');
+                    said.push_str(next);
+                }
+                Some(said)
+            })
             .unwrap_or_else(|| "git kept it".to_string());
         done.kept.push((name.clone(), reason));
     }

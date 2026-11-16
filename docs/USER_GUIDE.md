@@ -162,7 +162,7 @@ Right-click a branch (local or remote, in the sidebar or the graph) that the che
 - **Merge '\<branch\>' into '\<current\>'**: *No conflicts*, or the files the merge would leave in conflict;
 - **Rebase '\<current\>' onto '\<branch\>'**: the commits git would replay (merges and those the branch already has left out), replayed one by one as the rebase does, and the first that would stop on a conflict with its files; the first 20 commits are checked.
 
-**Merge** and **Rebase** run them from there, as the branch's menu does. Uncommitted changes are not counted. It needs Git 2.38 or newer, and 2.40 to replay a rebase commit by commit (with 2.38 and 2.39 the merge is shown as a guide); with an older git the menu entry is greyed out and says so.
+**Merge** and **Rebase** run them from there, as the branch's menu does. Uncommitted changes are not counted. It needs Git 2.38 or newer, and 2.44 to replay a rebase commit by commit (with 2.38 to 2.43 the merge is shown as a guide); with an older git the menu entry is greyed out and says so.
 
 ### Cleaning Up Branches
 *Repository → Clean Up Branches…*, or right-click the **LOCAL** section's title for **Clean Up Branches...** (in the palette: *Git: Clean Up Merged and Gone Branches…*), as in Tower, SmartGit and GitKraken. It lists the local branches merged into the branch checked out (`git branch --merged`) and those whose branch on the remote is gone (*GONE* in the sidebar, after a fetch with prune), each with why, to tick:

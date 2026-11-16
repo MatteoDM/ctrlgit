@@ -192,6 +192,23 @@ fn a_search_stops_at_its_limit_and_says_so() {
     assert!(end.truncated);
     assert_eq!(hits.len(), 10);
     assert_eq!(hits[9].line, 10);
+    // Exactly as many lines as the limit: all of them, not truncated (review 2026-11-16, B37).
+    let mut all = Vec::new();
+    let end = grep_at_revision(
+        repo.root(),
+        &commit,
+        "match",
+        GrepOptions::default(),
+        50,
+        &AtomicBool::new(false),
+        &mut |found| all.extend(found),
+    )
+    .expect("git grep");
+    assert!(
+        !end.truncated,
+        "50 lines found with a limit of 50 are all of them"
+    );
+    assert_eq!(all.len(), 50);
     // No match is no error, and a commit read as an option is refused.
     assert!(search(&repo, &commit, "nowhere", GrepOptions::default()).is_empty());
     assert!(

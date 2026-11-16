@@ -1719,3 +1719,34 @@ fn e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console() {
         },
     );
 }
+
+/// git refusing a merge because files are still in conflict is said as that, not as a new stop
+/// on conflicts; the conflict preview's buttons wait for the operation in progress (review
+/// 2026-11-16, M33).
+#[test]
+fn e2e_a_merge_refused_for_files_in_conflict_is_not_a_new_stop() {
+    run_isolated!(
+        "e2e_a_merge_refused_for_files_in_conflict_is_not_a_new_stop",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let d = Driver::open(&repo);
+            let said = d.app.conflict_stop_message(
+                "error: Merging is not possible because you have unmerged files.\nhint: Fix them up in the work tree, and then use 'git add/rm <file>'",
+                Some(&["a.txt".to_string()]),
+            );
+            assert!(
+                said.as_deref()
+                    .is_some_and(|m| m.starts_with("Files are still in conflict")),
+                "{said:?}"
+            );
+            let stop = d.app.conflict_stop_message(
+                "CONFLICT (content): Merge conflict in a.txt",
+                Some(&["a.txt".to_string()]),
+            );
+            assert!(
+                stop.as_deref()
+                    .is_some_and(|m| m.starts_with("Stopped on 1 conflicted file"))
+            );
+        }
+    );
+}

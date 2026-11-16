@@ -139,6 +139,7 @@ impl CtrlGitApp {
             Some(CodeSearchAction::Stop) => {
                 if let Some(run) = &search.run {
                     run.cancel.store(true, Ordering::Relaxed);
+                    search.modal.stopped = true;
                 }
             }
             Some(CodeSearchAction::Open(index)) => self.read_code_search_file(index),

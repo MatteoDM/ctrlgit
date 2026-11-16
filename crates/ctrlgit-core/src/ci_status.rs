@@ -1092,19 +1092,60 @@ pub struct CiCache {
     recent_reads: VecDeque<Instant>,
     /// Bumped on every change of what is known, for the views' copies.
     version: u64,
+    /// The statuses of the repositories left last (most recent first), back when their tab is:
+    /// switching tabs does not read every commit in view again.
+    others: VecDeque<(String, HashMap<String, CiEntry>, usize)>,
 }
+
+/// How many repositories left keep their statuses ([`CiCache::set_root`]).
+const OTHER_REPOSITORIES_KEPT: usize = 3;
 
 impl CiCache {
     /// Keeps the statuses of repository `root`: forgets them all when it is another one.
     /// Returns whether it changed.
+    ///
+    /// What the service and the network decide stays: the pause after a rate limit and the
+    /// hour's budget without a token are the address's, not the repository's, so a tab switch
+    /// does not start them again (and hit the limit again). The statuses of the last
+    /// repositories left are kept too, and come back with their tab.
     pub fn set_root(&mut self, root: &str) -> bool {
         if self.root == root {
             return false;
         }
+        let mut others = std::mem::take(&mut self.others);
+        if !self.root.is_empty() {
+            others.retain(|(kept, _, _)| *kept != self.root);
+            others.push_front((
+                std::mem::take(&mut self.root),
+                std::mem::take(&mut self.entries),
+                self.bytes,
+            ));
+            others.truncate(OTHER_REPOSITORIES_KEPT);
+        }
+        let (entries, bytes) = match others.iter().position(|(kept, _, _)| kept == root) {
+            Some(at) => others
+                .remove(at)
+                .map(|(_, entries, bytes)| (entries, bytes))
+                .unwrap_or_default(),
+            None => (HashMap::new(), 0),
+        };
+        // A rate limit is the address's: it holds for the next repository too. Another pause
+        // (no account for that server) is that service's, not the next one's.
+        let rate_limited = matches!(self.problem, Some(CiError::RateLimited(_)));
         *self = CiCache {
             root: root.to_string(),
+            entries,
+            bytes,
+            paused_until: self.paused_until.filter(|_| rate_limited),
+            problem: if rate_limited {
+                self.problem.take()
+            } else {
+                None
+            },
+            budget_per_hour: self.budget_per_hour,
+            recent_reads: std::mem::take(&mut self.recent_reads),
             version: self.version.wrapping_add(1),
-            ..CiCache::default()
+            others,
         };
         true
     }

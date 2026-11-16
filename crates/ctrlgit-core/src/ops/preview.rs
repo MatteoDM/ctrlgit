@@ -9,7 +9,7 @@ pub const MERGE_TREE_GIT: (u32, u32) = (2, 38);
 
 /// The git whose `merge-tree --merge-base` takes trees, which replaying a rebase commit by
 /// commit needs.
-pub const MERGE_TREE_TREES_GIT: (u32, u32) = (2, 40);
+pub const MERGE_TREE_TREES_GIT: (u32, u32) = (2, 44);
 
 /// How many commits a rebase preview replays at most, one git process each.
 pub const REBASE_PREVIEW_COMMITS: usize = 20;
@@ -81,7 +81,7 @@ pub struct RebasePreview {
     pub checked: usize,
     /// The first commit that conflicts, with its paths.
     pub stop: Option<RebaseStop>,
-    /// This git can't replay trees (older than 2.40): only the merge was previewed.
+    /// This git can't replay trees (older than 2.44): only the merge was previewed.
     pub not_replayed: bool,
 }
 

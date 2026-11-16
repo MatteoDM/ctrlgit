@@ -705,6 +705,21 @@ impl CtrlGitApp {
         conflicts: Option<&[String]>,
     ) -> Option<String> {
         let lower = error.to_lowercase();
+        // git refusing to start because files are still in conflict is not a new stop: said as
+        // what it is, not as "Stopped on N files" of an operation that never began.
+        if [
+            "not possible because you have unmerged files",
+            "you have not concluded your merge",
+            "you need to resolve your current index first",
+        ]
+        .iter()
+        .any(|refusal| lower.contains(refusal))
+        {
+            return Some(
+                "Files are still in conflict: resolve them and continue, or abort, before starting another merge, rebase or pull"
+                    .to_string(),
+            );
+        }
         let about_conflicts = ["conflict", "preimage", "could not apply", "fix them up"]
             .iter()
             .any(|hint| lower.contains(hint));

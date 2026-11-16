@@ -48,6 +48,8 @@ pub struct CodeSearchModal {
     pub files: usize,
     pub searching: bool,
     pub truncated: bool,
+    /// *Stop* ended the search: what is listed is what was found until then.
+    pub stopped: bool,
     pub error: Option<String>,
     pub selected: Option<usize>,
     pub preview: Option<CodePreview>,
@@ -84,6 +86,7 @@ impl CodeSearchModal {
         self.hits = Vec::new();
         self.files = 0;
         self.truncated = false;
+        self.stopped = false;
         self.error = None;
         self.selected = None;
         self.preview = None;
@@ -111,10 +114,13 @@ impl CodeSearchModal {
             let line = hit.line.saturating_sub(1);
             let start = (hit.column as usize).saturating_sub(1);
             let length = self.match_length(hit, start);
+            // git counts bytes of the line as it is; the view, of the line with its tabs
+            // expanded: an indented line would be selected off by the indentation.
+            let expanded = |at| crate::inspector::code_view::expanded_offset(&hit.text, at);
             self.view.selection = Some(TextSelection {
                 side: 0,
-                anchor: TextPos::new(line, start),
-                caret: TextPos::new(line, start + length),
+                anchor: TextPos::new(line, expanded(start)),
+                caret: TextPos::new(line, expanded(start + length)),
             });
             self.view.reveal = true;
         }
@@ -167,6 +173,12 @@ impl CodeSearchModal {
         );
         if self.searching {
             format!("Searching… {found}")
+        } else if self.stopped {
+            if lines == 0 {
+                "Stopped before a line was found".to_string()
+            } else {
+                format!("Stopped: {found} so far")
+            }
         } else if lines == 0 {
             "No line matches".to_string()
         } else if self.truncated {
@@ -499,6 +511,27 @@ mod tests {
         modal.start();
         modal.searching = false;
         assert_eq!(modal.summary(), "No line matches");
+        // Stopped: what was found until then, said as such (review 2026-11-16, M32).
+        modal.start();
+        modal.add_hits(vec![hit("a.rs", 1, 1, "x")]);
+        modal.searching = false;
+        modal.stopped = true;
+        assert_eq!(modal.summary(), "Stopped: 1 line in 1 file so far");
+    }
+
+    /// A tab-indented line: the match is selected where it is drawn, the tabs expanded (review
+    /// 2026-11-16, M31).
+    #[test]
+    fn a_match_on_a_tab_indented_line_is_selected_where_it_is() {
+        let mut modal = CodeSearchModal::new("a".repeat(40), "main".into(), "needle".into());
+        modal.query = "needle".into();
+        modal.start();
+        modal.add_hits(vec![hit("a.go", 1, 3, "\t\tneedle here")]);
+        modal.show_preview(0, Ok("\t\tneedle here\n".into()));
+        let selection = modal.view.selection.expect("selected");
+        let tab = crate::theme::editor_tab_size();
+        assert_eq!(selection.anchor, TextPos::new(0, 2 * tab));
+        assert_eq!(selection.caret, TextPos::new(0, 2 * tab + "needle".len()));
     }
 
     #[test]

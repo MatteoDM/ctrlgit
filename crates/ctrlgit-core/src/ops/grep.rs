@@ -51,7 +51,24 @@ pub fn grep_at_revision(
     if query.is_empty() {
         return Ok(GrepEnd::default());
     }
-    let mut args = vec!["grep", "-I", "-n", "--column", "-z", "--no-color"];
+    // Settings of the user's that would change what the lines are matched against or how they
+    // are written: the options below decide. On the command line, not in `GIT_CONFIG_*`, which
+    // would replace the credential helper CtrlGit gives git there (a partial clone fetches the
+    // contents grep reads).
+    let mut args = vec![
+        "-c",
+        "grep.patternType=default",
+        "-c",
+        "grep.extendedRegexp=false",
+        "-c",
+        "grep.fullName=true",
+        "grep",
+        "-I",
+        "-n",
+        "--column",
+        "-z",
+        "--no-color",
+    ];
     if !options.match_case {
         args.push("-i");
     }
@@ -64,37 +81,22 @@ pub fn grep_at_revision(
     let mut parser = GrepParser::new(commit);
     let mut found = 0usize;
     let mut truncated = false;
-    let result = git_exec_stream(
-        root,
-        &args,
-        // Settings of the user's that would change what the lines are matched against or how
-        // they are written: the options above decide.
-        &[
-            ("GIT_CONFIG_COUNT", "3"),
-            ("GIT_CONFIG_KEY_0", "grep.patternType"),
-            ("GIT_CONFIG_VALUE_0", "default"),
-            ("GIT_CONFIG_KEY_1", "grep.extendedRegexp"),
-            ("GIT_CONFIG_VALUE_1", "false"),
-            ("GIT_CONFIG_KEY_2", "grep.fullName"),
-            ("GIT_CONFIG_VALUE_2", "true"),
-        ],
-        cancel,
-        &mut |bytes| {
-            if truncated {
-                return;
-            }
-            let mut hits = parser.feed(bytes);
-            if found + hits.len() >= limit {
-                hits.truncate(limit - found);
-                truncated = true;
-                cancel.store(true, Ordering::Relaxed);
-            }
-            found += hits.len();
-            if !hits.is_empty() {
-                on_hits(hits);
-            }
-        },
-    );
+    let result = git_exec_stream(root, &args, &[], cancel, &mut |bytes| {
+        if truncated {
+            return;
+        }
+        let mut hits = parser.feed(bytes);
+        // Over the limit, not at it: exactly `limit` lines found are all of them.
+        if found + hits.len() > limit {
+            hits.truncate(limit - found);
+            truncated = true;
+            cancel.store(true, Ordering::Relaxed);
+        }
+        found += hits.len();
+        if !hits.is_empty() {
+            on_hits(hits);
+        }
+    });
     match result {
         Ok(()) => {}
         // `git grep` exits with 1, saying nothing, when no line matches.

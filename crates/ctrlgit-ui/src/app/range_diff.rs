@@ -23,8 +23,19 @@ impl CtrlGitApp {
         };
         let short = branch.rsplit('/').next().unwrap_or(branch);
         for name in ["main", "master", "trunk", "develop"] {
-            if name != branch && repo.branches.iter().any(|b| b.name == name) {
-                return name.to_string();
+            if name == branch {
+                continue;
+            }
+            if let Some(local) = repo.branches.iter().find(|b| b.name == name) {
+                // A local main line behind its remote one (not pulled for a while) would count
+                // the commits a rebase onto `origin/main` went over as new: the remote one is
+                // the newer line.
+                return match &local.upstream {
+                    Some(upstream) if upstream.behind > 0 && !upstream.gone => {
+                        format!("{}/{}", upstream.remote, upstream.branch)
+                    }
+                    _ => name.to_string(),
+                };
             }
         }
         for name in ["main", "master", "trunk", "develop"] {

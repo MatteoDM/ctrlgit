@@ -14,6 +14,9 @@ pub struct ConflictPreviewForm {
     pub current: String,
     pub merge: Result<MergePreview, String>,
     pub rebase: Result<RebasePreview, String>,
+    /// A merge, rebase, cherry-pick or revert in progress: the preview is shown, its buttons are
+    /// not (git refuses to start another until it is finished or aborted).
+    pub in_progress: Option<String>,
 }
 
 /// What the dialog's buttons asked.
@@ -95,7 +98,7 @@ pub(super) fn render_conflict_preview(
             ui,
             true,
             &format!(
-                "{} commit(s) to replay. This Git is older than 2.40 and can't replay them one by one here: the merge above is a guide",
+                "{} commit(s) to replay. This Git is older than 2.44 and can't replay them one by one here: the merge above is a guide",
                 rebase.commits
             ),
         ),
@@ -151,22 +154,34 @@ pub(super) fn render_conflict_preview(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Right to left: *Merge*, which rewrites nothing, is the main button, at the right.
-            if ui
-                .add(crate::buttons::solid_button(
-                    format!("Merge '{branch}'"),
-                    crate::buttons::Tone::Accent,
-                ))
-                .clicked()
-            {
-                answer = Some(PreviewAnswer::Run(BranchAction::MergeIntoCurrent(
-                    branch.clone(),
-                )));
-            }
-            if ui.button(format!("Rebase onto '{branch}'")).clicked() {
-                answer = Some(PreviewAnswer::Run(BranchAction::RebaseCurrentOnto(
-                    branch.clone(),
-                )));
-            }
+            // Neither runs while another operation is in progress: git would refuse it.
+            let blocked = form
+                .in_progress
+                .as_ref()
+                .map(|op| format!("Finish or abort the {op} in progress first"));
+            ui.add_enabled_ui(blocked.is_none(), |ui| {
+                if ui
+                    .add(crate::buttons::solid_button(
+                        format!("Merge '{branch}'"),
+                        crate::buttons::Tone::Accent,
+                    ))
+                    .on_disabled_hover_text(blocked.clone().unwrap_or_default())
+                    .clicked()
+                {
+                    answer = Some(PreviewAnswer::Run(BranchAction::MergeIntoCurrent(
+                        branch.clone(),
+                    )));
+                }
+                if ui
+                    .button(format!("Rebase onto '{branch}'"))
+                    .on_disabled_hover_text(blocked.clone().unwrap_or_default())
+                    .clicked()
+                {
+                    answer = Some(PreviewAnswer::Run(BranchAction::RebaseCurrentOnto(
+                        branch.clone(),
+                    )));
+                }
+            });
         });
     });
     answer
@@ -193,6 +208,10 @@ impl CtrlGitApp {
             self.set_status(reason);
             return;
         }
+        let in_progress = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.operation.clone());
         let Some(current) = self
             .repo_state
             .as_ref()
@@ -204,6 +223,7 @@ impl CtrlGitApp {
         self.read_then(
             "conflict preview",
             move |root| ConflictPreviewForm {
+                in_progress,
                 merge: ctrlgit_core::ops::preview_merge(root, "HEAD", &branch)
                     .map_err(|e| e.to_string()),
                 rebase: ctrlgit_core::ops::preview_rebase(root, &branch, "HEAD")
