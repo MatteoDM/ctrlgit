@@ -108,7 +108,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Find]),
         action: "Find",
         context: "Diff / File / Merge tool / Graph",
-        description: "In a diff, a file or the merge tool: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA, as in GitKraken",
+        description: "In a diff, a file or the merge tool: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA",
     },
     ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),

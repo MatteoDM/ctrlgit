@@ -377,23 +377,14 @@ pub(super) fn render_graph_view_section(
     if matches_filter(
         filter,
         &[
-            "avatar",
-            "avatars",
-            "picture",
-            "photo",
-            "profile",
-            "gravatar",
-            "gitkraken",
-            "author",
-            "initials",
-            "privacy",
-            "offline",
+            "avatar", "avatars", "picture", "photo", "profile", "gravatar", "author", "initials",
+            "privacy", "offline",
         ],
     ) {
         card_frame(
             ui,
             "Author Avatars",
-            "Who wrote each commit at a glance, as in GitKraken",
+            "Who wrote each commit at a glance",
             |ui| {
                 changed |= setting_toggle_row(
                     ui,

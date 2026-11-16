@@ -12,6 +12,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- Settings and the shortcuts list no longer name other git clients: the *LFS Cache Management*
+  and *Author Avatars* cards and the *Find* shortcut describe what they do on their own.
+
 ## [0.22.0] - 2026-11-16
 
 ### Added

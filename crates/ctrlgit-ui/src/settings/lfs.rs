@@ -184,7 +184,7 @@ pub(super) fn render_git_lfs_section(
     ) {
         card_frame(
             ui,
-            "LFS Cache Management & Auto-Prune (GitKraken Parity)",
+            "LFS Cache Management & Auto-Prune",
             "Control automatic cleanup of unreferenced local LFS binaries and manual cache maintenance",
             |ui| {
                 changed |= setting_toggle_row(
