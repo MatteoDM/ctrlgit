@@ -42,8 +42,22 @@ impl CtrlGitApp {
         let local = repo.branches.iter().find(|b| b.name == head);
         let head_branch = match local {
             Some(branch) => {
-                let publication = BranchPublication::of(branch);
+                let mut publication = BranchPublication::of(branch);
                 let (remote, name) = match &branch.upstream {
+                    // A branch made from `origin/main` tracks it: its pull request is not
+                    // `main` itself, and pushing there would put the commits on the main line
+                    // without a review (git refuses that push by default). It is published
+                    // under its own name, as a branch without an upstream.
+                    Some(upstream)
+                        if upstream.branch != branch.name && is_main_line(&upstream.branch) =>
+                    {
+                        publication = BranchPublication {
+                            state: PublishState::NotPublished,
+                            remote: String::new(),
+                            remote_branch: String::new(),
+                        };
+                        (String::new(), branch.name.clone())
+                    }
                     Some(upstream) => (upstream.remote.clone(), upstream.branch.clone()),
                     // The remote `git push` picks is read with the proposal.
                     None => (String::new(), branch.name.clone()),
@@ -135,6 +149,15 @@ impl CtrlGitApp {
         let chosen = chosen.or(if bases.is_empty() { None } else { Some(0) });
         let mut window =
             CreatePullRequestWindow::new(self.repo_root.clone(), head_branch, bases, chosen);
+        if let Some(kept) = self
+            .create_pr_kept
+            .take_if(|kept| kept.root == self.repo_root && kept.head == window.head.label())
+        {
+            window.title = kept.title;
+            window.body = kept.body;
+            window.draft = kept.draft;
+            window.edited = true;
+        }
         self.update_create_pr_fork(&mut window);
         self.create_pr = Some(window);
         self.read_for_create_pr();
@@ -157,7 +180,11 @@ impl CtrlGitApp {
         let Some(window) = self.create_pr.as_mut() else {
             return;
         };
-        window.epoch += 1;
+        // Numbered across every window of the session: a window closed while it was reading
+        // must not have its answer taken by the next one, whose first reading would otherwise
+        // have the same number.
+        static NEXT_READING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        window.epoch = NEXT_READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         window.problem = None;
         window.access = None;
         let Some(base) = window.chosen_base().cloned() else {
@@ -220,7 +247,7 @@ impl CtrlGitApp {
             window
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            self.create_pr = None;
+            self.close_create_pr_keeping_text();
             return;
         }
         if let Some(answer) = window.answer.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -267,10 +294,13 @@ impl CtrlGitApp {
             return;
         };
         let (action, close) = window.render(ctx);
-        if close && let Some(window) = self.create_pr.take() {
-            window
-                .cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+        if close {
+            if let Some(window) = self.create_pr.as_ref() {
+                window
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.close_create_pr_keeping_text();
         }
         match action {
             None => {}
@@ -285,12 +315,18 @@ impl CtrlGitApp {
             }
             Some(CreatePrAction::Create) => self.create_pull_request_now(),
             Some(CreatePrAction::OpenOnWeb) => {
-                if let Some(window) = &self.create_pr {
-                    let head = window.head.label();
-                    let base = window.chosen_base().map(BaseChoice::label);
-                    if let Some(base) = base {
-                        self.create_pull_request_web(&head, &base);
-                    }
+                if let Some(window) = &self.create_pr
+                    && let Some(url) = window.web_url()
+                {
+                    self.set_status(format!(
+                        "Opened the browser to create a {}: {}",
+                        window.item_name().to_lowercase(),
+                        window.head.label()
+                    ));
+                    let shown = url.clone();
+                    crate::external::open(&self.repaint, url, move |e| {
+                        format!("Could not open the browser for {shown}: {e}")
+                    });
                 }
             }
             Some(CreatePrAction::OpenUrl(url)) => {
@@ -300,7 +336,7 @@ impl CtrlGitApp {
                 });
             }
             Some(CreatePrAction::OpenAccounts) => {
-                self.create_pr = None;
+                self.close_create_pr_keeping_text();
                 self.open_settings_page(crate::settings::SettingsCategory::Integrations);
             }
             Some(CreatePrAction::Cancel) => {
@@ -424,6 +460,44 @@ impl CtrlGitApp {
             window.answer = None;
             window.phase = CreatePrPhase::Editing;
             window.error = Some(format!("Could not start the request: {error}"));
+        }
+    }
+}
+
+/// A branch a pull request goes into rather than comes from: the main line of a project.
+fn is_main_line(branch: &str) -> bool {
+    matches!(
+        branch,
+        "main" | "master" | "develop" | "development" | "dev" | "trunk"
+    ) || branch.starts_with("release/")
+}
+
+/// What was typed in a *Create Pull Request* window, kept when it closed without creating.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptPullRequestText {
+    pub root: String,
+    /// The head branch, as the window names it.
+    pub head: String,
+    pub title: String,
+    pub body: String,
+    pub draft: bool,
+}
+
+impl CtrlGitApp {
+    /// Closes the *Create Pull Request* window; what was typed in it (and not yet sent) is
+    /// kept for the next time it opens for the same branch.
+    pub(super) fn close_create_pr_keeping_text(&mut self) {
+        let Some(window) = self.create_pr.take() else {
+            return;
+        };
+        if window.edited && !matches!(window.phase, CreatePrPhase::Done(_)) {
+            self.create_pr_kept = Some(KeptPullRequestText {
+                root: window.root.clone(),
+                head: window.head.label(),
+                title: window.title,
+                body: window.body,
+                draft: window.draft,
+            });
         }
     }
 }

@@ -697,6 +697,11 @@ impl CtrlGitApp {
                     format!("{label} cancelled in {name}")
                 });
                 if root == self.repo_root {
+                    // *Publish and Create* stopped while pushing: the window goes back to its
+                    // form, or it would wait for the push for ever.
+                    if label == create_pull_request::PUBLISH_FOR_PULL_REQUEST {
+                        self.create_pr_published(&result);
+                    }
                     self.refresh_after_git_action();
                 } else {
                     self.repo_cache.retain(|cached| cached.root != root);

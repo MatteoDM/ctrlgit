@@ -164,8 +164,13 @@ fn server_name(api: &HostingApi) -> &str {
 }
 
 fn needs_account(api: &HostingApi) -> CreatePullRequestError {
+    let item = if api.kind.family() == HostingKind::GitLab {
+        "a merge request"
+    } else {
+        "a pull request"
+    };
     CreatePullRequestError::NeedsAccount(format!(
-        "{}: creating a pull request needs an account. Add one for {} in Settings → Cloud & Forge Integrations.",
+        "{}: creating {item} needs an account. Add one for {} in Settings → Cloud & Forge Integrations.",
         api.kind.label(),
         server_name(api)
     ))
@@ -362,7 +367,17 @@ fn mentions(messages: &[String], words: &[&str]) -> bool {
 
 /// The answer to a refused creation that no service-specific case explained.
 fn refused(api: &HostingApi, status: u16, url: &str, body: &[u8]) -> CreatePullRequestError {
-    let error = api.http_error(status, url, body);
+    // The address the error names is one the user can check: whole, not a path of the API.
+    let url = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!(
+            "{}/{}",
+            api.api_base.trim_end_matches('/'),
+            url.trim_start_matches('/')
+        )
+    };
+    let error = api.http_error(status, &url, body);
     let message = error.message;
     if error.status.is_some_and(|s| s == 401 || s == 203) {
         return CreatePullRequestError::NeedsAccount(format!(
@@ -609,25 +624,46 @@ fn gitlab(
                 .collect();
             digits.parse::<u64>().ok()
         });
+        // The `!12` is the merge request's number in the target project, where it lives even
+        // when it comes from a fork.
         let found = match iid {
-            Some(iid) => get(api, &format!("projects/{source}/merge_requests/{iid}"))
+            Some(iid) => get(api, &format!("projects/{target}/merge_requests/{iid}"))
                 .ok()
                 .and_then(|mr| gitlab_created(&mr, true)),
             None => None,
         };
         let found = match found {
             Some(found) => Some(found),
-            None => get(
-                api,
-                &format!(
-                    "projects/{target}/merge_requests?state=opened&source_branch={}&target_branch={}",
-                    url_encode_component(&request.head),
-                    url_encode_component(&request.base)
-                ),
-            )?
-            .as_array()
-            .and_then(|list| list.first())
-            .and_then(|mr| gitlab_created(mr, true)),
+            None => {
+                // Other forks have branches of the same name (`patch-1`): only the one from
+                // this source project is this merge request.
+                let source_id = if request.head_repo.is_empty() {
+                    None
+                } else {
+                    get(api, &format!("projects/{source}"))?
+                        .get("id")
+                        .and_then(Value::as_u64)
+                };
+                get(
+                    api,
+                    &format!(
+                        "projects/{target}/merge_requests?state=opened&source_branch={}&target_branch={}",
+                        url_encode_component(&request.head),
+                        url_encode_component(&request.base)
+                    ),
+                )?
+                .as_array()
+                .and_then(|list| {
+                    list.iter().find(|mr| {
+                        let from = mr.get("source_project_id").and_then(Value::as_u64);
+                        match source_id {
+                            Some(id) => from == Some(id),
+                            None => from == mr.get("target_project_id").and_then(Value::as_u64),
+                        }
+                    })
+                })
+                .and_then(|mr| gitlab_created(mr, true))
+            }
         };
         if let Some(found) = found {
             return Ok(found);

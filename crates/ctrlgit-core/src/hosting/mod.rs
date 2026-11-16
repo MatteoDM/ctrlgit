@@ -674,14 +674,14 @@ impl HostingApi {
             format!(
                 "{service}: the server did not accept the token (HTTP {status}). Check that it is valid, not expired and has the scopes it needs.{}",
                 detail
-                    .map(|d| format!(" The server said: {d}"))
+                    .map(|d| format!(" The server said: {}", ended(&d)))
                     .unwrap_or_default()
             )
         } else if status == 403 {
             format!(
                 "{service}: access denied (HTTP 403). The token lacks a scope or a permission this needs.{}",
                 detail
-                    .map(|d| format!(" The server said: {d}"))
+                    .map(|d| format!(" The server said: {}", ended(&d)))
                     .unwrap_or_default()
             )
         } else if status == 404 {
@@ -999,4 +999,15 @@ pub fn list_repositories(
         .items
         .sort_by_cached_key(|r| (r.group.to_lowercase(), r.name.to_lowercase()));
     Ok(listing)
+}
+
+/// `text` as a sentence of its own: a server's message often ends without a full stop, and the
+/// next sentence would run into it ("Bad credentials To create…").
+fn ended(text: &str) -> String {
+    let text = text.trim_end();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
 }

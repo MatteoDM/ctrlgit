@@ -245,6 +245,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- *Publish and Create* no longer pushes a branch made from `origin/main` (and tracking it) onto
+  `main`: it publishes it under its own name, as a branch of its own.
+- Cancelling the push of *Publish and Create* gives the form back instead of leaving the window
+  in "Publishing…" with Esc and its X ignored; a push cancelled while it starts says so, not that
+  the branch's name is not valid.
+- *Create Pull Request* against an Azure DevOps Server on http: requests and *Open on Web* go to
+  http at the server's port, not https.
+- Closing the *Create Pull Request* window (Esc, Cancel, *Add Account…*, another repository)
+  keeps the title and the description typed: they come back when it opens again for the branch.
+- GitLab, a merge request already open from a fork: the one of this fork is shown, not one of the
+  fork's own or another fork's with the same branch name.
+- A reading of a *Create Pull Request* window closed meanwhile no longer fills the next one.
+- *Open on Web* names the branch as the server knows it, and a fork's on GitHub (`owner:branch`).
+- The *Into* list: `↑` / `↓` and `Enter` from its search field, and it closes after `Enter`; a
+  template chosen keeps a description already written, under it.
+- Error messages of the services no longer run a server's message into the next sentence, name
+  the whole URL of a 404, and say "merge request" on GitLab.
 - *Discard all* of the unstaged changes with the Recycle Bin on no longer takes a file in
   conflict, resolved by hand so far, out of the working tree during a merge or a rebase.
 - *Restore This Version*, *Take File from Branch…* and Compare's *Restore as in* ask first about a

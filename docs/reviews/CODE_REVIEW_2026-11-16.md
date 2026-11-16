@@ -219,6 +219,8 @@ il punto riportato da un subagente è stato riletto sul codice (o riprodotto) da
 | B38 | Riprodotto (test) | no | Restore di una cartella da Compare con un rename: il menu dice 3 file, la conferma 4 |
 | B39 | Riprodotto (test) | no | *Range-Diff*: l'interdiff di un'altra coppia si apre allo scorrimento della precedente, non dall'inizio |
 | B40 | Verificato sul codice | no | *Range-Diff*: `request` ripartito da 0 per ogni finestra (la classe di M4) |
+| B41 | Riprodotto (test) | sì | Un push annullato mentre controlla il nome del branch dice "'x' is not a valid local branch name" (trovato dal test di regressione di A3; corretto nella fase 3) |
+| B42 | Riprodotto (1 volta su 2) | sì | Test instabile: `e2e_the_sidebar_steps_aside_while_two_commits_are_compared` è fallito una volta nella suite completa della fase 3 (clic su *Compare* subito dopo *Graph*: la scheda resta Graph); da solo passa 3 volte su 3, e la suite rilanciata passa. Causa da trovare |
 
 ## 3. Alti, nel dettaglio
 
@@ -532,6 +534,26 @@ Il CHANGELOG torna con il codice, a parte B15.
 - Git 2.40–2.43 per M10; un monorepo da milioni di file per M13.
 - Account veri dei servizi: le prove usano server finti su 127.0.0.1.
 
+## 13. Da verificare su Windows
+
+Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò che su Linux non si
+è potuto provare. Spuntare a mano, con il risultato.
+
+| # | Fase | Cosa provare | Esito |
+| :--- | :--- | :--- | :--- |
+| W1 | tutte | La suite completa (`cargo test --workspace --locked --no-fail-fast`) e clippy sul branch | |
+| W2 | 0 | Le finestre nuove nella finestra vera, alla dimensione di avvio, a 125% e 150% di scala: nessuna si riduce o esce dallo schermo | |
+| W3 | 1 | Lo stato della CI con `gh.exe` installato e `GH_ENTERPRISE_TOKEN` impostato su un repository con remote `github.<altro>`: nessuna richiesta con il token (il test con un `gh` finto gira solo su Unix) | |
+| W4 | 1 | M2 con l'OpenSSH 8.1 di Windows 10, se c'è una macchina: un prompt del server con `~/.ssh/…` non riceve la passphrase ricordata | |
+| W5 | 2 | *Discard all* con una cartella non tracciata grande (una `build/` di migliaia di file): un solo elemento nel Cestino, tempo con l'antivirus | |
+| W6 | 2 | Restore di un `.env` ignorato da un commit: conferma, poi la versione locale nel Cestino | |
+| W7 | 2 | Trascinare una cartella da Explorer con un dialogo aperto: niente cambio di repository, messaggio nella barra di stato | |
+| W8 | — | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) | |
+| W9 | — | M18: discard su una share di rete (`\\server\share`): Cestino o eliminazione, e cosa dice l'app | |
+| W10 | — | B8: installer, togliere il task *explorermenu* in un aggiornamento | |
+| W11 | 3 | *Create Pull Request* verso un Azure DevOps Server vero (http e https, porta propria): proposta, creazione, *Open on Web* | |
+| W12 | 3 | *Publish and Create* da un branch creato da `origin/main`, e *Cancel* durante il push con l'antivirus (il push lento) | |
+
 ## 12. Piano di correzione
 
 Una fase = un commit, preceduto dalla skill `verify`. La fase 0 è il lavoro sul metodo deciso
@@ -542,7 +564,7 @@ durante la review.
 | 0 | Guardrail: `Ui::close` vietato, `popup::close`, `exercise_window` e i due test, A1, skill `revisione-completa` | fatta |
 | 1 | Sicurezza: A7, A8, M1, M2 | fatta |
 | 2 | Perdita di lavoro: A4 e M27 (scorciatoie e drop sotto un dialogo), A5, A6, M8, M19 | fatta |
-| 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34 | da fare |
+| 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34, e B41 trovato correggendo | fatta |
 | 4 | Repository enormi: M11, M12, M13 (misura prima), M14, M15, M35, B3, B4, B21, B22, B29–B32 | da fare |
 | 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | da fare |
 | 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | da fare |

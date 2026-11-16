@@ -411,6 +411,60 @@ fn gitlab_from_a_fork_creates_on_the_fork_naming_the_target_project() {
     assert_eq!(sent[2].1["target_project_id"], 77);
 }
 
+/// From a fork, the merge request already open is looked up in the target project, where its
+/// `!12` is numbered, and in a list only the one from this fork counts (review 2026-11-16, M3).
+#[test]
+fn gitlab_from_a_fork_finds_its_own_merge_request_already_open() {
+    let server = Server::answering(vec![
+        answer(404, r#"{"message":"404 Not Found"}"#),
+        answer(200, r#"{"id":77,"path_with_namespace":"g/p"}"#),
+        answer(
+            409,
+            r#"{"message":["Another open merge request already exists for this source branch: !12"]}"#,
+        ),
+        answer(
+            200,
+            r#"{"iid":12,"web_url":"https://gitlab.com/g/p/-/merge_requests/12","draft":false}"#,
+        ),
+        // Without a number: the list, with another fork's merge request first.
+        answer(404, r#"{"message":"404 Not Found"}"#),
+        answer(200, r#"{"id":77,"path_with_namespace":"g/p"}"#),
+        answer(409, r#"{"message":["Merge request already exists"]}"#),
+        answer(200, r#"{"id":5,"path_with_namespace":"ada/p"}"#),
+        answer(
+            200,
+            r#"[{"iid":3,"source_project_id":9,"target_project_id":77,"web_url":"https://gitlab.com/g/p/-/merge_requests/3"},{"iid":4,"source_project_id":5,"target_project_id":77,"web_url":"https://gitlab.com/g/p/-/merge_requests/4"}]"#,
+        ),
+    ]);
+    let api = HostingApi::new(
+        HostingKind::GitLab,
+        "gitlab.com",
+        Credential::Bearer("t".into()),
+    )
+    .at(&server.base, &format!("{}/api/v4", server.base));
+    let access = PullRequestAccess::new(api, false);
+    let repo = info(ForgeProvider::GitLab, "gitlab.com", "g/p");
+    let fork = from_fork(request("patch-1", "main"), "ada/p");
+    let pr = create_pull_request(&access, &repo, &fork).unwrap();
+    assert_eq!(
+        pr,
+        created(
+            12,
+            "https://gitlab.com/g/p/-/merge_requests/12",
+            false,
+            true
+        )
+    );
+    let paths = server.paths();
+    assert_eq!(paths[3], "/api/v4/projects/g%2Fp/merge_requests/12");
+    let pr = create_pull_request(&access, &repo, &fork).unwrap();
+    assert_eq!(
+        pr,
+        created(4, "https://gitlab.com/g/p/-/merge_requests/4", false, true),
+        "another fork's merge request of the same branch name"
+    );
+}
+
 #[test]
 fn gitlab_returns_the_merge_request_already_open_and_names_a_missing_branch() {
     let server = Server::answering(vec![

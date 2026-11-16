@@ -791,6 +791,10 @@ pub struct CtrlGitApp {
     pub repaint: egui::Context,
     /// The *Create Pull Request* window, while open (`app/create_pull_request.rs`).
     pub create_pr: Option<crate::modals::create_pull_request::CreatePullRequestWindow>,
+    /// What was typed in a *Create Pull Request* window closed before creating it (Esc, Cancel,
+    /// *Add Account…*, another repository): it comes back when the window opens again for the
+    /// same branch.
+    pub(crate) create_pr_kept: Option<create_pull_request::KeptPullRequestText>,
     /// *Search Code* (`git grep` at a commit), while open (`app/code_search.rs`).
     pub(crate) code_search: Option<code_search::CodeSearch>,
     /// *Range-Diff* (`git range-diff`), while open (`app/range_diff.rs`).
@@ -1281,6 +1285,7 @@ impl CtrlGitApp {
             open_first_file_on_detail: false,
             repaint: ctx.clone(),
             create_pr: None,
+            create_pr_kept: None,
             code_search: None,
             range_diff: None,
             take_file_path: None,

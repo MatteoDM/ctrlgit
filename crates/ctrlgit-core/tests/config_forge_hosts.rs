@@ -67,6 +67,26 @@ fn a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts() {
         "the account's server"
     );
 
+    // An Azure DevOps Server on http, at a port of its own: asked there, on http, also from an
+    // SSH remote (review 2026-11-16, M26).
+    config.integrations.custom_hosts.push(ForgeAccountConfig {
+        host: "http://tfs.corp.invalid:8081/tfs".to_string(),
+        kind: Some(HostingKind::AzureDevOpsServer),
+        ..Default::default()
+    });
+    save_config(&config).expect("save the settings");
+    for remote in [
+        "http://tfs.corp.invalid:8081/tfs/Coll/Proj/_git/Repo",
+        "ssh://tfs.corp.invalid:22/tfs/Coll/Proj/_git/Repo",
+    ] {
+        let (provider, host, path) = parse_forge_url(remote).expect("on the server");
+        assert_eq!(provider, ForgeProvider::AzureDevOps, "{remote}");
+        assert_eq!(host, "http://tfs.corp.invalid:8081", "{remote}");
+        assert!(path.ends_with("Coll/Proj/_git/Repo"), "{remote}: {path}");
+    }
+    config.integrations.custom_hosts.pop();
+    save_config(&config).expect("save the settings");
+
     // The file can't be read: the defaults come back, the servers known stay.
     let path = ctrlgit_core::config::get_config_path();
     fs::remove_file(&path).unwrap();

@@ -554,8 +554,21 @@ fn on_server(server: &KnownServer, url: &RemoteUrl) -> (ForgeProvider, String, S
             (provider, server.base.clone(), within(&url.path))
         }
         // Azure DevOps Server's paths name the collection and the project, which its requests
-        // read from them as they did before.
-        _ => (provider, url.host.clone(), url.path.clone()),
+        // read from them as they did before. The host is the account's, with its scheme when it
+        // is http and its web port: a server on `http://tfs:8081` is asked there, not on https,
+        // and an SSH remote's pages are on the web port, not the SSH one.
+        _ => {
+            let host = if server.path.is_empty() {
+                server.base.clone()
+            } else {
+                server
+                    .base
+                    .strip_suffix(&format!("/{}", server.path))
+                    .unwrap_or(&server.base)
+                    .to_string()
+            };
+            (provider, host, url.path.clone())
+        }
     }
 }
 
@@ -1333,11 +1346,12 @@ pub fn create_pull_request_url(
     let web = forge_web_base(host);
     match provider {
         ForgeProvider::GitHub => {
-            format!(
-                "{web}/{project}/compare/{}...{}?expand=1",
-                path(base),
-                path(head)
-            )
+            // `owner:branch` names a fork's branch (git forbids `:` in a branch's name).
+            let head = match head.split_once(':') {
+                Some((owner, branch)) => format!("{}:{}", q(owner), path(branch)),
+                None => path(head),
+            };
+            format!("{web}/{project}/compare/{}...{head}?expand=1", path(base))
         }
         ForgeProvider::GitLab => format!(
             "{web}/{project}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}&merge_request%5Btarget_branch%5D={}",

@@ -250,16 +250,21 @@ pub fn push_branch_to(
     if remote.is_empty() || remote.starts_with('-') {
         return Err(AppError::General("Choose a remote to push to.".to_string()));
     }
-    if git_exec(root, &["check-ref-format", "--branch", local_branch]).is_err()
-        || local_branch.starts_with('-')
-    {
+    // A name git refuses, or the check stopped: a push cancelled meanwhile says so, not that
+    // the name is wrong.
+    let refused = |name: &str| -> AppResult<bool> {
+        match git_exec(root, &["check-ref-format", "--branch", name]) {
+            Ok(_) => Ok(name.starts_with('-')),
+            Err(error) if crate::git::exec::is_cancelled(&error.to_string()) => Err(error),
+            Err(_) => Ok(true),
+        }
+    };
+    if refused(local_branch)? {
         return Err(AppError::General(format!(
             "'{local_branch}' is not a valid local branch name."
         )));
     }
-    if git_exec(root, &["check-ref-format", "--branch", remote_branch]).is_err()
-        || remote_branch.starts_with('-')
-    {
+    if refused(remote_branch)? {
         return Err(AppError::General(format!(
             "'{remote_branch}' is not a valid remote branch name."
         )));

@@ -546,3 +546,208 @@ fn e2e_the_pull_request_window_stays_whole_while_its_controls_are_used() {
         }
     );
 }
+
+/// A branch made from `origin/main` tracks it: *Publish and Create* pushes it under its own name,
+/// never onto `main` (review 2026-11-16, A2); a push cancelled while it runs gives the form back
+/// (A3); what was typed comes back when the window closes and opens again (M7, M28).
+#[test]
+fn e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name() {
+    run_isolated!(
+        "e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name",
+        |area| {
+            let server = FakeForge::start(|line, _| {
+                if line.starts_with("POST /api/v3/repos/acme/app/pulls") {
+                    return (201, r#"{"number":5,"html_url":"https://ghe.example.invalid/acme/app/pull/5","draft":false}"#.to_string(), 0);
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            let main_before = git_stdout(&origin, &["rev-parse", "refs/heads/main"]);
+            git(
+                &me,
+                &["checkout", "-q", "--track", "-b", "feature", "origin/main"],
+            );
+            fs::write(me.join("f.txt"), "f\n").unwrap();
+            git(&me, &["add", "f.txt"]);
+            git(&me, &["commit", "-qm", "Feature work"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            d.settle_until_still();
+
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            {
+                let w = d.app.create_pr.as_mut().unwrap();
+                assert_eq!(
+                    w.head.branch, "feature",
+                    "the head is the branch, not its upstream"
+                );
+                w.title = "Typed title".into();
+                w.body = "Typed description".into();
+                w.edited = true;
+            }
+            // Closed and opened again: the text comes back.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.create_pr.is_none());
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            {
+                let w = d.app.create_pr.as_ref().unwrap();
+                assert_eq!(
+                    (w.title.as_str(), w.body.as_str()),
+                    ("Typed title", "Typed description")
+                );
+            }
+            d.click_label("Publish and Create");
+            wait_until_done(&mut d);
+            assert!(d.has("Created pull request #5"), "{:?}", d.visible_labels());
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "refs/heads/main"]),
+                main_before,
+                "the commit went onto main"
+            );
+            assert_eq!(
+                git_stdout(&origin, &["rev-parse", "refs/heads/feature"]).trim(),
+                git_stdout(&me, &["rev-parse", "feature"]).trim()
+            );
+            let sent = server.asked("POST /api/v3/repos/acme/app/pulls");
+            assert!(
+                sent[0].body.contains(r#""head":"feature""#),
+                "{}",
+                sent[0].body
+            );
+        }
+    );
+}
+
+/// *Cancel* while *Publish and Create* pushes gives the form back (review 2026-11-16, A3).
+#[cfg(unix)]
+#[test]
+fn e2e_a_push_cancelled_by_publish_and_create_gives_the_form_back() {
+    run_isolated!(
+        "e2e_a_push_cancelled_by_publish_and_create_gives_the_form_back",
+        |area| {
+            let server = FakeForge::start(|_, _| (200, "[]".to_string(), 0));
+            let (origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            // A slow server: its pre-receive hook waits.
+            let hook = origin.join("hooks/pre-receive");
+            fs::write(&hook, "#!/bin/sh\nsleep 20\n").unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            git(&me, &["checkout", "-q", "-b", "slow"]);
+            fs::write(me.join("s.txt"), "s\n").unwrap();
+            git(&me, &["add", "s.txt"]);
+            git(&me, &["commit", "-qm", "Slow work"]);
+            d.app.refresh_state();
+            d.run_until("slow checked out", current_branch_is("slow"));
+            d.settle_until_still();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            d.click_label("Publish and Create");
+            d.run_until("the push", |app| {
+                app.create_pr
+                    .as_ref()
+                    .is_some_and(|w| w.phase == CreatePrPhase::Publishing)
+            });
+            // The window's *Cancel* (the running-work indicator has one too).
+            let (_, inside) = d.window("Create Pull Request").expect("the window");
+            let cancel = inside
+                .iter()
+                .find(|w| w.label == "Cancel")
+                .expect("the window's Cancel")
+                .center;
+            d.click(cancel);
+            d.run_until("the form back", |app| {
+                app.create_pr
+                    .as_ref()
+                    .is_some_and(|w| w.phase == CreatePrPhase::Editing)
+            });
+            let w = d.app.create_pr.as_ref().unwrap();
+            assert!(
+                w.error.as_deref().is_some_and(|e| e.contains("cancelled")),
+                "{:?}",
+                w.error
+            );
+        }
+    );
+}
+
+/// The *Template* list, found by its name: another template replaces one still untouched, and
+/// goes under a description written by hand (review 2026-11-16, B17, B34).
+#[test]
+fn e2e_a_template_replaces_a_template_and_keeps_a_written_description() {
+    run_isolated!(
+        "e2e_a_template_replaces_a_template_and_keeps_a_written_description",
+        |area| {
+            let server = FakeForge::start(|_, _| (200, "[]".to_string(), 0));
+            let (_origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            git(&me, &["checkout", "-q", "main"]);
+            fs::create_dir_all(me.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+            fs::write(me.join(".github/pull_request_template.md"), "## What\n").unwrap();
+            fs::write(me.join(".github/PULL_REQUEST_TEMPLATE/bug.md"), "## Bug\n").unwrap();
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "templates"]);
+            git(&me, &["push", "-q", "origin", "main"]);
+            git(&me, &["checkout", "-q", "-b", "feature"]);
+            fs::write(me.join("x.txt"), "x").unwrap();
+            git(&me, &["add", "x.txt"]);
+            git(&me, &["commit", "-qm", "Work"]);
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            d.settle_until_still();
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            let pick = |d: &mut Driver, name: &str| {
+                d.click_label("Template");
+                d.settle();
+                let row = d
+                    .widgets
+                    .iter()
+                    .rev()
+                    .find(|w| w.label == name && w.role == Role::Button)
+                    .map(|w| w.center)
+                    .unwrap_or_else(|| panic!("no `{name}`: {:?}", d.visible_labels()));
+                d.click(row);
+                d.settle_until_still();
+            };
+            let body = |d: &Driver| d.app.create_pr.as_ref().unwrap().body.clone();
+            assert!(body(&d).contains("## What"), "{}", body(&d));
+            pick(&mut d, "bug");
+            assert_eq!(
+                body(&d).trim(),
+                "## Bug",
+                "an untouched template is replaced"
+            );
+            d.app.create_pr.as_mut().unwrap().body = "Written by hand".into();
+            pick(&mut d, "pull_request_template");
+            assert_eq!(body(&d).trim_end(), "Written by hand\n\n## What");
+        }
+    );
+}

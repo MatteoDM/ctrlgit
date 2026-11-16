@@ -159,6 +159,8 @@ pub struct CreatePullRequestWindow {
     /// when the base or the head's remote changes, not every frame.
     pub head_repo: String,
     base_filter: String,
+    /// The row of the base list ↑/↓ are on: Enter chooses it.
+    base_cursor: usize,
     /// `bases` matching `base_filter`, best first: found again only when the filter changes.
     filtered: Vec<usize>,
     filtered_for: Option<String>,
@@ -202,6 +204,7 @@ impl CreatePullRequestWindow {
             base,
             head_repo: String::new(),
             base_filter: String::new(),
+            base_cursor: 0,
             filtered: Vec::new(),
             filtered_for: None,
             title: String::new(),
@@ -383,8 +386,10 @@ impl CreatePullRequestWindow {
             ),
             PublishState::Ahead { ahead, behind: 0 } => (
                 format!(
-                    "{ahead} commit{} not pushed: Publish and Create pushes them first.",
-                    if *ahead == 1 { " is" } else { "s are" }
+                    "{ahead} commit{} not pushed: Publish and Create pushes them to '{}/{}' first.",
+                    if *ahead == 1 { " is" } else { "s are" },
+                    self.head.remote,
+                    self.head.branch
                 ),
                 text_secondary(),
             ),
@@ -401,6 +406,34 @@ impl CreatePullRequestWindow {
             ),
             PublishState::Published { .. } => return None,
         })
+    }
+
+    /// The service's own page for this pull request, for *Open on Web*: the head as the server
+    /// knows it (its branch on the remote, a fork's as `owner:branch` on GitHub, the fork's own
+    /// page on GitLab), not the local name.
+    pub fn web_url(&self) -> Option<String> {
+        let base = self.chosen_base()?;
+        let info = &base.info;
+        let (project, head) = match info.provider {
+            ForgeProvider::GitHub if !self.head_repo.is_empty() => {
+                let owner = self.head_repo.split('/').next().unwrap_or(&self.head_repo);
+                (
+                    info.project_path.clone(),
+                    format!("{owner}:{}", self.head.branch),
+                )
+            }
+            ForgeProvider::GitLab if !self.head_repo.is_empty() => {
+                (self.head_repo.clone(), self.head.branch.clone())
+            }
+            _ => (info.project_path.clone(), self.head.branch.clone()),
+        };
+        Some(ctrlgit_core::forge::create_pull_request_url(
+            info.provider,
+            &info.host,
+            &project,
+            &head,
+            &base.branch,
+        ))
     }
 
     /// The rows of the base list for the filter typed.
@@ -598,7 +631,7 @@ impl CreatePullRequestWindow {
                         .and_then(|i| self.templates.get(i))
                         .map_or("None".to_string(), |t| t.name.clone());
                     let mut chosen = None;
-                    egui::ComboBox::from_id_salt("create_pr_template")
+                    let list = egui::ComboBox::from_id_salt("create_pr_template")
                         .selected_text(shown)
                         .width(field_w.min(ui_px(260.0)))
                         .show_ui(ui, |ui| {
@@ -612,9 +645,22 @@ impl CreatePullRequestWindow {
                                 }
                             }
                         });
+                    crate::icons::name_field(ui, &list.response, "Template");
                     if let Some(i) = chosen {
+                        // A description written by hand is kept, the template under it; one
+                        // that is still a template (or empty) is replaced.
+                        let still_a_template = self.body.trim().is_empty()
+                            || self
+                                .templates
+                                .iter()
+                                .any(|t| t.text.trim() == self.body.trim());
+                        let text = self.templates[i].text.clone();
+                        self.body = if still_a_template {
+                            text
+                        } else {
+                            format!("{}\n\n{text}", self.body.trim_end())
+                        };
                         self.template = Some(i);
-                        self.body = self.templates[i].text.clone();
                         self.edited = true;
                     }
                 });
@@ -799,6 +845,14 @@ impl CreatePullRequestWindow {
             .height(ui_px(320.0));
         let response = combo.show_ui(ui, |ui| {
             ui.set_min_width(ui_px(300.0));
+            // Read before the search field, which would otherwise take Enter, lose the focus
+            // and leave the list open; ↑/↓ move through the rows from the field, as the palette.
+            let (enter, step) = ui.input_mut(|i| {
+                let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
+                let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+                (enter, down as isize - up as isize)
+            });
             let filter = ui.add(
                 egui::TextEdit::singleline(&mut self.base_filter)
                     .hint_text("Search branches")
@@ -806,7 +860,9 @@ impl CreatePullRequestWindow {
             );
             crate::icons::name_field(ui, &filter, "Search branches");
             filter.request_focus();
-            let enter = filter.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if filter.changed() {
+                self.base_cursor = 0;
+            }
             let rows = self.filtered_rows().to_vec();
             if rows.is_empty() {
                 ui.label(
@@ -815,29 +871,38 @@ impl CreatePullRequestWindow {
                         .color(text_dim()),
                 );
             }
-            if enter && let Some(first) = rows.first() {
-                chosen = Some(*first);
+            let last = rows.len().saturating_sub(1);
+            self.base_cursor = self.base_cursor.min(last);
+            if step != 0 {
+                self.base_cursor = self.base_cursor.saturating_add_signed(step).min(last);
+            }
+            if enter && let Some(row) = rows.get(self.base_cursor) {
+                chosen = Some(*row);
             }
             let row_h = ui.spacing().interact_size.y;
+            let cursor = self.base_cursor;
             egui::ScrollArea::vertical()
                 .id_salt("create_pr_base_rows")
                 .max_height(ui_px(260.0))
                 .show_rows(ui, row_h, rows.len(), |ui, range| {
-                    for &i in &rows[range] {
+                    for (at, &i) in rows.iter().enumerate().take(range.end).skip(range.start) {
                         let label = self.bases[i].label();
-                        if ui.selectable_label(self.base == Some(i), label).clicked() {
+                        let row = ui.selectable_label(self.base == Some(i) || at == cursor, label);
+                        if at == cursor && step != 0 {
+                            row.scroll_to_me(None);
+                        }
+                        if row.clicked() {
                             chosen = Some(i);
                         }
                     }
                 });
-            // The list closes here, inside it: a close called after `show_ui` would fold the
-            // window itself down to its title bar.
-            if chosen.is_some() {
-                crate::popup::close(ui);
-            }
         });
         crate::icons::name_field(ui, &response.response, "Into");
         if let Some(i) = chosen {
+            // Closed by its id, from outside: a close called on this `Ui` would fold the window
+            // itself down to its title bar.
+            egui::Popup::close_id(ui.ctx(), response.response.id.with("popup"));
+            self.base_cursor = 0;
             if self.base != Some(i) {
                 self.base = Some(i);
                 *action = Some(CreatePrAction::BaseChanged);
@@ -880,6 +945,24 @@ mod tests {
         window.title = "Add login".into();
         window.commits = Some((2, false));
         window
+    }
+
+    /// *Open on Web* names the head as the server knows it: its remote branch, and a fork's
+    /// owner on GitHub (review 2026-11-16, M5).
+    #[test]
+    fn open_on_web_names_the_remote_branch_and_the_fork() {
+        let mut w = window(PublishState::Published { behind: 0 });
+        w.head.local = Some("local-name".into());
+        w.head.branch = "feature".into();
+        assert_eq!(
+            w.web_url().as_deref(),
+            Some("https://github.com/acme/app/compare/main...feature?expand=1")
+        );
+        w.head_repo = "ada/app".into();
+        assert_eq!(
+            w.web_url().as_deref(),
+            Some("https://github.com/acme/app/compare/main...ada:feature?expand=1")
+        );
     }
 
     #[test]

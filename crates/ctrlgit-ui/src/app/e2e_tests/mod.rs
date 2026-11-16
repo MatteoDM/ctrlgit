@@ -774,13 +774,14 @@ impl Driver {
                         .collect();
                     self.click(control.center);
                     self.settle();
-                    // The entries of the list just opened: what was not there before it.
+                    // The entries of the list just opened: what was not there before it, a
+                    // row (a selectable label is a button), not a tooltip or its search field.
                     let entry = self
                         .widgets
                         .iter()
                         .rev()
                         .find(|w| {
-                            !matches!(w.role, Role::TextInput | Role::SearchInput | Role::ComboBox)
+                            matches!(w.role, Role::Button | Role::ListItem | Role::MenuItem)
                                 && !before
                                     .iter()
                                     .any(|(l, c)| *l == w.label && (*c - w.center).length() < 1.0)
