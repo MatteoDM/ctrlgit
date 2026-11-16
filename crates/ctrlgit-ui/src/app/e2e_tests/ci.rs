@@ -399,3 +399,59 @@ fn e2e_ci_status_marks_bitbucket_commits_and_pull_requests() {
         }
     );
 }
+
+/// A visit to a repository opened for the first time keeps the statuses read in the others:
+/// back in the first, nothing it had is read again (review 2026-11-16, W23).
+#[test]
+fn e2e_ci_statuses_survive_a_first_visit_to_another_repository() {
+    run_isolated!(
+        "e2e_ci_statuses_survive_a_first_visit_to_another_repository",
+        |area| {
+            let (first, second) = (area.join("first"), area.join("second"));
+            fs::create_dir(&first).unwrap();
+            fs::create_dir(&second).unwrap();
+            let (first, first_ids) = pushed_repo_at(&first, REMOTE);
+            let (second, _) =
+                pushed_repo_at(&second, "https://github.example.invalid/acme/gadgets.git");
+            let answer_all = |d: &mut Driver| {
+                let batch = d.app.ci.asked.last().cloned().unwrap_or_default();
+                for sha in batch {
+                    d.app.ci.answer(&sha, Ok(passed(&sha)));
+                }
+                d.app.ci.finish(false);
+                d.settle();
+            };
+
+            let mut d = Driver::open(&first);
+            d.run_until("the first repository's reads", |app| {
+                !app.ci.asked.is_empty()
+            });
+            answer_all(&mut d);
+            let asked_in_first = d.app.ci.asked.len();
+
+            d.app.open_repository(second.to_string_lossy().into_owned());
+            d.run_until("the second repository's reads", |app| {
+                app.ci.asked.len() > asked_in_first
+            });
+            answer_all(&mut d);
+            let asked_until_back = d.app.ci.asked.len();
+
+            d.app.open_repository(first.to_string_lossy().into_owned());
+            d.run_until("the first repository again", |app| {
+                app.repo_root == first.to_string_lossy() && app.repo_state.is_some()
+            });
+            for _ in 0..3 {
+                d.settle();
+            }
+            let again: Vec<_> = d.app.ci.asked[asked_until_back..]
+                .iter()
+                .flatten()
+                .filter(|sha| first_ids.contains(sha))
+                .collect();
+            assert!(
+                again.is_empty(),
+                "finished statuses of the first repository read again: {again:?}"
+            );
+        }
+    );
+}

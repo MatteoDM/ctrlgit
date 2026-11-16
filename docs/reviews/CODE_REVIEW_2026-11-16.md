@@ -541,29 +541,29 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 
 | # | Fase | Cosa provare | Esito |
 | :--- | :--- | :--- | :--- |
-| W1 | tutte | La suite completa (`cargo test --workspace --locked --no-fail-fast`) e clippy sul branch | |
-| W2 | 0 | Le finestre nuove nella finestra vera, alla dimensione di avvio, a 125% e 150% di scala: nessuna si riduce o esce dallo schermo | |
-| W3 | 1 | Lo stato della CI con `gh.exe` installato e `GH_ENTERPRISE_TOKEN` impostato su un repository con remote `github.<altro>`: nessuna richiesta con il token (il test con un `gh` finto gira solo su Unix) | |
-| W4 | 1 | M2 con l'OpenSSH 8.1 di Windows 10, se c'è una macchina: un prompt del server con `~/.ssh/…` non riceve la passphrase ricordata | |
-| W5 | 2 | *Discard all* con una cartella non tracciata grande (una `build/` di migliaia di file): un solo elemento nel Cestino, tempo con l'antivirus | |
-| W6 | 2 | Restore di un `.env` ignorato da un commit: conferma, poi la versione locale nel Cestino | |
-| W7 | 2 | Trascinare una cartella da Explorer con un dialogo aperto: niente cambio di repository, messaggio nella barra di stato | |
-| W8 | — | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) | |
-| W9 | — | M18: discard su una share di rete (`\\server\share`): Cestino o eliminazione, e cosa dice l'app | |
-| W10 | — | B8: installer, togliere il task *explorermenu* in un aggiornamento | |
-| W11 | 3 | *Create Pull Request* verso un Azure DevOps Server vero (http e https, porta propria): proposta, creazione, *Open on Web* | |
-| W12 | 3 | *Publish and Create* da un branch creato da `origin/main`, e *Cancel* durante il push con l'antivirus (il push lento) | |
-| W13 | 4 | Clone shallow o parziale da una share (`\\server\repos\big.git`): `file://` costruito bene, il clone è shallow | |
-| W14 | 4 | `bench_status` con indice sparse grande sotto l'antivirus: `git status` scelto, tempi | |
-| W15 | 4 | *Stop for This Repository* (manutenzione) con Task Scheduler: `maintenance.auto` tolto | |
-| W16 | 5 | M18: discard su un'unità di rete mappata e su `\\server\share`: si ferma e lo dice, niente eliminato | |
-| W17 | 5 | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) apre quel repository | |
-| W18 | 5 | B8: aggiornamento dell'installer togliendo *Open in CtrlGit*: le voci di Explorer spariscono | |
-| W19 | 5 | M16 (macOS, se c'è un Mac): discard nel Cestino senza il dialogo Automazione, anche con migliaia di file | |
-| W20 | 6 | Il commit box alla dimensione di avvio e a 125%/150% di scala: pulsante *Commit* intero | |
-| W21 | 6 | Finestre e dialoghi in una finestra stretta (meno di 500 px) e bassa: niente fuori schermo | |
-| W22 | 7 | *Preview Conflicts* di un rebase con il git di Windows installato (versione ≥ 2.44): passo per passo | |
-| W23 | 7 | Due schede su GitHub senza token: cambiare scheda non riapre le letture della CI | |
+| W1 | tutte | La suite completa (`cargo test --workspace --locked --no-fail-fast`) e clippy sul branch | **2 falliti su 1524** (14 ignorati), solo nei test: `large_repos` crea una cartella `q"x` (`"` non è ammesso su Windows, os error 123); `restore_file` (E1) si aspetta `SECRET=old\n` ma il repository del test non fissa `core.autocrlf` e riceve `\r\n`. fmt e clippy `-D warnings` puliti. **Corretti** (`q"x` solo su Unix, `core.autocrlf false` nel test). Le esecuzioni successive hanno mostrato tre test instabili sotto carico, corretti anche loro: in `restore_file` E1 lasciava acceso il flag globale del Cestino (un processo git in più per il test che li conta: ora un lock e il flag spento alla fine); il Cestino finto dei test era `ctrlgit-trash-<pid>` e Windows riusa i PID (69 cartelle rimaste in `%TEMP%`: ora anche l'ora di avvio nel nome); *Create Pull Request* fotografava i testi prima che il refresh finisse. Passaggio finale: **1525 passati, 0 falliti, 14 ignorati**; fmt e clippy `-D warnings` puliti |
+| W2 | 0 | Le finestre nuove nella finestra vera, alla dimensione di avvio, a 125% e 150% di scala: nessuna si riduce o esce dallo schermo | Parziale, con lo zoom dell'app al 100/125/150% (schermo al 100%, la scala di Windows non è stata cambiata). Preview Conflicts, Settings, palette e Create Pull Request restano nella finestra; a 150% con la finestra larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in Settings il testo a destra è tagliato |
+| W3 | 1 | Lo stato della CI con `gh.exe` installato e `GH_ENTERPRISE_TOKEN` impostato su un repository con remote `github.<altro>`: nessuna richiesta con il token (il test con un `gh` finto gira solo su Unix) | OK: `gh` (finto, `.cmd`) riceve l'ambiente senza `GH_*`/`GITHUB_*`; la richiesta porta solo il token che `gh` tiene per quel server. Con il `gh.exe` vero: nessun token |
+| W4 | 1 | M2 con l'OpenSSH 8.1 di Windows 10, se c'è una macchina: un prompt del server con `~/.ssh/…` non riceve la passphrase ricordata | Non provato: nessuna macchina con Windows 10 / OpenSSH 8.1 |
+| W5 | 2 | *Discard all* con una cartella non tracciata grande (una `build/` di migliaia di file): un solo elemento nel Cestino, tempo con l'antivirus | OK: 5 000 file non tracciati in una cartella → 2 elementi nel Cestino (la cartella e `a.txt`), 2,0 s con Defender |
+| W6 | 2 | Restore di un `.env` ignorato da un commit: conferma, poi la versione locale nel Cestino | OK: `uncommitted_paths` segnala il `.env` (l'app chiede), la versione locale va nel Cestino, il file torna come nel commit |
+| W7 | 2 | Trascinare una cartella da Explorer con un dialogo aperto: niente cambio di repository, messaggio nella barra di stato | Non provato: Explorer è concesso al computer-use senza trascinamento |
+| W8 | — | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) | Vedi W17 |
+| W9 | — | M18: discard su una share di rete (`\\server\share`): Cestino o eliminazione, e cosa dice l'app | Vedi W16 |
+| W10 | — | B8: installer, togliere il task *explorermenu* in un aggiornamento | Non provato: non si aggiorna l'installazione vera di Matteo |
+| W11 | 3 | *Create Pull Request* verso un Azure DevOps Server vero (http e https, porta propria): proposta, creazione, *Open on Web* | Non provato: nessun Azure DevOps Server |
+| W12 | 3 | *Publish and Create* da un branch creato da `origin/main`, e *Cancel* durante il push con l'antivirus (il push lento) | Non provato: serve un servizio vero per *Create* |
+| W13 | 4 | Clone shallow o parziale da una share (`\\server\repos\big.git`): `file://` costruito bene, il clone è shallow | OK: `\\localhost\D$\…\big.git` e `\\<host>\D$\…` diventano `file://<host>/D$/…`; clone `--depth=1` shallow, 1 commit |
+| W14 | 4 | `bench_status` con indice sparse grande sotto l'antivirus: `git status` scelto, tempi | OK: 500 000 file, indice sparse (20 049 voci): il refresh sceglie `git status` (0,9 processi per refresh), 100 ms di mediana; in process 244 ms (Defender, non l'antivirus aziendale) |
+| W15 | 4 | *Stop for This Repository* (manutenzione) con Task Scheduler: `maintenance.auto` tolto | Non provato: registra attività nell'Utilità di pianificazione, da chiedere a Matteo |
+| W16 | 5 | M18: discard su un'unità di rete mappata e su `\\server\share`: si ferma e lo dice, niente eliminato | OK: su `\\localhost\D$\…` e su un'unità mappata discard all e discard di file si fermano prima di git: niente eliminato, Cestino invariato, il messaggio dice quale impostazione togliere. Senza `safe.directory` git rifiuta prima il repository di rete (*dubious ownership*) |
+| W17 | 5 | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) apre quel repository | OK: con la riga di comando esatta di Explorer (`"…\ctrlgit.exe" "R:\"`, unità `subst`) apre il repository alla radice dell'unità; anche `"R:\sottocartella"` |
+| W18 | 5 | B8: aggiornamento dell'installer togliendo *Open in CtrlGit*: le voci di Explorer spariscono | Non provato: come W10 |
+| W19 | 5 | M16 (macOS, se c'è un Mac): discard nel Cestino senza il dialogo Automazione, anche con migliaia di file | Non provato: nessun Mac |
+| W20 | 6 | Il commit box alla dimensione di avvio e a 125%/150% di scala: pulsante *Commit* intero | **125% OK, 150% no**: alla dimensione di avvio, con lo zoom dell'app a 150%, il pulsante *Commit* è tagliato in basso dalla barra di stato (M36 a quella scala). Causa: la lista dei file lasciava 10 punti per separatore e spaziature, che ne prendono 14; il test di M36 confrontava con il pulsante *Git Console* e non con il bordo della barra, e non lo vedeva. **Corretto**: il commit box misura tutto lo spazio che prende sotto la lista; il test e2e prova 100/125/150% contro il bordo vero della barra. Nella finestra vera a 150%: intero |
+| W21 | 6 | Finestre e dialoghi in una finestra stretta (meno di 500 px) e bassa: niente fuori schermo | 800×500 (il minimo): dialoghi interi. Sotto il minimo (400×300, ottenibile solo con `MoveWindow`: il trascinamento lo rispetta) *Conflict Preview* esce in alto e in basso, pulsanti compresi |
+| W22 | 7 | *Preview Conflicts* di un rebase con il git di Windows installato (versione ≥ 2.44): passo per passo | OK con git 2.56: il test del core (3 commit, fermo al secondo) passa; nella finestra, merge con 1 conflitto e rebase fermo al commit 1 di 1 su `a.txt` |
+| W23 | 7 | Due schede su GitHub senza token: cambiare scheda non riapre le letture della CI | Non riproducibile senza token: CtrlGit legge la password di github.com dal portachiavi. Con il token, tornando sulla prima scheda la CI dello stesso commit viene riletta dopo 9 s (tornando sulla seconda no). Causa: alla prima apertura di una scheda, per un frame il repository non è caricato, la CI risulta spenta e `cache.clear()` cancellava anche gli stati delle altre schede. **Corretto**: si cancella solo con l'impostazione spenta, altrimenti si ferma solo la lettura in corso; test e2e nuovo. Nella finestra vera, 3 cambi di scheda: nessuna rilettura della CI, solo delle pull request |
 
 ## 12. Piano di correzione
 

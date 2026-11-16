@@ -9,7 +9,7 @@ impl CtrlGitApp {
     /// The status bar at the bottom: repository on the left, notification in the middle, tools on
     /// the right.
     pub(super) fn render_status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status_bar")
+        let _bar = egui::Panel::bottom("status_bar")
             .frame(bar_frame(ui.style()))
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -438,5 +438,15 @@ impl CtrlGitApp {
                     );
                 });
             });
+        // The tests check that nothing above runs under the bar, against its own edge.
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(status_bar_rect_id(), _bar.response.rect));
     }
+}
+
+/// Where the tests find the status bar's rect.
+#[cfg(test)]
+pub(crate) fn status_bar_rect_id() -> egui::Id {
+    egui::Id::unique("ctrlgit.test.status_bar_rect")
 }

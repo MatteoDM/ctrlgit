@@ -146,8 +146,12 @@ fn repo_on_service(
 /// Waits until the sidebar has read the pull request list, so nothing behind a dialog changes
 /// while the dialog's own texts are checked.
 fn wait_for_the_pull_request_list(d: &mut Driver) {
-    d.run_until("the pull request list", |app| {
-        app.sidebar_state.pull_requests_loaded && !app.sidebar_state.pull_requests_loading
+    // And the refresh done: on a loaded machine its answer can land after the list, move the
+    // graph, and make the texts already there look new to `overlay_problems`.
+    d.run_until("the pull request list and the refresh", |app| {
+        app.sidebar_state.pull_requests_loaded
+            && !app.sidebar_state.pull_requests_loading
+            && !app.is_refreshing
     });
     d.settle_until_still();
 }

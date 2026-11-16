@@ -1183,8 +1183,10 @@ pub fn render_inspector(
                 } else {
                     0.0
                 };
-            let commit_box_h = commit_box_h.max(state.commit_box_drawn);
-            let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
+            // With the separator above the box (10): what the last frame measured wins.
+            let commit_box_h = (commit_box_h + 10.0).max(state.commit_box_drawn);
+            let files_area_h =
+                (ui.available_height() - commit_box_h - ui.spacing().item_spacing.y).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND
             egui::ScrollArea::vertical()
@@ -2169,6 +2171,8 @@ pub fn render_inspector(
                     }
                 });
 
+            // Where the files end: the separator and the box below take the rest.
+            let below_files = ui.cursor().top();
             ui.add_space(2.0);
             ui.separator();
             ui.add_space(2.0);
@@ -2388,9 +2392,10 @@ pub fn render_inspector(
                     state.commit_error = None;
                 }
             });
-            // What it took this frame: the next frame keeps that room for it, whatever wraps
-            // (the header's buttons under the title in a narrow inspector, a large text).
-            state.commit_box_drawn = drawn_box.response.rect.height();
+            // What it took this frame, with the separator above it and the spacing between
+            // them: the next frame keeps that room for it, whatever wraps (the header's buttons
+            // under the title in a narrow inspector, a large text).
+            state.commit_box_drawn = drawn_box.response.rect.bottom() - below_files;
         });
     }
 

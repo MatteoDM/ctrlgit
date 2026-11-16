@@ -150,9 +150,19 @@ impl CtrlGitApp {
         self.graph_state.ci.enabled = enabled;
         self.sidebar_state.ci.enabled = enabled;
         if !enabled {
-            if !self.ci.cache.is_empty() || self.ci.in_flight || self.ci.cache.problem().is_some() {
+            // The setting turned off forgets everything. A repository still loading (the
+            // first frames of a tab opened for the first time) or one on a service without CI
+            // stops the batch only: the statuses of the others are kept for the way back.
+            if !self.config.forge_ci_status {
+                if !self.ci.cache.is_empty()
+                    || self.ci.in_flight
+                    || self.ci.cache.problem().is_some()
+                {
+                    self.ci.stop();
+                    self.ci.cache.clear();
+                }
+            } else if self.ci.in_flight {
                 self.ci.stop();
-                self.ci.cache.clear();
             }
             self.graph_state.ci.wanted = Vec::new();
             self.sidebar_state.ci.wanted = Vec::new();

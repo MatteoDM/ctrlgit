@@ -11,6 +11,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// Held while the process-wide *move discarded files to the bin* flag matters: on, a restore
+/// also asks git which files hold work, one process more than a test that counts them expects.
+static BIN_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bin_flag() -> std::sync::MutexGuard<'static, ()> {
+    BIN_FLAG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct Repo(PathBuf);
 
 impl Repo {
@@ -299,6 +309,7 @@ fn many_files_are_restored_as_a_revision_has_them_in_a_few_processes() {
     .iter()
     .map(|p| p.to_string())
     .collect();
+    let _bin_flag = bin_flag();
     ctrlgit_core::clear_git_command_log();
     let done = restore_files_from(repo.root(), &first, &paths, true).unwrap();
     let runs = ctrlgit_core::get_git_command_log()
@@ -379,6 +390,7 @@ fn a_restore_of_many_files_refuses_what_it_cannot_do_and_changes_nothing() {
 /// commit has, and with the bin on a restore puts it there before replacing it.
 #[test]
 fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
+    let _bin_flag = bin_flag();
     ctrlgit_core::trash::set_discard_to_trash(true);
     let dir = std::env::temp_dir().join(format!(
         "ctrlgit_restore_ignored_{}_{}",
@@ -404,6 +416,9 @@ fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
     run(&["init", "-q", "-b", "main"]);
+    // The restore runs git without `-c`: a user's `core.autocrlf=true` (Windows) would check
+    // the file out with CRLF.
+    run(&["config", "core.autocrlf", "false"]);
     std::fs::write(dir.join("restore-e1.env"), "SECRET=old\n").unwrap();
     run(&["add", "-A"]);
     run(&["commit", "-qm", "add env"]);
@@ -449,5 +464,6 @@ fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
         ["SECRET=mine\n"],
         "the local version went to the bin"
     );
+    ctrlgit_core::trash::set_discard_to_trash(false);
     let _ = std::fs::remove_dir_all(&dir);
 }

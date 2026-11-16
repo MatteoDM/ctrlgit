@@ -442,8 +442,10 @@ fn folders_with_any_name_round_trip_and_kept_files_are_named() {
     git(&dir, &["init", "-q", "-b", "main"]);
     git(&dir, &["config", "user.name", "T"]);
     git(&dir, &["config", "user.email", "t@example.invalid"]);
-    let mut names = vec!["café".to_string(), "q\"x".to_string(), "a b".to_string()];
+    let mut names = vec!["café".to_string(), "a b".to_string()];
+    // Windows refuses `"` and `\` in a file name.
     if cfg!(unix) {
+        names.push("q\"x".to_string());
         names.push("back\\slash".to_string());
     }
     for name in &names {

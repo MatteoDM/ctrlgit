@@ -119,9 +119,19 @@ fn describe(error: &trash::Error) -> String {
     format!("the {} refused them ({error})", bin_name())
 }
 
-/// The folder the tests' bin keeps what is moved to it in: one per process.
+/// The folder the tests' bin keeps what is moved to it in: one per process. Named by the
+/// process id and its start: Windows reuses ids, and a folder left by an earlier process with
+/// the same id would hold its files.
 pub fn stand_in_folder() -> PathBuf {
-    std::env::temp_dir().join(format!("ctrlgit-trash-{}", std::process::id()))
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            std::env::temp_dir().join(format!("ctrlgit-trash-{}-{started}", std::process::id()))
+        })
+        .clone()
 }
 
 /// Tests' bin: each operation's files go to a numbered folder of [`stand_in_folder`], with

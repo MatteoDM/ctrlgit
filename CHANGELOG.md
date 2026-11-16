@@ -262,7 +262,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   stopped instead of "No line matches".
 - The update check retries without a GitHub token the server refuses (an expired one).
 - Switching tabs no longer forgets the CI statuses read or restarts the pause after GitHub's
-  rate limit (which made the next requests hit it again).
+  rate limit (which made the next requests hit it again), including the first visit to a tab,
+  which forgot those of every other tab.
 - A merge, rebase or pull git refuses because files are still in conflict is said as such,
   not as "Stopped on N conflicted files"; *Preview Conflicts* during one shows its buttons
   disabled with why.
@@ -272,7 +273,7 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - *Range-Diff with Previous Version* compares since the remote main line when the local one is
   behind it, so a rebase onto `origin/main` does not count upstream's commits as new.
 - At the size the window opens with, the commit box's *Commit* button is whole again, above the
-  status bar.
+  status bar, at 125% and 150% zoom too.
 - Esc in *Search Code* or *Range-Diff* closes only that window, not the diff or the search behind
   it; the palette no longer opens over a dialog (one Esc closed both).
 - Enter in a sidebar filter no longer opens the selected commit's diff; the sidebar keeps the
