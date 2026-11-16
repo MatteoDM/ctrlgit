@@ -2616,7 +2616,7 @@ fn selection_menu(
                     .clicked()
                 {
                     *requested_action = Some(action);
-                    ui.close();
+                    crate::popup::close(ui);
                 }
             };
             if view.is_staged {
@@ -2642,7 +2642,7 @@ fn selection_menu(
             .clicked()
         {
             *requested_action = Some(DiffAction::ShowLineHistory);
-            ui.close();
+            crate::popup::close(ui);
         }
         ui.separator();
         let selected = state.view.selected(view.doc);
@@ -2656,7 +2656,7 @@ fn selection_menu(
             if let Some(text) = selected {
                 ui.ctx().copy_text(text);
             }
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui
             .add(
@@ -2666,13 +2666,13 @@ fn selection_menu(
             .clicked()
         {
             state.view.select_all(view.doc);
-            ui.close();
+            crate::popup::close(ui);
         }
         if state.view.selection.is_some_and(|s| !s.is_empty()) || !state.picked_lines.is_empty() {
             ui.separator();
             if ui.button("Deselect (Esc)").clicked() {
                 *requested_action = Some(DiffAction::ClearSelection);
-                ui.close();
+                crate::popup::close(ui);
             }
         }
     });

@@ -505,3 +505,44 @@ fn e2e_what_stops_a_merge_request_is_said_when_the_window_opens() {
         }
     );
 }
+
+/// Choosing another base, the template or Draft leaves the window whole: a close called for
+/// the base's list once folded the window down to its title bar for the rest of the session.
+#[test]
+fn e2e_the_pull_request_window_stays_whole_while_its_controls_are_used() {
+    run_isolated!(
+        "e2e_the_pull_request_window_stays_whole_while_its_controls_are_used",
+        |area| {
+            let server = FakeForge::start(|_, _| (200, "[]".to_string(), 0));
+            let (_origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            git(&me, &["checkout", "-q", "main"]);
+            for base in ["release", "develop"] {
+                git(&me, &["push", "-q", "origin", &format!("main:{base}")]);
+            }
+            git(&me, &["checkout", "-q", "-b", "feature"]);
+            fs::write(me.join("one.txt"), "one").unwrap();
+            git(&me, &["add", "one.txt"]);
+            git(&me, &["commit", "-qm", "One step"]);
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            wait_for_the_pull_request_list(&mut d);
+
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+            );
+            wait_for_proposal(&mut d);
+            let used = d.exercise_window("Create Pull Request", &[]);
+            assert!(used >= 2, "the base and Draft at least, used {used}");
+            assert!(
+                d.app.create_pr.is_some(),
+                "the window is still open after its controls were used"
+            );
+        }
+    );
+}

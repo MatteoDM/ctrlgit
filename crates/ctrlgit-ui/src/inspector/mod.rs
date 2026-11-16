@@ -720,17 +720,17 @@ pub fn render_inspector(
                                     if ui.button("Open in CtrlGit").clicked() {
                                         requested_action =
                                             Some(InspectorAction::SelectFile(file.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("Open in Editor").clicked() {
                                         requested_action =
                                             Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("Open in Folder").clicked() {
                                         requested_action =
                                             Some(InspectorAction::RevealInFolder(f_path.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     if ui
@@ -742,12 +742,12 @@ pub fn render_inspector(
                                 {
                                     requested_action =
                                         Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                     ui.separator();
                                     if ui.button("Copy File Path").clicked() {
                                         ui.ctx().copy_text(f_path.clone());
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 });
                             },
@@ -1225,17 +1225,17 @@ pub fn render_inspector(
                                 if ui.button("Open in merge tool").clicked() {
                                     requested_action =
                                         Some(InspectorAction::SelectConflictFile(file.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Open in Editor").clicked() {
                                     requested_action =
                                         Some(InspectorAction::OpenInEditor(file.path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action =
                                         Some(InspectorAction::RevealInFolder(file.path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .button("Mark resolved")
@@ -1244,12 +1244,12 @@ pub fn render_inspector(
                                 {
                                     requested_action =
                                         Some(InspectorAction::MarkResolved(vec![file.path.clone()]));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(file.path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
 
@@ -1572,7 +1572,7 @@ pub fn render_inspector(
                                         requested_action = Some(InspectorAction::StageFiles(
                                             unstaged_selected.clone(),
                                         ));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui
                                         .button(format!(
@@ -1584,20 +1584,20 @@ pub fn render_inspector(
                                         requested_action = Some(InspectorAction::DiscardFiles(
                                             unstaged_selected.clone(),
                                         ));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 } else {
                                     if ui.button("Stage File").clicked() {
                                         requested_action =
                                             Some(InspectorAction::StageFiles(vec![f_path.clone()]));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("Discard Changes...").clicked() {
                                         requested_action =
                                             Some(InspectorAction::DiscardFiles(vec![
                                                 f_path.clone(),
                                             ]));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 }
                                 ui.separator();
@@ -1608,7 +1608,7 @@ pub fn render_inspector(
                                 };
                                 if ui.button(stash_prompt_label).clicked() {
                                     requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 let quick_stash_label = if multi {
                                     format!("Quick Stash {} Selected Files", stash_targets.len())
@@ -1617,7 +1617,7 @@ pub fn render_inspector(
                                 };
                                 if ui.button(quick_stash_label).clicked() {
                                     requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !multi && file_tree::take_from_branch_entry(ui) {
                                     requested_action =
@@ -1626,11 +1626,11 @@ pub fn render_inspector(
                                 ui.separator();
                                 if ui.button("Open in Editor").clicked() {
                                     requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .button(format!("Filter Graph by '{}'", f_path))
@@ -1638,7 +1638,7 @@ pub fn render_inspector(
                                     .clicked()
                                 {
                                     requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 render_gitignore_menu(
@@ -1659,7 +1659,7 @@ pub fn render_inspector(
                                 ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
 
@@ -1977,14 +1977,14 @@ pub fn render_inspector(
                                         requested_action = Some(InspectorAction::UnstageFiles(
                                             staged_selected.clone(),
                                         ));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 } else if ui.button("Unstage File").clicked() {
                                     requested_action =
                                         Some(InspectorAction::UnstageFiles(vec![
                                             f_path.clone(),
                                         ]));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 let stash_prompt_label = if multi {
@@ -1994,7 +1994,7 @@ pub fn render_inspector(
                                 };
                                 if ui.button(stash_prompt_label).clicked() {
                                     requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 let quick_stash_label = if multi {
                                     format!("Quick Stash {} Selected Files", stash_targets.len())
@@ -2003,7 +2003,7 @@ pub fn render_inspector(
                                 };
                                 if ui.button(quick_stash_label).clicked() {
                                     requested_action = Some(InspectorAction::QuickStashFiles(stash_targets));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !multi && file_tree::take_from_branch_entry(ui) {
                                     requested_action =
@@ -2012,11 +2012,11 @@ pub fn render_inspector(
                                 ui.separator();
                                 if ui.button("Open in Editor").clicked() {
                                     requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .button(format!("Filter Graph by '{}'", f_path))
@@ -2024,7 +2024,7 @@ pub fn render_inspector(
                                     .clicked()
                                 {
                                     requested_action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 render_local_ignore_menu(
@@ -2038,7 +2038,7 @@ pub fn render_inspector(
                                 ui.separator();
                                 if ui.button("Copy File Path").clicked() {
                                     ui.ctx().copy_text(f_path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
 
@@ -2423,7 +2423,7 @@ fn previous_messages_menu(
         if let Some(message) = chosen {
             state.recall_message(&message);
             state.focus_message = true;
-            ui.close();
+            crate::popup::close(ui);
         }
         ui.separator();
         if ui
@@ -2432,7 +2432,7 @@ fn previous_messages_menu(
             .clicked()
         {
             action = Some(InspectorAction::ClearMessageHistory);
-            ui.close();
+            crate::popup::close(ui);
         }
     });
     action
@@ -2537,7 +2537,7 @@ fn coauthors_menu(
             if let Some(ident) = chosen {
                 state.add_coauthor(&ident);
                 state.coauthor_query.clear();
-                ui.close();
+                crate::popup::close(ui);
             }
         });
     action
@@ -2996,11 +2996,11 @@ pub fn render_lfs_menu(
         ui.menu_button("Git LFS...", |ui| {
             if ui.button("\u{E308} Lock LFS File").clicked() {
                 *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
-                ui.close();
+                crate::popup::close(ui);
             }
             if ui.button("\u{E306} Unlock LFS File").clicked() {
                 *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
-                ui.close();
+                crate::popup::close(ui);
             }
             if let Some(ext) = std::path::Path::new(file_path)
                 .extension()
@@ -3015,7 +3015,7 @@ pub fn render_lfs_menu(
                             )
                         });
                         *requested_action = Some(InspectorAction::LfsUntrackPattern(pat));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 } else if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
                     ui.ctx().data_mut(|d| {
@@ -3024,13 +3024,13 @@ pub fn render_lfs_menu(
                         )
                     });
                     *requested_action = Some(InspectorAction::LfsTrackPattern(pat));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
             }
             ui.separator();
             if ui.button("\u{E1CA} Manage LFS Locks...").clicked() {
                 *requested_action = Some(InspectorAction::OpenLfsLocksModal);
-                ui.close();
+                crate::popup::close(ui);
             }
         });
     }
@@ -3060,7 +3060,7 @@ pub fn render_local_ignore_menu(
                     paths: vec![file_path.to_string()],
                     assume: true,
                 });
-                ui.close();
+                crate::popup::close(ui);
             }
         } else {
             if ui
@@ -3072,7 +3072,7 @@ pub fn render_local_ignore_menu(
                     paths: vec![file_path.to_string()],
                     assume: false,
                 });
-                ui.close();
+                crate::popup::close(ui);
             }
         }
 
@@ -3086,7 +3086,7 @@ pub fn render_local_ignore_menu(
                     paths: vec![file_path.to_string()],
                     skip: true,
                 });
-                ui.close();
+                crate::popup::close(ui);
             }
         } else {
             if ui
@@ -3098,7 +3098,7 @@ pub fn render_local_ignore_menu(
                     paths: vec![file_path.to_string()],
                     skip: false,
                 });
-                ui.close();
+                crate::popup::close(ui);
             }
         }
     });
@@ -3122,7 +3122,7 @@ pub fn render_gitignore_menu(
                     .map(|p| ctrlgit_core::gitignore_path_pattern(p, false))
                     .collect();
                 *requested_action = Some(InspectorAction::AddToGitignoreMultiple(patterns));
-                ui.close();
+                crate::popup::close(ui);
             }
         });
     } else {
@@ -3131,26 +3131,26 @@ pub fn render_gitignore_menu(
             if ui.button(format!("File '{}'", opts.file_pattern)).clicked() {
                 *requested_action =
                     Some(InspectorAction::AddToGitignore(opts.file_pattern.clone()));
-                ui.close();
+                crate::popup::close(ui);
             }
             if let Some(ext) = &opts.ext_pattern
                 && ui.button(format!("All '{}' Files", ext)).clicked()
             {
                 *requested_action = Some(InspectorAction::AddToGitignore(ext.clone()));
-                ui.close();
+                crate::popup::close(ui);
             }
             if let Some(dir) = &opts.dir_pattern
                 && ui.button(format!("Directory '{}'", dir)).clicked()
             {
                 *requested_action = Some(InspectorAction::AddToGitignore(dir.clone()));
-                ui.close();
+                crate::popup::close(ui);
             }
             if let Some(top_dir) = &opts.top_dir_pattern
                 && Some(top_dir) != opts.dir_pattern.as_ref()
                 && ui.button(format!("Top Directory '{}'", top_dir)).clicked()
             {
                 *requested_action = Some(InspectorAction::AddToGitignore(top_dir.clone()));
-                ui.close();
+                crate::popup::close(ui);
             }
         });
     }

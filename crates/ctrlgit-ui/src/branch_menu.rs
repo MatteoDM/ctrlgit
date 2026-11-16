@@ -261,7 +261,7 @@ pub fn remote_branch_menu(
         }
         if button.clicked() {
             action = Some(chosen);
-            ui.close();
+            crate::popup::close(ui);
         }
     };
     let mut preview_action = None;
@@ -957,7 +957,7 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
     let mut item = |ui: &mut Ui, text: egui::WidgetText, chosen: BranchAction| {
         if ui.button(text).clicked() {
             action = Some(chosen);
-            ui.close();
+            crate::popup::close(ui);
         }
     };
     ui.set_min_width(240.0);
@@ -1180,7 +1180,7 @@ fn preview_conflicts_item(ui: &mut Ui, branch: &str) -> Option<BranchAction> {
         ),
     };
     if button.clicked() {
-        ui.close();
+        crate::popup::close(ui);
         return Some(BranchAction::PreviewConflicts(branch.to_string()));
     }
     None
@@ -1207,7 +1207,7 @@ fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<Bran
         };
         if ui.button(SET_UPSTREAM).on_hover_text(hover).clicked() {
             action = Some(BranchAction::SetUpstreamPrompt(branch.name.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
     }
     if let Some(upstream) = &branch.upstream {
@@ -1217,7 +1217,7 @@ fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<Bran
         );
         if ui.button(UNSET_UPSTREAM).on_hover_text(hover).clicked() {
             action = Some(BranchAction::UnsetUpstream(branch.name.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
     }
     action

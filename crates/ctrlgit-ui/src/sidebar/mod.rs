@@ -374,14 +374,14 @@ impl Picks {
         ui.separator();
         if ui.button("\u{E1CA} Copy Names").clicked() {
             ui.ctx().copy_text(self.ordered().join("\n"));
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui.button("\u{E4F6} Clear Selection (Esc)").clicked() {
             self.clear();
-            ui.close();
+            crate::popup::close(ui);
         }
         if action.is_some() {
-            ui.close();
+            crate::popup::close(ui);
         }
         Some(action)
     }
@@ -1267,11 +1267,11 @@ pub fn render_sidebar(
                                         state.editing_group = Some(group.name.clone());
                                         state.edit_group_buffer = group.name.clone();
                                         state.edit_group_focus = true;
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("\u{E4A6} Delete Category").clicked() {
                                         group_to_delete = Some(group.name.clone());
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 });
                             },
@@ -1396,25 +1396,25 @@ pub fn render_sidebar(
                         if ui.button("\u{E256} Open Repository").clicked() {
                             requested_action = Some(SidebarAction::OpenRepo(path_owned.clone()));
                             state.show_repo_manager = false;
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.menu_button("\u{E25A} Move to Category...", |ui| {
                             for g_name in &all_groups {
                                 if *g_name != current_grp && ui.button(g_name).clicked() {
                                     repo_to_move = Some((path_owned.clone(), g_name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         });
                         ui.separator();
                         if ui.button("\u{E24A} Reveal in File Manager").clicked() {
                             requested_action = Some(SidebarAction::RevealPath(path_owned.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{EAE8} Open in Terminal").clicked() {
                             requested_action =
                                 Some(SidebarAction::TerminalPath(path_owned.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name =
@@ -1422,17 +1422,17 @@ pub fn render_sidebar(
                             if ui.button(format!("\u{E34C} Open in {}", ed_name)).clicked() {
                                 requested_action =
                                     Some(SidebarAction::EditorPath(path_owned.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         if ui.button("\u{E1CA} Copy Path").clicked() {
                             ui.ctx().copy_text(path_owned.clone());
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("\u{E4F6} Remove from CtrlGit").clicked() {
                             repo_to_remove = Some(path_owned.clone());
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 }
@@ -1895,7 +1895,7 @@ pub fn render_sidebar(
                     );
                     if clean_up.clicked() {
                         requested_action = Some(SidebarAction::CleanUpBranches);
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 });
             }
@@ -2312,31 +2312,31 @@ Push:  {push}"));
                                 ui.separator();
                                 if ui.button(format!("Fetch '{r_name_clone}'")).clicked() {
                                     requested_action = Some(SidebarAction::FetchRemote(r_name_clone.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button(format!("Prune Stale Branches ('{r_name_clone}')")).clicked() {
                                     requested_action = Some(SidebarAction::PruneRemote(r_name_clone.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 if ui.button("Edit Remote URL...").clicked() {
                                     requested_action = Some(SidebarAction::EditRemoteUrlPrompt(r_name_clone.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Rename Remote...").clicked() {
                                     requested_action = Some(SidebarAction::RenameRemotePrompt(r_name_clone.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Remove Remote...").clicked() {
                                     requested_action = Some(SidebarAction::RemoveRemotePrompt(r_name_clone.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if let Some(detail) = r_detail
                                     && let Some(ref fetch) = detail.fetch_url {
                                         ui.separator();
                                         if ui.button("Copy Remote URL").clicked() {
                                             ui.ctx().copy_text(fetch.clone());
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                     }
                             });
@@ -2469,7 +2469,7 @@ Push:  {push}"));
                                         ui.separator();
                                         if ui.button(egui::RichText::new("\u{E4A6} Delete Remote Branch").color(danger())).clicked() {
                                             requested_action = Some(SidebarAction::DeleteRemoteBranch(rb_name.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                     });
                                 });
@@ -2792,39 +2792,39 @@ Right-click for options",
                                 ui.set_min_width(220.0);
                                 if ui.button(format!("\u{E182} Checkout {request_term} ({number_sign}{pr_num})")).clicked() {
                                     requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone(), pr.head_repo.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button(format!("\u{E30C} Browse All {request_term}s...")).clicked() {
                                     requested_action = Some(SidebarAction::OpenPullRequestsModal);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button(format!("\u{E094} Refresh {request_term}s")).clicked() {
                                     requested_action = Some(SidebarAction::RefreshPullRequests);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !pr_url.is_empty() {
                                     if ui.button("\u{E288} Open in Browser").clicked() {
                                         requested_action = Some(SidebarAction::ViewPullRequestWeb(pr_url.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     if ui.button(format!("\u{E1CA} Copy {request_term} URL")).clicked() {
                                         requested_action = Some(SidebarAction::CopyPullRequestUrl(pr_url.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 }
                                 if ui.button(format!("\u{E1CA} Copy Branch Name ({pr_head})")).clicked() {
                                     ui.ctx().copy_text(pr_head);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("\u{E1CA} Copy Title").clicked() {
                                     ui.ctx().copy_text(pr_title);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 if ui.button(format!("\u{E272} {request_term} & Cloud Settings...")).clicked() {
                                     requested_action = Some(SidebarAction::OpenIntegrationsSettings);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
                         }
@@ -2986,40 +2986,40 @@ Right-click for options",
                         ui.set_min_width(220.0);
                         if ui.button("Open Submodule in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Update Submodule (Recursive)").clicked() {
                             requested_action = Some(SidebarAction::UpdateSubmodule { path: sub_path.clone(), recursive: true });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Sync Submodule (git submodule sync)").clicked() {
                             requested_action = Some(SidebarAction::SyncSubmodule(sub_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Deinitialize Submodule...").clicked() {
                             requested_action = Some(SidebarAction::DeinitSubmodulePrompt(sub_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("Show in File Manager").clicked() {
                             requested_action = Some(SidebarAction::RevealPath(sub_full_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Open in Terminal").clicked() {
                             requested_action = Some(SidebarAction::TerminalPath(sub_full_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(sub_full_path.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         ui.separator();
                         if ui.button("Copy Relative Path").clicked() {
                             requested_action = Some(SidebarAction::CopyBranchName(sub_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 }
@@ -3177,39 +3177,39 @@ Right-click for options",
                         if is_muted {
                             if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else if ui.button(format!("\u{E220} Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
                             requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         ui.set_min_width(200.0);
                         if ui.button("ℹ View Tag Details...").clicked() {
                             requested_action = Some(SidebarAction::ViewTagDetails(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("\u{E182} Checkout Tag (detached)").clicked() {
                             requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{E3D4} Create Branch Here...").clicked() {
                             requested_action = Some(SidebarAction::CreateBranchPrompt(tag_hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("\u{E4C0} Push Tag to Remote").clicked() {
                             requested_action = Some(SidebarAction::PushTag(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{E4A6} Delete Tag").clicked() {
                             requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button(egui::RichText::new("\u{E4A6} Delete Tag from Remote...").color(danger())).clicked() {
                             requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         // What changed since the tag, on the branch checked out.
@@ -3220,16 +3220,16 @@ Right-click for options",
                                 base: tag_name.clone(),
                                 head: current.to_string(),
                             }));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{E00C} Export Tag as Archive...").clicked() {
                             requested_action = Some(SidebarAction::ExportArchive(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("\u{E1CA} Copy Tag Name").clicked() {
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 }
@@ -3319,11 +3319,11 @@ Right-click for options",
                         if is_muted {
                             if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else if ui.button(format!("\u{E220} Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
                             requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.set_min_width(220.0);
                         if ui.button(format!("\u{E20C} Restore Tag from {}", first_remote)).clicked() {
@@ -3331,17 +3331,17 @@ Right-click for options",
                                 remote: first_remote.clone(),
                                 tag: tag_name.clone(),
                             });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{E1CA} Copy Tag Name").clicked() {
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if on_origin {
                             ui.separator();
                             if ui.button(egui::RichText::new("\u{E4A6} Delete Tag from Remote...").color(danger())).clicked() {
                                 requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                     });
@@ -3460,54 +3460,54 @@ Right-click for options",
                         ui.set_min_width(200.0);
                         if ui.button("\u{E256} Open Worktree in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if !wt_hash.is_empty()
                             && ui.button("● Select Commit in Graph").clicked() {
                                 requested_action = Some(SidebarAction::SelectCommit(wt_hash.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         ui.separator();
                         if is_locked {
                             if ui.button("\u{E306} Unlock Worktree").clicked() {
                                 requested_action = Some(SidebarAction::UnlockWorktree(wt_path.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else {
                             if ui.button("\u{E308} Lock Worktree...").clicked() {
                                 requested_action = Some(SidebarAction::LockWorktreePrompt(wt_path.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         if !is_main {
                             if ui.button("\u{E4A6} Remove Worktree").clicked() {
                                 requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: false });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button("\u{E4E0} Force Remove Worktree").clicked() {
                                 requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: true });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         ui.separator();
                         if ui.button("\u{E24A} Reveal in File Manager").clicked() {
                             requested_action = Some(SidebarAction::RevealPath(wt_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{EAE8} Open in Terminal").clicked() {
                             requested_action = Some(SidebarAction::TerminalPath(wt_path.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ctrlgit_core::is_editor_available(&config.editor_command) {
                             let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
                             if ui.button(format!("\u{E34C} Open in {}", ed_name)).clicked() {
                                 requested_action = Some(SidebarAction::EditorPath(wt_path.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         if ui.button("\u{E1CA} Copy Worktree Path").clicked() {
                             ui.ctx().copy_text(wt_path.clone());
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 }
@@ -3659,31 +3659,31 @@ Right-click for options",
                         if is_muted {
                             if ui.button(format!("\u{E220} Show Stash '{}' in Graph (Unmute)", stash_ref)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else if ui.button(format!("\u{E220} Hide Stash '{}' in Graph (Mute)", stash_ref)).clicked() {
                             requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                         ui.separator();
                         if ui.button("\u{E010} Apply Stash (keep in list)").clicked() {
                             requested_action = Some(SidebarAction::ApplyStash(s.r#ref.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{EE54} Pop Stash (apply & delete)").clicked() {
                             requested_action = Some(SidebarAction::PopStash(s.r#ref.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("\u{E278} Branch from Stash...").clicked() {
                             requested_action = Some(SidebarAction::BranchFromStashPrompt(s.r#ref.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button(egui::RichText::new("\u{E4A6} Drop Stash").color(danger())).clicked() {
                             requested_action = Some(SidebarAction::DropStash(s.r#ref.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 }

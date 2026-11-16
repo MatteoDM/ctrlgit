@@ -611,7 +611,7 @@ pub fn render_clean_code(
                             .clicked()
                         {
                             state.line_history_asked = true;
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                     }
@@ -627,7 +627,7 @@ pub fn render_clean_code(
                         if let Some(text) = selected {
                             ui.ctx().copy_text(text);
                         }
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui
                         .add(
@@ -637,7 +637,7 @@ pub fn render_clean_code(
                         .clicked()
                     {
                         state.select_all(&doc);
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 });
 
@@ -937,7 +937,7 @@ pub fn render_interactive_blame(
                     };
                     if button.clicked() {
                         *on_line_history = Some(line_num as u32);
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 });
                 let draw_bottom = row_rect.bottom();

@@ -600,7 +600,7 @@ pub fn encoding_picker(
                 .clicked()
             {
                 chosen = Some(GUESS.to_string());
-                ui.close();
+                crate::popup::close(ui);
             }
             ui.separator();
             egui::ScrollArea::vertical()
@@ -618,7 +618,7 @@ pub fn encoding_picker(
                         );
                         if row.clicked() {
                             chosen = Some(encoding.name.to_string());
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                 });

@@ -1,0 +1,6 @@
+# `Ui::close` closes the first closable container above the `Ui`, whatever it is: outside a
+# menu's own closure that is a window's body, folded down to its title bar. Say what is closed:
+# `crate::popup::close` for the menu or popup the code is in, `Ui::close_kind` for anything else.
+disallowed-methods = [
+    { path = "egui::Ui::close", reason = "use crate::popup::close (the menu or popup the code is in) or Ui::close_kind" },
+]

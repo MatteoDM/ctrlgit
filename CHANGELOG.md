@@ -245,6 +245,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- Choosing another branch in *Into* of the *Create Pull Request* window no longer folds the
+  window down to its title bar for the rest of the session.
 - A disabled main button of a dialog (*Create Pull Request*, *Clone*, *Commit* and the other
   colored ones) is washed out, so it no longer looks ready to click; the reason stays in its
   tooltip. The *Create Pull Request* window says *Publish and Create* as soon as the branch

@@ -24,6 +24,7 @@ spiegano perché il codice è fatto così.
 | [`CODE_REVIEW_2026-11-12.md`](CODE_REVIEW_2026-11-12.md) | 2026-11-12 | Seconda code review completa (v0.18.0) |
 | [`UX_REVIEW_2026-11-14.md`](UX_REVIEW_2026-11-14.md) | 2026-11-14 | Revisione di usabilità: commit, dialoghi, finestra, sistema visivo |
 | [`PIANO_BITBUCKET_PR_REPO_ENORMI.md`](PIANO_BITBUCKET_PR_REPO_ENORMI.md) | 2026-11-15 | Bitbucket nelle PR e nella CI, creare la PR nell'app, status in process sui repository enormi |
+| [`CODE_REVIEW_2026-11-16.md`](CODE_REVIEW_2026-11-16.md) | 2026-11-16 | Terza review completa (v0.19–v0.21 e il lavoro non rilasciato): 8 alti, 38 medi, 40 bassi; percorsi dell'utente e passata avversaria. Aperta: il piano di correzione è da fare |
 
 Una nuova revisione va in questa cartella; le sue voci che restano aperte vanno nella roadmap.
 L'unica eccezione è `GIT_SEMANTICS_AUDIT.md`, il registro dei casi in cui CtrlGit si è

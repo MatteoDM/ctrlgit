@@ -854,22 +854,22 @@ impl CtrlGitApp {
                                     hash: full_h.clone(),
                                     message: message.clone(),
                                 });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if !lost && ui.button("View in Commit Graph").clicked() {
                                 requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button(format!("Checkout Commit ({short_h})")).clicked() {
                                 requested_action = Some(ReflogAction::Checkout(full_h.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button("Create Branch at this Entry...").clicked() {
                                 requested_action = Some(ReflogAction::CreateBranch {
                                     hash: full_h.clone(),
                                     name: String::new(),
                                 });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             ui.separator();
                             ui.menu_button("Reset to this Entry...", |ui| {
@@ -881,7 +881,7 @@ impl CtrlGitApp {
                                         hash: full_h.clone(),
                                         mode: "soft",
                                     });
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .button("Mixed Reset (--mixed - keep changes unstaged)")
@@ -891,7 +891,7 @@ impl CtrlGitApp {
                                         hash: full_h.clone(),
                                         mode: "mixed",
                                     });
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .button(
@@ -906,28 +906,28 @@ impl CtrlGitApp {
                                         hash: full_h.clone(),
                                         mode: "hard",
                                     });
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
                             ui.separator();
                             if ui.button("Export Entry as Patch...").clicked() {
                                 requested_action = Some(ReflogAction::ExportPatch(full_h.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button("Export Entry as Archive...").clicked() {
                                 requested_action =
                                     Some(ReflogAction::ExportArchive(full_h.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             ui.separator();
                             if ui.button("Copy Commit Hash").clicked() {
                                 requested_action = Some(ReflogAction::CopyHash(full_h.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if !lost && ui.button("Copy Reflog Selector").clicked() {
                                 requested_action =
                                     Some(ReflogAction::CopySelector(sel_text.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         });
                     }

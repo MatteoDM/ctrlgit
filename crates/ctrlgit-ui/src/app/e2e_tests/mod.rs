@@ -240,6 +240,8 @@ struct Widget {
     label: String,
     role: Role,
     center: Pos2,
+    /// Where it is drawn (a window's node covers the whole window).
+    rect: Rect,
     toggled: Option<Toggled>,
 }
 
@@ -389,6 +391,10 @@ impl Driver {
                         center: pos2(
                             ((bounds.x0 + bounds.x1) / 2.0) as f32,
                             ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                        ),
+                        rect: Rect::from_min_max(
+                            pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            pos2(bounds.x1 as f32, bounds.y1 as f32),
                         ),
                         toggled: node.toggled(),
                     })
@@ -702,6 +708,113 @@ impl Driver {
             panic!("no visible `{label}`; visible: {:?}", self.visible_labels())
         });
         self.click(pos);
+    }
+
+    /// The window titled `title` (its accessibility node covers all of it), and the widgets
+    /// drawn inside it.
+    fn window(&self, title: &str) -> Option<(Rect, Vec<Widget>)> {
+        let rect = self
+            .widgets
+            .iter()
+            .find(|w| w.role == Role::Window && w.label == title)?
+            .rect;
+        let inside = self
+            .widgets
+            .iter()
+            .filter(|w| w.role != Role::Window && rect.contains(w.center))
+            .cloned()
+            .collect();
+        Some((rect, inside))
+    }
+
+    /// Uses every control of the window titled `title` that changes a choice without running
+    /// anything (each combo box: opened and another entry picked; each checkbox: ticked and
+    /// unticked), and after each step checks the window is still there whole: its height and at
+    /// least half of its widgets. A call that closes the wrong container (`popup::close` and
+    /// `Ui::close`) folds a window down to its title bar; this finds it without knowing which
+    /// control does it. `skip` names controls that would run something. Returns how many
+    /// controls it used.
+    fn exercise_window(&mut self, title: &str, skip: &[&str]) -> usize {
+        self.settle_until_still();
+        let (rect, inside) = self
+            .window(title)
+            .unwrap_or_else(|| panic!("no window `{title}`; visible: {:?}", self.visible_labels()));
+        let (height, count) = (rect.height(), inside.len());
+        let controls: Vec<Widget> = inside
+            .into_iter()
+            .filter(|w| matches!(w.role, Role::ComboBox | Role::CheckBox | Role::RadioButton))
+            .filter(|w| !skip.contains(&w.label.as_str()))
+            .collect();
+        let used = controls.len();
+        let check = |d: &Driver, step: &str| {
+            let Some((now, widgets)) = d.window(title) else {
+                panic!(
+                    "`{title}` is gone after {step}; visible: {:?}",
+                    d.visible_labels()
+                )
+            };
+            // A section a checkbox shows or hides changes the size; folded to the title bar
+            // is a fraction of it.
+            assert!(
+                now.height() >= height * 0.5 && widgets.len() * 2 >= count,
+                "`{title}` lost its contents after {step}: {:.0} px high with {} widgets, was {height:.0} px with {count}; visible: {:?}",
+                now.height(),
+                widgets.len(),
+                d.visible_labels()
+            );
+        };
+        for control in controls {
+            let step = format!("using `{}`", control.label);
+            match control.role {
+                Role::ComboBox => {
+                    let before: Vec<(String, Pos2)> = self
+                        .widgets
+                        .iter()
+                        .map(|w| (w.label.clone(), w.center))
+                        .collect();
+                    self.click(control.center);
+                    self.settle();
+                    // The entries of the list just opened: what was not there before it.
+                    let entry = self
+                        .widgets
+                        .iter()
+                        .rev()
+                        .find(|w| {
+                            !matches!(w.role, Role::TextInput | Role::SearchInput | Role::ComboBox)
+                                && !before
+                                    .iter()
+                                    .any(|(l, c)| *l == w.label && (*c - w.center).length() < 1.0)
+                        })
+                        .map(|w| w.center);
+                    match entry {
+                        Some(pos) => self.click(pos),
+                        None => self.key(Key::Escape, Modifiers::NONE),
+                    }
+                }
+                _ => {
+                    self.click(control.center);
+                    self.settle_until_still();
+                    check(self, &step);
+                    self.click(control.center);
+                }
+            }
+            self.settle_until_still();
+            check(self, &step);
+        }
+        used
+    }
+
+    /// The title of the one window open over the main one (a dialog), if any.
+    fn dialog_title(&self) -> Option<String> {
+        let windows: Vec<&Widget> = self
+            .widgets
+            .iter()
+            .filter(|w| w.role == Role::Window)
+            .collect();
+        match windows.as_slice() {
+            [only] => Some(only.label.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -1584,3 +1697,4 @@ mod ssh;
 mod stash;
 mod tools;
 mod updates;
+mod windows;

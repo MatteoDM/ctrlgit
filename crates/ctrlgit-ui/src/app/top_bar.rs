@@ -83,7 +83,7 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     self.open_repository_dialog();
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .add(egui::Button::new("Open Repository…").shortcut_text(
@@ -92,7 +92,7 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     self.open_repository_dialog();
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if self.open_repo_tabs.len() > 1
                                     && ui
@@ -111,7 +111,7 @@ impl CtrlGitApp {
                                     {
                                         *next_close_tab = Some(pos);
                                     }
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui
                                     .add(egui::Button::new("Clone Repository…").shortcut_text(
@@ -120,7 +120,7 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     self.open_clone_dialog();
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 let recent: Vec<String> = self
                                     .config
@@ -136,7 +136,7 @@ impl CtrlGitApp {
                                             let name = repo_display_name(path);
                                             if ui.button(&name).on_hover_text(path).clicked() {
                                                 *next_open_repo = Some(path.clone());
-                                                ui.close();
+                                                crate::popup::close(ui);
                                             }
                                         }
                                     });
@@ -150,7 +150,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.active_tab = AppTab::Graph;
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 } else if ui
                                     .add(
@@ -160,7 +160,7 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     self.active_tab = AppTab::Settings;
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !view_menu_on_bar {
                                     ui.separator();
@@ -175,7 +175,7 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     self.check_for_updates();
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("Quit").clicked() {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -202,7 +202,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         *next_open_repo = Some(parent_root);
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                 }
@@ -218,7 +218,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.run_undo();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui
                                         .add_enabled(
@@ -229,7 +229,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.run_redo();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     if ui.button("Fetch All Remotes").clicked() {
@@ -240,7 +240,7 @@ impl CtrlGitApp {
                                                 fetch(&root, prune).map_err(|e| e.to_string())
                                             },
                                         );
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     let (pull_mode, options) = self.configured_pull();
                                     if ui.button(pull_mode.label()).clicked() {
@@ -248,13 +248,13 @@ impl CtrlGitApp {
                                             pull(&root, pull_mode, options)
                                                 .map_err(|e| e.to_string())
                                         });
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("Push").clicked() {
                                         self.run_git_action_async("Push", |root| {
                                             push(&root, None).map_err(|e| e.to_string())
                                         });
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui
                                         .button("Pull From…")
@@ -264,7 +264,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.open_pull_from();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui
                                         .button("Push To…")
@@ -274,7 +274,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.open_push_to(false);
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     let has_commits =
@@ -290,7 +290,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.open_sparse_checkout();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if self.repo_health().is_some_and(|h| h.shallow)
                                         && ui
@@ -301,7 +301,7 @@ impl CtrlGitApp {
                                             .clicked()
                                     {
                                         self.fetch_full_history();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui
                                         .button("Large Repository Settings…")
@@ -311,7 +311,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.open_large_repo_settings();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     if ui.button("Reveal in File Manager").clicked() {
@@ -323,7 +323,7 @@ impl CtrlGitApp {
                                                 "Could not reveal '{shown}' in file manager: {e}"
                                             )
                                         });
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button("Open in Terminal").clicked() {
                                         if let Err(e) = open_terminal(&self.repo_root) {
@@ -331,7 +331,7 @@ impl CtrlGitApp {
                                                 "Could not open a terminal: {e}"
                                             ));
                                         }
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     ui.separator();
                                     if ui
@@ -343,7 +343,7 @@ impl CtrlGitApp {
                                         .clicked()
                                     {
                                         self.refresh_state();
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 });
                             });
@@ -811,7 +811,7 @@ impl CtrlGitApp {
             };
             let clicked = ui.add(button).clicked();
             if clicked {
-                ui.close();
+                crate::popup::close(ui);
             }
             clicked
         };
@@ -837,7 +837,7 @@ impl CtrlGitApp {
                 .on_hover_text("Only each branch's line and its merges (git log --first-parent)")
                 .clicked()
             {
-                ui.close();
+                crate::popup::close(ui);
                 self.set_first_parent_history(first_parent);
             }
         }

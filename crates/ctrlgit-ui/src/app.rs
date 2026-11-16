@@ -2145,7 +2145,7 @@ impl CtrlGitApp {
                                 "The toolbar button now runs: {}",
                                 option.menu_label()
                             ));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                 });
@@ -2200,7 +2200,7 @@ impl CtrlGitApp {
                 push_button.context_menu(|ui| {
                     if ui.button("Push To…").clicked() {
                         self.open_push_to(false);
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("Force Push…").clicked() {
                         let branch = self
@@ -2212,7 +2212,7 @@ impl CtrlGitApp {
                             branch,
                             reason: "Force push requested from toolbar options.".to_string(),
                         });
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 });
 
@@ -2248,7 +2248,7 @@ impl CtrlGitApp {
                                 stash_push(&root, None, false, Some("CtrlGit quick stash"))
                                     .map_err(|error| error.to_string())
                             });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Stash with message / options…").clicked() {
                             self.prompt_modal = Some(PromptModal::StashSave {
@@ -2257,7 +2257,7 @@ impl CtrlGitApp {
                                 include_untracked: true,
                                 paths: None,
                             });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
 
@@ -2290,7 +2290,7 @@ impl CtrlGitApp {
                                 self.run_git_action_async("Pop stash", move |root| {
                                     stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
                                 });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                     });

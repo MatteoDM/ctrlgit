@@ -204,7 +204,7 @@ fn history_row_menu(
     let mut action = None;
     if ui.button("Show in Graph").clicked() {
         action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     // A merge lists no change of its own (empty status), but has the file all the same.
     if entry.status.starts_with('D') {
@@ -225,7 +225,7 @@ fn history_row_menu(
             rev: entry.hash.clone(),
             path: entry.path.clone(),
         });
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui
         .button(SAVE_VERSION_AS)
@@ -236,11 +236,11 @@ fn history_row_menu(
             rev: entry.hash.clone(),
             path: entry.path.clone(),
         });
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui.button("Copy Commit Hash").clicked() {
         ui.ctx().copy_text(entry.hash.clone());
-        ui.close();
+        crate::popup::close(ui);
     }
     action
 }

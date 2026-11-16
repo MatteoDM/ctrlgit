@@ -830,10 +830,14 @@ impl CreatePullRequestWindow {
                         }
                     }
                 });
+            // The list closes here, inside it: a close called after `show_ui` would fold the
+            // window itself down to its title bar.
+            if chosen.is_some() {
+                crate::popup::close(ui);
+            }
         });
         crate::icons::name_field(ui, &response.response, "Into");
         if let Some(i) = chosen {
-            ui.close();
             if self.base != Some(i) {
                 self.base = Some(i);
                 *action = Some(CreatePrAction::BaseChanged);

@@ -791,7 +791,7 @@ fn remote_branch_menu(
         .clicked()
     {
         action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     action = delete_local_branches_items(ui, row, state).or(action);
     if let Some(tags) = state.tags_by_hash.get(row.hash.as_str())
@@ -812,7 +812,7 @@ fn remote_branch_menu(
                 .clicked()
             {
                 action = Some(GraphAction::DeleteTag(t.name.clone()));
-                ui.close();
+                crate::popup::close(ui);
             }
         }
         if tags.len() > 1 {
@@ -829,7 +829,7 @@ fn remote_branch_menu(
                     commit_hash: row.hash.clone(),
                     tags: tag_names,
                 });
-                ui.close();
+                crate::popup::close(ui);
             }
         }
     }
@@ -851,11 +851,11 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
     ui.separator();
     if ui.button("\u{E3D4} Create Branch Here...").clicked() {
         action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui.button("\u{E478} Create Tag Here...").clicked() {
         action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     action
 }
@@ -891,7 +891,7 @@ fn delete_local_branches_items(
             .clicked()
         {
             action = Some(GraphAction::DeleteBranch(name.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
     }
     if deletable.len() > 1
@@ -910,7 +910,7 @@ fn delete_local_branches_items(
             commit_hash: row.hash.clone(),
             branches: deletable,
         });
-        ui.close();
+        crate::popup::close(ui);
     }
     action
 }
@@ -921,7 +921,7 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
     let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
         if ui.button(text).clicked() {
             action = Some(then);
-            ui.close();
+            crate::popup::close(ui);
         }
     };
     ui.set_min_width(240.0);
@@ -1033,11 +1033,11 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
             remote: first_remote,
             tag: t.name.clone(),
         });
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui.button("\u{E1CA} Copy tag name").clicked() {
         action = Some(GraphAction::CopyTagName(t.name.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if t.remotes.iter().any(|remote| remote == "origin") {
         ui.separator();
@@ -1049,7 +1049,7 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
             .clicked()
         {
             action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
     }
     action
@@ -2016,7 +2016,7 @@ pub fn render_graph_canvas(
             state.show_author = true;
             state.show_date = true;
             state.show_sha = true;
-            ui.close();
+            crate::popup::close(ui);
         }
     });
 
@@ -2430,16 +2430,16 @@ pub fn render_graph_canvas(
                         if repo.changes > 0 {
                             if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if !repo.working.staged.is_empty()
                                 && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                     requested_action = Some(GraphAction::StashStaged);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                 requested_action = Some(GraphAction::StashPrompt);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
 
@@ -2447,35 +2447,35 @@ pub fn render_graph_canvas(
                             ui.separator();
                             if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and remove it").clicked() {
                                 requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and keep it").clicked() {
                                 requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             ui.menu_button(format!("\u{E00C} Stashes ({})", repo.stashes.len()), |ui| {
                                 for s in &repo.stashes {
                                     ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
                                         if ui.button("\u{E010} Apply").on_hover_text("Apply stash to working tree and keep it").clicked() {
                                             requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button("\u{EE54} Pop").on_hover_text("Apply stash to working tree and remove it").clicked() {
                                             requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button("\u{E278} Branch from stash...").on_hover_text("Create new branch from this stash").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).on_hover_text("Delete this stash").clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         ui.separator();
                                         if ui.button("\u{E23A} View Diff in Stage").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                     });
                                 }
@@ -2486,29 +2486,29 @@ pub fn render_graph_canvas(
                         if !repo.working.unstaged.is_empty()
                             && ui.button("\u{E3D4} Stage all changes").clicked() {
                                 requested_action = Some(GraphAction::StageAll);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         if !repo.working.staged.is_empty()
                             && ui.button("\u{E32A} Unstage all changes").clicked() {
                                 requested_action = Some(GraphAction::UnstageAll);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         if repo.changes > 0 {
                             ui.separator();
                             if ui.button(egui::RichText::new("\u{E4A6} Discard all changes...").color(danger())).clicked() {
                                 requested_action = Some(GraphAction::DiscardAll);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         ui.separator();
                         if repo.changes > 0
                             && ui.button("\u{EE52} Export Working Changes as Patch...").clicked() {
                                 requested_action = Some(GraphAction::ExportWorkingPatch(false));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         if ui.button("\u{E010} Apply Patch from File...").clicked() {
                             requested_action = Some(GraphAction::ApplyPatch);
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
 
@@ -2711,23 +2711,23 @@ pub fn render_graph_canvas(
 
                             if ui.button(format!("\u{E220} Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
                                 requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button(format!("\u{E010} Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
                                 requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button(format!("\u{EE54} Pop '{}' (apply & remove)", s.r#ref)).on_hover_text("Apply changes to working tree and remove from stash list").clicked() {
                                 requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button(format!("\u{E278} Branch from '{}'...", s.r#ref)).on_hover_text("Create and checkout a new branch from this stash").clicked() {
                                 requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button(egui::RichText::new(format!("\u{E4A6} Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
                                 requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             ui.separator();
                         }
@@ -2757,16 +2757,16 @@ pub fn render_graph_canvas(
                                 } else {
                                     if ui.button(format!("\u{E182} Checkout branch '{}'", b.name)).clicked() {
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                     if ui.button(egui::RichText::new(format!("\u{E4A6} Delete branch '{}'", b.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 }
                                 if ui.button(format!("\u{E3B4} Rename branch '{}'...", b.name)).clicked() {
                                     requested_action = Some(GraphAction::Branch(BranchAction::RenamePrompt(b.name.clone())));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
 
@@ -2780,7 +2780,7 @@ pub fn render_graph_canvas(
                                         commit_hash: row.hash.clone(),
                                         branches: deletable_branches,
                                     });
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         }
@@ -2807,7 +2807,7 @@ pub fn render_graph_canvas(
                                         .clicked()
                                     {
                                         requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 } else {
                                     if ui.button(format!("\u{E182} Checkout '{}' (create tracking branch '{}')", rb.name, short_name))
@@ -2815,7 +2815,7 @@ pub fn render_graph_canvas(
                                         .clicked()
                                     {
                                         requested_action = Some(GraphAction::CheckoutBranch(rb.name.clone()));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 }
                                 // After a rebase or force push on the remote, the local branch can
@@ -2827,7 +2827,7 @@ pub fn render_graph_canvas(
                                         .clicked()
                                 {
                                     requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(rb.name.clone())));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
 
                                 if ui.button(egui::RichText::new(format!("\u{E4A6} Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
@@ -2835,7 +2835,7 @@ pub fn render_graph_canvas(
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         }
@@ -2848,21 +2848,21 @@ pub fn render_graph_canvas(
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}'", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete local tag '{}'", t.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name)).color(danger()))
                                     .on_hover_text(format!("Delete tag '{}' on the remote this branch pushes to (git push <remote> --delete)", t.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
 
@@ -2877,7 +2877,7 @@ pub fn render_graph_canvas(
                                         commit_hash: row.hash.clone(),
                                         tags: tag_names,
                                     });
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         }
@@ -2895,7 +2895,7 @@ pub fn render_graph_canvas(
                             && ui.button(format!("\u{E6A6} Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
                         {
                             requested_action = Some(GraphAction::FastForward(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if let Some(r_branches) = remote_branches {
                             for rb in r_branches {
@@ -2908,7 +2908,7 @@ pub fn render_graph_canvas(
                                     && ui.button(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
                                 {
                                     requested_action = Some(GraphAction::FastForward(rb.name.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         }
@@ -2921,11 +2921,11 @@ pub fn render_graph_canvas(
                     };
                     if ui.button(view_diff_label).clicked() {
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("\u{E182} Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     let on_branch = repo.branch.is_some()
                         && repo.head.as_deref().is_some_and(|head| {
@@ -2953,7 +2953,7 @@ pub fn render_graph_canvas(
                             .clicked()
                         {
                             requested_action = Some(GraphAction::RewordCommits(selected_on_branch.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     } else if on_branch
                         && ui
@@ -2962,7 +2962,7 @@ pub fn render_graph_canvas(
                             .clicked()
                     {
                         requested_action = Some(GraphAction::RewordCommit(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if on_branch
                         && ui
@@ -2971,7 +2971,7 @@ pub fn render_graph_canvas(
                             .clicked()
                     {
                         requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if on_branch {
                         if !repo.working.staged.is_empty() {
@@ -2981,7 +2981,7 @@ pub fn render_graph_canvas(
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::CreateFixupCommit(row.hash.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui
                                 .button("\u{E466} Create squash! Commit for This...")
@@ -2989,7 +2989,7 @@ pub fn render_graph_canvas(
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::CreateSquashCommit(row.hash.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         if ui
@@ -2998,16 +2998,16 @@ pub fn render_graph_canvas(
                             .clicked()
                         {
                             requested_action = Some(GraphAction::AutosquashRebase(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                     if ui.button("\u{E3D4} Create Branch Here...").clicked() {
                         requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("\u{E478} Create Tag Here...").clicked() {
                         requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     ui.separator();
                     // A commit the branch already contains has nothing to merge or rebase onto.
@@ -3020,25 +3020,25 @@ pub fn render_graph_canvas(
                     {
                         if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
                             requested_action = Some(GraphAction::Merge(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button(format!("\u{E026} Rebase '{}' onto this", current)).clicked() {
                             requested_action = Some(GraphAction::Rebase(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                     ui.menu_button("\u{E038} Reset current branch to this...", |ui| {
                         if ui.button("Soft (keep staged changes)").clicked() {
                             requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Mixed (keep unstaged changes)").clicked() {
                             requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "mixed".into() });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button("Hard (discard all changes)").clicked() {
                             requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "hard".into() });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                     ui.separator();
@@ -3055,12 +3055,12 @@ pub fn render_graph_canvas(
                         .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
                     if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
                         requested_action = Some(GraphAction::CherryPick(selection.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
                     if ui.button(revert_label).clicked() {
                         requested_action = Some(GraphAction::Revert(selection.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if selected_hashes.len() == 2 {
                         let list = oldest_first(&repo.rows, selected_hashes);
@@ -3069,7 +3069,7 @@ pub fn render_graph_canvas(
                                 from: list[0].clone(),
                                 to: list[1].clone(),
                             });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     } else {
                         let short = row.hash[..7.min(row.hash.len())].to_string();
@@ -3081,7 +3081,7 @@ pub fn render_graph_canvas(
                                 .clicked()
                         {
                             requested_action = Some(GraphAction::CompareCommits { from: short.clone(), to: "HEAD".to_string() });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui
                             .button("\u{E0A0} Compare with Working Tree")
@@ -3092,7 +3092,7 @@ pub fn render_graph_canvas(
                                 from: short,
                                 to: ctrlgit_core::ops::WORKING_TREE.to_string(),
                             });
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                     ui.separator();
@@ -3111,7 +3111,7 @@ pub fn render_graph_canvas(
                                     bad: "HEAD".to_string(),
                                     good: Some(row.hash.clone()),
                                 });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui
                                 .button("Start Bisect: It's Broken Here")
@@ -3119,7 +3119,7 @@ pub fn render_graph_canvas(
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::BisectStart { bad: row.hash.clone(), good: None });
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else {
                             for (label, verdict) in [
@@ -3129,17 +3129,17 @@ pub fn render_graph_canvas(
                             ] {
                                 if ui.button(label).clicked() {
                                     requested_action = Some(GraphAction::BisectMark(verdict, row.hash.clone()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                             ui.separator();
                             if ui.button("Open Bisect").clicked() {
                                 requested_action = Some(GraphAction::BisectOpen);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui.button("Stop Bisect").clicked() {
                                 requested_action = Some(GraphAction::BisectStop);
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                     });
@@ -3151,16 +3151,16 @@ pub fn render_graph_canvas(
                             if repo.changes > 0 {
                                 if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
                                     requested_action = Some(GraphAction::StashChanges);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !repo.working.staged.is_empty()
                                     && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
                                         requested_action = Some(GraphAction::StashStaged);
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
                                     requested_action = Some(GraphAction::StashPrompt);
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !repo.stashes.is_empty() {
                                     ui.separator();
@@ -3169,35 +3169,35 @@ pub fn render_graph_canvas(
                             if !repo.stashes.is_empty() {
                                 if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash and remove it").clicked() {
                                     requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash and keep it").clicked() {
                                     requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 for s in &repo.stashes {
                                     ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
                                         if ui.button("\u{E010} Apply").clicked() {
                                             requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button("\u{EE54} Pop").clicked() {
                                             requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button("\u{E278} Branch from stash...").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                         ui.separator();
                                         if ui.button("\u{E23A} View Diff in Stage").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
-                                            ui.close();
+                                            crate::popup::close(ui);
                                         }
                                     });
                                 }
@@ -3208,11 +3208,11 @@ pub fn render_graph_canvas(
                     ui.separator();
                     if ui.button("\u{EE52} Export Commit as Patch...").clicked() {
                         requested_action = Some(GraphAction::ExportCommitPatch(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("\u{E00C} Export Commit as Archive...").clicked() {
                         requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui
                         .button("\u{E30C} Search Code at This Commit…")
@@ -3220,26 +3220,26 @@ pub fn render_graph_canvas(
                         .clicked()
                     {
                         requested_action = Some(GraphAction::SearchCode(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     ui.separator();
                     if ui.button("\u{E1CA} Copy Commit Hash (SHA)").clicked() {
                         requested_action = Some(GraphAction::CopySha(row.hash.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("\u{E1CA} Copy Commit Message").clicked() {
                         requested_action = Some(GraphAction::CopySubject(row.subject.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if let Some(service) = commit_service(repo) {
                         ui.separator();
                         if ui.button(format!("\u{E0A0} Open Commit on {service}")).clicked() {
                             requested_action = Some(GraphAction::OpenCommitOnService(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui.button(COPY_COMMIT_LINK).clicked() {
                             requested_action = Some(GraphAction::CopyCommitLink(row.hash.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     }
                 });

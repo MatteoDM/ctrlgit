@@ -384,7 +384,7 @@ pub fn render_operation_panel(
                         response.context_menu(|ui| {
                             if ui.button("Open in merge tool").clicked() {
                                 action = Some(InspectorAction::SelectConflictFile(file.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui
                                 .button("Mark resolved")
@@ -392,7 +392,7 @@ pub fn render_operation_panel(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::MarkResolved(vec![file.path.clone()]));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         });
                     }
@@ -426,7 +426,7 @@ pub fn render_operation_panel(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::RestartConflicts(Some(vec![file.path.clone()])));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         });
                     }

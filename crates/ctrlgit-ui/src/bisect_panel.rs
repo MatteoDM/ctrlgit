@@ -411,7 +411,7 @@ fn commit_list(
                                         verdict,
                                         Some(commit.hash.clone()),
                                     ));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             }
                         });

@@ -2174,12 +2174,12 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     folder_to_toggle = Some(path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 if ui.button("Open in Folder").clicked() {
                                     path_to_reveal = Some(path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 if !sides.is_empty() {
                                     ui.separator();
@@ -2203,7 +2203,7 @@ impl CtrlGitApp {
                                             .flat_map(compare_restore_paths)
                                             .collect();
                                         restore = Some((rev.clone(), paths));
-                                        ui.close();
+                                        crate::popup::close(ui);
                                     }
                                 }
                                 ui.separator();
@@ -2212,12 +2212,12 @@ impl CtrlGitApp {
                                     .clicked()
                                 {
                                     path_to_filter = Some(path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                                 ui.separator();
                                 if ui.button("Copy Folder Path").clicked() {
                                     ui.ctx().copy_text(path.clone());
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
                         }
@@ -2633,28 +2633,28 @@ fn file_header(
             .clicked()
         {
             clicked = Some(HeaderClick::Toggle);
-            ui.close();
+            crate::popup::close(ui);
         }
         ui.separator();
         if ui.button("Edit File").clicked() {
             clicked = Some(HeaderClick::Edit);
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui.button("Open in Folder").clicked() {
             clicked = Some(HeaderClick::Reveal);
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui
             .button(format!("Filter Graph by '{}'", file_path))
             .clicked()
         {
             clicked = Some(HeaderClick::Filter);
-            ui.close();
+            crate::popup::close(ui);
         }
         ui.separator();
         if ui.button("Copy File Path").clicked() {
             ui.ctx().copy_text(file_path.to_string());
-            ui.close();
+            crate::popup::close(ui);
         }
     });
     clicked
@@ -2812,22 +2812,22 @@ fn file_row_menu(
     resp.context_menu(|ui| {
         if ui.button("Go to Diff").clicked() {
             action = Some(CompareFileMenuAction::JumpToDiff);
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui.button("Edit File").clicked() {
             action = Some(CompareFileMenuAction::OpenInEditor(file.path.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui.button("Open in Folder").clicked() {
             action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
         if ui
             .button(format!("Filter Graph by '{}'", file.path))
             .clicked()
         {
             action = Some(CompareFileMenuAction::FilterGraph(file.path.clone()));
-            ui.close();
+            crate::popup::close(ui);
         }
         if !sides.is_empty() {
             ui.separator();
@@ -2845,13 +2845,13 @@ fn file_row_menu(
                     rev.clone(),
                     compare_restore_paths(file),
                 ));
-                ui.close();
+                crate::popup::close(ui);
             }
         }
         ui.separator();
         if ui.button("Copy File Path").clicked() {
             ui.ctx().copy_text(file.path.clone());
-            ui.close();
+            crate::popup::close(ui);
         }
     });
     action

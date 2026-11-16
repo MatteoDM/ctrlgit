@@ -314,7 +314,7 @@ pub(crate) fn take_from_branch_entry(ui: &mut Ui) -> bool {
         )
         .clicked();
     if clicked {
-        ui.close();
+        crate::popup::close(ui);
     }
     clicked
 }
@@ -399,28 +399,28 @@ pub fn render_repo_tree_node_actions(
                 if is_open {
                     if ui.button("Collapse Folder").clicked() {
                         expanded_folders.remove(&p_clone);
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 } else if ui.button("Expand Folder").clicked() {
                     expanded_folders.insert(p_clone.clone());
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 ui.separator();
                 if ui.button("Open in Folder").clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(p_clone.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if ui
                     .button(format!("Filter Graph by Folder '{}'", p_clone))
                     .clicked()
                 {
                     selected = Some(RepoTreeAction::FilterGraph(p_clone.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 ui.separator();
                 if ui.button("Copy Folder Path").clicked() {
                     ui.ctx().copy_text(p_clone);
-                    ui.close();
+                    crate::popup::close(ui);
                 }
             });
 
@@ -546,15 +546,15 @@ pub fn render_repo_tree_node_actions(
             resp.context_menu(|ui| {
                 if ui.button("Open in CtrlGit").clicked() {
                     selected = Some(RepoTreeAction::OpenFile(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if ui.button("Open in Editor").clicked() {
                     selected = Some(RepoTreeAction::EditFile(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if ui.button("Open in Folder").clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 ui.separator();
                 if take_from_branch_entry(ui) {
@@ -562,7 +562,7 @@ pub fn render_repo_tree_node_actions(
                 }
                 if ui.button(format!("Filter Graph by '{}'", f_path)).clicked() {
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if lfs {
                     ui.separator();
@@ -574,7 +574,7 @@ pub fn render_repo_tree_node_actions(
                         .clicked()
                     {
                         selected = Some(RepoTreeAction::LfsLock(f_path.clone(), true));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui
                         .button("\u{E306} Unlock (Git LFS)")
@@ -582,13 +582,13 @@ pub fn render_repo_tree_node_actions(
                         .clicked()
                     {
                         selected = Some(RepoTreeAction::LfsLock(f_path.clone(), false));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 }
                 ui.separator();
                 if ui.button("Copy File Path").clicked() {
                     ui.ctx().copy_text(f_path.clone());
-                    ui.close();
+                    crate::popup::close(ui);
                 }
             });
         }
@@ -669,15 +669,15 @@ pub(crate) fn commit_file_menu(
     let stash = of == FilesOf::Stash;
     if ui.button("Open in CtrlGit").clicked() {
         *action = Some(FileRowAction::Open(file.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui.button("Open in Editor").clicked() {
         *action = Some(FileRowAction::OpenInEditor(file.path.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if ui.button("Open in Folder").clicked() {
         *action = Some(FileRowAction::RevealInFolder(file.path.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if stash
         && ui
@@ -686,7 +686,7 @@ pub(crate) fn commit_file_menu(
             .clicked()
     {
         *action = Some(FileRowAction::ApplyFromStash(file.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     if let FilesOf::Commit { has_parent } = of {
         restore_entries(ui, file, has_parent, action);
@@ -698,12 +698,12 @@ pub(crate) fn commit_file_menu(
         .clicked()
     {
         *action = Some(FileRowAction::FilterGraph(file.path.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
     ui.separator();
     if ui.button("Copy File Path").clicked() {
         ui.ctx().copy_text(file.path.clone());
-        ui.close();
+        crate::popup::close(ui);
     }
 }
 
@@ -738,7 +738,7 @@ fn restore_entries(
             file: file.clone(),
             before: false,
         });
-        ui.close();
+        crate::popup::close(ui);
     }
     if has_parent && !moved {
         let (label, hint) = if added {
@@ -757,7 +757,7 @@ fn restore_entries(
                 file: file.clone(),
                 before: true,
             });
-            ui.close();
+            crate::popup::close(ui);
         }
     }
     if !deleted
@@ -767,7 +767,7 @@ fn restore_entries(
             .clicked()
     {
         *action = Some(FileRowAction::SaveVersionAs(file.clone()));
-        ui.close();
+        crate::popup::close(ui);
     }
 }
 
@@ -874,7 +874,7 @@ pub fn render_commit_tree_node(
                     resp.context_menu(|ui| {
                         if ui.button("Open in Folder").clicked() {
                             selected = Some(FileRowAction::RevealInFolder(p.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui
                             .button(format!("Filter Graph by Folder '{}'", p))
@@ -884,12 +884,12 @@ pub fn render_commit_tree_node(
                             .clicked()
                         {
                             selected = Some(FileRowAction::FilterGraph(p.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         ui.separator();
                         if ui.button("Copy Folder Path").clicked() {
                             ui.ctx().copy_text(p);
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 });
@@ -1096,7 +1096,7 @@ pub fn render_working_tree_node(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::UnstageFiles(under));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         } else {
                             if ui
@@ -1107,7 +1107,7 @@ pub fn render_working_tree_node(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::StageFiles(under.clone()));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                             if ui
                                 .button("Discard Changes in Folder...")
@@ -1117,13 +1117,13 @@ pub fn render_working_tree_node(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::DiscardFiles(under));
-                                ui.close();
+                                crate::popup::close(ui);
                             }
                         }
                         ui.separator();
                         if ui.button("Open in Folder").clicked() {
                             action = Some(InspectorAction::RevealInFolder(p.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if ui
                             .button(format!("Filter Graph by Folder '{}'", p))
@@ -1133,7 +1133,7 @@ pub fn render_working_tree_node(
                             .clicked()
                         {
                             action = Some(InspectorAction::FilterGraphByPath(p.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                         if !is_staged {
                             ui.separator();
@@ -1141,14 +1141,14 @@ pub fn render_working_tree_node(
                                 let dir_pattern = ctrlgit_core::gitignore_path_pattern(&p, true);
                                 if ui.button(format!("Directory '{}'", dir_pattern)).clicked() {
                                     action = Some(InspectorAction::AddToGitignore(dir_pattern));
-                                    ui.close();
+                                    crate::popup::close(ui);
                                 }
                             });
                         }
                         ui.separator();
                         if ui.button("Copy Folder Path").clicked() {
                             ui.ctx().copy_text(p);
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     });
                 });
@@ -1289,11 +1289,11 @@ pub fn render_working_tree_node(
                             .clicked()
                         {
                             action = Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
-                            ui.close();
+                            crate::popup::close(ui);
                         }
                     } else if ui.button("Unstage File").clicked() {
                         action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 } else if multi {
                     if ui
@@ -1301,7 +1301,7 @@ pub fn render_working_tree_node(
                         .clicked()
                     {
                         action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui
                         .button(format!(
@@ -1311,16 +1311,16 @@ pub fn render_working_tree_node(
                         .clicked()
                     {
                         action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 } else {
                     if ui.button("Stage File").clicked() {
                         action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                     if ui.button("Discard Changes...").clicked() {
                         action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
-                        ui.close();
+                        crate::popup::close(ui);
                     }
                 }
                 ui.separator();
@@ -1331,7 +1331,7 @@ pub fn render_working_tree_node(
                 };
                 if ui.button(stash_prompt_label).clicked() {
                     action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 let quick_stash_label = if multi {
                     format!("Quick Stash {} Selected Files", stash_targets.len())
@@ -1340,7 +1340,7 @@ pub fn render_working_tree_node(
                 };
                 if ui.button(quick_stash_label).clicked() {
                     action = Some(InspectorAction::QuickStashFiles(stash_targets));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if !multi && take_from_branch_entry(ui) {
                     action = Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
@@ -1348,11 +1348,11 @@ pub fn render_working_tree_node(
                 ui.separator();
                 if ui.button("Open in Editor").clicked() {
                     action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if ui.button("Open in Folder").clicked() {
                     action = Some(InspectorAction::RevealInFolder(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if ui
                     .button(format!("Filter Graph by '{}'", f_path))
@@ -1360,7 +1360,7 @@ pub fn render_working_tree_node(
                     .clicked()
                 {
                     action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 let active_root = ui
                     .ctx()
@@ -1386,7 +1386,7 @@ pub fn render_working_tree_node(
                 ui.separator();
                 if ui.button("Copy Relative Path").clicked() {
                     ui.ctx().copy_text(f_path.clone());
-                    ui.close();
+                    crate::popup::close(ui);
                 }
                 if !active_root.is_empty() && ui.button("Copy Full Path").clicked() {
                     let full = std::path::Path::new(&active_root)
@@ -1394,7 +1394,7 @@ pub fn render_working_tree_node(
                         .to_string_lossy()
                         .to_string();
                     ui.ctx().copy_text(full);
-                    ui.close();
+                    crate::popup::close(ui);
                 }
             });
 
