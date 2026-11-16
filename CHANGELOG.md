@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-16
+
 ### Added
 - **`amend!` commits in the rebase**: *Autosquash* puts an `amend!` commit (`git commit
   --fixup=amend:`) after the commit it names as **Fixup -C**, as git does: its changes melded and
@@ -2244,7 +2246,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.18.0...v0.19.0
