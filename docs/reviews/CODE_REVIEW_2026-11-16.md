@@ -80,7 +80,7 @@ Aree della correttezza:
 | 7. Passata avversaria | fatta (Fable): 3 punti nuovi riprodotti e una nota; diventa un controllo fisso della skill |
 | 8. Documentazione | fatta |
 | 9. UX | fatta |
-| 10. Piano di correzione | fasi 0–8 fatte (sezione 12); restano le verifiche su Windows (sezione 13) |
+| 10. Piano di correzione | fasi 0–8 fatte (sezione 12); verifiche su Windows fatte (sezione 13), restano i punti W2 e W21 (ROADMAP) e quelli non provati; baseline finale su Linux (sezione 14): tutto verde |
 
 ## Il bug che la review non ha trovato
 
@@ -220,7 +220,7 @@ il punto riportato da un subagente è stato riletto sul codice (o riprodotto) da
 | B39 | Riprodotto (test) | no | *Range-Diff*: l'interdiff di un'altra coppia si apre allo scorrimento della precedente, non dall'inizio |
 | B40 | Verificato sul codice | no | *Range-Diff*: `request` ripartito da 0 per ogni finestra (la classe di M4) |
 | B41 | Riprodotto (test) | sì | Un push annullato mentre controlla il nome del branch dice "'x' is not a valid local branch name" (trovato dal test di regressione di A3; corretto nella fase 3) |
-| B42 | Riprodotto (1 volta su 2) | sì | Test instabile: `e2e_the_sidebar_steps_aside_while_two_commits_are_compared` è fallito una volta nella suite completa della fase 3 (clic su *Compare* subito dopo *Graph*: la scheda resta Graph); da solo passa 3 volte su 3, e la suite rilanciata passa. Causa da trovare |
+| B42 | Riprodotto (1 volta su 2); poi non riprodotto | sì | Test instabile: `e2e_the_sidebar_steps_aside_while_two_commits_are_compared` è fallito una volta nella suite completa della fase 3 (clic su *Compare* subito dopo *Graph*: la scheda resta Graph); da solo passa 3 volte su 3, e la suite rilanciata passa. **Causa non trovata e fuori dal piano di correzione**; il 16/11/2026, a `54dc1db` su Linux, passa nella suite completa e 20 volte su 20 da solo: da tenere d'occhio, non chiuso |
 
 ## 3. Alti, nel dettaglio
 
@@ -534,6 +534,23 @@ Il CHANGELOG torna con il codice, a parte B15.
 - Git 2.40–2.43 per M10; un monorepo da milioni di file per M13.
 - Account veri dei servizi: le prove usano server finti su 127.0.0.1.
 
+## 12. Piano di correzione
+
+Una fase = un commit, preceduto dalla skill `verify`. La fase 0 è il lavoro sul metodo deciso
+durante la review.
+
+| Fase | Contenuto | Stato |
+| :--- | :--- | :--- |
+| 0 | Guardrail: `Ui::close` vietato, `popup::close`, `exercise_window` e i due test, A1, skill `revisione-completa` | fatta |
+| 1 | Sicurezza: A7, A8, M1, M2 | fatta |
+| 2 | Perdita di lavoro: A4 e M27 (scorciatoie e drop sotto un dialogo), A5, A6, M8, M19 | fatta |
+| 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34, e B41 trovato correggendo | fatta |
+| 4 | Repository enormi: M11, M12, M13 (misurato: 299 → 19 ms con 600 000 file), M14, M15, M35, B3, B4, B21, B22, B29–B32 | fatta |
+| 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | fatta (codice Windows controllato con clippy `x86_64-pc-windows-msvc`, provato solo su Linux) |
+| 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | fatta; B20 rimandato alla ROADMAP |
+| 7 | Git, rete e CI: M6, M9, M10 (2.44: patch di gennaio 2024, fine verificata in rete), M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | fatta |
+| 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | fatta (B38 resta: il conteggio del menu non conta i due nomi di un rename) |
+
 ## 13. Da verificare su Windows
 
 Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò che su Linux non si
@@ -565,19 +582,15 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 | W22 | 7 | *Preview Conflicts* di un rebase con il git di Windows installato (versione ≥ 2.44): passo per passo | OK con git 2.56: il test del core (3 commit, fermo al secondo) passa; nella finestra, merge con 1 conflitto e rebase fermo al commit 1 di 1 su `a.txt` |
 | W23 | 7 | Due schede su GitHub senza token: cambiare scheda non riapre le letture della CI | Non riproducibile senza token: CtrlGit legge la password di github.com dal portachiavi. Con il token, tornando sulla prima scheda la CI dello stesso commit viene riletta dopo 9 s (tornando sulla seconda no). Causa: alla prima apertura di una scheda, per un frame il repository non è caricato, la CI risulta spenta e `cache.clear()` cancellava anche gli stati delle altre schede. **Corretto**: si cancella solo con l'impostazione spenta, altrimenti si ferma solo la lettura in corso; test e2e nuovo. Nella finestra vera, 3 cambi di scheda: nessuna rilettura della CI, solo delle pull request |
 
-## 12. Piano di correzione
+## 14. Baseline finale su Linux
 
-Una fase = un commit, preceduto dalla skill `verify`. La fase 0 è il lavoro sul metodo deciso
-durante la review.
+Su Linux nativo (Rust 1.99.1 di Arch), 16/11/2026, al commit `54dc1db` (fine delle fasi 0–8 e dei
+controlli su Windows), senza modificare il codice:
 
-| Fase | Contenuto | Stato |
-| :--- | :--- | :--- |
-| 0 | Guardrail: `Ui::close` vietato, `popup::close`, `exercise_window` e i due test, A1, skill `revisione-completa` | fatta |
-| 1 | Sicurezza: A7, A8, M1, M2 | fatta |
-| 2 | Perdita di lavoro: A4 e M27 (scorciatoie e drop sotto un dialogo), A5, A6, M8, M19 | fatta |
-| 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34, e B41 trovato correggendo | fatta |
-| 4 | Repository enormi: M11, M12, M13 (misurato: 299 → 19 ms con 600 000 file), M14, M15, M35, B3, B4, B21, B22, B29–B32 | fatta |
-| 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | fatta (codice Windows controllato con clippy `x86_64-pc-windows-msvc`, provato solo su Linux) |
-| 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | fatta; B20 rimandato alla ROADMAP |
-| 7 | Git, rete e CI: M6, M9, M10 (2.44: patch di gennaio 2024, fine verificata in rete), M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | fatta |
-| 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | fatta (B38 resta: il conteggio del menu non conta i due nomi di un rename) |
+- `cargo test --workspace --locked --no-fail-fast`: 1547 passati, 0 falliti, 13 ignorati (58 binari
+  di test). Su Windows: 1525 passati, 0 falliti, 14 ignorati.
+- `cargo fmt --all --check`: pulito.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: nessun avviso.
+- clippy per `aarch64-apple-darwin` e `x86_64-pc-windows-msvc` (`ctrlgit-core` e `ctrlgit-ui`):
+  nessun avviso, con una toolchain rustup 1.99.1 isolata nello scratchpad.
+- Non controllato: `cargo deny` (dipendenze invariate), la finestra vera, macOS a run time.

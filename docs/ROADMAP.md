@@ -52,6 +52,13 @@ Sicurezza e flusso:
 
 ### Bassa priorità
 
+- [ ] Layout a scala 150% (review 2026-11-16, W2): con lo zoom dell'app al 150% e la finestra
+  larga 800 px i pannelli si sovrappongono (inspector tagliato sui due lati) e in *Settings* il
+  testo a destra è tagliato. Provato solo con lo zoom dell'app, non con la scala di Windows.
+- [ ] *Conflict Preview* sotto la dimensione minima (review 2026-11-16, W21): a 400×300
+  (ottenibile solo con `MoveWindow`) esce in alto e in basso, pulsanti compresi.
+- [ ] Conteggio del menu *Restore* di una cartella con un rename (review 2026-11-16, B38): conta
+  3 file, la conferma 4, perché non conta i due nomi del rename.
 - [ ] Rami impilati detti prima del rebase (review 2026-11-16, B20): oggi la barra di stato
   nomina i rami spostati da `--update-refs` dopo il rebase. Dirlo prima chiede di leggere i rami
   sui commit da riapplicare (un processo git in più a ogni rebase), sul thread del rebase.
