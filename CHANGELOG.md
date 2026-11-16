@@ -12,10 +12,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
-### Changed
-- Settings and the shortcuts list no longer name other git clients: the *LFS Cache Management*
-  and *Author Avatars* cards and the *Find* shortcut describe what they do on their own.
-
 ## [0.22.0] - 2026-11-16
 
 ### Added
@@ -250,6 +246,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - With git's file system monitor on (`core.fsmonitor`), the refresh times its own read of the
   status and `git status`, which asks the monitor what changed, and uses the faster in that
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
+- Settings and the shortcuts list no longer name other git clients: the *LFS Cache Management*
+  and *Author Avatars* cards and the *Find* shortcut describe what they do on their own.
 
 ### Fixed
 - The palette's *Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)* is found
