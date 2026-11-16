@@ -957,3 +957,63 @@ fn e2e_the_window_without_a_repository_offers_to_open_one() {
         }
     );
 }
+
+/// A confirmation answers for the repository it was asked in: while it is open a dropped folder
+/// and Ctrl+Tab change nothing, and a repository opened anyway takes the confirmation away
+/// (review 2026-11-16, A4 and M27).
+#[test]
+fn e2e_a_destructive_confirmation_never_acts_on_another_repository() {
+    run_isolated!(
+        "e2e_a_destructive_confirmation_never_acts_on_another_repository",
+        |area| {
+            let first = fixture_repo(area);
+            let second_area = area.join("b");
+            fs::create_dir_all(&second_area).unwrap();
+            let second = fixture_repo(&second_area);
+            let canonical =
+                |path: &Path| canonical_path(path).unwrap().to_string_lossy().into_owned();
+            let mut d = Driver::open(&first);
+            // The second repository opened once in the session, so it would open at once.
+            d.app.open_repository(canonical(&second));
+            d.run_until("the second repository", |app| {
+                app.repo_root == canonical(&second) && app.repo_state.is_some()
+            });
+            d.app.open_repository(canonical(&first));
+            d.run_until("back to the first", |app| {
+                app.repo_root == canonical(&first) && app.repo_state.is_some()
+            });
+            d.settle_until_still();
+
+            d.app.request_destructive(DestructiveAction::DiscardAll);
+            d.settle();
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm { .. })
+            ));
+            d.drop_paths(std::slice::from_ref(&second));
+            d.settle();
+            assert_eq!(d.app.repo_root, canonical(&first), "the drop switched");
+            d.key(Key::Tab, Modifiers::CTRL);
+            d.settle();
+            assert_eq!(d.app.repo_root, canonical(&first), "Ctrl+Tab switched");
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm { .. })
+            ));
+
+            // Opened anyway (a path the code takes without a key): the question goes with it.
+            d.app.open_repository_now(canonical(&second));
+            d.settle();
+            assert_eq!(d.app.repo_root, canonical(&second));
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "the first repository's confirmation stayed over the second"
+            );
+            assert_eq!(
+                fs::read_to_string(second.join("dir/b.txt")).unwrap(),
+                "bee changed\n",
+                "the second repository's change is still there"
+            );
+        }
+    );
+}

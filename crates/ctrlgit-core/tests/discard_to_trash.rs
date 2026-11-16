@@ -95,6 +95,23 @@ fn in_the_bin(name: &str) -> Vec<String> {
     found
 }
 
+/// The items of the tests' bin named `name`, files or folders.
+fn bin_items(name: &str) -> Vec<PathBuf> {
+    fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|op| fs::read_dir(op.path()).into_iter().flatten().flatten())
+        .filter(|item| {
+            item.file_name()
+                .to_string_lossy()
+                .split_once('-')
+                .is_some_and(|(_, rest)| rest == name)
+        })
+        .map(|item| item.path())
+        .collect()
+}
+
 fn last_command_id() -> u64 {
     ctrlgit_core::get_git_command_log()
         .last()
@@ -206,7 +223,15 @@ fn discard_all_bins_every_change_and_a_deleted_file_is_just_restored() {
         "git clean took the empty folder"
     );
     assert_eq!(in_the_bin("edited-c1.txt"), ["edited c1\n"]);
-    assert_eq!(in_the_bin("new-c3.txt"), ["new c3\n"]);
+    // The untracked folder goes whole, with its file.
+    assert!(
+        bin_items("untracked")
+            .iter()
+            .any(|folder| fs::read_to_string(folder.join("new-c3.txt"))
+                .is_ok_and(|text| text == "new c3\n")),
+        "{:?}",
+        bin_items("untracked")
+    );
     assert!(in_the_bin("deleted-c2.txt").is_empty());
 }
 
@@ -242,4 +267,97 @@ fn the_system_bin_takes_a_file() {
         .collect();
     assert_eq!(items.len(), 1, "the file is in the bin");
     trash::os_limited::purge_all(items).expect("purge it");
+}
+
+/// *Discard all* of the unstaged changes during a merge stopped at a conflict: the file in
+/// conflict, resolved by hand so far, stays where it is (git's `restore --ignore-unmerged`
+/// leaves it, so the bin must too); the other changes go to the bin and back to the index.
+#[test]
+fn a_discard_during_a_conflict_leaves_the_conflicted_file_in_place() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("conflict-c1.txt", "base\n");
+    repo.write("other-c2.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    git(repo.path(), &["checkout", "-q", "-b", "side"]);
+    repo.write("conflict-c1.txt", "side\n");
+    git(repo.path(), &["commit", "-qam", "side"]);
+    git(repo.path(), &["checkout", "-q", "main"]);
+    repo.write("conflict-c1.txt", "main\n");
+    git(repo.path(), &["commit", "-qam", "main"]);
+    let merge = Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git merge");
+    assert!(!merge.status.success(), "the merge stops at the conflict");
+    repo.write("conflict-c1.txt", "resolved by hand\n");
+    repo.write("other-c2.txt", "edited c2\n");
+
+    let unstaged = vec![
+        ctrlgit_core::types::FileChange {
+            status: "M".to_string(),
+            path: "other-c2.txt".to_string(),
+            old_path: None,
+        },
+        ctrlgit_core::types::FileChange {
+            status: "U".to_string(),
+            path: "conflict-c1.txt".to_string(),
+            old_path: None,
+        },
+    ];
+    ctrlgit_core::ops::discard_unstaged_changes(repo.root(), &unstaged).expect("discard");
+
+    assert_eq!(
+        repo.read("conflict-c1.txt").as_deref(),
+        Some("resolved by hand\n"),
+        "the conflicted file left the working tree"
+    );
+    assert!(in_the_bin("conflict-c1.txt").is_empty());
+    assert_eq!(repo.read("other-c2.txt").as_deref(), Some("committed\n"));
+    assert_eq!(in_the_bin("other-c2.txt"), ["edited c2\n"]);
+}
+
+/// An untracked folder goes to the bin as one item, not one per file (a build folder of tens of
+/// thousands); a repository nested in an untracked folder stays, as with `git clean -fd`.
+#[test]
+fn an_untracked_folder_goes_to_the_bin_whole_and_a_nested_repository_stays() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write("kept-d0.txt", "committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    for file in ["a", "b", "c"] {
+        repo.write(&format!("build-d1/{file}.o"), "object\n");
+    }
+    repo.write("vendor-d2/loose.txt", "loose\n");
+    git(&repo.path().join("vendor-d2"), &["init", "-q", "inner"]);
+
+    discard_all(repo.root()).expect("discard all");
+
+    assert!(!repo.path().join("build-d1").exists());
+    let operations: Vec<PathBuf> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .expect("the bin")
+        .flatten()
+        .flat_map(|op| fs::read_dir(op.path()).into_iter().flatten().flatten())
+        .map(|item| item.path())
+        .collect();
+    let folder: Vec<&PathBuf> = operations
+        .iter()
+        .filter(|item| {
+            item.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.split_once('-')
+                    .is_some_and(|(_, rest)| rest == "build-d1")
+            })
+        })
+        .collect();
+    assert_eq!(folder.len(), 1, "the folder is one item: {operations:?}");
+    assert!(folder[0].join("a.o").is_file());
+    assert!(in_the_bin("a.o").is_empty(), "not file by file");
+    assert_eq!(in_the_bin("loose.txt"), ["loose\n"]);
+    assert!(
+        repo.path().join("vendor-d2/inner/.git").exists(),
+        "the nested repository stays"
+    );
 }

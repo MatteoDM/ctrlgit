@@ -302,7 +302,16 @@ pub fn discard_unstaged_changes(
 ) -> AppResult<()> {
     if crate::trash::discards_go_to_trash() {
         let whole_tree = [".".to_string()];
-        let changed = changed_files(root, None, &whole_tree)?;
+        // A file in conflict stays as it is (`--ignore-unmerged` below): its resolution so far
+        // must not go to the bin, which git would then not put back.
+        let unmerged = nul_separated(&git_exec(
+            root,
+            &["diff", "--name-only", "-z", "--diff-filter=U", "--", "."],
+        )?);
+        let changed: Vec<String> = changed_files(root, None, &whole_tree)?
+            .into_iter()
+            .filter(|path| !unmerged.contains(path))
+            .collect();
         let untracked: &[String] = if unstaged.iter().any(|f| f.status == "?") {
             &whole_tree
         } else {
@@ -389,20 +398,69 @@ fn index_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
     Ok(files)
 }
 
-/// The untracked files under `pathspecs` that `git clean -fd` deletes: not the ignored ones,
-/// nor a repository nested in a folder (`clean -fd` keeps both).
+/// The untracked files and folders under `pathspecs` that `git clean -fd` deletes: not the
+/// ignored ones, nor a repository nested in a folder (`clean -fd` keeps both). A folder that is
+/// untracked as a whole is one entry (`dir/`), so a build folder of 50 000 files goes to the bin
+/// as one item, not 50 000; one that holds a nested repository is listed file by file instead.
 fn untracked_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
     let mut files = Vec::new();
     for batch in command_line_batches(pathspecs) {
-        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+            "--",
+        ];
         args.extend(batch.iter().map(String::as_str));
-        files.extend(
-            nul_separated(&git_exec(root, &args)?)
-                .into_iter()
-                .filter(|path| !path.ends_with('/')),
-        );
+        for path in nul_separated(&git_exec(root, &args)?) {
+            if !path.ends_with('/') {
+                files.push(path);
+            } else if !holds_a_repository(&std::path::Path::new(root).join(&path)) {
+                files.push(path.trim_end_matches('/').to_string());
+            } else {
+                // Its files one by one, without the nested repositories (listed as `sub/`).
+                let inside = format!(":(literal){path}");
+                files.extend(
+                    nul_separated(&git_exec(
+                        root,
+                        &[
+                            "ls-files",
+                            "-z",
+                            "--others",
+                            "--exclude-standard",
+                            "--",
+                            &inside,
+                        ],
+                    )?)
+                    .into_iter()
+                    .filter(|path| !path.ends_with('/')),
+                );
+            }
+        }
     }
     Ok(files)
+}
+
+/// Whether `dir` or a folder under it is a git repository (has a `.git`), which `git clean -fd`
+/// keeps; stops at the first one found.
+fn holds_a_repository(dir: &std::path::Path) -> bool {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() == ".git" {
+                return true;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
+    }
+    false
 }
 
 fn nul_separated(output: &str) -> Vec<String> {

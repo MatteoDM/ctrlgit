@@ -3,6 +3,19 @@
 use super::*;
 
 impl CtrlGitApp {
+    /// Whether a dialog, a window, the palette or a menu is over the main window: it has the
+    /// keys, and what changes the repository waits until it is closed.
+    pub(super) fn something_on_top(&self, ctx: &egui::Context) -> bool {
+        self.prompt_modal.is_some()
+            || self.command_palette.is_open
+            || self.clone_repo_modal.is_open
+            || self.large_repo.sparse_window.is_some()
+            || self.create_pr.is_some()
+            || self.code_search.is_some()
+            || self.range_diff.is_some()
+            || egui::Popup::is_any_open(ctx)
+    }
+
     /// The keyboard shortcuts and the mouse's back button, read before anything is drawn. A
     /// repository to open or a tab to close is left in `next_open_repo` / `next_close_tab`.
     pub(super) fn handle_shortcuts(
@@ -14,14 +27,7 @@ impl CtrlGitApp {
         let ctx = ui.ctx().clone();
         let typing = ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused();
         // Arrow keys move through lists only when no dialog, menu or palette has them.
-        let nothing_on_top = self.prompt_modal.is_none()
-            && !self.command_palette.is_open
-            && !self.clone_repo_modal.is_open
-            && self.large_repo.sparse_window.is_none()
-            && self.create_pr.is_none()
-            && self.code_search.is_none()
-            && self.range_diff.is_none()
-            && !egui::Popup::is_any_open(&ctx);
+        let nothing_on_top = !self.something_on_top(&ctx);
         let lists_have_keys = !typing && nothing_on_top;
         // F7 types nothing, so the merge tool takes it from its output and its find bar too.
         if nothing_on_top && self.active_tab == AppTab::Graph {
@@ -124,8 +130,9 @@ impl CtrlGitApp {
                 }
             }
 
-            if typing {
-                // Ctrl+Tab, Ctrl+W, Ctrl+T: not from a text, as before.
+            if typing || !nothing_on_top {
+                // Ctrl+Tab, Ctrl+W, Ctrl+T: not from a text, as before, nor under a dialog,
+                // whose answer would then go to another repository or be lost with its window.
             } else if ui.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && !i.modifiers.shift

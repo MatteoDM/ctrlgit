@@ -519,14 +519,16 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
         } => (
             if *remove_if_absent {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it. This cannot be undone.",
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced, and the file is removed if {} does not have it. {}",
                     super::restore_file::short_rev(rev),
-                    super::restore_file::short_rev(rev)
+                    super::restore_file::short_rev(rev),
+                    undo_note()
                 )
             } else {
                 format!(
-                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced. This cannot be undone.",
-                    super::restore_file::short_rev(rev)
+                    "Bring '{path}' back as {} has it? Its uncommitted changes, staged and unstaged, are replaced. {}",
+                    super::restore_file::short_rev(rev),
+                    undo_note()
                 )
             },
             "Restore file",
@@ -535,9 +537,10 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             let short = super::restore_file::short_rev(rev);
             (
                 format!(
-                    "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. This cannot be undone.",
+                    "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. {}",
                     paths.len(),
-                    listed_names(paths)
+                    listed_names(paths),
+                    undo_note()
                 ),
                 "Restore files",
             )

@@ -344,3 +344,43 @@ fn e2e_compare_restores_a_file_and_a_folder_as_either_side_has_them() {
         }
     );
 }
+
+/// A file the status does not show, an ignored `.env` that a commit once had: restoring it asks
+/// first, since its content is in no commit (review 2026-11-16, A6).
+#[test]
+fn e2e_restoring_an_ignored_file_asks_first() {
+    run_isolated!("e2e_restoring_an_ignored_file_asks_first", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("app.env"), "SECRET=old\n").unwrap();
+        git(&repo, &["add", "app.env"]);
+        git(&repo, &["commit", "-qm", "env"]);
+        let old = head_hash(&repo);
+        git(&repo, &["rm", "-q", "--cached", "app.env"]);
+        fs::write(repo.join(".gitignore"), "*.env\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(&repo, &["commit", "-qm", "ignore env"]);
+        fs::write(repo.join("app.env"), "SECRET=mine\n").unwrap();
+        let mut d = Driver::open(&repo);
+
+        d.app
+            .restore_file_version(old.clone(), "app.env".to_string(), false);
+        d.run_until("the question", |app| {
+            matches!(
+                app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::RestoreFile { .. }
+                })
+            )
+        });
+        assert_eq!(
+            fs::read_to_string(repo.join("app.env")).unwrap(),
+            "SECRET=mine\n",
+            "nothing replaced before the answer"
+        );
+        // A file with nothing uncommitted is restored at once.
+        d.app.prompt_modal = None;
+        d.app.restore_file_version(old, "a.txt".to_string(), false);
+        d.settle_until_still();
+        assert!(d.app.prompt_modal.is_none());
+    });
+}

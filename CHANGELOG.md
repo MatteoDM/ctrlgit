@@ -245,6 +245,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- *Discard all* of the unstaged changes with the Recycle Bin on no longer takes a file in
+  conflict, resolved by hand so far, out of the working tree during a merge or a rebase.
+- *Restore This Version*, *Take File from Branch…* and Compare's *Restore as in* ask first about a
+  file the Changes list does not show — ignored (a `.env`), untracked, or changed since the last
+  refresh — and, with the Recycle Bin on, put what they replace there first.
+- An untracked folder goes to the Recycle Bin as one item, not one per file.
+- A folder dropped on the window, `Ctrl+Tab`, `Ctrl+W` and `Ctrl+T` no longer change the
+  repository under an open dialog, whose answer (*Discard all*, *Delete branches*) would then act
+  on the other repository.
 - CI status no longer passes the environment's GitHub tokens to the GitHub CLI, which answered
   with `GH_ENTERPRISE_TOKEN` for any server named like GitHub, such as a downloaded repository's
   remote.

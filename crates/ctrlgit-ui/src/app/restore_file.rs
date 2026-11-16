@@ -33,9 +33,10 @@ pub(super) fn saved_version_name(path: &str, rev: &str) -> String {
 
 impl CtrlGitApp {
     /// Brings `path` back as `rev` has it, staged (`ops::restore_file_from`); with
-    /// `remove_if_absent`, a `rev` without the file removes it. A file with uncommitted changes,
-    /// which this replaces, is asked about first (*Confirm before discarding changes of files*);
-    /// one without is restored at once: what it was is in the history.
+    /// `remove_if_absent`, a `rev` without the file removes it. A file with work no commit holds
+    /// (changed, staged, untracked or ignored), which this replaces, is asked about first
+    /// (*Confirm before discarding changes of files*); one without is restored at once: what it
+    /// was is in the history.
     pub(crate) fn restore_file_version(
         &mut self,
         rev: String,
@@ -53,14 +54,24 @@ impl CtrlGitApp {
         });
         let action = DestructiveAction::RestoreFile {
             rev,
-            path,
+            path: path.clone(),
             remove_if_absent,
         };
         if changed {
             self.request_destructive(action);
-        } else {
-            self.queue_destructive(action);
+            return;
         }
+        // The status on screen may be older than the file, and never shows an ignored file
+        // (a `.env`) or, with `status.showUntrackedFiles=no`, an untracked one: git says now
+        // whether the file holds work no commit has. A read that fails asks too.
+        self.read_then(
+            "changes of the file",
+            move |root| ctrlgit_core::ops::uncommitted_paths(root, &[path]),
+            move |app, uncommitted| match uncommitted {
+                Ok(paths) if paths.is_empty() => app.queue_destructive(action),
+                _ => app.request_destructive(action),
+            },
+        );
     }
 
     /// `paths` back as `rev` has them, the ones it lacks removed: one file as

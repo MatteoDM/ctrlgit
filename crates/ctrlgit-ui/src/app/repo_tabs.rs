@@ -363,6 +363,12 @@ impl CtrlGitApp {
         if dropped.is_empty() {
             return;
         }
+        // A dialog or a window over the main one answers for the repository on screen: another
+        // one opened under it would take its answer.
+        if self.something_on_top(ctx) {
+            self.set_status("Close the dialog first, then drop the folder again");
+            return;
+        }
         let mut repositories: Vec<String> = Vec::new();
         let mut refused = Vec::new();
         for path in dropped {
@@ -558,6 +564,13 @@ impl CtrlGitApp {
             }
         }
         if path != self.repo_root {
+            // A confirmation asked about the repository left would act on this one.
+            if matches!(
+                self.prompt_modal,
+                Some(PromptModal::DestructiveConfirm { .. })
+            ) {
+                self.prompt_modal = None;
+            }
             self.swap_repo_view(&path);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.

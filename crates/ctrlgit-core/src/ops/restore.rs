@@ -31,11 +31,69 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
     }))
 }
 
+/// The `paths` whose content in the working tree or the index is not in `HEAD`: changed,
+/// staged, untracked or ignored (`git status --ignored`, one process per command line, read
+/// when it is asked, not from a snapshot). A restore of one of them replaces work no commit
+/// holds.
+pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    let pathspecs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+    let mut found = Vec::new();
+    for batch in command_line_batches(&pathspecs) {
+        let mut args = vec![
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        let output = git_exec(root, &args)?;
+        let mut entries = output.split('\0');
+        while let Some(entry) = entries.next() {
+            if entry.len() < 4 {
+                continue;
+            }
+            let (code, path) = entry.split_at(3);
+            if code.starts_with('R') || code.starts_with('C') {
+                // The name it had, which follows: not a file of the working tree.
+                entries.next();
+            }
+            found.push(path.to_string());
+        }
+    }
+    found.retain(|path| paths.contains(path));
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// With *Move discarded files to the bin* on, the `paths` with work no commit holds go to the
+/// bin as they are, before a restore replaces them, as a discard does. When the bin refuses
+/// them nothing is restored.
+fn trash_before_restoring(root: &str, paths: &[String]) -> AppResult<()> {
+    if !crate::trash::discards_go_to_trash() {
+        return Ok(());
+    }
+    let files: Vec<std::path::PathBuf> = uncommitted_paths(root, paths)?
+        .iter()
+        .map(|path| std::path::Path::new(root).join(path))
+        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .collect();
+    crate::trash::move_to_trash(&files).map_err(|error| {
+        AppError::General(format!(
+            "Restore stopped before git ran: the files could not be moved to the {}: {error}",
+            crate::trash::bin_name()
+        ))
+    })
+}
+
 /// Brings `path` back as `rev` has it, in the index and in the working tree, as
 /// `git checkout <rev> -- <path>` does (`git restore --source=<rev> --staged --worktree`): the
 /// filters, the line endings and the mode of a checkout, and the file staged as restored, as
 /// GitKraken's *Checkout file* and GitLens's *Restore* leave it. What the file had uncommitted
-/// is lost: the caller asks first.
+/// is replaced: the caller asks first ([`uncommitted_paths`]), and with the bin on it goes
+/// there.
 ///
 /// Refused, with nothing changed: a revision that reads as an option, a file in conflict (a
 /// merge or rebase in progress decides it), a path that is a folder or a submodule in `rev`,
@@ -73,6 +131,7 @@ pub fn restore_file_from(
             return Err(AppError::General(format!("'{rev}' has no file '{path}'.")));
         }
     };
+    trash_before_restoring(root, &[path.to_string()])?;
     let source = format!("--source={rev}");
     let pathspec = format!(":(literal){path}");
     git_exec(
@@ -182,6 +241,7 @@ pub fn restore_files_from(
     removed.dedup();
     let source = format!("--source={rev}");
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
+    trash_before_restoring(root, &all)?;
     for batch in command_line_batches(&all) {
         let mut args = vec![
             "restore".to_string(),

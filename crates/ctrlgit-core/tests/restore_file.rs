@@ -374,3 +374,80 @@ fn a_restore_of_many_files_refuses_what_it_cannot_do_and_changes_nothing() {
         RestoredFiles::default()
     );
 }
+
+/// A file the status never shows, an ignored `.env` once committed: git says it holds work no
+/// commit has, and with the bin on a restore puts it there before replacing it.
+#[test]
+fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_restore_ignored_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    run(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("restore-e1.env"), "SECRET=old\n").unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-qm", "add env"]);
+    let old = run(&["rev-parse", "HEAD"]);
+    run(&["rm", "-q", "--cached", "restore-e1.env"]);
+    std::fs::write(dir.join(".gitignore"), "*.env\n").unwrap();
+    run(&["add", ".gitignore"]);
+    run(&["commit", "-qm", "ignore env"]);
+    std::fs::write(dir.join("restore-e1.env"), "SECRET=mine\n").unwrap();
+    std::fs::write(dir.join("clean-e2.txt"), "x\n").unwrap();
+    run(&["add", "clean-e2.txt"]);
+    run(&["commit", "-qm", "clean"]);
+    let root = dir.to_str().unwrap();
+
+    assert_eq!(
+        ctrlgit_core::ops::uncommitted_paths(
+            root,
+            &["restore-e1.env".to_string(), "clean-e2.txt".to_string()]
+        )
+        .unwrap(),
+        ["restore-e1.env"],
+        "the ignored file holds work, the committed one does not"
+    );
+    ctrlgit_core::ops::restore_file_from(root, &old, "restore-e1.env", false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("restore-e1.env")).unwrap(),
+        "SECRET=old\n"
+    );
+    let binned: Vec<String> = std::fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|op| std::fs::read_dir(op.path()).into_iter().flatten().flatten())
+        .filter(|item| {
+            item.file_name()
+                .to_string_lossy()
+                .ends_with("-restore-e1.env")
+        })
+        .map(|item| std::fs::read_to_string(item.path()).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        binned,
+        ["SECRET=mine\n"],
+        "the local version went to the bin"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
