@@ -32,6 +32,8 @@ pub struct RangeDiffWindow {
     /// The interdiff of the pair selected, as lines, kept with it.
     lines: Vec<String>,
     reveal_row: Option<usize>,
+    /// Scroll the interdiff back to its top next frame (another pair chosen).
+    interdiff_from_top: bool,
     list_view: (f32, f32),
     pub just_opened: bool,
 }
@@ -43,6 +45,7 @@ impl RangeDiffWindow {
             new,
             base,
             just_opened: true,
+            interdiff_from_top: false,
             ..Default::default()
         }
     }
@@ -66,6 +69,8 @@ impl RangeDiffWindow {
     }
 
     fn select(&mut self, index: usize) {
+        // Another pair's interdiff starts at its top, not where the last one was scrolled.
+        self.interdiff_from_top = true;
         self.selected = Some(index);
         self.reveal_row = Some(index);
         self.lines = self
@@ -82,7 +87,9 @@ impl RangeDiffWindow {
         match &self.pairs {
             _ if self.reading => "Comparing…".to_string(),
             None => "Choose the two versions, then Compare".to_string(),
-            Some(Err(error)) => error.clone(),
+            // git's first line: a mistyped revision makes it print its whole usage, which
+            // would push the fields out of the window (the rest is in the tooltip).
+            Some(Err(error)) => first_line(error),
             Some(Ok(pairs)) if pairs.is_empty() => "No commits on either side".to_string(),
             Some(Ok(pairs)) => {
                 let count = |kind| pairs.iter().filter(|p| p.kind == kind).count();
@@ -103,7 +110,10 @@ impl RangeDiffWindow {
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ctx);
         let screen = ctx.viewport_rect();
         let margin = 2.0 * ctx.global_style().spacing.window_margin.leftf();
-        let width = (screen.width() - 28.0 - margin).clamp(320.0, ui_px(1100.0));
+        // Never wider than the window it is in, however narrow.
+        let width = (screen.width() - 28.0 - margin)
+            .min(ui_px(1100.0))
+            .max(160.0);
         let height = (screen.height() - 98.0 - margin).clamp(260.0, ui_px(680.0));
         let id = egui::Id::unique("range-diff-window");
         let just_opened = std::mem::take(&mut self.just_opened);
@@ -130,7 +140,8 @@ impl RangeDiffWindow {
 
     fn render_body(&mut self, ui: &mut egui::Ui, action: &mut Option<RangeDiffAction>) {
         let mut enter = false;
-        ui.horizontal(|ui| {
+        // Wrapped: in a narrow window the fields go to the next line, not out of it.
+        ui.horizontal_wrapped(|ui| {
             let field_w = ((ui.available_width() - ui_px(260.0)) / 3.0).max(80.0);
             for (name, value, hint) in [
                 ("Old version", &mut self.old, "feature@{1}"),
@@ -166,11 +177,17 @@ impl RangeDiffWindow {
         } else {
             text_dim()
         };
-        ui.label(
-            egui::RichText::new(self.summary())
-                .font(font_small())
-                .color(color),
+        let summary = ui.add(
+            egui::Label::new(
+                egui::RichText::new(self.summary())
+                    .font(font_small())
+                    .color(color),
+            )
+            .truncate(),
         );
+        if let Some(Err(error)) = &self.pairs {
+            summary.on_hover_text(error);
+        }
         ui.add_space(4.0);
 
         let count = match &self.pairs {
@@ -327,30 +344,33 @@ impl RangeDiffWindow {
         }
         // The difference between the two changes: a line per row, coloured by its first sign.
         let row_h = crate::theme::editor_row_height();
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt("range_diff_interdiff")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_h, self.lines.len(), |ui, range| {
-                for line in &self.lines[range] {
-                    let color = if line.starts_with("@@") || line.starts_with(" ##") {
-                        info()
-                    } else if line.starts_with('+') {
-                        success()
-                    } else if line.starts_with('-') {
-                        danger()
-                    } else {
-                        text_primary()
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(crate::theme::expand_tabs(line).as_ref())
-                                .font(font_code())
-                                .color(color),
-                        )
-                        .extend(),
-                    );
-                }
-            });
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.interdiff_from_top) {
+            area = area.scroll_offset(egui::Vec2::ZERO);
+        }
+        area.show_rows(ui, row_h, self.lines.len(), |ui, range| {
+            for line in &self.lines[range] {
+                let color = if line.starts_with("@@") || line.starts_with(" ##") {
+                    info()
+                } else if line.starts_with('+') {
+                    success()
+                } else if line.starts_with('-') {
+                    danger()
+                } else {
+                    text_primary()
+                };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(crate::theme::expand_tabs(line).as_ref())
+                            .font(font_code())
+                            .color(color),
+                    )
+                    .extend(),
+                );
+            }
+        });
     }
 }
 
@@ -362,6 +382,20 @@ fn kind_look(kind: RangeDiffKind) -> (&'static str, egui::Color32, &'static str)
         RangeDiffKind::Removed => ("<", danger(), "Only in the old version"),
         RangeDiffKind::Added => (">", success(), "Only in the new version"),
     }
+}
+
+/// The line of git's error worth showing: its first `fatal:` or `error:` line, else its first.
+fn first_line(error: &str) -> String {
+    let lines: Vec<&str> = error
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines
+        .iter()
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or(lines.first())
+        .map_or_else(String::new, |l| l.to_string())
 }
 
 #[cfg(test)]

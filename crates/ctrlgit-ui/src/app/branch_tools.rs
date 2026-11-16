@@ -199,8 +199,11 @@ pub(super) fn render_branch_cleanup(
     });
     let row_h = crate::theme::list_row_h();
     let force = form.force;
+    // Twelve rows, fewer in a low window: the dialog's title and buttons stay on screen (what
+    // is around the list takes about 280 points).
+    let room = ui.ctx().viewport_rect().height() - ui_px(280.0);
     egui::ScrollArea::vertical()
-        .max_height(row_h * 12.0)
+        .max_height((row_h * 12.0).min(room).max(row_h * 3.0))
         .auto_shrink([false, true])
         .show_rows(ui, row_h, form.cleanup.branches.len(), |ui, rows| {
             for index in rows {
@@ -349,7 +352,7 @@ impl CtrlGitApp {
                     app.set_status(status);
                 }
                 Ok(cleanup) => {
-                    app.prompt_modal = Some(PromptModal::CleanUpBranches(Box::new(
+                    app.offer_modal(PromptModal::CleanUpBranches(Box::new(
                         BranchCleanupForm::new(cleanup),
                     )));
                 }

@@ -336,6 +336,12 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
             .margin(margin)
             .desired_width(width),
     );
+    // Enter ends the typing here: it is not also a key of what is drawn after the field (the
+    // graph would open the selected commit's diff), whose own check runs once the field has
+    // let the focus go, in this same frame.
+    if field.lost_focus() {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
     if !text.is_empty() {
         let rect = egui::Rect::from_center_size(
             egui::pos2(
@@ -366,4 +372,17 @@ pub fn filter_row(ui: &mut Ui, text: &mut String, hint: &str, actions: impl FnOn
             });
         });
     });
+}
+
+/// Selects the whole text of a field as its dialog opens: a rename starts from the old name,
+/// which typing replaces and an arrow key keeps to edit.
+pub fn select_all(ui: &egui::Ui, field: &egui::Response, text: &str) {
+    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        )));
+    state.store(ui.ctx(), field.id);
 }

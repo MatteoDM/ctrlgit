@@ -5,6 +5,24 @@ use super::*;
 impl CtrlGitApp {
     /// Whether a dialog, a window, the palette or a menu is over the main window: it has the
     /// keys, and what changes the repository waits until it is closed.
+    /// Opens `modal`, the answer of a read that ran in the background: at once when nothing is
+    /// on top, else once the dialog or window open meanwhile is closed, which it never
+    /// replaces (with what was typed or ticked in it).
+    pub(super) fn offer_modal(&mut self, modal: PromptModal) {
+        if self.something_on_top(&self.repaint.clone()) {
+            self.pending_modal = Some(modal);
+        } else {
+            self.prompt_modal = Some(modal);
+        }
+    }
+
+    /// Each frame: a dialog waiting for the one on screen to close.
+    pub(super) fn show_pending_modal(&mut self, ctx: &egui::Context) {
+        if self.pending_modal.is_some() && !self.something_on_top(ctx) {
+            self.prompt_modal = self.pending_modal.take();
+        }
+    }
+
     pub(super) fn something_on_top(&self, ctx: &egui::Context) -> bool {
         self.prompt_modal.is_some()
             || self.command_palette.is_open
@@ -186,7 +204,12 @@ impl CtrlGitApp {
                 self.load_reflog_if_needed();
             }
         }
-        if ui.input(|i| {
+        // The palette over a dialog would share its keys (one Esc closing both) and could run a
+        // command that replaces it: it opens once the dialog is answered.
+        let dialog_open = self.something_on_top(&ctx) && !self.command_palette.is_open;
+        if dialog_open {
+            // Nothing: Ctrl+P / Ctrl+Shift+P wait for the dialog.
+        } else if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && i.modifiers.shift
                 && i.key_pressed(egui::Key::P)
@@ -375,6 +398,9 @@ impl CtrlGitApp {
                 self.large_repo.sparse_window = None;
             } else if self.create_pr.is_some() {
                 // The window takes its own Esc: it stays while a push or a request runs.
+            } else if self.code_search.is_some() || self.range_diff.is_some() {
+                // Each closes on its own Esc; what is behind it (the diff open, the graph's
+                // search, Settings) stays.
             } else if self.active_tab == AppTab::Settings {
                 self.active_tab = AppTab::Graph;
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {

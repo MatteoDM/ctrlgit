@@ -75,6 +75,8 @@ pub struct SparseCheckoutWindow {
     rows_for: Option<(String, u64)>,
     expansion: u64,
     focus_filter: bool,
+    /// *Turn Off Sparse Checkout…* was clicked once: the next click turns it off.
+    confirm_off: bool,
 }
 
 impl SparseCheckoutWindow {
@@ -90,6 +92,7 @@ impl SparseCheckoutWindow {
             rows_for: None,
             expansion: 0,
             focus_filter: true,
+            confirm_off: false,
         }
     }
 
@@ -442,19 +445,29 @@ impl SparseCheckoutWindow {
                         self.chosen.iter().cloned().collect(),
                     ));
                 }
-                if ui.button("Cancel").clicked() {
-                    *close = true;
+                // Right to left: on screen *Cancel (Esc)*, then *Turn Off…*, then the main
+                // button on its own at the right, as in the other dialogs.
+                if enabled {
+                    // Every file of a large repository written back: asked, by a second click.
+                    let label = if self.confirm_off {
+                        "Turn Off: Write Every File Back"
+                    } else {
+                        "Turn Off Sparse Checkout…"
+                    };
+                    let off = ui.button(label).on_hover_text(
+                        "Every file back in the working tree (git sparse-checkout disable): \
+                         on a large repository this writes many files",
+                    );
+                    if off.clicked() {
+                        if self.confirm_off {
+                            *action = Some(SparseCheckoutAction::Disable);
+                        } else {
+                            self.confirm_off = true;
+                        }
+                    }
                 }
-                if enabled
-                    && ui
-                        .button("Turn Off Sparse Checkout")
-                        .on_hover_text(
-                            "Every file back in the working tree (git sparse-checkout disable): \
-                             on a large repository this writes many files",
-                        )
-                        .clicked()
-                {
-                    *action = Some(SparseCheckoutAction::Disable);
+                if ui.button("Cancel (Esc)").clicked() {
+                    *close = true;
                 }
             },
         );

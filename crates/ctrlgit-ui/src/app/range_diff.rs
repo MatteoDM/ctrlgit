@@ -90,7 +90,10 @@ impl CtrlGitApp {
         let Some(range) = self.range_diff.as_mut() else {
             return;
         };
-        range.request += 1;
+        // Numbered across every window of the session: one closed while it read must not have
+        // its answer taken by the next, whose first request would have the same number.
+        static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        range.request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         range.window.reading = true;
         let request = range.request;
         let old = range.window.old.trim().to_string();

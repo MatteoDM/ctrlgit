@@ -84,11 +84,6 @@ impl CtrlGitApp {
         self.repo_work.forget(&removed);
         ctrlgit_core::git::inproc::forget_repository(&removed);
         self.repo_views.remove(&removed);
-        if !is_active {
-            // Opening the next tab saves them otherwise.
-            self.remember_open_tabs();
-            let _ = ctrlgit_core::config::save_config(&self.config);
-        }
         if is_active {
             let next_index = if index >= self.open_repo_tabs.len() {
                 self.open_repo_tabs.len().saturating_sub(1)
@@ -97,7 +92,17 @@ impl CtrlGitApp {
             };
             let next_path = self.open_repo_tabs[next_index].clone();
             self.open_repository_now(next_path);
+            // The next tab waits for its trust check (a tab restored at startup, not looked at
+            // yet): the closed repository leaves the screen meanwhile, and is never cached
+            // again by the switch.
+            if self.repo_root == removed {
+                self.repo_root.clear();
+                self.repo_state = None;
+            }
         }
+        // Saved now, whatever opens next: a tab closed is not reopened at the next start.
+        self.remember_open_tabs();
+        let _ = ctrlgit_core::config::save_config(&self.config);
     }
 
     pub fn next_repo_tab(&mut self) {
@@ -571,6 +576,8 @@ impl CtrlGitApp {
             ) {
                 self.prompt_modal = None;
             }
+            // A dialog a read of the repository left was going to open is for that one.
+            self.pending_modal = None;
             self.swap_repo_view(&path);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.

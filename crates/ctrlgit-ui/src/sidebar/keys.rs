@@ -49,7 +49,12 @@ impl RowKeys {
     /// At the start of the sidebar's frame. `keys_free`: no dialog, menu or palette has the
     /// keyboard. `area`: the sidebar, where a click keeps the keys.
     pub fn begin(&mut self, ui: &mut Ui, keys_free: bool, area: Rect) {
-        if !self.seen {
+        // Rows out of view are not drawn ([`note_skipped`]): the cursor's may be one of them,
+        // scrolled away, not gone. The frame of a key draws them all, and finds it or not.
+        let skipped = ui
+            .data_mut(|d| d.remove_temp::<bool>(skipped_id()))
+            .unwrap_or(false);
+        if !self.seen && !skipped {
             // Its row is gone (a branch deleted, a section closed): start from the next click.
             self.cursor = None;
         }
@@ -160,4 +165,14 @@ impl RowKeys {
         self.enter = false;
         self.take_next = false;
     }
+}
+
+fn skipped_id() -> egui::Id {
+    egui::Id::unique("sidebar_rows_skipped")
+}
+
+/// A row out of view was not drawn this frame: the cursor's may be one of those (read by
+/// [`RowKeys::begin`] next frame).
+pub fn note_skipped(ui: &Ui) {
+    ui.data_mut(|d| d.insert_temp(skipped_id(), true));
 }

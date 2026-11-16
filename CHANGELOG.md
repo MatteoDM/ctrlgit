@@ -245,6 +245,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- At the size the window opens with, the commit box's *Commit* button is whole again, above the
+  status bar.
+- Esc in *Search Code* or *Range-Diff* closes only that window, not the diff or the search behind
+  it; the palette no longer opens over a dialog (one Esc closed both).
+- Enter in a sidebar filter no longer opens the selected commit's diff; the sidebar keeps the
+  arrow keys when the row it is on is scrolled out of view.
+- *Search Code*: ↑ / ↓ from the search field go through the lines found; the query is selected
+  when the window opens again; Enter in an empty field keeps the keyboard there.
+- A dialog that a background read opens (*Preview Conflicts*, *Clean Up Branches*, *Manage
+  Locally Ignored*) waits for the one open meanwhile instead of replacing it.
+- *Range-Diff*: a mistyped revision shows git's first line, not its whole usage pushing the
+  fields out of the window; another pair's interdiff starts at its top; an answer for a window
+  closed meanwhile no longer fills the next.
+- Dialogs, *Search Code* and *Range-Diff* fit a narrow or low window.
+- Closing the active tab towards a tab not opened yet no longer leaves the closed repository on
+  screen, and a closed tab is not reopened at the next start; the folder CtrlGit was started in is
+  saved as a tab only when it is a repository.
+- The palette ranks a word the query starts first ("set upstream" runs *Set Upstream*, not
+  *Unset Upstream*).
+- *Clean Up Branches…* is in the *Repository* menu; a double click on a lost commit says how to
+  bring it back; *Sparse Checkout* has *Cancel (Esc)* at the left and asks before *Turn Off*;
+  *Conflict Preview* writes "1 file" / "3 files" and has *Merge* as its main button.
 - macOS: discarded files go to the Trash through `NSFileManager`, in process, instead of asking
   Finder through `osascript` (which needed the *Automation* permission and failed on thousands
   of files).

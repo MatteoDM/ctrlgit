@@ -22,7 +22,8 @@ impl CtrlGitApp {
                 match result {
                     Ok(authors) => {
                         state.coauthors = Some((root, authors));
-                        if then_pick {
+                        // Not over a dialog or the palette opened meanwhile for something else.
+                        if then_pick && !app.something_on_top(&app.repaint.clone()) {
                             app.open_coauthors_pick();
                         }
                     }

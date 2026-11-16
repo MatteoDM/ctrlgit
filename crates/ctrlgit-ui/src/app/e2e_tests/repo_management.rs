@@ -396,6 +396,9 @@ fn e2e_repository_management_shows_the_form_of_an_account_not_connected() {
                 ..ForgeAccountConfig::default()
             });
             let mut d = Driver::open_with_config(&repo, config);
+            // The window as it settles (the commit box takes its measured height after the
+            // first frame): what is behind the dialog, not a frame before it.
+            d.settle_until_still();
             let before = d.texts.clone();
             d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
             d.click_label("Azure DevOps Server https://tfs.corp/tfs");

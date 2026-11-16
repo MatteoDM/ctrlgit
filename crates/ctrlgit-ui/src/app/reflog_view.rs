@@ -117,6 +117,8 @@ pub enum ReflogAction {
     /// Stop the search for lost commits.
     CancelLostSearch,
     Refresh,
+    /// Say in the status bar why a gesture does nothing here.
+    Explain(String),
 }
 
 /// The label of the entry that puts a lost stash back in the list.
@@ -834,6 +836,11 @@ impl CtrlGitApp {
                         if resp.double_clicked() && !lost {
                             requested_action =
                                 Some(ReflogAction::ViewInGraph(entry.full_hash.clone()));
+                        } else if resp.double_clicked() {
+                            // Not in the graph, which shows what branches and tags reach.
+                            requested_action = Some(ReflogAction::Explain(
+                                "A lost commit is not in the graph: right-click it and Create Branch at this Entry… to bring it back".to_string(),
+                            ));
                         }
 
                         let full_h = entry.full_hash.clone();
@@ -967,6 +974,7 @@ impl CtrlGitApp {
                             .map_err(|e| format!("Reset failed: {e}"))
                     });
                 }
+                ReflogAction::Explain(text) => self.set_status(text),
                 ReflogAction::CopyHash(hash) => {
                     ui.ctx().copy_text(hash.clone());
                     self.set_status(format!("Copied commit hash: {hash}"));

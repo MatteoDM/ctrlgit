@@ -672,6 +672,8 @@ fn show_branch_tree<'a, T>(
                     )
                 {
                     branch(ui, item, label, indent);
+                } else {
+                    keys::note_skipped(ui);
                 }
                 continue;
             }
@@ -3081,6 +3083,7 @@ Right-click for options",
                     }
 
                     if !draw_all && crate::inspector::panel_kit::skip_offscreen_row(ui, crate::theme::list_row_h()) {
+                        keys::note_skipped(ui);
                         continue;
                     }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);
@@ -3241,6 +3244,7 @@ Right-click for options",
                     }
 
                     if !draw_all && crate::inspector::panel_kit::skip_offscreen_row(ui, crate::theme::list_row_h()) {
+                        keys::note_skipped(ui);
                         continue;
                     }
                     let is_muted = state.hide_tags != state.muted_tags.contains(&t.name);

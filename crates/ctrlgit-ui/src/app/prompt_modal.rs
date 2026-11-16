@@ -821,19 +821,6 @@ fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
     }
 }
 
-/// Selects the whole text of a field as its dialog opens: a rename starts from the old name,
-/// which typing replaces and an arrow key keeps to edit.
-fn select_all(ui: &egui::Ui, field: &egui::Response, text: &str) {
-    let mut state = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
-        )));
-    state.store(ui.ctx(), field.id);
-}
-
 pub(super) fn render_prompt_modal(
     ctx: &egui::Context,
     modal: &mut Option<PromptModal>,
@@ -975,13 +962,15 @@ pub(super) fn render_prompt_modal(
         let is_trust = matches!(m, PromptModal::TrustRepository { .. })
             || matches!(m, PromptModal::CleanUpBranches(_))
             || matches!(m, PromptModal::ConflictPreview(_));
-        let prompt_w = if is_pr_modal {
+        let prompt_w: f32 = if is_pr_modal {
             640.0
         } else if is_locally_ignored || is_trust {
             560.0
         } else {
             440.0
         };
+        // Never wider than the window: a narrow one keeps the dialog's title and buttons in it.
+        let prompt_w = prompt_w.min(ctx.viewport_rect().width() - 24.0).max(200.0);
         // Nothing behind a dialog answers while it asks.
         modal_backdrop(ctx, egui::Id::unique(("prompt_modal", title)), focus_now);
         let shown = egui::Window::new(title)
@@ -1738,7 +1727,7 @@ pub(super) fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         if focus_now {
-                            select_all(ui, &text_resp, new);
+                            crate::toolbar::select_all(ui, &text_resp, new);
                         }
                         let valid = !new.trim().is_empty() && new.trim() != old;
                         stay_in_field(ui, &text_resp, valid);
@@ -1820,7 +1809,7 @@ Commits on your local branches will not be affected."
                             text_resp.request_focus();
                         }
                         if focus_now {
-                            select_all(ui, &text_resp, new);
+                            crate::toolbar::select_all(ui, &text_resp, new);
                         }
                         let valid = name_is_valid(ui, new, NameOf::Branch, repo, Some(old.as_str()))
                             && new.trim() != old.as_str();

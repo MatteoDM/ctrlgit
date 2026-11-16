@@ -2554,7 +2554,7 @@ fn e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there() {
             d.run_until("the preview", |app| {
                 matches!(app.prompt_modal, Some(PromptModal::ConflictPreview(_)))
             });
-            assert!(d.has("1 file(s) in conflict:"), "{:?}", d.visible_labels());
+            assert!(d.has("1 file in conflict:"), "{:?}", d.visible_labels());
             assert!(
                 d.visible_labels()
                     .iter()

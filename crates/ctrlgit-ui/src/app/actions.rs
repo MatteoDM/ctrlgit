@@ -1338,7 +1338,7 @@ impl CtrlGitApp {
                     "locally ignored",
                     |root| ctrlgit_core::ops::list_locally_ignored_files(root).unwrap_or_default(),
                     |app, files| {
-                        app.prompt_modal = Some(PromptModal::LocallyIgnoredFiles {
+                        app.offer_modal(PromptModal::LocallyIgnoredFiles {
                             filter: String::new(),
                             files,
                         });

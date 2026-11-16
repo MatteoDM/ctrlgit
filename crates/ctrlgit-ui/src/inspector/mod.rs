@@ -240,6 +240,8 @@ pub struct InspectorState {
     pub setup_note_height: f32,
     /// The same for the line under Amend saying the last commit is pushed.
     pub amend_note_height: f32,
+    /// The height the commit box took when last drawn: the room kept for it.
+    pub commit_box_drawn: f32,
 }
 
 impl Default for InspectorState {
@@ -303,6 +305,7 @@ impl Default for InspectorState {
             commit_error_height: 0.0,
             setup_note_height: 0.0,
             amend_note_height: 0.0,
+            commit_box_drawn: 0.0,
         }
     }
 }
@@ -1180,6 +1183,7 @@ pub fn render_inspector(
                 } else {
                     0.0
                 };
+            let commit_box_h = commit_box_h.max(state.commit_box_drawn);
             let files_area_h = (ui.available_height() - commit_box_h - 10.0).max(60.0);
 
             // Files Scroll Area: UNSTAGED FIRST, STAGED SECOND
@@ -2170,7 +2174,7 @@ pub fn render_inspector(
             ui.add_space(2.0);
 
             // Pinned Bottom Commit Box (commit panel action area)
-            ui.vertical(|commit_ui| {
+            let drawn_box = ui.vertical(|commit_ui| {
                 let staged_count = repo.working.staged.len();
                 let blocked = commit_blocked(
                     &state.commit_message,
@@ -2384,6 +2388,9 @@ pub fn render_inspector(
                     state.commit_error = None;
                 }
             });
+            // What it took this frame: the next frame keeps that room for it, whatever wraps
+            // (the header's buttons under the title in a narrow inspector, a large text).
+            state.commit_box_drawn = drawn_box.response.rect.height();
         });
     }
 

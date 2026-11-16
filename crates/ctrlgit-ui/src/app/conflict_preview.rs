@@ -75,7 +75,7 @@ pub(super) fn render_conflict_preview(
             verdict(
                 ui,
                 false,
-                &format!("{} file(s) in conflict:", merge.conflicts.len()),
+                &format!("{} in conflict:", count(merge.conflicts.len(), "file")),
             );
             conflict_list(ui, "preview_merge_conflicts", &merge.conflicts);
         }
@@ -109,10 +109,10 @@ pub(super) fn render_conflict_preview(
                 ui,
                 false,
                 &format!(
-                    "Stops at commit {} of {commits}, {short} \"{}\", on {} file(s):",
+                    "Stops at commit {} of {commits}, {short} \"{}\", on {}:",
                     stop.index,
                     stop.subject,
-                    stop.conflicts.len()
+                    count(stop.conflicts.len(), "file")
                 ),
             );
             conflict_list(ui, "preview_rebase_conflicts", &stop.conflicts);
@@ -129,7 +129,7 @@ pub(super) fn render_conflict_preview(
         Ok(rebase) => verdict(
             ui,
             true,
-            &format!("{} commit(s) replay without conflicts", rebase.commits),
+            &format!("{} without conflicts", replay(rebase.commits)),
         ),
         Err(e) => verdict(ui, false, &format!("Could not preview the rebase: {e}")),
     }
@@ -150,13 +150,20 @@ pub(super) fn render_conflict_preview(
             answer = Some(PreviewAnswer::Close);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(format!("Rebase onto '{branch}'")).clicked() {
-                answer = Some(PreviewAnswer::Run(BranchAction::RebaseCurrentOnto(
+            // Right to left: *Merge*, which rewrites nothing, is the main button, at the right.
+            if ui
+                .add(crate::buttons::solid_button(
+                    format!("Merge '{branch}'"),
+                    crate::buttons::Tone::Accent,
+                ))
+                .clicked()
+            {
+                answer = Some(PreviewAnswer::Run(BranchAction::MergeIntoCurrent(
                     branch.clone(),
                 )));
             }
-            if ui.button(format!("Merge '{branch}'")).clicked() {
-                answer = Some(PreviewAnswer::Run(BranchAction::MergeIntoCurrent(
+            if ui.button(format!("Rebase onto '{branch}'")).clicked() {
+                answer = Some(PreviewAnswer::Run(BranchAction::RebaseCurrentOnto(
                     branch.clone(),
                 )));
             }
@@ -205,8 +212,26 @@ impl CtrlGitApp {
                 current,
             },
             |app, form| {
-                app.prompt_modal = Some(PromptModal::ConflictPreview(Box::new(form)));
+                app.offer_modal(PromptModal::ConflictPreview(Box::new(form)));
             },
         );
+    }
+}
+
+/// `n` things, as people write it: "1 file", "3 files".
+fn count(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// "1 commit replays", "3 commits replay".
+fn replay(n: usize) -> String {
+    if n == 1 {
+        "1 commit replays".to_string()
+    } else {
+        format!("{n} commits replay")
     }
 }

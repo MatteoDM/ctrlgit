@@ -560,6 +560,8 @@ Matteo passa tutto su Windows alla fine delle fasi. Ogni fase aggiunge qui ciò 
 | W17 | 5 | M17: *Open in CtrlGit* sullo sfondo della radice di un'unità (`subst R: …`) apre quel repository | |
 | W18 | 5 | B8: aggiornamento dell'installer togliendo *Open in CtrlGit*: le voci di Explorer spariscono | |
 | W19 | 5 | M16 (macOS, se c'è un Mac): discard nel Cestino senza il dialogo Automazione, anche con migliaia di file | |
+| W20 | 6 | Il commit box alla dimensione di avvio e a 125%/150% di scala: pulsante *Commit* intero | |
+| W21 | 6 | Finestre e dialoghi in una finestra stretta (meno di 500 px) e bassa: niente fuori schermo | |
 
 ## 12. Piano di correzione
 
@@ -574,6 +576,6 @@ durante la review.
 | 3 | Create Pull Request: A2, A3, M3, M4, M5, M7, M26, M28, B17, B33, B34, e B41 trovato correggendo | fatta |
 | 4 | Repository enormi: M11, M12, M13 (misurato: 299 → 19 ms con 600 000 file), M14, M15, M35, B3, B4, B21, B22, B29–B32 | fatta |
 | 5 | Piattaforme e Cestino: M16, M17, M18, M23, B7, B8 | fatta (codice Windows controllato con clippy `x86_64-pc-windows-msvc`, provato solo su Linux) |
-| 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | da fare |
+| 6 | Tastiera, schede e dialoghi: M36, M37, M38, M20, M21, M22, M24, M25, M29, M30, M34, B9, B16, B18, B19, B20, B25, B27, B35, B36, B39, B40 | fatta; B20 rimandato alla ROADMAP |
 | 7 | Git, rete e CI: M6, M9, M10, M31, M32, M33, B1, B2, B5, B23, B26, B28, B37 | da fare |
 | 8 | Completezza e documentazione: B6, B10–B15, B24, B38 | da fare |

@@ -107,11 +107,15 @@ pub fn fuzzy_match(pattern: &str, text: &str) -> Option<i32> {
             match_score += 40; // Start of string or basename
         } else {
             let prev_char = text_chars[t_idx - 1];
+            // A space and `:` start words too: in a command's title ("Git: Set Upstream") a
+            // query for "set" is that word, not the end of "Unset".
             if prev_char == '/'
                 || prev_char == '\\'
                 || prev_char == '_'
                 || prev_char == '-'
                 || prev_char == '.'
+                || prev_char == ' '
+                || prev_char == ':'
             {
                 match_score += 35; // Delimiter boundary
             } else if prev_char.is_lowercase() && text_chars[t_idx].is_uppercase() {
@@ -159,6 +163,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word the query starts wins over the same letters inside another word (review
+    /// 2026-11-16, M29: Enter ran *Unset Upstream* for "set upstream").
+    #[test]
+    fn a_query_word_matches_the_start_of_a_word_first() {
+        let titles = [
+            "Git: Unset Upstream of Current Branch",
+            "Git: Set Upstream of Current Branch (no push)…",
+        ];
+        let ranked = fuzzy_search(&titles, "set upstream", |t| t);
+        assert_eq!(*ranked[0].1, titles[1]);
+    }
 
     #[test]
     fn test_empty_pattern_matches_all() {

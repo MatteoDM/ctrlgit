@@ -386,3 +386,45 @@ fn e2e_co_authors_are_found_as_typed_and_added_as_trailers() {
         }
     );
 }
+
+/// At the size the window opens with (1280×820) the commit button is whole, above the status
+/// bar, however the header's buttons wrap (review 2026-11-16, M36).
+#[test]
+fn e2e_the_commit_button_is_whole_at_the_window_s_first_size() {
+    run_isolated!(
+        "e2e_the_commit_button_is_whole_at_the_window_s_first_size",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["add", "dir/b.txt"]);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(1280.0, 820.0);
+            d.app.refresh_incremental();
+            d.run_until("the change staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            open_working_changes(&mut d.app);
+            d.app.inspector_state.commit_message = "A summary".into();
+            for _ in 0..3 {
+                d.settle_until_still();
+            }
+            let button = d
+                .widgets
+                .iter()
+                .find(|w| w.label.starts_with("Commit changes to"))
+                .unwrap_or_else(|| panic!("no commit button: {:?}", d.visible_labels()))
+                .rect;
+            let console = d
+                .widgets
+                .iter()
+                .find(|w| w.label.starts_with("Git Console"))
+                .expect("the status bar")
+                .rect;
+            assert!(
+                button.bottom() <= console.top(),
+                "the commit button {button:?} runs under the status bar {console:?}"
+            );
+        }
+    );
+}

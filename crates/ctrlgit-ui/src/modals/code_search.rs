@@ -186,7 +186,10 @@ impl CodeSearchModal {
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ctx);
         let screen = ctx.viewport_rect();
         let margin = 2.0 * ctx.global_style().spacing.window_margin.leftf();
-        let width = (screen.width() - 28.0 - margin).clamp(320.0, ui_px(1100.0));
+        // Never wider than the window it is in, however narrow.
+        let width = (screen.width() - 28.0 - margin)
+            .min(ui_px(1100.0))
+            .max(160.0);
         let height = (screen.height() - 98.0 - margin).clamp(260.0, ui_px(680.0));
         let id = egui::Id::unique("code-search-window");
         let just_opened = std::mem::take(&mut self.just_opened);
@@ -240,6 +243,7 @@ impl CodeSearchModal {
                 *action = Some(CodeSearchAction::ShowCommit);
             }
         });
+        let mut query_focused = false;
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
@@ -252,8 +256,17 @@ impl CodeSearchModal {
                 self.focus_query = false;
             } else if self.focus_query || just_opened {
                 field.request_focus();
+                // Opened again with the last query: typing replaces it, as in VS Code.
+                if just_opened {
+                    crate::toolbar::select_all(ui, &field, &self.query);
+                }
             }
+            query_focused = field.has_focus();
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if enter {
+                // egui lets a one-line field go on Enter: the keys typed next stay here.
+                field.request_focus();
+            }
             let mut changed = false;
             changed |= toggle(ui, "Aa", false, &mut self.options.match_case, "Match Case");
             changed |= toggle(
@@ -279,7 +292,6 @@ impl CodeSearchModal {
                 if (ui.add_enabled(ready, egui::Button::new("Search")).clicked() || enter) && ready
                 {
                     *action = Some(CodeSearchAction::Search);
-                    field.request_focus();
                 }
             }
             // An option changed after a search searches again, as VS Code does.
@@ -296,9 +308,10 @@ impl CodeSearchModal {
         ui.label(egui::RichText::new(summary).font(font_small()).color(color));
         ui.add_space(4.0);
 
-        // ↑ / ↓ go through the lines found, each one's file shown as it is picked.
+        // ↑ / ↓ go through the lines found, each one's file shown as it is picked: from the
+        // search field too (one line, where they have nothing else to do), as in VS Code.
         let typing = ui.ctx().memory(|m| m.focused().is_some());
-        if !self.hits.is_empty() && !typing {
+        if !self.hits.is_empty() && (!typing || query_focused) {
             let step = ui.input(|i| {
                 i.key_pressed(Key::ArrowDown) as isize - i.key_pressed(Key::ArrowUp) as isize
             });

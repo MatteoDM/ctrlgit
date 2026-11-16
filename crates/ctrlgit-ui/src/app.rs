@@ -568,6 +568,9 @@ pub struct CtrlGitApp {
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
+    /// A dialog a background read opened while another was on screen: shown once that one is
+    /// answered, never in its place (`offer_modal`).
+    pub(crate) pending_modal: Option<PromptModal>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
 
@@ -1042,7 +1045,12 @@ impl CtrlGitApp {
             (missing, skipped) => missing.or(skipped),
         };
         let mut config = config;
-        config.open_repo_tabs = open_repo_tabs.clone();
+        // Saved tabs are repositories: not the folder CtrlGit was started in when it is none.
+        config.open_repo_tabs = open_repo_tabs
+            .iter()
+            .filter(|tab| std::path::Path::new(tab).join(".git").exists())
+            .cloned()
+            .collect();
         let blame_options = (
             config.blame_enabled,
             config.blame_ignore_whitespace_and_moves,
@@ -1151,6 +1159,7 @@ impl CtrlGitApp {
             hide_tags: false,
             hide_stashes: false,
             prompt_modal: None,
+            pending_modal: None,
             branch_drop_menu: None,
             askpass,
             askpass_dialog: None,

@@ -276,6 +276,18 @@ impl CtrlGitApp {
                                         self.open_push_to(false);
                                         crate::popup::close(ui);
                                     }
+                                    // Where Tower and GitKraken have it: the branches merged or
+                                    // gone, listed to tick and delete together.
+                                    if ui
+                                        .button("Clean Up Branches…")
+                                        .on_hover_text(
+                                            "Delete the local branches merged into the current one, or whose remote branch is gone",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.open_branch_cleanup();
+                                        crate::popup::close(ui);
+                                    }
                                     ui.separator();
                                     let has_commits =
                                         self.repo_state.as_ref().is_some_and(|r| r.head.is_some());
