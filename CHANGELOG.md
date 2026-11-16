@@ -245,6 +245,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   repository, timing the other again every 20 refreshes. Without the monitor nothing changes.
 
 ### Fixed
+- CI status no longer passes the environment's GitHub tokens to the GitHub CLI, which answered
+  with `GH_ENTERPRISE_TOKEN` for any server named like GitHub, such as a downloaded repository's
+  remote.
+- A remote named like a git option (`--upload-pack=…`) no longer runs a command when a pull
+  request is checked out; the trust check counts it as a command.
+- GitHub.com, GitLab.com, Bitbucket Cloud and Azure DevOps are always reached on https at their
+  own port, whatever scheme or port a remote's URL gives, so no token goes in clear text.
+- A remembered SSH passphrase is no longer given to a server's prompt that copies ssh's question
+  with an unexpanded `~/` path (ssh before 8.4, as on Windows 10, does not mark those prompts).
 - Choosing another branch in *Into* of the *Create Pull Request* window no longer folds the
   window down to its title bar for the rest of the session.
 - A disabled main button of a dialog (*Create Pull Request*, *Clone*, *Commit* and the other

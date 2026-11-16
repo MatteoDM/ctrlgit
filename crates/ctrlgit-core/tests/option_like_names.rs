@@ -151,3 +151,45 @@ fn a_clone_url_named_like_an_option_runs_nothing() {
         "git ran the upload-pack command of the URL"
     );
 }
+
+/// A remote named like an option in a downloaded repository's config: the pull request
+/// checkout refuses it before git runs, the forge never picks it, and the trust check counts it
+/// as a command.
+#[test]
+fn a_remote_named_like_an_option_runs_nothing_at_a_pull_request_checkout() {
+    let base = scratch("option_remote");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let marker = base.join("upload-pack-ran");
+    let name = format!("--upload-pack=touch {};", marker.display());
+    let config = repo.join(".git").join("config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[remote \"{name}\"]\n\turl = https://bitbucket.org/ws/repo.git\n"
+    ));
+    std::fs::write(&config, text).unwrap();
+    let root = repo.to_str().unwrap();
+
+    assert!(
+        ctrlgit_core::forge::detect_repo_forge_info(root).is_none(),
+        "the option-like remote was taken for the forge's"
+    );
+    let result = ctrlgit_core::forge::checkout_pull_request_with_git(
+        root,
+        ctrlgit_core::forge::ForgeProvider::Bitbucket,
+        1,
+        Some("feature"),
+        None,
+    );
+    assert!(result.is_err(), "no remote to fetch the pull request from");
+    assert!(!marker.exists(), "git ran the remote's upload-pack command");
+    assert!(
+        ctrlgit_core::trust::commands_run_by(root)
+            .iter()
+            .any(|c| c.source.contains("--upload-pack")),
+        "the trust check does not count the remote: {:?}",
+        ctrlgit_core::trust::commands_run_by(root)
+    );
+}

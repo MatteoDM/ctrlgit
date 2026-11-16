@@ -654,6 +654,11 @@ pub fn forge_remote_from_remotes(
 ) -> Option<ForgeRemoteInfo> {
     let hosts = known_forge_hosts();
     let info_of = |remote: &crate::types::RemoteDetail| {
+        // A remote named like an option (`--upload-pack=…`) would be one to every git command
+        // given its name: never the remote of a forge.
+        if remote.name.starts_with('-') {
+            return None;
+        }
         [&remote.fetch_url, &remote.push_url]
             .into_iter()
             .flatten()
@@ -709,7 +714,9 @@ pub fn detect_repo_forge_info(root: &str) -> Option<ForgeRemoteInfo> {
                     if t.starts_with('[') && t.ends_with(']') {
                         let inner = &t[1..t.len() - 1];
                         if let Some(rest) = inner.strip_prefix("remote ") {
-                            current_remote = Some(rest.trim().trim_matches('"').to_string());
+                            // A name git would read as an option is never a forge's remote.
+                            current_remote = Some(rest.trim().trim_matches('"').to_string())
+                                .filter(|name| !name.starts_with('-'));
                         } else {
                             current_remote = None;
                         }
@@ -915,6 +922,23 @@ pub fn github_api_base(scheme: &str, host_port: &str) -> String {
     }
 }
 
+/// The hosts of the cloud services, served on https only: their tokens never go anywhere else.
+fn is_cloud_service_host(name: &str) -> bool {
+    matches!(
+        name,
+        "github.com"
+            | "www.github.com"
+            | "api.github.com"
+            | "gitlab.com"
+            | "www.gitlab.com"
+            | "bitbucket.org"
+            | "api.bitbucket.org"
+            | "dev.azure.com"
+            | "ssh.dev.azure.com"
+    ) || name.ends_with(".ghe.com")
+        || name.ends_with(".visualstudio.com")
+}
+
 /// Normalizes a user-provided or remote host/URL into:
 /// - `scheme`: `"https"` or `"http"` (preserves `"http"` if explicitly provided or on port 8080)
 /// - `host_port`: host and port, e.g. `"tfs.corp.local:8080"` or `"dev.azure.com"`
@@ -961,6 +985,15 @@ pub fn normalize_forge_endpoint(
         default_domain
     } else {
         host_port
+    };
+    // The cloud services answer only on https, at their own port: a remote written
+    // `http://github.com:80/…` or `…:8080/…` must not send an account's token in clear text,
+    // or to a port another program may hold.
+    let cloud = crate::config::forge_host_name(final_host);
+    let (scheme, final_host) = if is_cloud_service_host(&cloud) {
+        ("https", cloud.as_str())
+    } else {
+        (scheme, final_host)
     };
     let base_url = if path.is_empty() {
         format!("{scheme}://{final_host}")
@@ -2109,6 +2142,7 @@ pub fn checkout_pull_request_with_git(
     let remote_name = detect_repo_forge_info(root)
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
+    crate::ops::not_an_option(&remote_name, "remote").map_err(|e| e.to_string())?;
     let source_branch = source_branch
         .map(|b| b.trim_start_matches("refs/heads/"))
         .filter(|b| !b.is_empty());
@@ -2199,6 +2233,9 @@ fn fetch_into_branch(
     local_branch: &str,
     shown: &str,
 ) -> Result<String, String> {
+    // The remote is a name from the repository's config or a URL: never an option to git.
+    crate::ops::not_an_option(remote, "remote").map_err(|e| e.to_string())?;
+    crate::ops::not_an_option(refspec, "refspec").map_err(|e| e.to_string())?;
     let current = crate::git::gitdir::read_head_branch(Path::new(root));
     if current.as_deref() == Some(local_branch) {
         crate::git::exec::git_exec(root, &["fetch", remote, refspec])

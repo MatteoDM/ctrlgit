@@ -989,6 +989,19 @@ pub(crate) fn gh_cli_token(host: &str) -> Option<String> {
         cmd.stdin(std::process::Stdio::null())
             .env("GH_PROMPT_DISABLED", "1")
             .args(["auth", "token", "--hostname", &name]);
+        // Only the tokens gh keeps for this server: gh answers `--hostname` with
+        // GH_ENTERPRISE_TOKEN for any host that is not github.com (and GH_TOKEN for a
+        // `*.localhost`), so a remote named `github.example.invalid` would get it. The
+        // environment's tokens reach a server through `get_saved_forge_token`, by its rules.
+        for variable in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_HOST",
+        ] {
+            cmd.env_remove(variable);
+        }
         let output = cmd.output().ok()?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
         (output.status.success() && !token.is_empty() && !token.contains(char::is_whitespace))

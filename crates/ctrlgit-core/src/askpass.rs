@@ -171,7 +171,11 @@ fn passphrase_key(text: &str) -> Option<String> {
     let key = text
         .strip_prefix("Enter passphrase for key '")?
         .strip_suffix("':")?;
-    (!key.is_empty() && !key.contains('\'') && !key.contains('\n')).then(|| key.to_string())
+    // ssh names the key with its path expanded; a `~` in it is a server's prompt copying ssh's
+    // words (ssh before 8.4 does not mark a server's keyboard-interactive prompts, and Windows
+    // 10 ships 8.1), which must not be answered with a kept passphrase.
+    (!key.is_empty() && !key.starts_with('~') && !key.contains('\'') && !key.contains('\n'))
+        .then(|| key.to_string())
 }
 
 /// The text between the first pair of quotes (`'` or `"`) in `text`.
@@ -1013,6 +1017,8 @@ mod tests {
             "Your passphrase for key '~/.ssh/id_ed25519', please: ",
             "Enter passphrase for key '~/.ssh/id_ed25519': and more: ",
             "Enter passphrase for key '': ",
+            // ssh before 8.4 shows a server's prompt bare: ssh itself names the key expanded.
+            "Enter passphrase for key '~/.ssh/id_ed25519': ",
         ] {
             assert_eq!(
                 classify(prompt, None),

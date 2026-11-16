@@ -267,6 +267,9 @@ fn runs_a_command(key: &str, value: &str) -> bool {
         ("interactive", false, "difffilter") => true,
         ("trailer", true, "command" | "cmd") => true,
         ("remote", true, "uploadpack" | "receivepack") => true,
+        // A remote named like an option (`[remote "--upload-pack=…"]`) runs its value as a
+        // command wherever its name reaches git's command line.
+        ("remote", true, _) if subsection.starts_with('-') => true,
         ("submodule", true, "update") => value.starts_with('!'),
         ("credential", _, "helper") => {
             value.starts_with('!') || value.contains('/') || value.contains('\\')

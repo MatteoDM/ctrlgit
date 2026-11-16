@@ -95,5 +95,70 @@ fn the_enterprise_token_goes_only_to_the_configured_server() {
             "{provider:?} {host}"
         );
     }
+
+    // CI status asks the GitHub CLI when nothing else answers: `gh auth token --hostname`
+    // answers with GH_ENTERPRISE_TOKEN for any host but github.com, so gh gets none of the
+    // environment's tokens and gives only what it keeps for that server (here, a stand-in).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = config_dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin folder");
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\nif [ -n \"$GH_ENTERPRISE_TOKEN$GH_TOKEN$GITHUB_TOKEN\" ]; then echo \"$GH_ENTERPRISE_TOKEN$GH_TOKEN\"; else echo kept-for-this-host; fi\n",
+        )
+        .expect("write gh");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod gh");
+        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .expect("a PATH");
+        unsafe {
+            std::env::set_var("PATH", path);
+            std::env::set_var("GH_TOKEN", "github-secret");
+        }
+        let info = ctrlgit_core::forge::ForgeRemoteInfo {
+            provider: ForgeProvider::GitHub,
+            host: "github.example-attacker.com".to_string(),
+            project_path: "a/b".to_string(),
+            remote_name: "origin".to_string(),
+        };
+        assert_eq!(
+            ctrlgit_core::ci_status::ci_token(&info).as_deref(),
+            Some("kept-for-this-host"),
+            "gh was given an environment token for another server"
+        );
+    }
     let _ = std::fs::remove_dir_all(&config_dir);
+}
+
+/// Cloud services answer on https only: a remote that names them with `http://` or a port gets
+/// their API on https at its own port, where a token may go.
+#[test]
+fn a_cloud_service_is_always_reached_on_https() {
+    use ctrlgit_core::forge::{github_api_base, normalize_forge_endpoint};
+    for (raw, default) in [
+        ("http://github.com:80", "github.com"),
+        ("github.com:8080", "github.com"),
+        ("http://gitlab.com", "gitlab.com"),
+        ("dev.azure.com:80/org", "dev.azure.com"),
+    ] {
+        let (scheme, host_port, _, base) = normalize_forge_endpoint(raw, default);
+        assert_eq!(scheme, "https", "{raw}");
+        assert!(!host_port.contains(':'), "{raw}: {host_port}");
+        assert!(base.starts_with("https://"), "{raw}: {base}");
+    }
+    let (scheme, host_port, ..) = normalize_forge_endpoint("http://github.com:80", "github.com");
+    assert_eq!(
+        github_api_base(&scheme, &host_port),
+        "https://api.github.com"
+    );
+    // A server of one's own keeps what it was given.
+    let (scheme, host_port, ..) = normalize_forge_endpoint("http://tfs.corp.example:8080/tfs", "");
+    assert_eq!(
+        (scheme.as_str(), host_port.as_str()),
+        ("http", "tfs.corp.example:8080")
+    );
 }
