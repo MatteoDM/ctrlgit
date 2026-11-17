@@ -2841,3 +2841,132 @@ fn e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame() {
         }
     );
 }
+
+/// Where the caret and selection of the editor of `path` are, as characters.
+fn editor_selection(d: &Driver, path: &str) -> Option<std::ops::Range<usize>> {
+    let id = d.app.editors.get(path)?.text_id();
+    egui::TextEdit::load_state(&d.ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| {
+            let sorted = range.as_sorted_char_range();
+            sorted.start.0..sorted.end.0
+        })
+}
+
+/// Ctrl+F in the editor shows the find bar: typing finds, Enter and the arrows select the next
+/// match in the text, Esc closes it (docs/reviews/PIANO_UI_2026-11-17.md, point 9).
+fn find_in_the_editor(d: &mut Driver, path: &str) {
+    let text = d.app.editors[path].text.clone();
+    let caret = d
+        .texts
+        .iter()
+        .find(|hit| hit.text == text)
+        .map(|hit| pos2(hit.rect.left() + 4.0, hit.rect.top() + 4.0))
+        .expect("the editor's text is shown");
+    d.click(caret);
+    d.settle();
+    d.key(Key::F, Modifiers::COMMAND);
+    d.settle();
+    assert!(
+        d.has("Close (Esc)") && d.has("Aa"),
+        "Ctrl+F shows the find bar: {:?}",
+        d.visible_labels()
+    );
+    d.type_text("bee");
+    d.settle();
+    let first = text.find("bee").expect("a match");
+    let second = text[first + 1..].find("bee").expect("two matches") + first + 1;
+    let chars = |byte: usize| text[..byte].chars().count();
+    let current = |d: &Driver| d.app.editors[path].find.current_match();
+    assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+    assert_eq!(
+        current(d),
+        Some(chars(first)..chars(first + 3)),
+        "the first match is the current one"
+    );
+    // The text box keeps only its caret while the bar has the keyboard: at the match.
+    assert_eq!(editor_selection(d, path), Some(chars(first)..chars(first)));
+    d.key(Key::Enter, Modifiers::NONE);
+    d.settle();
+    assert!(d.has("2 of 2"), "{:?}", d.visible_labels());
+    assert_eq!(current(d), Some(chars(second)..chars(second + 3)));
+    assert_eq!(
+        editor_selection(d, path),
+        Some(chars(second)..chars(second))
+    );
+    d.key(Key::Enter, Modifiers::SHIFT);
+    d.settle();
+    assert!(d.has("1 of 2"), "{:?}", d.visible_labels());
+    d.key(Key::Enter, Modifiers::NONE);
+    d.settle();
+    d.key(Key::Escape, Modifiers::NONE);
+    d.settle();
+    assert!(!d.has("Close (Esc)"), "Esc closes it");
+    // Closed, the match stepped to is selected in the text, which has the keyboard back.
+    assert_eq!(
+        editor_selection(d, path),
+        Some(chars(second)..chars(second + 3))
+    );
+    assert!(
+        d.app.editors[path].has_focus(&d.ctx),
+        "the keyboard is back in the text"
+    );
+    assert_eq!(
+        d.app.editors[path].text, text,
+        "nothing typed went into the file"
+    );
+    assert!(
+        d.app.editor_file_path.is_some() || d.app.diff_file_mode || d.app.compare_editing.is_some(),
+        "Esc closed the search, not the editor"
+    );
+}
+
+#[test]
+fn e2e_ctrl_f_finds_in_the_file_being_edited() {
+    run_isolated!("e2e_ctrl_f_finds_in_the_file_being_edited", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.app.open_file_in_editor("dir/b.txt".into());
+        d.settle_until_still();
+        find_in_the_editor(&mut d, "dir/b.txt");
+    });
+}
+
+#[test]
+fn e2e_ctrl_f_finds_in_the_file_of_a_diff_being_edited() {
+    run_isolated!(
+        "e2e_ctrl_f_finds_in_the_file_of_a_diff_being_edited",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.click_label("b.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("bumblebee"))
+            });
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(d.app.diff_file_mode);
+            find_in_the_editor(&mut d, "dir/b.txt");
+        }
+    );
+}
+
+#[test]
+fn e2e_ctrl_f_finds_in_the_file_edited_in_compare() {
+    run_isolated!("e2e_ctrl_f_finds_in_the_file_edited_in_compare", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("a.txt"), "one bee\ntwo bee\n").expect("write");
+        let mut d = Driver::open(&repo);
+        open_compare(&mut d);
+        d.click_label("a.txt");
+        d.click_label(&crate::toolbar::edit_file_label());
+        d.settle_until_still();
+        assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));
+        find_in_the_editor(&mut d, "a.txt");
+    });
+}

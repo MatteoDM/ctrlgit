@@ -1,8 +1,15 @@
 #[test]
 fn an_editor_is_named_by_its_program() {
-    assert_eq!(super::editor_display_name(""), "code");
-    assert_eq!(super::editor_display_name("/usr/local/bin/subl -n"), "subl");
-    assert_eq!(super::editor_display_name("code --wait"), "code");
+    assert_eq!(super::editor_display_name(""), "VS Code");
+    assert_eq!(
+        super::editor_display_name("/usr/local/bin/subl -n"),
+        "Sublime Text"
+    );
+    assert_eq!(super::editor_display_name("code --wait"), "VS Code");
+    assert_eq!(super::editor_display_name("cursor"), "Cursor");
+    assert_eq!(super::editor_display_name("zed"), "Zed");
+    assert_eq!(super::editor_display_name("idea"), "IntelliJ IDEA");
+    assert_eq!(super::editor_display_name("/opt/bin/hx"), "hx");
 }
 
 /// Asked every frame, the name looks at the disk once per command: a command that is

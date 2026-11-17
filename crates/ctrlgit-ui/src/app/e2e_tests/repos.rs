@@ -1041,3 +1041,207 @@ fn e2e_a_folder_given_at_startup_that_is_not_there_is_said() {
         }
     );
 }
+
+/// The Repositories view of the sidebar, opened over the repository `repo`.
+fn open_repositories_view(d: &mut Driver) {
+    d.app.sidebar_state.show_repo_manager = true;
+    d.settle();
+}
+
+/// The row that names a new category keeps its two buttons inside the sidebar: its field
+/// took only 44 px off the width for them (docs/reviews/PIANO_UI_2026-11-17.md, point 2).
+#[test]
+fn e2e_the_new_category_row_keeps_its_buttons_in_the_sidebar() {
+    run_isolated!(
+        "e2e_the_new_category_row_keeps_its_buttons_in_the_sidebar",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            open_repositories_view(&mut d);
+            // Its icon alone where the sidebar is narrow (its default width).
+            let new_category = if d.has("Create category") {
+                "Create category"
+            } else {
+                "\u{E3D4} New Category"
+            };
+            d.click_label(new_category);
+            d.settle();
+            assert!(d.app.sidebar_state.show_new_group_row);
+            let right = d.app.config.sidebar_width.clamp(140.0, 600.0);
+            // Named since; before, the buttons were known only by their icon.
+            for (button, icon) in [("Create Category", "\u{E182}"), ("Cancel", "\u{E4F6}")] {
+                let named = d.widget_matches(button).first().map(|w| w.rect);
+                let rect = named
+                    .or_else(|| d.widget_matches(icon).first().map(|w| w.rect))
+                    .unwrap_or_else(|| panic!("no {button}: {:?}", d.visible_labels()));
+                assert!(
+                    rect.right() <= right - 2.0,
+                    "{button} ends at {} past the sidebar's {right}",
+                    rect.right()
+                );
+            }
+            // The field fits beside them, and typing a name and Enter creates the category.
+            d.type_text("Work");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert!(d.app.config.repo_groups.iter().any(|g| g.name == "Work"));
+            assert!(!d.app.sidebar_state.show_new_group_row);
+        }
+    );
+}
+
+/// A category's `…` opens its menu with a left click as well as a right one, and so does a
+/// right click on the category's row (point 3).
+#[test]
+fn e2e_a_category_menu_opens_with_a_left_click() {
+    run_isolated!("e2e_a_category_menu_opens_with_a_left_click", |area| {
+        let repo = fixture_repo(area);
+        let mut d = Driver::open(&repo);
+        open_repositories_view(&mut d);
+        let label = "Category Options: Repositories";
+        let row_y = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "Repositories")
+            .map(|hit| hit.center.y)
+            .fold(f32::MIN, f32::max);
+        // Unnamed before: the `…` at the right end of the category's row.
+        let options = d.target(label).unwrap_or(pos2(
+            d.app.config.sidebar_width.clamp(140.0, 600.0) - 16.0,
+            row_y,
+        ));
+        d.click(options);
+        d.settle();
+        assert!(
+            d.has("\u{E3B4} Rename Category") && d.has("\u{E4A6} Delete Category"),
+            "a left click opens the menu: {:?}",
+            d.visible_labels()
+        );
+        d.click_label("\u{E3B4} Rename Category");
+        d.settle();
+        assert_eq!(
+            d.app.sidebar_state.editing_group.as_deref(),
+            Some("Repositories")
+        );
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        assert_eq!(d.app.sidebar_state.editing_group, None);
+
+        // A right click on the row of the category: the same menu.
+        let row = d
+            .texts
+            .iter()
+            .filter(|hit| hit.text == "Repositories")
+            .max_by(|a, b| a.center.y.total_cmp(&b.center.y))
+            .map(|hit| hit.center)
+            .expect("the category's name");
+        d.click_with(row, PointerButton::Secondary);
+        d.settle();
+        assert!(
+            d.has("\u{E4A6} Delete Category"),
+            "{:?}",
+            d.visible_labels()
+        );
+    });
+}
+
+/// In the Repositories view, back is on the left of the title and there is no `+` beside it
+/// (*Add Repo* stays); the view of one repository keeps its `+` (points 4 and 5).
+#[test]
+fn e2e_the_repositories_header_has_back_on_the_left_and_no_plus() {
+    run_isolated!(
+        "e2e_the_repositories_header_has_back_on_the_left_and_no_plus",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            assert!(
+                d.has("Add or Link Repository"),
+                "the repository's own header keeps its +"
+            );
+            open_repositories_view(&mut d);
+            assert!(
+                !d.has("Add or Link Repository"),
+                "only Add Repo adds a repository here: {:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("\u{E3D4} Add Repo") || d.has("Add repository"));
+            let back = d
+                .widget_matches("Back to repository")
+                .first()
+                .map(|w| w.rect)
+                .expect("the back button");
+            // The title, whole at the sidebar's default width, on the back button's row.
+            let title = d
+                .texts
+                .iter()
+                .find(|hit| {
+                    hit.text == "Repositories" && (hit.center.y - back.center().y).abs() < 6.0
+                })
+                .map(|hit| hit.rect)
+                .unwrap_or_else(|| panic!("no title beside back: {:?}", d.visible_labels()));
+            assert!(
+                back.right() <= title.left(),
+                "back {back:?} is left of the title {title:?}"
+            );
+            d.click(back.center());
+            d.settle();
+            assert!(!d.app.sidebar_state.show_repo_manager);
+        }
+    );
+}
+
+/// With the console as tall as it goes, the Repositories view keeps its header, buttons and
+/// filter apart, and the list of a big category scrolls under them (point 7).
+#[test]
+fn e2e_a_tall_console_leaves_the_repositories_view_in_order() {
+    run_isolated!(
+        "e2e_a_tall_console_leaves_the_repositories_view_in_order",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            for n in 0..22 {
+                let other = area.join(format!("project-{n:02}"));
+                fs::create_dir_all(&other).expect("folder");
+                d.app
+                    .config
+                    .ensure_repo_in_group(other.to_str().expect("UTF-8"), None);
+            }
+            open_repositories_view(&mut d);
+            d.app.console_state.is_open = true;
+            d.app.console_state.height = 700.0;
+            for viewport in [vec2(1440.0, 900.0), vec2(800.0, 500.0)] {
+                d.viewport = viewport;
+                d.settle();
+                d.settle();
+                // The sidebar's own texts: the console's narrow layout is not what this is about.
+                let sidebar = d.app.config.sidebar_width.clamp(140.0, 600.0);
+                let in_sidebar = |hit: &TextHit| hit.rect.right() <= sidebar + 1.0;
+                let problems = text_problems(d.texts.iter().filter(|t| in_sidebar(t)), &d.inputs);
+                assert!(problems.is_empty(), "{viewport:?}: {problems:#?}");
+                let filter = d
+                    .texts
+                    .iter()
+                    .find(|hit| hit.text == "Filter repos...")
+                    .map(|hit| hit.rect)
+                    .unwrap_or_else(|| panic!("{viewport:?}: no filter"));
+                // The first category is under the filter, not over the buttons.
+                let category = d
+                    .texts
+                    .iter()
+                    .filter(|hit| hit.text == "Repositories" && hit.center.y > 60.0)
+                    .map(|hit| hit.rect.intersect(hit.clip))
+                    .find(|rect| rect.height() > 0.5);
+                if let Some(category) = category {
+                    assert!(
+                        category.top() >= filter.bottom(),
+                        "{viewport:?}: the category {category:?} is over the filter {filter:?}"
+                    );
+                }
+                assert!(
+                    d.app.console_state.height <= viewport.y - 200.0,
+                    "{viewport:?}: the console leaves room for the window ({})",
+                    d.app.console_state.height
+                );
+            }
+        }
+    );
+}

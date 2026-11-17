@@ -1,3 +1,4 @@
+use crate::external_editor::EditorChoice;
 use crate::icons::*;
 use crate::inspector::InspectorAction;
 use crate::theme::*;
@@ -296,6 +297,8 @@ pub fn fold_all_button(ui: &mut Ui, folds: &mut [&mut FolderFold]) {
 pub enum RepoTreeAction {
     OpenFile(String),
     EditFile(String),
+    /// Open the file in the external editor of Settings.
+    OpenExternally(String),
     RevealInFolder(String),
     FilterGraph(String),
     /// Lock (`true`) or unlock the file on the Git LFS server.
@@ -548,9 +551,14 @@ pub fn render_repo_tree_node_actions(
                     selected = Some(RepoTreeAction::OpenFile(f_path.clone()));
                     crate::popup::close(ui);
                 }
-                if ui.button("Open in Editor").clicked() {
-                    selected = Some(RepoTreeAction::EditFile(f_path.clone()));
-                    crate::popup::close(ui);
+                match crate::external_editor::file_menu_entries(ui) {
+                    Some(EditorChoice::BuiltIn) => {
+                        selected = Some(RepoTreeAction::EditFile(f_path.clone()));
+                    }
+                    Some(EditorChoice::External) => {
+                        selected = Some(RepoTreeAction::OpenExternally(f_path.clone()));
+                    }
+                    None => {}
                 }
                 if ui.button("Open in Folder").clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(f_path.clone()));
@@ -631,6 +639,8 @@ pub enum FileRowAction {
     Open(FileChange),
     /// Open this file in the built-in CtrlGit editor.
     OpenInEditor(String),
+    /// Open this file in the external editor of Settings.
+    OpenInExternalEditor(String),
     /// Reveal this file or folder in the system file manager.
     RevealInFolder(String),
     /// Bring this file of the stash back into the working tree, the stash kept.
@@ -671,9 +681,14 @@ pub(crate) fn commit_file_menu(
         *action = Some(FileRowAction::Open(file.clone()));
         crate::popup::close(ui);
     }
-    if ui.button("Open in Editor").clicked() {
-        *action = Some(FileRowAction::OpenInEditor(file.path.clone()));
-        crate::popup::close(ui);
+    match crate::external_editor::file_menu_entries(ui) {
+        Some(EditorChoice::BuiltIn) => {
+            *action = Some(FileRowAction::OpenInEditor(file.path.clone()));
+        }
+        Some(EditorChoice::External) => {
+            *action = Some(FileRowAction::OpenInExternalEditor(file.path.clone()));
+        }
+        None => {}
     }
     if ui.button("Open in Folder").clicked() {
         *action = Some(FileRowAction::RevealInFolder(file.path.clone()));
@@ -1346,9 +1361,14 @@ pub fn render_working_tree_node(
                     action = Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
                 }
                 ui.separator();
-                if ui.button("Open in Editor").clicked() {
-                    action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                    crate::popup::close(ui);
+                match crate::external_editor::file_menu_entries(ui) {
+                    Some(EditorChoice::BuiltIn) => {
+                        action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                    }
+                    Some(EditorChoice::External) => {
+                        action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
+                    }
+                    None => {}
                 }
                 if ui.button("Open in Folder").clicked() {
                     action = Some(InspectorAction::RevealInFolder(f_path.clone()));

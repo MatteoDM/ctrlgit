@@ -873,14 +873,14 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
                 "edited from file view\n"
             );
 
-            // 2. Open Compare View and use right-click "Edit File": it edits in the tab itself
+            // 2. Open Compare View and use right-click "Edit in CtrlGit": it edits in the tab itself
             open_compare(&mut d);
             d.context_click_label("a.txt");
-            assert!(d.has("Edit File"), "{:?}", d.visible_labels());
+            assert!(d.has("Edit in CtrlGit"), "{:?}", d.visible_labels());
             assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
             assert!(d.has("Filter Graph by 'a.txt'"), "{:?}", d.visible_labels());
 
-            d.click_label("Edit File");
+            d.click_label("Edit in CtrlGit");
             d.settle();
             assert_eq!(d.app.active_tab, AppTab::Compare);
             assert_eq!(d.app.compare_editing.as_deref(), Some("a.txt"));

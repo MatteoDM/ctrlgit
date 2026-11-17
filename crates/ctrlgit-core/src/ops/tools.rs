@@ -354,8 +354,10 @@ pub fn build_editor_args(bin_name: &str, mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-/// The editor as menus and messages name it: its program, without folders or arguments
-/// (`/usr/local/bin/subl -n` is "subl"); "code" when none is set, as [`open_in_editor`] runs.
+/// The editor as menus and messages name it: the product's name for the programs of the
+/// presets in Settings ("code" is "VS Code", `/usr/local/bin/subl -n` "Sublime Text"), else its
+/// program without folders or arguments; "VS Code" when none is set, as [`open_in_editor`] runs
+/// `code`.
 ///
 /// The toolbar and the status bar ask every frame, and telling a path with spaces from a
 /// command with arguments looks at the disk: the names of the last few commands are kept.
@@ -377,11 +379,27 @@ pub fn editor_display_name(command: &str) -> String {
 
 fn editor_name_of(command: &str) -> String {
     let (program, _) = editor_program_and_args(command);
-    std::path::Path::new(&program)
+    let stem = std::path::Path::new(&program)
         .file_stem()
         .and_then(|name| name.to_str())
-        .unwrap_or(&program)
-        .to_string()
+        .unwrap_or(&program);
+    product_name(stem).unwrap_or(stem).to_string()
+}
+
+/// The name its maker gives the editor that `program` (a file name without extension) starts.
+fn product_name(program: &str) -> Option<&'static str> {
+    Some(match program.to_ascii_lowercase().as_str() {
+        "code" => "VS Code",
+        "code-insiders" => "VS Code Insiders",
+        "codium" | "vscodium" => "VSCodium",
+        "cursor" => "Cursor",
+        "zed" | "zeditor" => "Zed",
+        "subl" | "sublime_text" => "Sublime Text",
+        "idea" | "idea64" => "IntelliJ IDEA",
+        "windsurf" => "Windsurf",
+        "fleet" => "Fleet",
+        _ => return None,
+    })
 }
 
 pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {

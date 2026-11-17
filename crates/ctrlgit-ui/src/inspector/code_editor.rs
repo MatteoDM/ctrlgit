@@ -3,7 +3,8 @@
 //! language server, `editor.wordBasedSuggestions`), indentation kept on Enter, brackets closed
 //! as they are typed, and Ctrl+S to save with the file's own line endings.
 
-use super::code_view::char_width;
+use super::code_view::{self, RulerContent, RulerView, char_width, find_match_bg, occurrence_bg};
+use super::editor_find::{EditorFind, select_chars};
 use super::word_completion::{Completion, byte_of, set_caret, show_completion};
 use crate::syntax::{self, Highlights, SyntaxLine};
 use crate::theme::*;
@@ -42,6 +43,12 @@ pub struct CodeEditor {
     pending_column: Option<usize>,
     /// The caret was placed: the keyboard goes to the editor on the next frame with no click.
     pending_focus: bool,
+    /// Ctrl+F in the file, and the other occurrences of the selection.
+    pub find: EditorFind,
+    /// Characters of a match stepped to, to scroll into view once the text is laid out.
+    reveal_chars: Option<std::ops::Range<usize>>,
+    /// Where the view scrolls on the next frame (the ruler clicked, a match revealed).
+    pending_scroll: (Option<f32>, Option<f32>),
 }
 
 /// Where the caret goes when a file is opened for editing: a line (from 1) and, when a caret
@@ -94,6 +101,11 @@ pub(crate) struct SyntaxColours {
 }
 
 impl SyntaxColours {
+    /// The text last sent to be highlighted: the same `Arc` while the text is unchanged.
+    pub(crate) fn snapshot(&self) -> &Arc<str> {
+        &self.snapshot
+    }
+
     pub(crate) fn new(text: &str) -> Self {
         SyntaxColours {
             snapshot: Arc::from(text),
@@ -257,12 +269,20 @@ impl CodeEditor {
             pending_scroll_line: None,
             pending_column: None,
             pending_focus: false,
+            find: EditorFind::default(),
+            reveal_chars: None,
+            pending_scroll: (None, None),
         }
     }
 
     /// Whether the keyboard is in this editor's text.
     pub fn has_focus(&self, ctx: &egui::Context) -> bool {
-        ctx.memory(|m| m.has_focus(self.id.with("text")))
+        ctx.memory(|m| m.has_focus(self.text_id()))
+    }
+
+    /// The id of the editor's text box, where egui keeps its caret.
+    pub fn text_id(&self) -> Id {
+        self.id.with("text")
     }
 
     /// Puts the caret at `target` on the next frame, and scrolls to it; nothing for `None`.
@@ -304,8 +324,10 @@ impl CodeEditor {
             && fresh.saved != self.saved
         {
             let id = self.id;
+            let find = std::mem::take(&mut self.find);
             *self = fresh;
             self.id = id;
+            self.find = find;
         }
     }
 }
@@ -614,6 +636,16 @@ struct GalleyMemo {
     pixels_per_point: f32,
 }
 
+fn shown_slot() -> Id {
+    Id::unique("ctrlgit_code_editor_shown")
+}
+
+/// The file whose editor was drawn on the last frame (or this one): Ctrl+F and Esc act on it.
+pub fn shown_editor(ctx: &egui::Context) -> Option<String> {
+    let (path, frame) = ctx.data(|d| d.get_temp::<(Arc<str>, u64)>(shown_slot()))?;
+    (frame + 1 >= ctx.cumulative_frame_nr()).then(|| path.to_string())
+}
+
 /// Draws the editor filling the available space; `wrap` breaks long lines at the view's
 /// width. Returns Save when Ctrl+S is pressed in it.
 pub fn render_code_editor(
@@ -624,6 +656,9 @@ pub fn render_code_editor(
     let mut action = None;
     let edit_id = editor.id.with("text");
     let focused = ui.memory(|m| m.has_focus(edit_id));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let path: Arc<str> = Arc::from(editor.path.as_str());
+    ui.data_mut(|d| d.insert_temp(shown_slot(), (path, frame)));
 
     // Keys the text box would handle differently: taken before it sees them.
     if focused {
@@ -687,11 +722,37 @@ pub fn render_code_editor(
         &editor.path,
         &editor.text,
     );
+    // The search sees the text as it is now, and the text box's selection as its own.
+    editor.find.follow_text(editor.syntax.snapshot());
+    let selection =
+        egui::TextEdit::load_state(ui.ctx(), edit_id).and_then(|s| s.cursor.char_range());
+    editor.find.follow_selection(&editor.text, selection);
 
     let line_count = editor.text.split('\n').count().max(1);
     let gutter_w = (line_count.to_string().len().max(3) as f32) * char_width(ui) + 22.0;
     let row_h = editor_row_height();
     let available = ui.available_rect_before_wrap();
+    // The overview ruler on the right, as in the read-only views.
+    let ruler_w = ui_px(14.0);
+    let text_area = available.with_max_x((available.right() - ruler_w).max(available.left()));
+
+    // Ctrl+F: the bar over the text, a match stepped to selected in the text box.
+    if let Some(range) = editor.find.bar(ui, editor.id.with("find"), text_area) {
+        select_chars(ui.ctx(), edit_id, range.clone(), false);
+        editor.reveal_chars = Some(range);
+    }
+    // Closed (Esc, its ✕): the keyboard back in the text, with the match selected.
+    if let Some(selected) = editor.find.take_refocus() {
+        if let Some(range) = selected {
+            select_chars(ui.ctx(), edit_id, range, true);
+        }
+        ui.memory_mut(|m| m.request_focus(edit_id));
+    }
+    let found = editor.find.matches().filter(|_| editor.find.view.find.open);
+    let dragging = focused && ui.input(|i| i.pointer.primary_down());
+    let occurrences = editor.find.occurrences(dragging);
+    let current = editor.find.view.find.current;
+
     let mut output = None;
     let mut area = egui::ScrollArea::both()
         .id_salt(editor.id.with("scroll"))
@@ -703,7 +764,7 @@ pub fn render_code_editor(
     }
     if let Some(target_line) = editor.pending_scroll_line.take() {
         let scroll_y =
-            ((target_line.saturating_sub(1)) as f32 * row_h - available.height() * 0.3).max(0.0);
+            ((target_line.saturating_sub(1)) as f32 * row_h - text_area.height() * 0.3).max(0.0);
         // Past last frame's end (a text read again, longer) it must not spring back towards
         // it, the more the slower the frame; only on this frame, a trackpad still bounces.
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
@@ -728,7 +789,7 @@ pub fn render_code_editor(
                 .collect();
             let drawn = crate::theme::expand_tabs(&before).chars().count();
             let x = gutter_w + 8.0 + drawn as f32 * char_width(ui);
-            area = area.horizontal_scroll_offset((x - available.width() * 0.6).max(0.0));
+            area = area.horizontal_scroll_offset((x - text_area.width() * 0.6).max(0.0));
         }
         let mut state = egui::text_edit::TextEditState::default();
         if let Some(existing) = egui::text_edit::TextEditState::load(ui.ctx(), edit_id) {
@@ -739,6 +800,15 @@ pub fn render_code_editor(
             .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
         state.store(ui.ctx(), edit_id);
         editor.pending_focus = true;
+    } else {
+        let (y, x) = std::mem::take(&mut editor.pending_scroll);
+        if let Some(y) = y {
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+            area = area.vertical_scroll_offset(y);
+        }
+        if let Some(x) = x.filter(|_| !wrap) {
+            area = area.horizontal_scroll_offset(x);
+        }
     }
     // The keyboard goes to the caret just placed. Not on the frame of a click (the one on Edit
     // that opened the editor): egui gives the focus up again when the click is elsewhere.
@@ -750,7 +820,10 @@ pub fn render_code_editor(
             ui.memory_mut(|m| m.request_focus(edit_id));
         }
     }
-    ui.scope_builder(egui::UiBuilder::new().max_rect(available), |ui| {
+    // Where a match stepped to is in the content, once the text is laid out.
+    let mut revealed: Option<(f32, f32, f32)> = None;
+    let reveal = editor.reveal_chars.take();
+    let scrolled = ui.scope_builder(egui::UiBuilder::new().max_rect(text_area), |ui| {
         ui.painter().rect_filled(available, 0.0, diff_code_bg());
         area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -768,6 +841,8 @@ pub fn render_code_editor(
                 } else {
                     f32::INFINITY
                 };
+                // The matches' highlights go under the text.
+                let backgrounds = ui.painter().add(egui::Shape::Noop);
                 let shown = egui::TextEdit::multiline(&mut editor.text)
                     .id(edit_id)
                     .code_editor()
@@ -775,18 +850,24 @@ pub fn render_code_editor(
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::symmetric(8, 4))
                     .desired_width(width)
-                    .desired_rows(available.height().div_euclid(row_h).max(4.0) as usize)
+                    .desired_rows(text_area.height().div_euclid(row_h).max(4.0) as usize)
                     .layouter(&mut layouter)
                     .show(ui);
-                // Line numbers beside the first row of each line.
+                // Line numbers beside the first row of each line, and the highlights of the
+                // matches on the rows in view.
                 let painter = ui.painter();
                 let clip = ui.clip_rect();
                 let x = gutter.left() + gutter_w - 10.0;
                 let mut number = 1;
                 let mut starts_line = true;
+                let mut row_char = 0;
+                let mut highlights = Vec::new();
+                let galley_top = shown.galley_pos.y;
                 for row in &shown.galley.rows {
                     let rect = row.rect().translate(shown.galley_pos.to_vec2());
-                    if starts_line && rect.bottom() >= clip.top() && rect.top() <= clip.bottom() {
+                    let chars = row.char_count_including_newline().0;
+                    let in_view = rect.bottom() >= clip.top() && rect.top() <= clip.bottom();
+                    if starts_line && in_view {
                         painter.text(
                             pos2(x, rect.center().y),
                             egui::Align2::RIGHT_CENTER,
@@ -795,11 +876,66 @@ pub fn render_code_editor(
                             diff_linenum(),
                         );
                     }
+                    let span = row_char..row_char + chars;
+                    if let Some(range) = reveal.as_ref().filter(|r| span.contains(&r.start)) {
+                        let column = egui::text::CharIndex(range.start - row_char);
+                        revealed = Some((
+                            rect.top() - galley_top,
+                            rect.bottom() - galley_top,
+                            row.pos.x + row.row.x_offset(column),
+                        ));
+                    }
+                    if in_view {
+                        let line = number - 1;
+                        let mut mark = |list: &code_view::MatchList,
+                                        current: Option<usize>,
+                                        occurrence: bool| {
+                            let first = list.hits.partition_point(|(l, _)| (*l as usize) < line);
+                            for (index, (_, bytes)) in list.on_line(line as u32).iter().enumerate()
+                            {
+                                let text = &editor.text;
+                                let from = editor.find.char_of_pos(
+                                    text,
+                                    code_view::TextPos::new(line as u32, bytes.start),
+                                );
+                                let to = editor.find.char_of_pos(
+                                    text,
+                                    code_view::TextPos::new(line as u32, bytes.end),
+                                );
+                                let (from, to) = (from.max(span.start), to.min(span.end));
+                                if from >= to && !(from == to && bytes.is_empty()) {
+                                    continue;
+                                }
+                                let left = rect.left()
+                                    + row.row.x_offset(egui::text::CharIndex(from - row_char));
+                                let right = rect.left()
+                                    + row.row.x_offset(egui::text::CharIndex(to - row_char));
+                                let color = if occurrence {
+                                    occurrence_bg()
+                                } else {
+                                    find_match_bg(current == Some(first + index))
+                                };
+                                highlights.push(egui::Shape::rect_filled(
+                                    egui::Rect::from_x_y_ranges(left..=right, rect.y_range()),
+                                    0.0,
+                                    color,
+                                ));
+                            }
+                        };
+                        if let Some(list) = &occurrences {
+                            mark(list, None, true);
+                        }
+                        if let Some(list) = &found {
+                            mark(list, current, false);
+                        }
+                    }
                     if row.ends_with_newline {
                         number += 1;
                     }
                     starts_line = row.ends_with_newline;
+                    row_char += chars;
                 }
+                painter.set(backgrounds, egui::Shape::Vec(highlights));
                 painter.line_segment(
                     [
                         pos2(gutter.right() - 1.0, clip.top()),
@@ -807,11 +943,70 @@ pub fn render_code_editor(
                     ],
                     egui::Stroke::new(1.0, diff_gutter_sep()),
                 );
+                let text_left = shown.galley_pos.x - gutter.left();
                 output = Some(shown);
-            });
-        });
+                text_left
+            })
+            .inner
+        })
     });
     ui.advance_cursor_after_rect(available);
+    let scrolled = scrolled.inner;
+    let offset = scrolled.state.clamped_offset();
+    let view = scrolled.inner_rect.size();
+    // The text's own height: the text box is at least as tall as the view, however short the
+    // file, and the ruler shows the lines where they are.
+    let text_height = output
+        .as_ref()
+        .map_or(0.0, |shown| shown.galley.rect.height());
+
+    // A match stepped to outside the view: scrolled to on the next frame.
+    if let Some((top, bottom, x)) = revealed {
+        let margin_top = 4.0;
+        editor.pending_scroll.0 =
+            code_view::reveal_offset(top + margin_top, bottom + margin_top, offset.y, view.y);
+        let x = scrolled.inner + x;
+        if !wrap && (x < offset.x + gutter_w || x > offset.x + view.x - 40.0) {
+            editor.pending_scroll.1 = Some((x - view.x * 0.4).max(0.0));
+        }
+        if editor.pending_scroll != (None, None) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // The overview ruler, which counts in lines: the matches, the occurrences of the selection
+    // and the caret's line; clicked or dragged, it scrolls the text.
+    let ruler = egui::Rect::from_min_max(pos2(text_area.right(), available.top()), available.max);
+    if ruler.width() > 1.0 {
+        let lines = line_count as f32;
+        let per_line = (text_height / lines).max(1.0);
+        let view_lines = RulerView {
+            content_h: lines,
+            view_h: view.y / per_line,
+            offset: offset.y / per_line,
+        };
+        let occurrence_marks = occurrences.as_ref().map_or(&[][..], |l| &l.marks[..]);
+        let find_marks = found.as_ref().map_or(&[][..], |l| &l.marks[..]);
+        let caret = editor
+            .find
+            .view
+            .selection
+            .map(|s| s.caret.line as f32 + 0.5);
+        if let Some(line) = code_view::overview_ruler(
+            ui,
+            editor.id.with("ruler"),
+            ruler,
+            &view_lines,
+            &RulerContent {
+                changes: None,
+                matches: &[occurrence_marks, find_marks],
+                cursor: caret,
+            },
+        ) {
+            editor.pending_scroll.0 = Some(line * per_line);
+            ui.ctx().request_repaint();
+        }
+    }
 
     if let Some(shown) = output {
         show_completion(

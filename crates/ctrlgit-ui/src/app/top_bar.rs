@@ -345,6 +345,14 @@ impl CtrlGitApp {
                                         }
                                         crate::popup::close(ui);
                                     }
+                                    if crate::external_editor::external_entry(ui, |name| {
+                                        format!("Open Repository in {name}")
+                                    })
+                                    .is_some()
+                                    {
+                                        self.open_repository_in_external_editor();
+                                        crate::popup::close(ui);
+                                    }
                                     ui.separator();
                                     if ui
                                         .add(

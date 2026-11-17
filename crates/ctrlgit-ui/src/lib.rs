@@ -8,6 +8,7 @@ pub mod ci_marks;
 pub mod console;
 pub mod dialog;
 pub mod external;
+pub mod external_editor;
 pub mod fit;
 pub mod graph;
 pub mod icons;

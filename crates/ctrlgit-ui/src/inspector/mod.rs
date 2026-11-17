@@ -4,6 +4,7 @@ pub mod code_view;
 pub mod commit_info;
 pub mod conflict_merge;
 pub mod diff_view;
+pub mod editor_find;
 pub mod file_tree;
 pub mod history_view;
 pub mod image_diff;
@@ -14,6 +15,7 @@ pub use image_diff::*;
 pub mod hex_diff;
 pub use hex_diff::*;
 
+use crate::external_editor::EditorChoice;
 use crate::icons::*;
 use crate::inspector::conflict_merge::ConflictEditorState;
 use crate::inspector::diff_view::{DiffMode, DiffSelectionState};
@@ -130,7 +132,10 @@ pub enum InspectorAction {
     OpenLfsLocksModal,
     StashFilesPrompt(Vec<String>),
     QuickStashFiles(Vec<String>),
+    /// Edit the file in CtrlGit's own editor.
     OpenInEditor(String),
+    /// Open the file in the external editor of Settings.
+    OpenInExternalEditor(String),
     RevealInFolder(String),
 }
 
@@ -782,10 +787,18 @@ pub fn render_inspector(
                                             Some(InspectorAction::SelectFile(file.clone()));
                                         crate::popup::close(ui);
                                     }
-                                    if ui.button("Open in Editor").clicked() {
-                                        requested_action =
-                                            Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                        crate::popup::close(ui);
+                                    match crate::external_editor::file_menu_entries(ui) {
+                                        Some(EditorChoice::BuiltIn) => {
+                                            requested_action =
+                                                Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                        }
+                                        Some(EditorChoice::External) => {
+                                            requested_action =
+                                                Some(InspectorAction::OpenInExternalEditor(
+                                                    f_path.clone(),
+                                                ));
+                                        }
+                                        None => {}
                                     }
                                     if ui.button("Open in Folder").clicked() {
                                         requested_action =
@@ -1290,10 +1303,17 @@ pub fn render_inspector(
                                         Some(InspectorAction::SelectConflictFile(file.clone()));
                                     crate::popup::close(ui);
                                 }
-                                if ui.button("Open in Editor").clicked() {
-                                    requested_action =
-                                        Some(InspectorAction::OpenInEditor(file.path.clone()));
-                                    crate::popup::close(ui);
+                                match crate::external_editor::file_menu_entries(ui) {
+                                    Some(EditorChoice::BuiltIn) => {
+                                        requested_action =
+                                            Some(InspectorAction::OpenInEditor(file.path.clone()));
+                                    }
+                                    Some(EditorChoice::External) => {
+                                        requested_action = Some(
+                                            InspectorAction::OpenInExternalEditor(file.path.clone()),
+                                        );
+                                    }
+                                    None => {}
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action =
@@ -1687,9 +1707,14 @@ pub fn render_inspector(
                                         Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
                                 }
                                 ui.separator();
-                                if ui.button("Open in Editor").clicked() {
-                                    requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                    crate::popup::close(ui);
+                                match crate::external_editor::file_menu_entries(ui) {
+                                    Some(EditorChoice::BuiltIn) => {
+                                        requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                    }
+                                    Some(EditorChoice::External) => {
+                                        requested_action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
+                                    }
+                                    None => {}
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
@@ -2073,9 +2098,14 @@ pub fn render_inspector(
                                         Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
                                 }
                                 ui.separator();
-                                if ui.button("Open in Editor").clicked() {
-                                    requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                                    crate::popup::close(ui);
+                                match crate::external_editor::file_menu_entries(ui) {
+                                    Some(EditorChoice::BuiltIn) => {
+                                        requested_action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                    }
+                                    Some(EditorChoice::External) => {
+                                        requested_action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
+                                    }
+                                    None => {}
                                 }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
@@ -2932,6 +2962,9 @@ impl From<FileRowAction> for InspectorAction {
         match action {
             FileRowAction::Open(file) => InspectorAction::SelectFile(file),
             FileRowAction::OpenInEditor(path) => InspectorAction::OpenInEditor(path),
+            FileRowAction::OpenInExternalEditor(path) => {
+                InspectorAction::OpenInExternalEditor(path)
+            }
             FileRowAction::RevealInFolder(path) => InspectorAction::RevealInFolder(path),
             FileRowAction::ApplyFromStash(file) => InspectorAction::ApplyStashFile(file),
             FileRowAction::FilterGraph(path) => InspectorAction::FilterGraphByPath(path),

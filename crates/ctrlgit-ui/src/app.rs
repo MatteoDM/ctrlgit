@@ -2362,10 +2362,7 @@ impl CtrlGitApp {
                     let editor_button = toolbar_button(ui, Codicon::Code, "Editor", has_repo, compact)
                         .on_hover_text(format!("Open the repository in {editor_name}"));
                     if editor_button.clicked() {
-                        match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                            Ok(()) => self.set_status(format!("Opened in {editor_name}")),
-                            Err(e) => self.set_status(format!("Failed to open editor: {}", e)),
-                        }
+                        self.open_repository_in_external_editor();
                     }
                 }
                 let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", has_repo, compact)
@@ -3431,6 +3428,25 @@ impl CtrlGitApp {
         }
     }
 
+    /// Opens `rel_path` of the repository in the external editor of Settings.
+    pub fn open_file_in_external_editor(&mut self, rel_path: &str) {
+        let full = std::path::Path::new(&self.repo_root).join(rel_path);
+        let editor = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
+        match ctrlgit_core::open_in_editor(&full.to_string_lossy(), &self.config.editor_command) {
+            Ok(()) => self.set_status(format!("Opened '{rel_path}' in {editor}")),
+            Err(e) => self.set_status(format!("Could not open '{rel_path}' in {editor}: {e}")),
+        }
+    }
+
+    /// Opens the repository in the external editor of Settings.
+    pub fn open_repository_in_external_editor(&mut self) {
+        let editor = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
+        match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
+            Ok(()) => self.set_status(format!("Opened in {editor}")),
+            Err(e) => self.set_status(format!("Failed to open editor: {e}")),
+        }
+    }
+
     pub fn reveal_path_in_folder(&mut self, rel_path: &str) {
         let candidate = if std::path::Path::new(rel_path).is_absolute() {
             std::path::PathBuf::from(rel_path)
@@ -4034,6 +4050,9 @@ impl eframe::App for CtrlGitApp {
 
         self.paint_drop_hint(&ctx);
 
+        // The external editor the files' menus offer (from answers kept in `ctrlgit_core`).
+        crate::external_editor::publish(&ctx, &self.config.editor_command);
+
         // Keyboard Shortcuts
         self.handle_shortcuts(ui, &mut next_open_repo, &mut next_close_tab);
 
@@ -4196,6 +4215,8 @@ impl eframe::App for CtrlGitApp {
 
         // Git Output & Diagnostics Console Drawer Panel (sits above Status Bar)
         if self.console_state.is_open {
+            let max_height = crate::console::max_height(ui.available_height());
+            self.console_state.height = self.console_state.height.min(max_height);
             egui::Panel::bottom("console_drawer_panel")
                 .exact_size(self.console_state.height)
                 .resizable(false)

@@ -612,7 +612,7 @@ fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
                 "{:?}",
                 d.visible_labels()
             );
-            assert!(d.has("Open in Editor"), "{:?}", d.visible_labels());
+            assert!(d.has("Edit in CtrlGit"), "{:?}", d.visible_labels());
             assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
 
             // Click Quick Stash 3 Selected Files

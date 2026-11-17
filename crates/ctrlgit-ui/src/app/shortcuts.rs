@@ -252,9 +252,17 @@ impl CtrlGitApp {
                 && self.inspector_state.diff_content.is_some()
                 && self.inspector_state.conflict_editor.is_none()
                 && !self.diff_blame_active;
+            // A file being edited (its own view, the diff's pencil, Compare) is what is on
+            // screen in place of a diff or a file's view.
+            let editing = crate::inspector::code_editor::shown_editor(&ctx)
+                .filter(|path| self.editors.contains_key(path));
             if merge_tool {
                 if let Some(editor) = &mut self.inspector_state.conflict_editor {
                     editor.request_find();
+                }
+            } else if let Some(path) = editing {
+                if let Some(editor) = self.editors.get_mut(&path) {
+                    editor.find.view.find.request_open();
                 }
             } else if diff_open {
                 self.inspector_state.diff_selection.view.find.request_open();
@@ -407,6 +415,12 @@ impl CtrlGitApp {
                 self.clone_repo_modal.close();
             } else if self.prompt_modal.is_some() {
                 self.prompt_modal = None;
+            } else if let Some(editor) = crate::inspector::code_editor::shown_editor(&ctx)
+                .and_then(|path| self.editors.get_mut(&path))
+                .filter(|editor| editor.find.view.find.open)
+            {
+                // Esc closes the search of the file being edited, before anything else.
+                editor.find.close();
             } else if self.console_state.is_open {
                 self.console_state.is_open = false;
             } else if !self.sidebar_state.picks.is_empty() {

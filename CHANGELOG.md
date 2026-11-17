@@ -12,7 +12,40 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **A file's menu names both editors.** *Open in Editor*, which opened CtrlGit's own editor, is
+  now *Edit in CtrlGit*, and next to it *Open in VS Code* opens the file in the external editor
+  of *Settings → General → External Code Editor*, named as its maker names it (VS Code, Cursor,
+  Zed, Sublime Text, IntelliJ IDEA, or the program's name); greyed out, with the reason, when
+  that editor isn't found. In the working changes, a commit's or a stash's files, **Files**,
+  the conflicted files and Compare (whose *Edit File* is now *Edit in CtrlGit* too).
+- **The repository opens in the external editor from *Repository → Open Repository in VS Code***
+  (with the editor's name), the toolbar's *Editor* and the palette, no longer from a button of
+  the status bar.
+- **The Repositories view of the sidebar has its back arrow left of the title and no `+`**:
+  *Add Repo*, under the title, adds a repository. The view of a repository keeps its `+`.
+
 ### Fixed
+- **Ctrl+F finds in a file being edited.** In the edit mode (the pencil of a diff, a file opened
+  from **Files**, Compare's edit mode) Ctrl+F did nothing visible. It now shows the find bar of
+  the views (*Match Case*, *Match Whole Word*, *Use Regular Expression*, previous and next,
+  *Find in Selection*, `Esc` closes it): the match stepped to is selected in the text and
+  scrolled into view, every match is highlighted on its line and marked in a ruler at the right
+  of the text, and the other occurrences of the selected text are highlighted too. The matches
+  are found again only when the query or the text changes.
+- **The row that names a new category keeps its buttons in the sidebar.** Its ✕ ran past the
+  sidebar's edge and was cut; the field now takes the width the two buttons leave (also when
+  renaming a category).
+- **A category's `…` opens its menu with a left click**, not only with a right one; a right
+  click on the category's row opens it too.
+- **A very tall Git Console no longer pushes the sidebar out of the window.** Made tall in a
+  big window, it stayed as tall in a smaller one and left the sidebar less room than its header,
+  buttons and filter: the Repositories view drew its list over them. The console now leaves the
+  panels above it at least 260 px (above its own minimum of 140 px), and shrinks with the
+  window.
+- **A click on a remote's row in the sidebar (`origin`) opens and closes it**, as on a branch
+  folder or a section header; only its arrow did. A click on its eye still only hides its
+  branches.
 - **The graph of a very long history no longer takes gigabytes of memory.** Each row's lanes
   were kept whole, one line per branch open at that point, and a history with hundreds of
   branches open at once (the Linux kernel) held about 10.8 GB for 300 000 commits. They are

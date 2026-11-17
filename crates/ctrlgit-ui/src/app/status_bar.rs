@@ -33,22 +33,20 @@ impl CtrlGitApp {
                         console_label.push_str(&format!(" \u{E4E0} {}", err_count));
                     }
 
-                    let has_editor = ctrlgit_core::is_editor_available(&self.config.editor_command);
                     let active_operation = self
                         .repo_state
                         .as_ref()
                         .and_then(|repo| repo.operation.as_deref())
                         .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                         .map(str::to_string);
-                    let editor_name =
-                        ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                     // A failure stays longer than other news, and as long as the pointer is on it.
                     let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
                         time.elapsed()
                             < Duration::from_secs(if is_failure_status(msg) { 15 } else { 5 })
                     });
 
-                    // 1. Calculate space for Right Tools (Console, Terminal, Editor)
+                    // 1. Calculate space for Right Tools (Console, Terminal). The external
+                    // editor is in the Repository menu and the toolbar.
                     let mut tools_w = 0.0;
                     tools_w +=
                         crate::fit::text_width(ui, &console_label, font_body()) + 26.0 + 16.0;
@@ -57,13 +55,6 @@ impl CtrlGitApp {
                     } else {
                         crate::fit::text_width(ui, "Terminal", font_body()) + 26.0 + 16.0
                     } + 8.0;
-                    if has_editor {
-                        tools_w += if is_very_narrow {
-                            32.0
-                        } else {
-                            crate::fit::text_width(ui, &editor_name, font_body()) + 26.0 + 16.0
-                        } + 8.0;
-                    }
                     if active_operation.is_some() {
                         tools_w += 210.0;
                     }
@@ -263,7 +254,7 @@ impl CtrlGitApp {
                         }
                     }
 
-                    // Zone C: Right Tools (Console, Terminal, Editor)
+                    // Zone C: Right Tools (Console, Terminal)
                     let right_alloc_w = ui.available_width();
                     ui.allocate_ui_with_layout(
                         vec2(right_alloc_w, ui_px(20.0)),
@@ -354,50 +345,6 @@ impl CtrlGitApp {
                                 // In place of the console: one drawer at a time.
                                 if self.terminal_state.is_open {
                                     self.console_state.is_open = false;
-                                }
-                            }
-
-                            if has_editor {
-                                ui.separator();
-                                let ed_btn = if is_very_narrow {
-                                    codicon_icon_button(
-                                        ui,
-                                        Codicon::Code,
-                                        12.0,
-                                        &format!("Open in {}", editor_name),
-                                    )
-                                } else {
-                                    let btn = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new(&editor_name)
-                                                .font(font_small())
-                                                .color(text_muted())
-                                                .strong(),
-                                        )
-                                        .fill(egui::Color32::TRANSPARENT),
-                                    );
-                                    let (ed_icon_rect, _) =
-                                        ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                    paint_codicon(
-                                        ui.painter(),
-                                        ed_icon_rect,
-                                        Codicon::Code,
-                                        text_muted(),
-                                    );
-                                    btn
-                                };
-                                if ed_btn
-                                    .on_hover_text(format!("Open in {}", editor_name))
-                                    .clicked()
-                                {
-                                    if let Err(e) = ctrlgit_core::open_in_editor(
-                                        &self.repo_root,
-                                        &self.config.editor_command,
-                                    ) {
-                                        self.set_status(format!("Failed to open editor: {}", e));
-                                    } else {
-                                        self.set_status(format!("Opened in {}", editor_name));
-                                    }
                                 }
                             }
 

@@ -15,6 +15,7 @@
 //!   one image in the image diff, whose whole images are never kept for more than one file.
 
 use super::*;
+use crate::external_editor::EditorChoice;
 use crate::inspector::code_view::wheel_scroll_x;
 use crate::inspector::code_view::{
     RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
@@ -2032,6 +2033,7 @@ impl CtrlGitApp {
                 }
             }
             HeaderClick::Edit => self.compare_edit(path),
+            HeaderClick::External => self.open_file_in_external_editor(&path),
             HeaderClick::Reveal => self.reveal_path_in_folder(&path),
             HeaderClick::Filter => {
                 self.set_graph_path_filter(Some(path));
@@ -2119,6 +2121,7 @@ impl CtrlGitApp {
         let mut file_to_select = None;
         let mut folder_to_toggle = None;
         let mut path_to_edit: Option<String> = None;
+        let mut path_to_open_externally: Option<String> = None;
         let mut path_to_reveal: Option<String> = None;
         let mut path_to_filter: Option<String> = None;
         let Some(list) = self.compare_list.as_mut() else {
@@ -2232,6 +2235,9 @@ impl CtrlGitApp {
                                 Some(CompareFileMenuAction::OpenInEditor(p)) => {
                                     path_to_edit = Some(p);
                                 }
+                                Some(CompareFileMenuAction::OpenExternally(p)) => {
+                                    path_to_open_externally = Some(p);
+                                }
                                 Some(CompareFileMenuAction::RevealInFolder(p)) => {
                                     path_to_reveal = Some(p);
                                 }
@@ -2273,6 +2279,9 @@ impl CtrlGitApp {
                         Some(CompareFileMenuAction::OpenInEditor(p)) => {
                             path_to_edit = Some(p);
                         }
+                        Some(CompareFileMenuAction::OpenExternally(p)) => {
+                            path_to_open_externally = Some(p);
+                        }
                         Some(CompareFileMenuAction::RevealInFolder(p)) => {
                             path_to_reveal = Some(p);
                         }
@@ -2304,6 +2313,9 @@ impl CtrlGitApp {
         }
         if let Some(path) = path_to_edit {
             self.compare_edit(path);
+        }
+        if let Some(path) = path_to_open_externally {
+            self.open_file_in_external_editor(&path);
         }
         if let Some(path) = path_to_reveal {
             self.reveal_path_in_folder(&path);
@@ -2490,6 +2502,8 @@ fn first_new_line(diff: &str) -> Option<usize> {
 enum HeaderClick {
     Toggle,
     Edit,
+    /// Open the file in the external editor of Settings.
+    External,
     Reveal,
     Filter,
 }
@@ -2636,9 +2650,10 @@ fn file_header(
             crate::popup::close(ui);
         }
         ui.separator();
-        if ui.button("Edit File").clicked() {
-            clicked = Some(HeaderClick::Edit);
-            crate::popup::close(ui);
+        match crate::external_editor::file_menu_entries(ui) {
+            Some(EditorChoice::BuiltIn) => clicked = Some(HeaderClick::Edit),
+            Some(EditorChoice::External) => clicked = Some(HeaderClick::External),
+            None => {}
         }
         if ui.button("Open in Folder").clicked() {
             clicked = Some(HeaderClick::Reveal);
@@ -2792,6 +2807,8 @@ fn paint_file_row(
 enum CompareFileMenuAction {
     JumpToDiff,
     OpenInEditor(String),
+    /// Open the file in the external editor of Settings.
+    OpenExternally(String),
     RevealInFolder(String),
     FilterGraph(String),
     /// Bring these paths back as this revision has them.
@@ -2814,9 +2831,14 @@ fn file_row_menu(
             action = Some(CompareFileMenuAction::JumpToDiff);
             crate::popup::close(ui);
         }
-        if ui.button("Edit File").clicked() {
-            action = Some(CompareFileMenuAction::OpenInEditor(file.path.clone()));
-            crate::popup::close(ui);
+        match crate::external_editor::file_menu_entries(ui) {
+            Some(EditorChoice::BuiltIn) => {
+                action = Some(CompareFileMenuAction::OpenInEditor(file.path.clone()));
+            }
+            Some(EditorChoice::External) => {
+                action = Some(CompareFileMenuAction::OpenExternally(file.path.clone()));
+            }
+            None => {}
         }
         if ui.button("Open in Folder").clicked() {
             action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));

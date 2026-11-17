@@ -258,6 +258,9 @@ impl CtrlGitApp {
                                 InspectorAction::OpenInEditor(path) => {
                                     self.open_file_in_editor(path);
                                 }
+                                InspectorAction::OpenInExternalEditor(path) => {
+                                    self.open_file_in_external_editor(&path);
+                                }
                                 InspectorAction::RevealInFolder(path) => {
                                     self.reveal_path_in_folder(&path);
                                 }

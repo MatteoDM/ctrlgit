@@ -218,6 +218,21 @@ fn render_messages(ui: &mut Ui, state: &ConsoleDrawerState) {
         });
 }
 
+/// The console's height: never less than this, its resize handle and tabs in view.
+pub const MIN_HEIGHT: f32 = 140.0;
+/// Nor more than this, however tall the window.
+const MAX_HEIGHT: f32 = 700.0;
+/// What it leaves at least to the panels above it: the sidebar's header, buttons, filter and a
+/// few rows, the graph's first rows.
+const MIN_HEIGHT_ABOVE: f32 = 260.0;
+
+/// The tallest the console may be where `available` is the height from the bars at the top of
+/// the window to the status bar: a console made tall in a big window shrinks with the window
+/// instead of covering what is above it.
+pub fn max_height(available: f32) -> f32 {
+    (available - MIN_HEIGHT_ABOVE).clamp(MIN_HEIGHT, MAX_HEIGHT)
+}
+
 fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     let all_logs = get_git_command_log();
     let error_count = all_logs.iter().filter(|e| e.needs_attention()).count();
@@ -251,7 +266,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
     }
     if handle_resp.dragged() {
         let delta_y = handle_resp.drag_delta().y;
-        state.height = (state.height - delta_y).clamp(140.0, 700.0);
+        state.height = (state.height - delta_y).clamp(MIN_HEIGHT, MAX_HEIGHT);
     }
     if handle_resp.double_clicked() {
         state.height = 250.0;

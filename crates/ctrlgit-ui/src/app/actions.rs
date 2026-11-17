@@ -470,6 +470,7 @@ impl CtrlGitApp {
                 self.open_file_in_editor(path);
                 self.editor_from_files = true;
             }
+            SidebarAction::OpenFileExternally(path) => self.open_file_in_external_editor(&path),
             SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
             SidebarAction::TakeFileFromBranch(path) => self.take_file_from_branch(path),
             SidebarAction::OpenSparseCheckout => self.open_sparse_checkout(),
@@ -1166,13 +1167,7 @@ impl CtrlGitApp {
                     self.set_status(format!("Could not open a terminal: {e}"));
                 }
             }
-            PaletteCommand::OpenInEditor => {
-                let editor = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
-                match ctrlgit_core::open_in_editor(&self.repo_root, &self.config.editor_command) {
-                    Ok(()) => self.set_status(format!("Opened in {editor}")),
-                    Err(e) => self.set_status(format!("Failed to open editor: {e}")),
-                }
-            }
+            PaletteCommand::OpenInEditor => self.open_repository_in_external_editor(),
             PaletteCommand::OpenIdentitySettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::GitIdentity)
             }

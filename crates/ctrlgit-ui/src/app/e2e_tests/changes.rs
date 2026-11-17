@@ -2436,3 +2436,74 @@ fn e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so() {
         },
     );
 }
+
+/// A file's menu names the two editors: CtrlGit's own (*Edit in CtrlGit*) and the external one
+/// by its name, disabled with the reason when it isn't found; the repository opens in the
+/// external one from the Repository menu, not from a button of the status bar
+/// (docs/reviews/PIANO_UI_2026-11-17.md, point 13).
+#[test]
+fn e2e_file_menus_name_the_built_in_and_the_external_editor() {
+    run_isolated!(
+        "e2e_file_menus_name_the_built_in_and_the_external_editor",
+        |area| {
+            let repo = fixture_repo(area);
+            // A program that is surely there, never run by the test.
+            let program = std::env::current_exe().expect("the test's own program");
+            let command = format!("\"{}\"", program.display());
+            let name = ctrlgit_core::ops::editor_display_name(&command);
+            let mut d = Driver::open_with(&repo, |app| app.config.editor_command = command.clone());
+            d.settle();
+            assert!(
+                !d.widgets
+                    .iter()
+                    .any(|w| w.label == name && w.center.y > d.viewport.y - 40.0),
+                "no editor button in the status bar: {:?}",
+                d.visible_labels()
+            );
+            d.context_click_label("b.txt");
+            d.settle();
+            let external = format!("Open in {name}");
+            assert!(
+                d.has("Edit in CtrlGit") && d.has(&external),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Open in Editor"));
+            d.click_label("Edit in CtrlGit");
+            d.settle();
+            assert!(d.app.editor_edit_mode, "CtrlGit's own editor");
+            assert!(d.app.editors.contains_key("dir/b.txt"));
+
+            // The Repository menu opens the repository in it.
+            d.click_label("Repository");
+            d.settle();
+            assert!(
+                d.has(&format!("Open Repository in {name}")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // Without an editor the entry says why, and does nothing.
+            d.app.config.editor_command = "no-such-editor-for-ctrlgit-tests".into();
+            d.app.editor_file_path = None;
+            d.settle();
+            d.context_click_label("b.txt");
+            d.settle();
+            let missing = d
+                .widgets
+                .iter()
+                .find(|w| w.label.starts_with("Open in no-such-editor"))
+                .cloned()
+                .unwrap_or_else(|| panic!("{:?}", d.visible_labels()));
+            d.click(missing.center);
+            d.settle();
+            let status = status_text(&d.app);
+            assert!(
+                !status.contains("Opened") && !status.contains("Could not open"),
+                "a disabled entry runs nothing: {status}"
+            );
+        }
+    );
+}

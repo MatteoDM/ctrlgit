@@ -122,6 +122,8 @@ pub enum SidebarAction {
     // File Explorer Actions
     OpenFile(String),
     EditFile(String),
+    /// A file of the repository (its path in it), in the external editor of Settings.
+    OpenFileExternally(String),
     FilterGraphByPath(String),
     // Rows picked together (Ctrl/Shift+click), from their menu or the Delete key.
     DropStashes(Vec<String>),
@@ -963,6 +965,56 @@ fn render_collapsing_section_header(
     response
 }
 
+/// The menu of a category of the Repositories view.
+fn category_menu(
+    ui: &mut Ui,
+    state: &mut SidebarState,
+    group: &str,
+    to_delete: &mut Option<String>,
+) {
+    if ui.button("\u{E3B4} Rename Category").clicked() {
+        state.editing_group = Some(group.to_string());
+        state.edit_group_buffer = group.to_string();
+        state.edit_group_focus = true;
+        crate::popup::close(ui);
+    }
+    if ui.button("\u{E4A6} Delete Category").clicked() {
+        *to_delete = Some(group.to_string());
+        crate::popup::close(ui);
+    }
+}
+
+/// A name typed beside two buttons, *confirm* and *Cancel*: the buttons are laid out first,
+/// from the right, and the field takes the width left, so the row never runs past its column.
+/// Returns whether each button was clicked, and the field.
+fn name_field_row(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    confirm: &str,
+) -> (bool, bool, egui::Response) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let cancel = codicon_icon_button(ui, Codicon::Close, 14.0, "Cancel").clicked();
+            let confirmed = codicon_icon_button(ui, Codicon::Check, 14.0, confirm).clicked();
+            let field = ui
+                .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(text)
+                            .desired_width(ui.available_width().max(40.0))
+                            .hint_text(hint),
+                    );
+                    crate::icons::name_field(ui, &field, hint);
+                    field
+                })
+                .inner;
+            (confirmed, cancel, field)
+        })
+        .inner
+    })
+    .inner
+}
+
 pub fn render_sidebar(
     ui: &mut Ui,
     state: &mut SidebarState,
@@ -989,13 +1041,23 @@ pub fn render_sidebar(
 
     ui.add_space(4.0);
 
-    // Repository header
+    // Repository header. In the Repositories view: back on the left of the title, and no `+`
+    // (its *Add Repo* button adds one); in a repository's view: its name and the `+`.
     ui.horizontal(|ui| {
+        // "Repos" only where the sidebar is narrow, as before the back arrow moved here.
+        let compact = ui.available_width() < 220.0;
+        if state.show_repo_manager
+            && codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository").clicked()
+        {
+            state.show_repo_manager = false;
+        }
         let avail_w = ui.available_width();
-        let compact = avail_w < 220.0;
-        let right_w = if state.show_repo_manager { 26.0 } else { 0.0 };
-        let add_btn_w = 24.0;
-        let title_w = (avail_w - right_w - add_btn_w - 8.0).max(10.0);
+        let add_btn_w = if state.show_repo_manager {
+            0.0
+        } else {
+            ui_px(14.0) + 6.0 + ui.spacing().item_spacing.x
+        };
+        let title_w = (avail_w - add_btn_w).max(10.0);
 
         ui.allocate_ui_with_layout(
             vec2(title_w, ui_px(24.0)),
@@ -1031,23 +1093,10 @@ pub fn render_sidebar(
         );
 
         // [+] button to add/link other repositories
-        if codicon_icon_button(ui, Codicon::Add, 14.0, "Add or Link Repository").clicked() {
+        if !state.show_repo_manager
+            && codicon_icon_button(ui, Codicon::Add, 14.0, "Add or Link Repository").clicked()
+        {
             requested_action = Some(SidebarAction::AddRepoPrompt);
-        }
-
-        if right_w > 0.0 {
-            ui.allocate_ui_with_layout(
-                vec2(right_w, ui_px(24.0)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if state.show_repo_manager
-                        && codicon_icon_button(ui, Codicon::ArrowLeft, 14.0, "Back to repository")
-                            .clicked()
-                    {
-                        state.show_repo_manager = false;
-                    }
-                },
-            );
         }
     });
 
@@ -1100,31 +1149,28 @@ pub fn render_sidebar(
                         .font(font_small())
                         .color(text_dim()),
                 );
-                ui.horizontal(|ui| {
-                    let action_width = 44.0;
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut state.new_group_buffer)
-                            .desired_width((ui.available_width() - action_width).max(40.0))
-                            .hint_text("Category name"),
-                    );
-                    if state.new_group_focus {
-                        r.request_focus();
-                        state.new_group_focus = false;
-                    }
-                    let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if (ui.button("\u{E182}").clicked()
-                        || (enter_pressed && (r.has_focus() || r.lost_focus())))
-                        && !state.new_group_buffer.trim().is_empty()
-                    {
-                        config.add_group(state.new_group_buffer.trim());
-                        let _ = ctrlgit_core::config::save_config(config);
-                        state.show_new_group_row = false;
-                    }
-                    if ui.button("\u{E4F6}").clicked() || (esc_pressed && r.has_focus()) {
-                        state.show_new_group_row = false;
-                    }
-                });
+                let (create, cancel, r) = name_field_row(
+                    ui,
+                    &mut state.new_group_buffer,
+                    "Category name",
+                    "Create Category",
+                );
+                if state.new_group_focus {
+                    r.request_focus();
+                    state.new_group_focus = false;
+                }
+                let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if (create || (enter_pressed && (r.has_focus() || r.lost_focus())))
+                    && !state.new_group_buffer.trim().is_empty()
+                {
+                    config.add_group(state.new_group_buffer.trim());
+                    let _ = ctrlgit_core::config::save_config(config);
+                    state.show_new_group_row = false;
+                }
+                if cancel || (esc_pressed && (r.has_focus() || r.lost_focus())) {
+                    state.show_new_group_row = false;
+                }
             });
         }
 
@@ -1157,9 +1203,11 @@ pub fn render_sidebar(
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if is_editing {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut state.edit_group_buffer)
-                                .desired_width(120.0),
+                        let (rename, cancel, r) = name_field_row(
+                            ui,
+                            &mut state.edit_group_buffer,
+                            "Category name",
+                            "Rename Category",
                         );
                         if state.edit_group_focus {
                             r.request_focus();
@@ -1167,9 +1215,7 @@ pub fn render_sidebar(
                         }
                         let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if ui.button("\u{E182}").clicked()
-                            || (enter_pressed && (r.has_focus() || r.lost_focus()))
-                        {
+                        if rename || (enter_pressed && (r.has_focus() || r.lost_focus())) {
                             if !state.edit_group_buffer.trim().is_empty() {
                                 group_rename = Some((
                                     group.name.clone(),
@@ -1178,15 +1224,15 @@ pub fn render_sidebar(
                             }
                             state.editing_group = None;
                         }
-                        if ui.button("\u{E4F6}").clicked() || (esc_pressed && r.has_focus()) {
+                        if cancel || (esc_pressed && (r.has_focus() || r.lost_focus())) {
                             state.editing_group = None;
                         }
                     } else {
                         let avail_w = ui.available_width();
-                        let right_w = 20.0;
+                        let right_w = ui_px(14.0) + 6.0;
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
-                        ui.allocate_ui_with_layout(
+                        let row = ui.allocate_ui_with_layout(
                             vec2(left_w, ui_px(20.0)),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
@@ -1230,6 +1276,7 @@ pub fn render_sidebar(
                                 let (icon_rect, _) = ui
                                     .allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                                 paint_codicon(ui.painter(), icon_rect, Codicon::Folder, info());
+                                // Not selectable: a click on the name is a click on the row.
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&group.name)
@@ -1237,13 +1284,18 @@ pub fn render_sidebar(
                                             .strong()
                                             .color(text_bright()),
                                     )
+                                    .selectable(false)
                                     .truncate(),
                                 );
-                                ui.label(
-                                    egui::RichText::new(format!("({})", group.repos.len()))
-                                        .font(font_small())
-                                        .color(text_muted()),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("({})", group.repos.len()))
+                                            .font(font_small())
+                                            .color(text_muted()),
+                                    )
+                                    .selectable(false),
                                 );
+                                drop_response
                             },
                         );
 
@@ -1255,32 +1307,34 @@ pub fn render_sidebar(
                             is_collapsed = !is_collapsed;
                         }
 
-                        ui.allocate_ui_with_layout(
-                            vec2(right_w, ui_px(20.0)),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                let (opt_rect, opt_resp) =
-                                    ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                                paint_codicon(
-                                    ui.painter(),
-                                    opt_rect,
-                                    Codicon::Ellipsis,
-                                    text_muted(),
-                                );
-                                opt_resp.context_menu(|ui| {
-                                    if ui.button("\u{E3B4} Rename Category").clicked() {
-                                        state.editing_group = Some(group.name.clone());
-                                        state.edit_group_buffer = group.name.clone();
-                                        state.edit_group_focus = true;
-                                        crate::popup::close(ui);
-                                    }
-                                    if ui.button("\u{E4A6} Delete Category").clicked() {
-                                        group_to_delete = Some(group.name.clone());
-                                        crate::popup::close(ui);
-                                    }
-                                });
-                            },
-                        );
+                        // The `…` opens the category's menu with either button, and so does a
+                        // right click on its row.
+                        let options = ui
+                            .allocate_ui_with_layout(
+                                vec2(right_w, ui_px(20.0)),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    codicon_icon_button(
+                                        ui,
+                                        Codicon::Ellipsis,
+                                        14.0,
+                                        &format!("Category Options: {}", group.name),
+                                    )
+                                },
+                            )
+                            .inner;
+                        // Its own id: the context menu below closes its popup on a left click.
+                        egui::Popup::menu(&options)
+                            .id(options.id.with("category_menu"))
+                            .show(|ui| {
+                                category_menu(ui, state, &group.name, &mut group_to_delete);
+                            });
+                        options.context_menu(|ui| {
+                            category_menu(ui, state, &group.name, &mut group_to_delete);
+                        });
+                        row.inner.context_menu(|ui| {
+                            category_menu(ui, state, &group.name, &mut group_to_delete);
+                        });
                     }
                 });
 
@@ -1783,6 +1837,10 @@ pub fn render_sidebar(
                                         state.selected_file = Some(path.clone());
                                         requested_action = Some(SidebarAction::EditFile(path));
                                     }
+                                    RepoTreeAction::OpenExternally(path) => {
+                                        requested_action =
+                                            Some(SidebarAction::OpenFileExternally(path));
+                                    }
                                     RepoTreeAction::RevealInFolder(path) => {
                                         requested_action = Some(SidebarAction::RevealPath(path));
                                     }
@@ -2210,9 +2268,14 @@ Push:  {push}"));
                         }
 
                         let r_name_clone = r_name.clone();
+                        let remote_open = group_collapsing.is_open();
+                        // A click on the row opens or closes it, as on a branch folder; one on
+                        // its eye only hides its branches.
+                        let mut toggle_remote = false;
 
-                        let group_header = group_collapsing.show_header(ui, |ui| {
+                        let mut group_header = group_collapsing.show_header(ui, |ui| {
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui_px(20.0)), Sense::click_and_drag());
+                            let resp = crate::icons::accessible(resp, egui::Role::Button, Some(remote_open), &format!("Remote {r_name_clone}"));
                             let droppable = |payload: &crate::branch_menu::BranchDragPayload| !payload.remote;
                             if resp
                                 .dnd_hover_payload::<crate::branch_menu::BranchDragPayload>()
@@ -2263,6 +2326,8 @@ Push:  {push}"));
                             );
                             if eye_resp.clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteRemoteGroup(r_name_clone.clone()));
+                            } else if resp.clicked() && !eye_resp.hovered() {
+                                toggle_remote = true;
                             }
 
                             let show_remote_eye = all_this_remote_muted || resp.hovered() || eye_resp.hovered();
@@ -2347,6 +2412,9 @@ Push:  {push}"));
                             });
                         });
 
+                        if toggle_remote {
+                            group_header.toggle();
+                        }
                         group_header.body(|ui| {
                             if remote_branches.is_empty() {
                                 ui.horizontal_wrapped(|ui| {

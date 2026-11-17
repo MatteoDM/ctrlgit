@@ -1935,3 +1935,48 @@ fn e2e_a_commit_opens_on_its_service_and_its_message_links_its_references() {
         }
     );
 }
+
+/// A click on a remote's row in the sidebar opens and closes it, as on a branch folder or a
+/// section; a click on its eye only hides its branches (docs/reviews/PIANO_UI_2026-11-17.md,
+/// point 18).
+#[test]
+fn e2e_a_click_on_a_remote_row_opens_and_closes_it() {
+    run_isolated!("e2e_a_click_on_a_remote_row_opens_and_closes_it", |area| {
+        let (_origin, me) = origin_and_clone(area, "me");
+        fs::write(me.join("scratch.txt"), "a change\n").expect("write scratch.txt");
+        let mut d = Driver::open(&me);
+        d.settle_until_still();
+        let branch = "Remote branch origin/main";
+        assert!(d.has(branch), "open at first: {:?}", d.visible_labels());
+        let sidebar = d.app.config.sidebar_width.clamp(140.0, 600.0);
+        let row = |d: &Driver| {
+            d.target("Remote origin").unwrap_or_else(|| {
+                d.texts
+                    .iter()
+                    .find(|hit| hit.text == "origin" && hit.center.x < sidebar)
+                    .map(|hit| hit.center)
+                    .expect("the remote's row")
+            })
+        };
+        let at = row(&d);
+        d.click(at);
+        d.settle_until_still();
+        assert!(!d.has(branch), "a click closes it");
+        let at = row(&d);
+        d.click(at);
+        d.settle_until_still();
+        assert!(d.has(branch), "a second click opens it again");
+
+        // The eye at the right end of the row hides the branches and leaves it open.
+        let at = row(&d);
+        hover(&mut d, at);
+        d.click(pos2(sidebar - 20.0, at.y));
+        d.settle_until_still();
+        assert!(
+            d.app.sidebar_state.muted_branches.contains("origin/main")
+                || d.app.muted_branches.contains("origin/main"),
+            "the eye hides origin's branches"
+        );
+        assert!(d.has(branch), "and leaves the remote open");
+    });
+}
