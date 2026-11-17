@@ -12,14 +12,15 @@ impl CtrlGitApp {
         // Central View: Rebase Editor, Center-Stage Diff Viewer OR Graph Canvas
         self.render_graph_center(ui);
 
-        // Whether the commit shown is on HEAD's branch, when the rows did not tell: its walk
-        // goes on over a page appended this frame, with the map of rows the graph has just
-        // extended (the panel, drawn first, kept the answer unknown).
+        // Whether the commit shown is on HEAD's branch, when the rows did not tell: asked again
+        // over a page appended this frame, of the graph that has just extended its map of the
+        // rows, where HEAD's history goes on over the page (the panel, drawn first, kept the
+        // answer unknown).
         if let Some(repo) = &self.repo_state
             && self.inspector_state.catch_up_on_head(
                 self.graph_rows_epoch,
-                &repo.rows,
-                self.graph_state.rows_index(repo),
+                repo.rows.len(),
+                |a, d| self.graph_state.is_ancestor(repo, a, d),
             )
         {
             ui.ctx().request_repaint();
@@ -77,10 +78,12 @@ impl CtrlGitApp {
                             && self.code_search.is_none()
                             && self.range_diff.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
+                        let graph = &self.graph_state;
                         let action = render_inspector(
                             ui,
                             &mut self.inspector_state,
                             repo,
+                            &|a, d| graph.is_ancestor(repo, a, d),
                             self.commit_detail.as_ref(),
                             self.multi_commit_detail.as_ref(),
                         );

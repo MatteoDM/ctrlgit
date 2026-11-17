@@ -1702,8 +1702,9 @@ fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_rea
 }
 
 /// A history read again while a commit's details are shown comes with whether that commit is on
-/// HEAD's branch, walked on the refresh's thread: the frame that shows the new rows walks
-/// nothing, and the answer is the one walking them gives.
+/// HEAD's branch, and with the rows in HEAD's history for any other, walked on the refresh's
+/// thread: the frame that shows the new rows walks nothing, and the answer is the one walking
+/// them gives.
 #[test]
 fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
     run_isolated!(
@@ -1729,8 +1730,7 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
                 app.commit_detail.as_ref().is_some_and(|c| c.hash == shown)
             });
             d.settle();
-            let walks = d.app.inspector_state.on_head_walks;
-            assert!(walks > 0, "walked here for the first rows");
+            let walks = d.app.graph_state.ancestry.walks();
 
             let refreshes = d.app.refresh_epoch;
             load_every_commit(&mut d, |_| {});
@@ -1739,7 +1739,8 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
                 "the skewed commit read the history again"
             );
             assert_eq!(
-                d.app.inspector_state.on_head_walks, walks,
+                d.app.graph_state.ancestry.walks(),
+                walks,
                 "kept over the pages, walked on the refresh's thread for the rows read again"
             );
             let state = d.app.repo_state.as_ref().unwrap();
@@ -1757,8 +1758,8 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
 
 /// While a commit that is not in HEAD's history is shown and HEAD's history goes past the rows
 /// loaded, whether it is on HEAD's branch is unknown: each page appended goes on with the walk
-/// from where it left the rows, with the graph's map of the rows, instead of walking them all
-/// again. After each frame the answer is the one walking all the rows gives.
+/// of HEAD's history from where it left the rows, with the graph's map of the rows, instead of
+/// walking them all again. After each frame the answer is the one walking all the rows gives.
 #[test]
 fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walking_all_again() {
     run_isolated!(
@@ -1792,8 +1793,7 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
                 Some(None),
                 "unknown on the first rows"
             );
-            let walks = d.app.inspector_state.on_head_walks;
-            assert!(walks > 0, "walked here for the first rows");
+            let walks = d.app.graph_state.ancestry.walks();
 
             let refreshes = d.app.refresh_epoch;
             let mut pages = 0;
@@ -1824,7 +1824,8 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
             assert_eq!(d.app.refresh_epoch, refreshes, "only pages appended");
             assert!(pages >= 2, "{pages} pages");
             assert_eq!(
-                d.app.inspector_state.on_head_walks, walks,
+                d.app.graph_state.ancestry.walks(),
+                walks,
                 "gone on over each page with the graph's map"
             );
             let state = d.app.repo_state.as_ref().unwrap();
@@ -1834,7 +1835,6 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
                 Some(Some(false)),
                 "known once HEAD's history is all loaded"
             );
-            assert!(d.app.inspector_state.on_head_walk.is_none());
         }
     );
 }

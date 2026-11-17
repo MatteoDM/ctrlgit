@@ -502,7 +502,8 @@ fn ref_label_chip(
         }
         RefLabel::Local { branch, .. } => {
             resp.context_menu(|ui| {
-                if let Some(branch_action) = local_branch_menu(ui, repo, branch) {
+                let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);
+                if let Some(branch_action) = local_branch_menu(ui, repo, &ancestry, branch) {
                     action = Some(GraphAction::Branch(branch_action));
                 }
             });
@@ -774,8 +775,10 @@ fn remote_branch_menu(
     );
     ui.separator();
     let muted = crate::branch_menu::is_muted(repo, &rb.name);
-    let mut action = crate::branch_menu::remote_branch_menu(ui, repo, &rb.name, &rb.hash, muted)
-        .map(GraphAction::Branch);
+    let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);
+    let mut action =
+        crate::branch_menu::remote_branch_menu(ui, repo, &ancestry, &rb.name, &rb.hash, muted)
+            .map(GraphAction::Branch);
     ui.separator();
     if ui
         .button(
@@ -1454,6 +1457,9 @@ pub struct GraphCanvasState {
     pub last_row_hash: String,
     /// Row index of each commit, for keyboard navigation.
     pub hash_to_idx: HashMap<String, usize>,
+    /// Which commits are in which ones' history over the rows of [`Self::hash_to_idx`]:
+    /// [`Self::is_ancestor`].
+    pub ancestry: crate::branch_menu::Ancestry,
     pub last_repo_root: String,
     pub last_rows_len: usize,
     pub last_head: String,
@@ -1552,6 +1558,7 @@ impl Default for GraphCanvasState {
             pages_laid_out_here: 0,
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
+            ancestry: crate::branch_menu::Ancestry::default(),
             last_repo_root: String::new(),
             last_rows_len: 0,
             last_head: String::new(),
@@ -1625,6 +1632,7 @@ impl GraphCanvasState {
     pub fn invalidate_cache(&mut self) {
         // Freed on a thread: a few ms for a long history's rows.
         crate::worker::free_on_thread(std::mem::take(&mut self.layouts));
+        self.ancestry = crate::branch_menu::Ancestry::new(None, self.ancestry.walks());
         self.lanes = None;
         self.layout_ahead = None;
         self.page_ahead = None;
@@ -1678,6 +1686,23 @@ impl GraphCanvasState {
             && self.last_row_hash == last.hash
             && self.hash_to_idx.len() == repo.rows.len())
         .then_some(&self.hash_to_idx)
+    }
+
+    /// Whether `ancestor` is in `descendant`'s history over `repo`'s loaded rows:
+    /// [`crate::branch_menu::is_ancestor`]'s answer, kept in [`Self::ancestry`] while the
+    /// graph's map of the rows is theirs ([`Self::rows_index`]); otherwise walked with a map of
+    /// the rows built for it, as before the graph lays out rows appended or read again.
+    pub fn is_ancestor(&self, repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
+        match self.rows_index(repo) {
+            Some(index) => self.ancestry.is_ancestor(
+                &repo.rows,
+                repo.head.as_deref(),
+                index,
+                ancestor,
+                descendant,
+            ),
+            None => self.ancestry.walk_over(repo, ancestor, descendant),
+        }
     }
 
     pub fn update_cache(&mut self, repo: &RepoState) {
@@ -1744,6 +1769,7 @@ impl GraphCanvasState {
             };
             if extended {
                 self.max_lanes = self.max_lanes.max(max_lanes);
+                self.ancestry.rows_appended();
                 self.hash_to_idx.extend(
                     repo.rows[laid_out..]
                         .iter()
@@ -1763,6 +1789,8 @@ impl GraphCanvasState {
                 self.lanes = Some(full.lanes);
                 self.max_lanes = full.max_lanes;
                 self.layouts = full.layouts;
+                self.ancestry =
+                    crate::branch_menu::Ancestry::new(full.head_reachable, self.ancestry.walks());
                 // The index of the rows replaced is freed on a thread: 25 ms on 280 000 rows.
                 let replaced = std::mem::replace(&mut self.hash_to_idx, full.hash_to_idx);
                 crate::worker::free_on_thread(replaced);
@@ -2865,7 +2893,7 @@ pub fn render_graph_canvas(
                                 // Checked out and not behind it, there is nothing to check out or align.
                                 let nothing_to_align = repo.branch.as_deref() == Some(short_name)
                                     && repo.head.as_deref().is_some_and(|head| {
-                                        crate::branch_menu::is_ancestor(repo, &rb.hash, head) == Some(true)
+                                        state.is_ancestor(repo, &rb.hash, head) == Some(true)
                                     });
                                 if nothing_to_align {
                                 } else if local_exists {
@@ -2956,7 +2984,7 @@ pub fn render_graph_canvas(
                     if let Some(ref current) = repo.branch {
                         // Only where the branch is behind the commit: diverged, `--ff-only` refuses.
                         let can_fast_forward = repo.head.as_deref().is_some_and(|head| {
-                            head != row.hash && crate::branch_menu::is_ancestor(repo, head, &row.hash) != Some(false)
+                            head != row.hash && state.is_ancestor(repo, head, &row.hash) != Some(false)
                         });
                         if can_fast_forward
                             && ui.button(format!("\u{E6A6} Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
@@ -2968,7 +2996,7 @@ pub fn render_graph_canvas(
                             for rb in r_branches {
                                 let short_name = if let Some(idx) = rb.name.find('/') { &rb.name[idx + 1..] } else { &rb.name };
                                 let ahead_of_branch = repo.head.as_deref().is_some_and(|head| {
-                                    head != rb.hash && crate::branch_menu::is_ancestor(repo, head, &rb.hash) != Some(false)
+                                    head != rb.hash && state.is_ancestor(repo, head, &rb.hash) != Some(false)
                                 });
                                 if short_name == current
                                     && ahead_of_branch
@@ -2996,7 +3024,7 @@ pub fn render_graph_canvas(
                     }
                     let on_branch = repo.branch.is_some()
                         && repo.head.as_deref().is_some_and(|head| {
-                            crate::branch_menu::is_ancestor(repo, &row.hash, head) != Some(false)
+                            state.is_ancestor(repo, &row.hash, head) != Some(false)
                         });
                     let selected_on_branch: Vec<String> = if is_selected && selected_hashes.len() > 1 {
                         selected_hashes
@@ -3005,7 +3033,7 @@ pub fn render_graph_canvas(
                                 hash.as_str() != "WORKTREE"
                                     && repo.branch.is_some()
                                     && repo.head.as_deref().is_some_and(|head| {
-                                        crate::branch_menu::is_ancestor(repo, hash, head) != Some(false)
+                                        state.is_ancestor(repo, hash, head) != Some(false)
                                     })
                             })
                             .cloned()
@@ -3081,7 +3109,7 @@ pub fn render_graph_canvas(
                     let contained = repo
                         .head
                         .as_deref()
-                        .is_some_and(|head| crate::branch_menu::is_ancestor(repo, &row.hash, head) == Some(true));
+                        .is_some_and(|head| state.is_ancestor(repo, &row.hash, head) == Some(true));
                     if let Some(ref current) = repo.branch
                         && !contained
                     {
@@ -4363,5 +4391,82 @@ mod tests {
             .collect();
         assert!(branch_names.contains(&"main"));
         assert!(branch_names.contains(&"feature/new"));
+    }
+
+    #[test]
+    fn the_graphs_answers_follow_the_rows_appended_read_again_and_head() {
+        let row = |hash: &str, parents: &[&str]| Row {
+            hash: hash.to_string(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            description: String::new(),
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: vec![],
+                bottom: vec![],
+            },
+        };
+        let hashes = ["a", "b", "c", "d", "x", "y"];
+        // Every pair gives what walking the rows gives.
+        let check = |state: &GraphCanvasState, repo: &RepoState, when: &str| {
+            for ancestor in hashes {
+                for descendant in hashes {
+                    assert_eq!(
+                        state.is_ancestor(repo, ancestor, descendant),
+                        crate::branch_menu::is_ancestor(repo, ancestor, descendant),
+                        "{ancestor} from {descendant}, {when}"
+                    );
+                }
+            }
+        };
+        // HEAD `c` on `b`, `d` a side branch off `a`; the first page ends on `b`, whose parent
+        // `x` is on the next one.
+        let mut repo = RepoState {
+            root: "/repo".to_string(),
+            head: Some("c".to_string()),
+            branch: Some("main".to_string()),
+            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["x"])],
+            ..Default::default()
+        };
+        let mut state = GraphCanvasState::default();
+        state.update_cache(&repo);
+        assert!(state.rows_index(&repo).is_some());
+        check(&state, &repo, "first page");
+        let walks = state.ancestry.walks();
+        check(&state, &repo, "asked again");
+        assert_eq!(state.ancestry.walks(), walks, "kept for these rows");
+
+        // A page appended: walked with a map of the rows until the graph has laid it out, then
+        // the graph's answers again, over all the rows.
+        repo.rows.extend([row("x", &["a"]), row("a", &[])]);
+        assert!(state.rows_index(&repo).is_none());
+        check(&state, &repo, "page not laid out yet");
+        state.update_cache(&repo);
+        assert!(state.rows_index(&repo).is_some());
+        check(&state, &repo, "page laid out");
+
+        // HEAD moved to `d` over the same rows.
+        repo.head = Some("d".to_string());
+        check(&state, &repo, "HEAD moved, not laid out yet");
+        state.update_cache(&repo);
+        check(&state, &repo, "HEAD moved");
+
+        // Rows read again with as many rows and the same last one, other parents (`b` on `d`):
+        // the app invalidates the graph's cache, as for any state read again.
+        repo.rows = vec![
+            row("c", &["b"]),
+            row("d", &["a"]),
+            row("b", &["d"]),
+            row("x", &["y"]),
+            row("a", &[]),
+        ];
+        state.invalidate_cache();
+        check(&state, &repo, "read again, not laid out yet");
+        state.update_cache(&repo);
+        check(&state, &repo, "read again");
     }
 }

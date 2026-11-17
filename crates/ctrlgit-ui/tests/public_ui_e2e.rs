@@ -427,8 +427,15 @@ fn app_panels_settings_and_modals_render_headlessly() {
     }
 
     frame(&ctx, |ui| {
-        let _ = render_sidebar(ui, &mut sidebar, &repo, &mut config);
-        let _ = render_inspector(ui, &mut inspector, &repo, None, Some(&multi_detail));
+        let _ = render_sidebar(ui, &mut sidebar, &repo, &|_, _| None, &mut config);
+        let _ = render_inspector(
+            ui,
+            &mut inspector,
+            &repo,
+            &|_, _| None,
+            None,
+            Some(&multi_detail),
+        );
         render_console_drawer(ui, &mut console);
         render_settings_sidebar(ui, &mut settings, &mut config);
         for category in SettingsCategory::all() {
@@ -498,7 +505,7 @@ fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
                 ..Default::default()
             },
             |ui| {
-                let _ = render_sidebar(ui, &mut sidebar, &repo, &mut config);
+                let _ = render_sidebar(ui, &mut sidebar, &repo, &|_, _| None, &mut config);
             },
         );
         let rendered_text: Vec<_> = output

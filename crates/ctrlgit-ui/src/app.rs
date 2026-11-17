@@ -4230,9 +4230,15 @@ impl eframe::App for CtrlGitApp {
                             && self.code_search.is_none()
                             && self.range_diff.is_none()
                             && !egui::Popup::is_any_open(ui.ctx());
-                        if let Some(action) =
-                            render_sidebar(ui, &mut self.sidebar_state, repo, &mut self.config)
-                        {
+                        let graph = &self.graph_state;
+                        let ancestry = |a: &str, d: &str| graph.is_ancestor(repo, a, d);
+                        if let Some(action) = render_sidebar(
+                            ui,
+                            &mut self.sidebar_state,
+                            repo,
+                            &ancestry,
+                            &mut self.config,
+                        ) {
                             self.dispatch_sidebar_action(ui.ctx(), action, &mut next_open_repo);
                         }
                     } else if self.is_refreshing {

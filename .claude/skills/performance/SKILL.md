@@ -316,6 +316,7 @@ machine, after the work that introduced this skill:
 | graph of 300 000 Linux kernel commits (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=300000`, Linux): heap / worst frame while loading | 0.5 GB / 22 ms (was 10.8 GB, every row's lanes kept whole, / 5.4 s, a copy of every open lane's hash on every row; then 4.0 s, a full re-layout after a `Reload` on the UI thread; then 273 ms, the old rows freed and the new ones walked there) |
 | the same 300 000 rows, loaded by scrolling to the end with a commit selected: frames of 100 ms or more, worst frame / time to the end (Linux) | 0, 22 ms / 44 s (was 5, 0.9 s in all, up to 273 ms: the frames of a `Reload` freed the old rows and walked the new ones for "on HEAD's branch" on the UI thread; before that 209, 28.6 s / 89 s: each page walked the whole history again for the details panel's "on HEAD's branch" (`inspector::on_head`), and was laid out on the UI thread, up to 10 ms a page) |
 | the same, with the graph search open (`CTRLGIT_BENCH_SEARCH=fix`): frames of 100 ms or more / worst frame / time to the end (Linux) | 0 / 20-44 ms / 44-45 s, heap peak 788-892 MB over six runs (was 174-190, 24-26 s in all / 160-185 ms / 89-91 s: with the first hit shown, a commit not known to be on HEAD's branch, each page walked the whole loaded history again for the details panel's "on HEAD's branch", 85-155 ms a page past 190 000 rows, heap peak 790-850 MB; before that 372, 67 s / 381 ms / 122 s: each page searched every loaded row again, up to 100 ms, and a `Reload` searched them on the UI thread) |
+| the same 300 000 rows, 240 000 rows deep: the arrow key, every frame / until the details are drawn; a commit's context menu held open, a frame (Linux) | 8.6-8.7 ms / 12.4-12.9 ms; 5.5-5.9 ms (was 52-55 ms / 56-59 ms: the details panel walked the rows for each commit selected, `inspector::on_head`; 172-181 ms: the menu asked `is_ancestor` three times a frame, each a map of every row and a walk) |
 | `bench-hist` (200 001 commits in a line) with the graph search open (`module 7`): worst frame while loading / time to the end (Linux) | 11 ms / 7 s (was 80 ms / 23 s) |
 | the same 300 000 rows: a jump between 30% and 60% / scrolling 3 rows a frame, median (max) | 4.7 ms / 3.3 ms (5.7 ms) (was 4.0 ms / 3.1 ms (4.5 ms) with the rows' lanes kept whole: the rows in view are now rebuilt from a checkpoint) |
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
@@ -358,7 +359,8 @@ prints before committing.
   the test binary's counting allocator makes allocating threads wait on one atomic.
 
 - **A full refresh brings what the frame that shows it would compute**: the refresh's thread
-  also walks the new rows for the details panel's "on HEAD's branch" and searches them for the
+  also walks the new rows from HEAD (`branch_menu::Reachable`, handed to the graph with the
+  layout: the details panel's and the menus' "on HEAD's branch") and searches them for the
   graph search, beside the layout (`refresh::RefreshAhead`, each answer taken only for the rows,
   commit and query it was found for), and what the new state replaces is freed on a thread
   (`worker::free_on_thread`: 88 ms for 283 000 kernel rows, 25 ms for their hash index). A walk
@@ -366,19 +368,27 @@ prints before committing.
   a map of its own: 26 MB more at once otherwise, while the old rows are still alive. Pages
   appended are searched alone (`graph_search_rows_appended`).
 
-- **Work on rows appended goes on from where it stopped**: an unknown "on HEAD's branch" keeps
-  its walk (`branch_menu::AncestryWalk`: a flag per row visited, 300 KB on 300 000 rows, and
-  the commits it could not find) and goes on over each page with the graph's own map of the
-  rows (`GraphCanvasState::rows_index`, after the graph is drawn: `catch_up_on_head`), instead
-  of walking every row again; its answer is the one a walk of all the rows gives, tested on
-  generated histories paged at random. Do the same for any answer over the rows that a page
-  appended can only extend.
+- **Work on rows appended goes on from where it stopped**: the rows reachable from HEAD
+  (`branch_menu::Reachable`: a flag per row, 300 KB on 300 000 rows, and the commits reached
+  past the rows) go on over each page from those commits with the graph's own map of the rows
+  (`GraphCanvasState::rows_index`), instead of walking every row again; their answers are the
+  ones a walk of all the rows gives, tested on generated histories paged at random. Do the
+  same for any answer over the rows that a page appended can only extend.
 
-Known remaining costs worth attacking next: the first walk for a newly selected commit off
-HEAD's branch still builds a map of every row on the UI thread (`AncestryWalk::over`, as
-`is_ancestor` does: one frame per newly selected commit, of the order of the 85-155 ms the
-per-page walk took past 190 000 kernel rows, not measured since; the graph's `rows_index`
-could serve it, but the details panel is drawn before the graph); the heap figures of `bench_graph` on the kernel vary by about 60 MB
+- **An answer over the whole history is found once, not per frame or per click**: whether a
+  commit is in another's history (`GraphCanvasState::is_ancestor`) is a lookup in HEAD's
+  reachable rows, or a walk with the graph's map kept per pair for the rows held
+  (`branch_menu::Ancestry`), asked only while that map is the rows'; menus drawn every frame
+  they are open, and the details panel on each commit selected, ask it. Anything a menu or a
+  panel shows that depends on the whole history goes through such a cache, never a walk in the
+  draw code.
+
+Known remaining costs worth attacking next: the first question of a pair other than "in
+HEAD's history" after the rows change walks them once with the graph's map (a commit's menu
+240 000 rows deep in the kernel: one 21 ms frame when it opens, then 6 ms); HEAD's reachable
+rows are walked on the UI thread once when no refresh brought them (a cached tab shown again,
+rows laid out here; not measured); with the arrow keys deep in the kernel each frame takes
+8.6 ms against 1.7 ms near the top, cause not looked into; the heap figures of `bench_graph` on the kernel vary by about 60 MB
 between identical runs (peak 781-845 MB, end 484-548 MB), compare several runs; and
 the graph's rows themselves
 stay in memory (about 0.9 KB a row of strings, structs and the hash index on the kernel); the sidebar still visits every row of its open
@@ -388,10 +398,7 @@ filter shows no row, 0.5 ms on GIMP's 1 400 refs — `bench_sidebar`; accepted a
 review, the fix is keeping the lowercased names and built trees until the refs or the filter
 change); the working changes as a tree compare the whole list each frame to know
 whether to build the tree again (0.7 ms with 50 000 files); Ctrl+P searches all the files on each
-key (33 ms with 80 000); the graph keeps a line of each commit's description (at most 200 bytes), read with the log: 4% on loading 30 000 commits (565 → 590 ms) and 0.8 MB more without bodies, what the rows show; selecting a commit walks the loaded rows once to tell whether it is
-on HEAD's branch (`branch_menu::is_ancestor`, a map of every row: one 17 ms frame per newly
-selected commit on 50 000 rows, cached after it; the branch menus and drop menu still ask it
-every frame they are open); syntax colours cost about 0.9 s of a core per
+key (33 ms with 80 000); the graph keeps a line of each commit's description (at most 200 bytes), read with the log: 4% on loading 30 000 commits (565 → 590 ms) and 0.8 MB more without bodies, what the rows show; syntax colours cost about 0.9 s of a core per
 10 000 lines (syntect with the pure Rust regex engine, chosen to build without C on every
 platform), split over the cores for long documents but read again from the top on every edit
 in the file editor (no reuse of the states of the lines above the edit); with `diff.algorithm=histogram` (in the user's

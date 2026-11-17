@@ -513,20 +513,20 @@ pub(super) fn lay_out_page(
 
 /// What the refresh's thread works out from a whole state read again, so that the frame that
 /// shows it does not: on 300 000 rows of the Linux kernel, laying the graph out takes seconds
-/// and finding whether the commit shown is on HEAD's branch 60-145 ms.
+/// and finding whether a commit is on HEAD's branch 55-145 ms.
 #[derive(Default)]
 pub struct RefreshAhead {
     /// The graph's rows laid out: the canvas takes this layout instead of laying out every row
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
     pub layout: Option<crate::graph::full_layout::FullLayout>,
-    /// (commit, HEAD, the walk giving [`crate::branch_menu::is_ancestor`]'s answer) over the
-    /// new rows, for the commit whose details were shown when the refresh started: the details
-    /// panel's "on HEAD's branch" for those rows (`InspectorState::cached_on_head`), and the
-    /// walk to go on with over the pages appended to them while it is unknown. `None` when no
-    /// commit was shown, the panel would not ask (no branch checked out, no HEAD), or the walk
-    /// failed: the panel then walks itself, as for any other commit.
-    pub on_head: Option<(String, String, crate::branch_menu::AncestryWalk)>,
+    /// (commit, HEAD, [`crate::branch_menu::is_ancestor`]'s answer) over the new rows, for the
+    /// commit whose details were shown when the refresh started: the details panel's "on
+    /// HEAD's branch" for those rows (`InspectorState::cached_on_head`), found in the rows
+    /// reachable from HEAD that the layout carries ([`crate::graph::full_layout::FullLayout::head_reachable`]).
+    /// `None` when no commit was shown, the panel would not ask (no branch checked out, no
+    /// HEAD), or the walk failed: the panel then asks the graph, as for any other commit.
+    pub on_head: Option<(String, String, Option<bool>)>,
     /// (query, hits) of the graph search among the new rows, for the query searched (open,
     /// funnel off) when the refresh started: what `update_graph_search` finds for them, 80-160
     /// ms on the UI thread on 120 000-285 000 kernel rows.
@@ -534,8 +534,8 @@ pub struct RefreshAhead {
 }
 
 /// [`RefreshAhead`] for what a refresh read, `shown` the commit whose details are shown and
-/// `search` the graph search's lowercased query. The walk and the search run beside the
-/// layout, which takes longer, so the state comes no later.
+/// `search` the graph search's lowercased query. The walk of HEAD's history and the search run
+/// beside the layout, which takes longer, so the state comes no later.
 pub(super) fn read_ahead(
     res: &Option<(RefreshOutcome, RefreshCursor)>,
     shown: Option<&str>,
@@ -546,27 +546,28 @@ pub(super) fn read_ahead(
     };
     use crate::graph::full_layout::{FullLayout, LayoutInputs};
     let state: &RepoState = state;
-    let asked = shown
-        .filter(|_| state.branch.is_some())
-        .zip(state.head.as_deref());
     // The rows' index first: the walk looks commits up in it while the rows are laid out,
     // instead of building a map of every row of its own beside the old and new rows.
     let index = repo_work::run_caught(|| FullLayout::index_of(&state.rows)).ok();
-    let (laid_out, on_head, search) = std::thread::scope(|scope| {
-        let walk = asked.zip(index.as_ref()).and_then(|((hash, head), index)| {
-            std::thread::Builder::new()
-                .name("ctrlgit-bg-on-head".into())
-                .spawn_scoped(scope, move || {
-                    repo_work::run_caught(|| {
-                        crate::branch_menu::AncestryWalk::new(&state.rows, hash, head, |hash| {
-                            index.get(hash).copied()
+    let (laid_out, reachable, search) = std::thread::scope(|scope| {
+        // The rows in HEAD's history, for the graph to tell whether any commit is.
+        let walk = state
+            .head
+            .as_deref()
+            .zip(index.as_ref())
+            .and_then(|(head, index)| {
+                std::thread::Builder::new()
+                    .name("ctrlgit-bg-on-head".into())
+                    .spawn_scoped(scope, move || {
+                        repo_work::run_caught(|| {
+                            crate::branch_menu::Reachable::new(&state.rows, head, |hash| {
+                                index.get(hash).copied()
+                            })
                         })
+                        .ok()
                     })
                     .ok()
-                    .map(|walk| (hash.to_string(), head.to_string(), walk))
-                })
-                .ok()
-        });
+            });
         let found = search.and_then(|query| {
             std::thread::Builder::new()
                 .name("ctrlgit-bg-search".into())
@@ -586,8 +587,18 @@ pub(super) fn read_ahead(
             found.and_then(|found| found.join().ok().flatten()),
         )
     });
+    let on_head = shown
+        .filter(|_| state.branch.is_some())
+        .zip(state.head.as_deref())
+        .zip(reachable.as_ref().zip(index.as_ref()))
+        .and_then(|((hash, head), (reachable, index))| {
+            let answer =
+                reachable.is_ancestor(&state.rows, hash, |hash| index.get(hash).copied())?;
+            Some((hash.to_string(), head.to_string(), answer))
+        });
     let layout = laid_out.zip(index).map(|(mut layout, index)| {
         layout.hash_to_idx = index;
+        layout.head_reachable = reachable;
         layout
     });
     RefreshAhead {
@@ -643,10 +654,15 @@ mod tests {
         let res = full(state());
         for (shown, answer) in [("a", Some(true)), ("d", None), ("c", Some(true))] {
             let ahead = read_ahead(&res, Some(shown), None);
-            let (hash, head, walk) = ahead.on_head.as_ref().expect("walked");
+            let (hash, head, found) = ahead.on_head.as_ref().expect("walked");
             assert_eq!((hash.as_str(), head.as_str()), (shown, "c"));
-            assert_eq!(walk.answer(), answer, "{shown}");
-            assert!(walk.is_for(shown, "c"));
+            assert_eq!(*found, answer, "{shown}");
+            // The rows in HEAD's history go with the layout, for the graph's answers.
+            let reachable = ahead
+                .layout
+                .as_ref()
+                .and_then(|l| l.head_reachable.as_ref());
+            assert!(reachable.is_some_and(|r| r.is_from("c") && r.rows_walked() == 4));
             let Some((RefreshOutcome::Full(state), _)) = &res else {
                 unreachable!()
             };

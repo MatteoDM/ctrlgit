@@ -46,6 +46,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   commits. It now goes on from where the previous page left it, over the new commits only,
   with the same answer. Loading 300 000 kernel commits with the graph search open went from
   174-190 frames of 100 ms or more (about 25 s in all) to none, and from 90 s to 45 s.
+- **Menus and the arrow keys no longer stutter deep in a long history.** A commit's context
+  menu in the graph, the branch menus and the branch drop menu asked on every frame they were
+  open whether commits are in each other's history, walking the whole loaded history each time:
+  about 175 ms a frame with a commit's menu open 240 000 commits deep in the Linux kernel.
+  Selecting a commit there walked it again for the details panel, about 55 ms a commit with
+  the arrow keys. The graph now keeps these answers for the commits loaded, and finds the
+  commits in the checked-out branch's history once, in the background with the history, so
+  each is a lookup: the menu's frames take 6 ms and each arrow key 9 ms, with the same entries
+  and details as before.
 
 ## [0.22.0] - 2026-11-16
 

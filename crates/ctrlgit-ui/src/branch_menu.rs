@@ -6,6 +6,7 @@ use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::{Branch, RepoState, Row, Scope};
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// What is carried while a branch label or sidebar row is dragged.
@@ -262,11 +263,7 @@ impl AncestryWalk {
 
     /// [`Self::new`] looking rows up through a map of them built for this walk.
     pub fn over(rows: &[Row], ancestor: &str, descendant: &str) -> Self {
-        let index: HashMap<&str, usize> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.hash.as_str(), i))
-            .collect();
+        let index = index_of(rows);
         Self::new(rows, ancestor, descendant, |hash| index.get(hash).copied())
     }
 
@@ -328,6 +325,223 @@ impl AncestryWalk {
     }
 }
 
+/// The rows in a commit's history (HEAD's), as [`is_ancestor`]'s walk from it reaches them:
+/// walked once, and gone on over the rows appended like an [`AncestryWalk`], so that whether
+/// any commit is in that history is a lookup ([`Self::is_ancestor`]) instead of a walk of the
+/// rows. The details panel asks it of each commit selected: 55-60 ms a commit 240 000 rows
+/// deep in the Linux kernel when each was walked. A row's flag: 300 KB on 300 000 rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reachable {
+    from: String,
+    /// The rows walked, by row, set for those reached: their number is how many rows the walk
+    /// has seen.
+    reached: Vec<bool>,
+    /// The commits reached that the rows walked do not hold, sorted: where the walk goes on.
+    missing: Vec<String>,
+}
+
+impl Reachable {
+    /// The rows of `rows` reachable from `from`, `find` giving a commit's row (checked against
+    /// the row's hash).
+    pub fn new(rows: &[Row], from: &str, find: impl Fn(&str) -> Option<usize>) -> Self {
+        let mut reachable = Self {
+            from: from.to_string(),
+            reached: Vec::new(),
+            missing: vec![from.to_string()],
+        };
+        reachable.go_on(rows, find);
+        reachable
+    }
+
+    /// [`Self::new`] looking rows up through a map of them built for this walk.
+    pub fn over(rows: &[Row], from: &str) -> Self {
+        let index = index_of(rows);
+        Self::new(rows, from, |hash| index.get(hash).copied())
+    }
+
+    pub fn is_from(&self, from: &str) -> bool {
+        self.from == from
+    }
+
+    /// How many rows the walk has gone over.
+    pub fn rows_walked(&self) -> usize {
+        self.reached.len()
+    }
+
+    /// Goes on over `rows`, the rows walked with others appended, from the commits it could
+    /// not find: what is past them. Only the rows it had not reached are walked.
+    pub fn go_on(&mut self, rows: &[Row], find: impl Fn(&str) -> Option<usize>) {
+        if self.missing.is_empty() {
+            // Every commit reached is in the rows walked: no row appended is reached.
+            self.reached.resize(rows.len(), false);
+            return;
+        }
+        self.reached.resize(rows.len(), false);
+        let from = std::mem::take(&mut self.missing);
+        let mut stack: Vec<&str> = from.iter().map(String::as_str).collect();
+        let mut missing: Vec<&str> = Vec::new();
+        while let Some(hash) = stack.pop() {
+            let Some(i) = find(hash).filter(|&i| rows.get(i).is_some_and(|row| row.hash == hash))
+            else {
+                missing.push(hash);
+                continue;
+            };
+            if std::mem::replace(&mut self.reached[i], true) {
+                continue;
+            }
+            stack.extend(rows[i].parents.iter().map(String::as_str));
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        self.missing = missing.into_iter().map(str::to_string).collect();
+    }
+
+    /// [`is_ancestor`]`(ancestor, from)` over `rows`, the rows walked with any others appended,
+    /// `find` giving a commit's row as for the walk. `None` when only the rows not walked yet
+    /// can tell ([`Self::go_on`] first): a commit reached is in the history of `from`
+    /// whatever is appended, one not reached is not only once every commit reached is in the
+    /// rows walked.
+    pub fn is_ancestor(
+        &self,
+        rows: &[Row],
+        ancestor: &str,
+        find: impl Fn(&str) -> Option<usize>,
+    ) -> Option<Option<bool>> {
+        let reached = ancestor == self.from
+            || find(ancestor)
+                .filter(|&i| rows.get(i).is_some_and(|row| row.hash == ancestor))
+                .is_some_and(|i| self.reached.get(i) == Some(&true))
+            || self
+                .missing
+                .binary_search_by(|hash| hash.as_str().cmp(ancestor))
+                .is_ok();
+        if reached {
+            Some(Some(true))
+        } else if self.missing.is_empty() {
+            // Nothing reached is past the rows walked, nor past any row appended to them.
+            Some(Some(false))
+        } else {
+            (self.reached.len() == rows.len()).then_some(None)
+        }
+    }
+}
+
+/// [`is_ancestor`]'s answers over the rows the graph holds, kept beside its map of them
+/// (`GraphCanvasState::is_ancestor`, which asks only while that map is the rows'): the menus
+/// that ask them are drawn every frame they are open, some once per branch, and the details
+/// panel asks it of each commit selected, while a walk with a map of the rows built for it
+/// takes 55-155 ms on 120 000-300 000 kernel rows. Whether a commit is in HEAD's history is a
+/// lookup in the rows reachable from HEAD ([`Reachable`]: found by the refresh's thread beside
+/// the layout, or here once, and gone on over the pages appended); any other pair is walked
+/// with the graph's map once for the rows held, at most [`Self::MAX_ANSWERS`] answers kept.
+#[derive(Debug, Default)]
+pub struct Ancestry {
+    head: RefCell<Option<Reachable>>,
+    /// By descendant, then ancestor.
+    answers: RefCell<HashMap<String, HashMap<String, Option<bool>>>>,
+    kept: Cell<usize>,
+    /// How many walks started from scratch over the rows on this thread (not counting a
+    /// [`Reachable`] going on over rows appended): what the tests watch.
+    walks: Cell<usize>,
+}
+
+impl Ancestry {
+    pub const MAX_ANSWERS: usize = 10_000;
+
+    /// For rows read again, `head` being the rows reachable from their HEAD when the
+    /// refresh's thread found them.
+    pub fn new(head: Option<Reachable>, walks: usize) -> Self {
+        Self {
+            head: RefCell::new(head),
+            walks: Cell::new(walks),
+            ..Self::default()
+        }
+    }
+
+    /// Rows were appended to the ones answered for: an answer may change (one that the rows
+    /// could not tell), the rows reachable from HEAD go on over them when next asked.
+    pub fn rows_appended(&mut self) {
+        self.answers.get_mut().clear();
+        self.kept.set(0);
+    }
+
+    pub fn walks(&self) -> usize {
+        self.walks.get()
+    }
+
+    /// [`is_ancestor`] itself, with a map of the rows built for it, counted with the walks:
+    /// for rows the graph has no map of yet.
+    pub fn walk_over(&self, repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
+        if ancestor != descendant {
+            self.walks.set(self.walks.get() + 1);
+        }
+        is_ancestor(repo, ancestor, descendant)
+    }
+
+    /// [`is_ancestor`] over `rows`, `index` holding each of their row, `head` their HEAD.
+    pub fn is_ancestor(
+        &self,
+        rows: &[Row],
+        head: Option<&str>,
+        index: &HashMap<String, usize>,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Option<bool> {
+        if ancestor == descendant {
+            return Some(true);
+        }
+        let find = |hash: &str| index.get(hash).copied();
+        if head == Some(descendant) {
+            let mut kept = self.head.borrow_mut();
+            let reachable = match kept
+                .as_mut()
+                .filter(|r| r.is_from(descendant) && r.rows_walked() <= rows.len())
+            {
+                Some(reachable) => reachable,
+                None => {
+                    self.walks.set(self.walks.get() + 1);
+                    kept.insert(Reachable::new(rows, descendant, find))
+                }
+            };
+            if reachable.rows_walked() < rows.len() {
+                reachable.go_on(rows, find);
+            }
+            if let Some(answer) = reachable.is_ancestor(rows, ancestor, find) {
+                return answer;
+            }
+        }
+        if let Some(answer) = self
+            .answers
+            .borrow()
+            .get(descendant)
+            .and_then(|answers| answers.get(ancestor))
+        {
+            return *answer;
+        }
+        self.walks.set(self.walks.get() + 1);
+        let answer = AncestryWalk::new(rows, ancestor, descendant, find).answer();
+        let mut answers = self.answers.borrow_mut();
+        if self.kept.get() >= Self::MAX_ANSWERS {
+            answers.clear();
+            self.kept.set(0);
+        }
+        answers
+            .entry(descendant.to_string())
+            .or_default()
+            .insert(ancestor.to_string(), answer);
+        self.kept.set(self.kept.get() + 1);
+        answer
+    }
+}
+
+/// Each of `rows`' row by hash, for a walk that has no index of the rows at hand.
+fn index_of(rows: &[Row]) -> HashMap<&str, usize> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| (row.hash.as_str(), i))
+        .collect()
+}
+
 /// The local branch that tracks remote branch `remote_name` (`origin/feat`) and points elsewhere:
 /// the one "Reset Local to Here" moves.
 pub fn local_to_reset<'a>(repo: &'a RepoState, remote_name: &str) -> Option<&'a Branch> {
@@ -362,6 +576,7 @@ pub fn has_forge_remote(repo: &RepoState) -> bool {
 pub fn remote_branch_menu(
     ui: &mut Ui,
     repo: &RepoState,
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     name: &str,
     hash: &str,
     muted: bool,
@@ -402,8 +617,8 @@ pub fn remote_branch_menu(
         );
     }
     if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
-        let behind = head != hash && is_ancestor(repo, head, hash) != Some(false);
-        let contained = is_ancestor(repo, hash, head) == Some(true);
+        let behind = head != hash && ancestry(head, hash) != Some(false);
+        let contained = ancestry(hash, head) == Some(true);
         if behind {
             item(
                 ui,
@@ -513,6 +728,7 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
 /// The actions that make sense after dropping `source` on branch or target `target`.
 pub fn drop_menu_for(
     repo: &RepoState,
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     source: &BranchDragPayload,
     target: &str,
     pos: Pos2,
@@ -601,8 +817,8 @@ pub fn drop_menu_for(
     };
 
     let (s, t) = (source.name.clone(), target.to_string());
-    let target_behind = is_ancestor(repo, target_hash, source_hash);
-    let source_merged = is_ancestor(repo, source_hash, target_hash);
+    let target_behind = ancestry(target_hash, source_hash);
+    let source_merged = ancestry(source_hash, target_hash);
 
     // Sub-case A: Local branch dropped onto Remote branch (Integration & Push operations)
     if !source.remote && target_is_remote {
@@ -1063,7 +1279,12 @@ pub fn is_stash_muted(repo: &RepoState, stash_ref: &str, stash_hash: &str) -> bo
 }
 
 /// The right-click menu of local branch `branch`, with the actions that apply to it now.
-pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<BranchAction> {
+pub fn local_branch_menu(
+    ui: &mut Ui,
+    repo: &RepoState,
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
+    branch: &Branch,
+) -> Option<BranchAction> {
     let mut action = None;
     let mut preview_action = None;
     let name = &branch.name;
@@ -1119,8 +1340,8 @@ pub fn local_branch_menu(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Opti
             BranchAction::Checkout(name.clone()),
         );
         if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
-            let current_behind = is_ancestor(repo, head, &branch.hash);
-            let merged = is_ancestor(repo, &branch.hash, head);
+            let current_behind = ancestry(head, &branch.hash);
+            let merged = ancestry(&branch.hash, head);
             if current_behind != Some(false) && head != branch.hash {
                 item(
                     ui,
@@ -1542,6 +1763,208 @@ mod tests {
         }
     }
 
+    /// Histories of `count` commits with merges, parents listed before their children (clock
+    /// skew), parents past the rows (a history loaded in part) and parents listed twice; a
+    /// commit listed again at the end when `again`. The hashes asked about: every commit, two
+    /// past the rows, and one never named.
+    fn generated_history(
+        next: &mut impl FnMut(usize) -> usize,
+        count: usize,
+        again: bool,
+    ) -> (Vec<Row>, Vec<String>) {
+        let mut rows: Vec<Row> = (0..count)
+            .map(|i| {
+                let parents = (0..next(3))
+                    .map(|_| match next(20) {
+                        0 => format!("past{}", next(3)),
+                        1 => format!("c{}", i.saturating_sub(1 + next(5))),
+                        _ => format!("c{}", (i + 1 + next(30)).min(count + 2)),
+                    })
+                    .collect::<Vec<_>>();
+                let mut row = repo().rows[0].clone();
+                row.hash = format!("c{i}");
+                row.parents = parents;
+                row
+            })
+            .collect();
+        if again {
+            let again = rows[next(count)].clone();
+            rows.push(again);
+        }
+        let hashes = (0..count + 3)
+            .map(|i| format!("c{i}"))
+            .chain(["past1".to_string(), "nowhere".to_string()])
+            .collect();
+        (rows, hashes)
+    }
+
+    fn xorshift(mut seed: u64) -> impl FnMut(usize) -> usize {
+        move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        }
+    }
+
+    #[test]
+    fn the_rows_reachable_from_a_commit_answer_as_is_ancestor() {
+        // Every commit (and some not in the rows) as HEAD, every other as the one asked about:
+        // a lookup in the rows reachable from HEAD gives what walking from it gives, whether
+        // they are found with an index of the rows or a map of their own, a commit listed
+        // twice included.
+        let mut next = xorshift(0x5851_f42d_4c95_7f2d);
+        for round in 0..40 {
+            let (rows, hashes) = generated_history(&mut next, 80, round % 2 == 0);
+            let repo = RepoState {
+                rows,
+                ..RepoState::default()
+            };
+            let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+            let find = |hash: &str| index.get(hash).copied();
+            for from in &hashes {
+                let reachable = Reachable::new(&repo.rows, from, find);
+                assert_eq!(reachable, Reachable::over(&repo.rows, from));
+                assert!(reachable.is_from(from));
+                assert_eq!(reachable.rows_walked(), repo.rows.len());
+                for ancestor in &hashes {
+                    assert_eq!(
+                        reachable.is_ancestor(&repo.rows, ancestor, find),
+                        Some(is_ancestor(&repo, ancestor, from)),
+                        "{ancestor} from {from}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_reachable_gone_on_over_each_page_answer_as_is_ancestor_over_the_rows_so_far() {
+        // Histories loaded in pages of random sizes, each commit once (as the graph's map of
+        // the rows must hold them for the panel and menus to use it): after each page, the
+        // rows reachable from HEAD found on the first page and gone on over each one answer
+        // what `is_ancestor` over the rows so far answers; before going on over a page, an
+        // answer they give is already that one.
+        let mut next = xorshift(0x2127_599b_f432_5c37);
+        for _ in 0..40 {
+            let (rows, hashes) = generated_history(&mut next, 120, false);
+            let mut ends = vec![rows.len()];
+            for _ in 0..next(6) {
+                ends.push(1 + next(rows.len()));
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            for _ in 0..6 {
+                let from = &hashes[next(hashes.len())];
+                let mut reachable: Option<Reachable> = None;
+                for &end in &ends {
+                    let repo = RepoState {
+                        rows: rows[..end].to_vec(),
+                        ..RepoState::default()
+                    };
+                    let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+                    let find = |hash: &str| index.get(hash).copied();
+                    let reachable = match reachable.as_mut() {
+                        Some(behind) => {
+                            for ancestor in &hashes {
+                                if let Some(answer) = behind.is_ancestor(&repo.rows, ancestor, find)
+                                {
+                                    assert_eq!(
+                                        answer,
+                                        is_ancestor(&repo, ancestor, from),
+                                        "{ancestor} from {from} over {end} rows, not gone on"
+                                    );
+                                }
+                            }
+                            behind.go_on(&repo.rows, find);
+                            behind
+                        }
+                        None => reachable.insert(Reachable::new(&repo.rows, from, find)),
+                    };
+                    assert_eq!(reachable.rows_walked(), end);
+                    for ancestor in &hashes {
+                        assert_eq!(
+                            reachable.is_ancestor(&repo.rows, ancestor, find),
+                            Some(is_ancestor(&repo, ancestor, from)),
+                            "{ancestor} from {from} over {end} rows of {ends:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_graphs_answers_are_is_ancestors_and_each_pair_is_walked_once_for_the_rows() {
+        // HEAD at random, rows loaded in pages: whatever pair is asked, in any order and again,
+        // the answer is `is_ancestor`'s over the rows so far. A pair asked again over the same
+        // rows is not walked again, nor is HEAD's history once found, over the pages appended.
+        let mut next = xorshift(0x1405_7b7e_f767_814f);
+        for _ in 0..30 {
+            let (rows, hashes) = generated_history(&mut next, 90, false);
+            let head = hashes[next(hashes.len())].clone();
+            let mut ends = vec![rows.len()];
+            for _ in 0..next(5) {
+                ends.push(1 + next(rows.len()));
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            let mut ancestry = Ancestry::default();
+            for (page, &end) in ends.iter().enumerate() {
+                if page > 0 {
+                    ancestry.rows_appended();
+                }
+                let repo = RepoState {
+                    rows: rows[..end].to_vec(),
+                    head: Some(head.clone()),
+                    ..RepoState::default()
+                };
+                let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+                // Whether each commit is in HEAD's history: one walk on the first page, none
+                // on the pages appended.
+                let walks = ancestry.walks();
+                for ancestor in &hashes {
+                    assert_eq!(
+                        ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, &head),
+                        is_ancestor(&repo, ancestor, &head),
+                        "{ancestor} from HEAD {head} over {end} rows"
+                    );
+                }
+                assert_eq!(ancestry.walks() - walks, usize::from(page == 0));
+                let pairs: Vec<(&String, &String)> = (0..300)
+                    .map(|_| {
+                        let ancestor = &hashes[next(hashes.len())];
+                        let descendant = match next(3) {
+                            0 => &head,
+                            _ => &hashes[next(hashes.len())],
+                        };
+                        (ancestor, descendant)
+                    })
+                    .collect();
+                for (ancestor, descendant) in &pairs {
+                    assert_eq!(
+                        ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, descendant),
+                        is_ancestor(&repo, ancestor, descendant),
+                        "{ancestor} from {descendant} over {end} rows, HEAD {head}"
+                    );
+                }
+                let walks = ancestry.walks();
+                for (ancestor, descendant) in &pairs {
+                    assert_eq!(
+                        ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, descendant),
+                        is_ancestor(&repo, ancestor, descendant),
+                        "{ancestor} from {descendant} asked again"
+                    );
+                }
+                assert_eq!(ancestry.walks(), walks, "answered without walking again");
+                assert_eq!(
+                    ancestry.walk_over(&repo, pairs[0].0, pairs[0].1),
+                    is_ancestor(&repo, pairs[0].0, pairs[0].1)
+                );
+            }
+        }
+    }
+
     #[test]
     fn an_ancestry_walk_going_on_over_each_page_appended_answers_as_walking_all_the_rows() {
         // Histories of 120 commits loaded in pages of random sizes, with merges, parents
@@ -1631,7 +2054,13 @@ mod tests {
     fn drop_menu_offers_only_applicable_actions() {
         let repo = repo();
         // main is behind feature: fast-forward, merge and the other rebase are offered.
-        let menu = drop_menu_for(&repo, &local("feature"), "main", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "main",
+            Pos2::ZERO,
+        );
         assert_eq!(
             menu.actions,
             vec![
@@ -1646,7 +2075,13 @@ mod tests {
             ]
         );
         // Diverged branches: no fast-forward, merge and both rebases.
-        let menu = drop_menu_for(&repo, &local("other"), "main", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("other"),
+            "main",
+            Pos2::ZERO,
+        );
         assert!(
             !menu
                 .actions
@@ -1655,7 +2090,13 @@ mod tests {
         );
         assert_eq!(menu.actions.len(), 3);
         // Already merged: nothing to merge or rebase, and the menu says why.
-        let menu = drop_menu_for(&repo, &local("old"), "main", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("old"),
+            "main",
+            Pos2::ZERO,
+        );
         assert!(menu.actions.is_empty());
         assert!(menu.note.unwrap().contains("already contains"));
     }
@@ -1676,7 +2117,13 @@ mod tests {
         ];
 
         // feature (hash c) dropped onto origin/feature (hash a): origin/feature is behind, offers push and push -u
-        let menu = drop_menu_for(&repo, &local("feature"), "origin/feature", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "origin/feature",
+            Pos2::ZERO,
+        );
         assert!(menu.actions.iter().any(|a| matches!(
             a,
             DropAction::Push {
@@ -1700,7 +2147,13 @@ mod tests {
         );
 
         // feature (hash c) dropped onto origin/main (hash b): origin/main is behind c, offers fast-forward push
-        let menu = drop_menu_for(&repo, &local("feature"), "origin/main", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "origin/main",
+            Pos2::ZERO,
+        );
         assert!(menu.actions.iter().any(|a| matches!(
             a,
             DropAction::Push {
@@ -1710,7 +2163,13 @@ mod tests {
         )));
 
         // local dropped onto remote group ("origin")
-        let menu = drop_menu_for(&repo, &local("feature"), "origin", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            "origin",
+            Pos2::ZERO,
+        );
         assert!(
             menu.actions
                 .iter()
@@ -1722,7 +2181,13 @@ mod tests {
             name: "origin/feature".into(),
             remote: true,
         };
-        let menu = drop_menu_for(&repo, &remote_payload, "LOCAL", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &remote_payload,
+            "LOCAL",
+            Pos2::ZERO,
+        );
         assert_eq!(
             menu.actions,
             vec![DropAction::CheckoutRemote {
@@ -1736,7 +2201,13 @@ mod tests {
             name: "origin/main".into(),
             remote: true,
         };
-        let menu = drop_menu_for(&repo, &remote_main, "old", Pos2::ZERO);
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &remote_main,
+            "old",
+            Pos2::ZERO,
+        );
         assert!(
             menu.actions
                 .iter()

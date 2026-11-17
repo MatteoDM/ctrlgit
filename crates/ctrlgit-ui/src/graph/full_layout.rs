@@ -109,6 +109,9 @@ pub struct FullLayout {
     pub max_lanes: usize,
     /// Each commit's row.
     pub hash_to_idx: HashMap<String, usize>,
+    /// The rows reachable from HEAD, found beside the layout by the refresh's thread: whether
+    /// a commit is on HEAD's branch, for the canvas's [`crate::branch_menu::Ancestry`].
+    pub head_reachable: Option<crate::branch_menu::Reachable>,
 }
 
 impl FullLayout {
@@ -160,6 +163,7 @@ impl FullLayout {
             layouts,
             max_lanes,
             hash_to_idx: HashMap::new(),
+            head_reachable: None,
         }
     }
 }

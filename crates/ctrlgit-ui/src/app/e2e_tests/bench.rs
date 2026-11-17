@@ -87,6 +87,41 @@ fn bench_graph_navigation() {
         .collect();
     report("scrolling", scroll);
 
+    // Walk down with the arrow key from the commit selected, waiting for each detail.
+    let arrow_keys = |d: &mut Driver, count: usize| {
+        let mut key_frames = Vec::new();
+        let mut until_detail = Vec::new();
+        for _ in 0..count {
+            let started = std::time::Instant::now();
+            for pressed in [true, false] {
+                key_frames.push(time(
+                    d,
+                    vec![Event::Key {
+                        key: Key::ArrowDown,
+                        physical_key: Some(Key::ArrowDown),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                ));
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let selected = d.app.selected_hashes.iter().next().cloned();
+                if d.app
+                    .commit_detail
+                    .as_ref()
+                    .is_some_and(|c| Some(&c.hash) == selected.as_ref())
+                {
+                    break;
+                }
+                key_frames.push(time(d, Vec::new()));
+            }
+            until_detail.push(started.elapsed());
+        }
+        (key_frames, until_detail)
+    };
+
     // Select the first commit, then walk down with the arrow key, waiting for each detail.
     let first = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
     d.app.select_commit(first);
@@ -288,6 +323,83 @@ fn bench_graph_navigation() {
         })
         .collect();
     report("jumps between 30% and 60% of the history", jumps);
+
+    // Deep in the history (80% of the rows): the arrow key walking down, each commit newly
+    // selected shown in the details panel (whether it is on HEAD's branch), every frame timed
+    // until its details are drawn.
+    let deep = rows * 8 / 10;
+    let deep_hash = d.app.repo_state.as_ref().unwrap().rows[deep].hash.clone();
+    d.app.select_commit(deep_hash);
+    d.settle();
+    let (key_frames, until_detail) = arrow_keys(&mut d, 30);
+    report("arrow key deep in the history, every frame", key_frames);
+    report(
+        "arrow key deep in the history, until details shown",
+        until_detail,
+    );
+
+    // The context menu of the commit selected deep in the history, held open: what it offers
+    // depends on whether the commit and HEAD are in each other's history.
+    let selected = d.app.selected_hashes.iter().next().cloned().unwrap();
+    let selected_row = d.app.graph_state.hash_to_idx[&selected];
+    d.app.graph_state.pending_scroll_y = Some(row_y(selected_row.saturating_sub(5)));
+    d.step(Vec::new());
+    d.settle();
+    // Found on an untimed frame that keeps what is drawn.
+    d.tessellate = false;
+    d.step(Vec::new());
+    let subject = d.app.repo_state.as_ref().unwrap().rows[selected_row]
+        .subject
+        .clone();
+    let short = selected[..7].to_string();
+    let pos = d
+        .commit_row(&short, &subject)
+        .or_else(|| {
+            // A longer abbreviation (`core.abbrev`), or the subject cut short.
+            d.texts
+                .iter()
+                .rev()
+                .find(|hit| {
+                    hit.clip.contains(hit.center)
+                        && hit.text.len() >= 7
+                        && (selected.starts_with(&hit.text)
+                            || subject.starts_with(hit.text.trim_end_matches('…')))
+                })
+                .map(|hit| hit.center)
+        })
+        .unwrap_or_else(|| panic!("the selected commit {short} {subject:?} in view"));
+    d.tessellate = true;
+    d.step(vec![Event::PointerMoved(pos)]);
+    let mut opening: Vec<_> = [true, false]
+        .into_iter()
+        .map(|pressed| {
+            time(
+                &mut d,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            )
+        })
+        .collect();
+    opening.extend((0..2).map(|_| time(&mut d, Vec::new())));
+    let held: Vec<_> = (0..60).map(|_| time(&mut d, Vec::new())).collect();
+    d.tessellate = false;
+    d.step(Vec::new());
+    assert!(
+        d.has("\u{E182} Checkout Commit (detached HEAD)"),
+        "the commit's context menu open"
+    );
+    d.tessellate = true;
+    report(
+        "context menu deep in the history, its first frames",
+        opening,
+    );
+    report("context menu deep in the history, held open", held);
+    d.key(Key::Escape, Modifiers::NONE);
+    d.settle();
     eprintln!("heap at the end: {:.1} MB live", live_mb());
 
     // What the view rebuilds is the layout: rows of windows spread over the whole history,

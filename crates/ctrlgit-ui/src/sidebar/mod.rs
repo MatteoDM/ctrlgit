@@ -967,6 +967,9 @@ pub fn render_sidebar(
     ui: &mut Ui,
     state: &mut SidebarState,
     repo: &RepoState,
+    // Whether one commit is in another's history: the graph's answers
+    // (`GraphCanvasState::is_ancestor`), for the branches' menus.
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
     config: &mut CtrlGitConfig,
 ) -> Option<SidebarAction> {
     let mut requested_action = None;
@@ -2093,7 +2096,7 @@ pub fn render_sidebar(
                         }
                         return;
                     }
-                    if let Some(action) = local_branch_menu(ui, repo, b) {
+                    if let Some(action) = local_branch_menu(ui, repo, ancestry, b) {
                         requested_action = Some(SidebarAction::Branch(action));
                     }
                 });
@@ -2461,7 +2464,7 @@ Push:  {push}"));
                                             return;
                                         }
                                         let muted = state.muted_branches.contains(&rb_name);
-                                        if let Some(action) = crate::branch_menu::remote_branch_menu(ui, repo, &rb_name, &rb.hash, muted) {
+                                        if let Some(action) = crate::branch_menu::remote_branch_menu(ui, repo, ancestry, &rb_name, &rb.hash, muted) {
                                             requested_action = Some(match action {
                                                 // The sidebar keeps its own set of muted branches.
                                                 BranchAction::ToggleMute(name) => SidebarAction::ToggleMuteBranch(name),
@@ -4078,7 +4081,13 @@ mod tests {
         let mut labels = Vec::new();
         for _ in 0..3 {
             let mut output = ctx.run_ui(input(), |ui| {
-                render_sidebar(ui, &mut state, &repo, &mut config);
+                render_sidebar(
+                    ui,
+                    &mut state,
+                    &repo,
+                    &|a, d| crate::branch_menu::is_ancestor(&repo, a, d),
+                    &mut config,
+                );
             });
             output.textures_delta.clear();
             shapes = output.shapes.len();

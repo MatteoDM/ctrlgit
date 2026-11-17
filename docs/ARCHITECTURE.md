@@ -362,15 +362,16 @@ The commit graph uses a multi-lane routing algorithm:
   rows stay drawn with their own layout; a stale refresh is dropped with its layout (the
   refresh epoch), and `invalidate_cache` drops a layout not taken yet.
 - **The rest of a full refresh off the UI thread too** (`refresh::RefreshAhead`): beside the
-  layout, on scoped threads of its own, the refresh's thread walks the new rows for the commit
-  whose details were shown when it started (the details panel's "on HEAD's branch": a
-  `branch_menu::AncestryWalk`, the same walk as `is_ancestor` through the layout's
-  `hash_to_idx`, built first, instead of a map of its own) and searches them for the graph
-  search's query (`search_rows`). Each
-  answer is taken only for the rows it was found in (`graph_rows_epoch`) and for the same
-  commit and HEAD (`InspectorState::cached_on_head`, with the walk when it is unknown) or the same query
-  (`graph_search_ahead`); otherwise the UI thread finds it as before, so the answer is always
-  the one a walk or a search of the rows shown gives. What the new state replaces (the old
+  layout, on scoped threads of its own, the refresh's thread walks the new rows from HEAD
+  (`branch_menu::Reachable`, the rows `is_ancestor`'s walk from HEAD reaches, through the
+  layout's `hash_to_idx`, built first, instead of a map of its own), which the layout carries
+  to the graph (`FullLayout::head_reachable`) and which answers the details panel's "on HEAD's
+  branch" for the commit whose details were shown when it started; and it searches the rows for
+  the graph search's query (`search_rows`). Each
+  answer is taken only for the rows it was found in (`graph_rows_epoch`, the layout's
+  `LayoutInputs`) and for the same commit and HEAD (`InspectorState::cached_on_head`) or the
+  same query (`graph_search_ahead`); otherwise the UI thread finds it as before, so the answer
+  is always the one a walk or a search of the rows shown gives. What the new state replaces (the old
   rows, the graph's hash index and lane store) is freed on a `ctrlgit-free` thread
   (`worker::free_on_thread`). Loading 300 000 Linux kernel commits went from five frames of
   260-270 ms, those of the rows read again, to none over 22 ms.
@@ -406,19 +407,31 @@ The commit graph uses a multi-lane routing algorithm:
 - **Overview ruler** (`code_view::overview_ruler`): replaces the vertical scrollbar of the diff and file views, in three lanes like VS Code's diff editor (removed and added lines under the view's slider on the right; caret, occurrences and find matches on the left), and scrolls by setting the `ScrollArea` offset on the next frame. Each lane joins its marks per pixel row on its own, so a unified diff whose removed and added lines alternate draws a few hundred rectangles, not one per line. Sideways scrolling is per column with a slide bar, or off when lines wrap.
 - **Text selection and find** (`code_view::CodeViewState`, `CodeDocument`): both views implement `CodeDocument` (a diff's lines in order, side by side the removed ones only on the left and the added ones only on the right) so the caret, the selection, the keyboard, Ctrl+C, the occurrences of the selection and the Ctrl+F bar are one implementation. One `interact` over the visible content turns presses, drags and multi-clicks into positions (`hit_test`, `nearest_byte`), found once a frame. Searches run once per query over the whole document (`find_all`, capped at 19 999 matches) and are cached with the layout (`MatchCache`); a frame looks up the visible lines' matches by binary search. In a working-tree diff, the lines the selection touches (and those picked with Ctrl+click) are what the stage, unstage and discard actions take (`selected_lines`), derived again only when the selection, the picked lines or the layout change. The occurrences of a selection are searched once the drag ends, not on every move.
 - **Hunk lines**: `parse_diff` and `ops::build_selected_patch` read a file header (`diff`, `index`, `---`, `+++`) only before a file's first `@@`; inside a hunk, `--- x` is the removed line `-- x`. Both number a hunk's lines the same way (without `\ No newline` lines), which is what the selection's `(hunk, line)` pairs refer to.
-- **"On HEAD's branch" over the pages appended** (`branch_menu::AncestryWalk`,
-  `InspectorState::rows_appended` and `catch_up_on_head`): the details panel tells whether the
-  commit shown is in HEAD's history by walking the loaded rows from HEAD. A known answer stays
-  when a page is appended (a path through the rows is still there; a walk that ended inside
-  them reaches none of the new rows). An unknown one (the walk left the rows: a commit off
-  HEAD's history while HEAD's history is still loading) keeps its walk: the rows it visited, a
-  flag per row, and the commits it could not find. After the graph is drawn in the frame that
-  appends a page, and has put the page's rows in its `hash_to_idx` (`GraphCanvasState::rows_index`,
-  `None` unless the graph holds exactly these rows), the walk goes on from those commits over
-  the new rows only; with no graph map (the canvas not drawn) it builds a map of the rows, as a
-  walk from the start would. Rows are only appended to, so the walk's row indexes stay valid
-  and its answer is the one a walk of all the rows gives; the panel shows the unknown answer
-  for that one frame.
+- **Which commits are in which ones' history** (`GraphCanvasState::is_ancestor`,
+  `branch_menu::Ancestry`): the details panel's "on HEAD's branch", the graph's commit and
+  branch menus, the sidebar's branch menus and the branch drop menu ask whether a commit is in
+  another's history over the loaded rows (`branch_menu::is_ancestor`: a walk of the rows, with
+  a map of them built for it, 55-180 ms on 300 000 Linux kernel rows). The graph answers them
+  beside its `hash_to_idx`, and only while that map is the rows' (`rows_index`: `None` unless
+  the graph holds exactly these rows, after it lays out rows appended or read again; until
+  then the walk with a map of its own answers). Whether a commit is in HEAD's history is a
+  lookup in the rows reachable from HEAD (`branch_menu::Reachable`: a flag per row and the
+  commits reached past the rows), found on the refresh's thread beside the layout (4.1) or
+  here once, and gone on from those commits over the rows of each page appended, never walking
+  them all again: rows are only appended to, so its row indexes stay valid, a commit reached
+  stays reached, and one not reached is known not to be once every commit reached is in the
+  rows. Any other pair is walked once with the graph's map for the rows held (at most
+  `Ancestry::MAX_ANSWERS` kept, forgotten when rows are appended), so a menu held open asks
+  nothing more after its first frame. The menus get these answers as a function
+  (`ancestry: &dyn Fn(&str, &str) -> Option<bool>`), which their tests give `is_ancestor`
+  itself. The details panel keeps its answer for the commit shown
+  (`InspectorState::cached_on_head`): a known one stays when a page is appended (a path through
+  the rows is still there; a walk that ended inside them reaches none of the new rows); an
+  unknown one (HEAD's history leaves the rows: a commit off HEAD's history while HEAD's
+  history is still loading) is asked again once over more rows (`catch_up_on_head`), after the
+  graph is drawn in the frame that appends a page and has the page's rows in its map; the panel
+  shows the unknown answer for that one frame. Tests compare every answer with `is_ancestor`'s
+  on generated histories, paged at random.
 - **Graph search** (`CtrlGitApp::update_graph_search`, `app/graph_search.rs`): matches the loaded commits in memory when the query changes or the rows are read again (a full refresh can bring as many commits with the same first one, a side branch rewritten; its thread searches them ahead, 4.1); the canvas dims the others (`GraphCanvasState::search_matches`). A page of commits appended searches only its own rows (`graph_search_rows_appended` moves the hits' key to the new `graph_rows_epoch` and marks where the new rows start), so the hits and the commit the search is on are those of a search of every row, at the cost of the page. The funnel button switches to the git-side `Filter::Message` over the whole history.
 - **Encodings** (`ctrlgit_core::encoding`): diffs and files read as UTF-8 unless one is picked; another encoding reads the diff through `git diff` as bytes (`ops::get_change_diff_in_encoding`) on the diff worker thread, and guessing uses byte order marks, UTF-8 validity and `chardetng`.
 - **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.

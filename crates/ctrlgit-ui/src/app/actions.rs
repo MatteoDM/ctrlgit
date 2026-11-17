@@ -661,7 +661,9 @@ impl CtrlGitApp {
             BranchAction::Dropped { source, target } => {
                 if let Some(repo) = self.repo_state.as_ref() {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
-                    self.branch_drop_menu = Some(drop_menu_for(repo, &source, &target, pos));
+                    let ancestry = |a: &str, d: &str| self.graph_state.is_ancestor(repo, a, d);
+                    self.branch_drop_menu =
+                        Some(drop_menu_for(repo, &ancestry, &source, &target, pos));
                 }
             }
         }
