@@ -12,6 +12,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- **The graph of a very long history no longer takes gigabytes of memory.** Each row's lanes
+  were kept whole, one line per branch open at that point, and a history with hundreds of
+  branches open at once (the Linux kernel) held about 10.8 GB for 300 000 commits. They are
+  now kept compact and the rows on screen rebuilt from them, drawn exactly as before: 0.5 GB.
+  Laying the lanes out is faster too: the slowest frame while loading 300 000 kernel commits
+  went from 5.4 s to 4.0 s.
+
 ## [0.22.0] - 2026-11-16
 
 ### Added

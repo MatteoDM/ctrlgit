@@ -157,6 +157,7 @@ ctrlgit/
         │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
         │   ├── graph/
         │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
+        │   │   ├── lane_store.rs # The rows' lane layouts kept compact, the rows on screen rebuilt
         │   │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
         │   │   └── mod.rs        # Graph view state
         │   ├── icons.rs          # Icons (bundled Phosphor icon font) and file status badges
@@ -338,6 +339,17 @@ The commit graph uses a multi-lane routing algorithm:
 - **Trailing Lane Trimming**: Empty trailing lanes are popped immediately to keep the graph compact.
 - **Stashes**: Branch solely off their base commit (parent 0) and are rendered with dashed purple curves.
 - **WIP Row**: Anchored at the top, generating connection lines down to the current `HEAD` commit.
+- **Compact storage** (`graph/lane_store.rs`): a row's layout lists every open lane, and a large
+  history keeps hundreds open (500-700 on the Linux kernel: a thousand lines a row, about 10 GB
+  for 300 000 rows). `LaneStore` keeps each row as the difference from what the row above
+  predicts (its lanes going straight on), about 2 lines a row, with the bottom of the row above
+  kept whole every 128 rows. The canvas asks it for the rows in view (`prepare`, then `get`),
+  rebuilt from the nearest such checkpoint with a margin, into buffers it reuses. When a row is
+  stored, its encoding is checked against its layout (`gives`, with the predictions the view
+  will make from the same lines, and the row's explicit lines counted as the view counts them);
+  one that would not come back the same is stored whole, so what is drawn is always what
+  `GraphLayout` made. Rows are laid out and stored one at a time (`GraphLanes::lay_out_each`,
+  `extend_each`), never a whole history's layouts at once.
 
 ### 4.2 GPU Painting (`graph/canvas.rs`)
 - Graph rendering is executed via native GPU painter primitives (`painter.circle_filled`, `painter.line_segment`, cubic Bézier curves).

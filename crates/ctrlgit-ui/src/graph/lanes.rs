@@ -67,8 +67,10 @@ impl GraphLayout {
     }
 
     pub fn next(&mut self, hash: &str, parents: &[String], is_stash: bool) -> GraphRowLayout {
-        let mut top: Vec<GraphLine> = Vec::new();
-        let mut bottom: Vec<GraphLine> = Vec::new();
+        // At most a line per open lane, and one per parent: the room taken once, not grown
+        // line by line (a history with hundreds of lanes open reallocated each row ten times).
+        let mut top: Vec<GraphLine> = Vec::with_capacity(self.lanes.len() + 1);
+        let mut bottom: Vec<GraphLine> = Vec::with_capacity(self.lanes.len() + parents.len() + 1);
 
         let existing_col = self.lanes.iter().position(|l| l.as_deref() == Some(hash));
         let is_tip = existing_col.is_none();
@@ -85,8 +87,10 @@ impl GraphLayout {
 
         // Scan all lanes for convergence and pass-through
         for lane in 0..self.lanes.len() {
-            let awaited = match &self.lanes[lane] {
-                Some(h) => h.clone(),
+            // Compared in place: a copy of every open lane's hash on every row was half of the
+            // layout's time on a history with hundreds of lanes open (the Linux kernel).
+            let awaits_this = match self.lanes[lane].as_deref() {
+                Some(h) => h == hash,
                 None => continue,
             };
 
@@ -104,7 +108,7 @@ impl GraphLayout {
                 is_stash: is_stash_lane,
             };
 
-            if awaited == hash {
+            if awaits_this {
                 // This lane was waiting for the current commit -> converges into col
                 top.push(GraphLine {
                     from: lane,
@@ -268,13 +272,30 @@ impl GraphLanes {
         stash_hashes: &HashSet<String>,
         options: LaneOptions,
     ) -> (Self, Vec<GraphRowLayout>) {
+        let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
+        let lanes = Self::lay_out_each(rows, head, has_wip, stash_hashes, options, |layout| {
+            layouts.push(layout)
+        });
+        (lanes, layouts)
+    }
+
+    /// [`Self::lay_out_with_options`], each row's layout handed to `each` as soon as it is made
+    /// instead of all of them kept: a history with hundreds of lanes open holds a thousand
+    /// lines a row.
+    pub fn lay_out_each(
+        rows: &[Row],
+        head: Option<&str>,
+        has_wip: bool,
+        stash_hashes: &HashSet<String>,
+        options: LaneOptions,
+        mut each: impl FnMut(GraphRowLayout),
+    ) -> Self {
         let mut layout = GraphLayout::with_options(options.path_filtered);
         layout.first_parent = options.first_parent;
         let mut lanes = Self {
             layout,
             wip_waits_for: None,
         };
-        let mut layouts = Vec::with_capacity(rows.len() + if has_wip { 1 } else { 0 });
         if has_wip {
             let parents = match head {
                 Some(h) if rows.iter().any(|r| r.hash == h) => vec![h.to_string()],
@@ -284,10 +305,10 @@ impl GraphLanes {
                 }
                 None => Vec::new(),
             };
-            layouts.push(lanes.layout.next_working_tree(&parents));
+            each(lanes.layout.next_working_tree(&parents));
         }
-        layouts.extend(lanes.next_rows(rows, stash_hashes));
-        (lanes, layouts)
+        lanes.next_rows(rows, stash_hashes, each);
+        lanes
     }
 
     /// The layouts of `rows`, appended to the rows laid out so far; `None` when the rows above
@@ -297,21 +318,38 @@ impl GraphLanes {
         rows: &[Row],
         stash_hashes: &HashSet<String>,
     ) -> Option<Vec<GraphRowLayout>> {
+        let mut layouts = Vec::with_capacity(rows.len());
+        self.extend_each(rows, stash_hashes, |layout| layouts.push(layout))
+            .then_some(layouts)
+    }
+
+    /// [`Self::extend`], each row's layout handed to `each` as soon as it is made; `false`, and
+    /// nothing laid out, when all the rows must be laid out again.
+    pub fn extend_each(
+        &mut self,
+        rows: &[Row],
+        stash_hashes: &HashSet<String>,
+        each: impl FnMut(GraphRowLayout),
+    ) -> bool {
         if let Some(head) = &self.wip_waits_for
             && rows.iter().any(|r| &r.hash == head)
         {
-            return None;
+            return false;
         }
-        Some(self.next_rows(rows, stash_hashes))
+        self.next_rows(rows, stash_hashes, each);
+        true
     }
 
-    fn next_rows(&mut self, rows: &[Row], stash_hashes: &HashSet<String>) -> Vec<GraphRowLayout> {
-        rows.iter()
-            .map(|row| {
-                let is_stash = stash_hashes.contains(&row.hash);
-                self.layout.next(&row.hash, &row.parents, is_stash)
-            })
-            .collect()
+    fn next_rows(
+        &mut self,
+        rows: &[Row],
+        stash_hashes: &HashSet<String>,
+        mut each: impl FnMut(GraphRowLayout),
+    ) {
+        for row in rows {
+            let is_stash = stash_hashes.contains(&row.hash);
+            each(self.layout.next(&row.hash, &row.parents, is_stash));
+        }
     }
 }
 

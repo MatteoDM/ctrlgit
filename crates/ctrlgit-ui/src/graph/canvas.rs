@@ -50,6 +50,7 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         text_bright(),
     );
 }
+use crate::graph::lane_store::LaneStore;
 use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
@@ -1426,7 +1427,9 @@ pub enum GraphAction {
 }
 
 pub struct GraphCanvasState {
-    pub layouts: Vec<GraphRowLayout>,
+    /// The rows' lane layouts, compact; the rows on screen are rebuilt whole
+    /// ([`LaneStore::prepare`]).
+    pub layouts: LaneStore,
     /// Where the lanes of `layouts` stand after their last row, to lay out rows appended to
     /// the history without laying out the others again.
     pub lanes: Option<GraphLanes>,
@@ -1524,7 +1527,7 @@ fn format_commit_date(timestamp: i64, pattern: &str) -> String {
 impl Default for GraphCanvasState {
     fn default() -> Self {
         Self {
-            layouts: Vec::new(),
+            layouts: LaneStore::default(),
             lanes: None,
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
@@ -1599,7 +1602,7 @@ impl GraphCanvasState {
     /// so the next frame rebuilds them even when the new state matches the last one drawn
     /// (reopening the same repository, or returning to a cached one).
     pub fn invalidate_cache(&mut self) {
-        self.layouts.clear();
+        self.layouts = LaneStore::default();
         self.lanes = None;
         self.last_row_hash.clear();
         self.max_lanes = 0;
@@ -1666,42 +1669,54 @@ impl GraphCanvasState {
                 && laid_out > 0
                 && repo.rows.len() > laid_out
                 && repo.rows[laid_out - 1].hash == self.last_row_hash;
-            let extended = match self.lanes.as_mut() {
-                Some(lanes) if appended => lanes.extend(&repo.rows[laid_out..], &stash_hashes),
-                _ => None,
+            // Each row's layout is stored compact as soon as it is made: whole, a page of a
+            // history with hundreds of lanes open is a thousand lines a row.
+            let mut max_lanes = 1;
+            let layouts = &mut self.layouts;
+            let mut store = |layout: GraphRowLayout| {
+                max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
+                layouts.push(&layout);
             };
-            match extended {
-                Some(layouts) => {
-                    self.max_lanes = self.max_lanes.max(max_lane_count(&layouts));
-                    self.layouts.extend(layouts);
-                    self.hash_to_idx.extend(
-                        repo.rows[laid_out..]
-                            .iter()
-                            .enumerate()
-                            .map(|(i, r)| (r.hash.clone(), laid_out + i)),
-                    );
+            let extended = match self.lanes.as_mut() {
+                Some(lanes) if appended => {
+                    lanes.extend_each(&repo.rows[laid_out..], &stash_hashes, &mut store)
                 }
-                None => {
-                    let (lanes, layouts) = GraphLanes::lay_out_with_options(
-                        &repo.rows,
-                        repo.head.as_deref(),
-                        has_wip,
-                        &stash_hashes,
-                        crate::graph::lanes::LaneOptions {
-                            path_filtered: is_path_filtered,
-                            first_parent: repo.first_parent,
-                        },
-                    );
-                    self.lanes = Some(lanes);
-                    self.layouts = layouts;
-                    self.max_lanes = max_lane_count(&self.layouts);
-                    self.hash_to_idx = repo
-                        .rows
+                _ => false,
+            };
+            if extended {
+                self.max_lanes = self.max_lanes.max(max_lanes);
+                self.hash_to_idx.extend(
+                    repo.rows[laid_out..]
                         .iter()
                         .enumerate()
-                        .map(|(i, r)| (r.hash.clone(), i))
-                        .collect();
-                }
+                        .map(|(i, r)| (r.hash.clone(), laid_out + i)),
+                );
+            } else {
+                let mut layouts = LaneStore::default();
+                let mut max_lanes = 1;
+                let lanes = GraphLanes::lay_out_each(
+                    &repo.rows,
+                    repo.head.as_deref(),
+                    has_wip,
+                    &stash_hashes,
+                    crate::graph::lanes::LaneOptions {
+                        path_filtered: is_path_filtered,
+                        first_parent: repo.first_parent,
+                    },
+                    |layout| {
+                        max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
+                        layouts.push(&layout);
+                    },
+                );
+                self.lanes = Some(lanes);
+                self.max_lanes = max_lanes;
+                self.layouts = layouts;
+                self.hash_to_idx = repo
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r.hash.clone(), i))
+                    .collect();
             }
             self.last_repo_root = repo.root.clone();
             self.last_rows_len = repo.rows.len();
@@ -2399,6 +2414,8 @@ pub fn render_graph_canvas(
                 requested_action = Some(GraphAction::LoadMore);
             }
 
+            // The lane layouts of the rows drawn, rebuilt from the compact ones when they change.
+            state.layouts.prepare(row_range.clone());
             for virtual_row_idx in row_range {
                 // If has_wip and virtual_row_idx == 0 -> Render WIP Uncommitted Changes Row
                 if has_wip && virtual_row_idx == 0 {
@@ -2517,7 +2534,7 @@ pub fn render_graph_canvas(
                     let chip_h = ui_px(18.0);
 
                     // Paint WIP Node using layout[0]
-                    if let Some(layout) = state.layouts.first() {
+                    if let Some(layout) = state.layouts.get(0) {
                         let y_top = rect.top();
                         let y_bottom = rect.bottom();
                         let graph_left = rect.left() + refs_col_width;
@@ -2646,12 +2663,13 @@ pub fn render_graph_canvas(
                     }
                     continue;
                 }
-                if virtual_row_idx >= state.layouts.len() {
-                    continue;
-                }
 
                 let row = &repo.rows[row_idx];
-                let layout = &state.layouts[virtual_row_idx];
+                // Every row of `row_range` was rebuilt above; one past the laid-out rows is
+                // not drawn, as before.
+                let Some(layout) = state.layouts.get(virtual_row_idx) else {
+                    continue;
+                };
                 let is_selected = selected_hashes.contains(&row.hash);
 
                 let (rect, resp) = ui.allocate_exact_size(

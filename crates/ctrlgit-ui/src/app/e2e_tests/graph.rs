@@ -419,7 +419,8 @@ fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_histo
                 &stashes,
             );
             assert_eq!(
-                d.app.graph_state.layouts, laid_out,
+                d.app.graph_state.layouts.to_vec(),
+                laid_out,
                 "the lanes continue across the pages"
             );
             assert_eq!(
@@ -958,7 +959,7 @@ fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
             assert_eq!(initial_rows, 4, "Initial commit count should be 4");
             // Layout lines in unfiltered graph should NOT be dashed, but for the working changes'
             // line down to HEAD (the fixture edits dir/b.txt).
-            let layouts = &d.app.graph_state.layouts;
+            let layouts = d.app.graph_state.layouts.to_vec();
             assert!(d.app.graph_state.last_has_wip);
             assert!(
                 layouts[0].bottom.iter().all(|line| line.is_dashed),
@@ -993,7 +994,7 @@ fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
             assert!(d.has("dir/c.txt"), "Banner must show the filtered path");
 
             // 4. Verify lines between commits in path filter mode are dashed Bézier connectors
-            let filtered_layouts = &d.app.graph_state.layouts;
+            let filtered_layouts = d.app.graph_state.layouts.to_vec();
             assert!(
                 filtered_layouts
                     .iter()
@@ -1025,7 +1026,7 @@ fn e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines() {
                 "All 4 commits should be restored"
             );
             assert!(
-                d.app.graph_state.layouts[1..]
+                d.app.graph_state.layouts.to_vec()[1..]
                     .iter()
                     .all(|l| l.bottom.iter().all(|line| !line.is_dashed)),
                 "Restored graph must have solid lines again"

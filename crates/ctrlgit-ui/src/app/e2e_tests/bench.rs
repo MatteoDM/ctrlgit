@@ -51,6 +51,10 @@ fn bench_graph_navigation() {
         started.elapsed()
     };
     let report = |what: &str, mut times: Vec<Duration>| {
+        if times.is_empty() {
+            eprintln!("{what}: no frames");
+            return;
+        }
         times.sort();
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         eprintln!(
@@ -124,9 +128,65 @@ fn bench_graph_navigation() {
     let started = std::time::Instant::now();
     let mut frames = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(600);
-    while d.app.repo_state.as_ref().is_some_and(|r| r.has_more)
+    // `CTRLGIT_BENCH_MAX_ROWS=<n>` stops at that many rows so runs compare and do not swap;
+    // `CTRLGIT_BENCH_CHECKPOINT=<n>` prints what the rows hold every n rows.
+    let max_rows: usize = std::env::var("CTRLGIT_BENCH_MAX_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX);
+    let checkpoint: usize = std::env::var("CTRLGIT_BENCH_CHECKPOINT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut next_checkpoint = checkpoint;
+    while d
+        .app
+        .repo_state
+        .as_ref()
+        .is_some_and(|r| r.has_more && r.rows.len() < max_rows)
         && std::time::Instant::now() < deadline
     {
+        if checkpoint > 0 && d.app.repo_state.as_ref().unwrap().rows.len() >= next_checkpoint {
+            next_checkpoint += checkpoint;
+            let repo = d.app.repo_state.as_ref().unwrap();
+            let n = repo.rows.len().max(1);
+            let strings: usize = repo
+                .rows
+                .iter()
+                .map(|r| {
+                    r.hash.capacity()
+                        + r.author.capacity()
+                        + r.email.capacity()
+                        + r.subject.capacity()
+                        + r.description.capacity()
+                        + r.parents.capacity() * std::mem::size_of::<String>()
+                        + r.parents.iter().map(|p| p.capacity()).sum::<usize>()
+                })
+                .sum();
+            let rows_struct =
+                repo.rows.capacity() * std::mem::size_of::<ctrlgit_core::types::Row>();
+            let layouts = &d.app.graph_state.layouts;
+            let hash_idx = d.app.graph_state.hash_to_idx.capacity() * (24 + 8 + 1)
+                + d.app
+                    .graph_state
+                    .hash_to_idx
+                    .keys()
+                    .map(|k| k.capacity())
+                    .sum::<usize>();
+            eprintln!(
+                "CHECK rows {n} live {:.0} MB | rows strings {:.1} MB ({} B/row) Row structs {:.1} MB | lane layouts {:.1} MB for {} rows, {} kept whole, {} lanes | hash_to_idx ~{:.1} MB | {:.0?}",
+                live_mb(),
+                strings as f64 / 1048576.0,
+                strings / n,
+                rows_struct as f64 / 1048576.0,
+                layouts.heap_bytes() as f64 / 1048576.0,
+                layouts.len(),
+                layouts.whole_rows(),
+                d.app.graph_state.max_lanes,
+                hash_idx as f64 / 1048576.0,
+                started.elapsed(),
+            );
+        }
         frames.push(time(
             &mut d,
             vec![Event::MouseWheel {
@@ -145,6 +205,85 @@ fn bench_graph_navigation() {
         live_mb()
     );
     report("frames while loading to the end", frames);
+
+    // Deep in the loaded history, away from its end (no page loads): scrolling three rows a
+    // frame, and jumps between rows at 30% and 60% of it, as a scrollbar drag does. The view
+    // is placed directly (`pending_scroll_y`): a wheel's delta is spread by egui over frames.
+    let rows = d.app.repo_state.as_ref().unwrap().rows.len();
+    let row_y = |row: usize| row as f32 * crate::graph::ROW_HEIGHT;
+    d.app.graph_state.pending_scroll_y = Some(row_y(rows / 2));
+    d.step(Vec::new());
+    d.run_until("no page of commits loading", |app| {
+        app.more_commits_epoch.is_none()
+    });
+    d.settle();
+    let deep_scroll: Vec<_> = (0..100)
+        .map(|i| {
+            d.app.graph_state.pending_scroll_y = Some(row_y(rows / 2 + 3 * i));
+            time(&mut d, Vec::new())
+        })
+        .collect();
+    report("scrolling deep in the history, 3 rows a frame", deep_scroll);
+    let jumps: Vec<_> = (0..40)
+        .map(|i| {
+            let row = if i % 2 == 0 {
+                rows * 3 / 10
+            } else {
+                rows * 6 / 10
+            };
+            d.app.graph_state.pending_scroll_y = Some(row_y(row + i));
+            time(&mut d, Vec::new())
+        })
+        .collect();
+    report("jumps between 30% and 60% of the history", jumps);
+    eprintln!("heap at the end: {:.1} MB live", live_mb());
+
+    // What the view rebuilds is the layout: rows of windows spread over the whole history,
+    // against the rows laid out again from the start, one at a time.
+    let repo = d.app.repo_state.as_ref().unwrap();
+    // The same inputs as the canvas's `update_cache`: the stashes not muted, the path filter.
+    let stashes: std::collections::HashSet<String> = repo
+        .stashes
+        .iter()
+        .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
+        .map(|s| s.hash.clone())
+        .collect();
+    let laid_out = d.app.graph_state.layouts.len();
+    let windows: Vec<usize> = (0..12).map(|i| i * laid_out / 12).collect();
+    let mut expected = std::collections::HashMap::new();
+    let mut index = 0;
+    crate::graph::lanes::GraphLanes::lay_out_each(
+        &repo.rows,
+        repo.head.as_deref(),
+        d.app.graph_state.last_has_wip,
+        &stashes,
+        crate::graph::lanes::LaneOptions {
+            path_filtered: matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. })),
+            first_parent: repo.first_parent,
+        },
+        |layout| {
+            if windows.iter().any(|w| (*w..*w + 40).contains(&index)) {
+                expected.insert(index, layout);
+            }
+            index += 1;
+        },
+    );
+    assert_eq!(index, laid_out, "the rows laid out again");
+    for start in windows {
+        d.app.graph_state.layouts.prepare(start..start + 40);
+        for row in start..(start + 40).min(laid_out) {
+            assert_eq!(
+                d.app.graph_state.layouts.get(row),
+                expected.get(&row),
+                "row {row} drawn as laid out"
+            );
+        }
+    }
+    eprintln!(
+        "rows drawn as laid out: {} checked, {} kept whole",
+        expected.len(),
+        d.app.graph_state.layouts.whole_rows()
+    );
 }
 
 /// Frame times and heap use of the Compare tab on a comparison with many changed files:
