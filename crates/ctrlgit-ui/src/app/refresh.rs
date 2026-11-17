@@ -237,7 +237,8 @@ impl CtrlGitApp {
                 })
                 .ok()
                 .flatten();
-                let _ = tx.send((epoch, root, res, announce));
+                let layout = lay_out_for_graph(&res);
+                let _ = tx.send((epoch, root, res, announce, layout));
             })
             .ok();
     }
@@ -472,4 +473,17 @@ impl CtrlGitApp {
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
     }
+}
+
+/// The graph's rows laid out when a refresh read the whole state again, on the refresh's own
+/// thread: the canvas takes this layout instead of laying out every row on the UI thread
+/// (seconds on a long history), and draws the old rows with theirs until it comes. `None`, and
+/// the canvas lays out itself, when the history was not read again or laying it out failed.
+pub(super) fn lay_out_for_graph(
+    res: &Option<(RefreshOutcome, RefreshCursor)>,
+) -> Option<crate::graph::full_layout::FullLayout> {
+    let Some((RefreshOutcome::Full(state), _)) = res else {
+        return None;
+    };
+    repo_work::run_caught(|| crate::graph::full_layout::FullLayout::of(state)).ok()
 }

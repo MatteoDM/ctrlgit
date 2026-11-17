@@ -96,8 +96,15 @@ fn normalize_zoom_factor(zoom: f32) -> f32 {
     ((clamped * 100.0).round()) / 100.0
 }
 
-/// (epoch, repository root, refresh result, announce) sent by the background refresh thread.
-type RefreshMessage = (u64, String, Option<(RefreshOutcome, RefreshCursor)>, bool);
+/// (epoch, repository root, refresh result, announce, the graph laid out for a full state read)
+/// sent by the background refresh thread.
+type RefreshMessage = (
+    u64,
+    String,
+    Option<(RefreshOutcome, RefreshCursor)>,
+    bool,
+    Option<crate::graph::full_layout::FullLayout>,
+);
 
 /// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page) sent by
 /// the thread that loads more commits into the graph.
@@ -5512,6 +5519,7 @@ mod tests {
                     RefreshCursor::default(),
                 )),
                 true,
+                None,
             ))
             .expect("send stale refresh result");
         app.refresh_tx
@@ -5523,6 +5531,7 @@ mod tests {
                     RefreshCursor::default(),
                 )),
                 true,
+                None,
             ))
             .expect("send current refresh result");
         app.git_action_tx

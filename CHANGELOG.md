@@ -19,6 +19,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   now kept compact and the rows on screen rebuilt from them, drawn exactly as before: 0.5 GB.
   Laying the lanes out is faster too: the slowest frame while loading 300 000 kernel commits
   went from 5.4 s to 4.0 s.
+- **The window no longer freezes when a long history is read again.** After a commit, a fetch
+  or a checkout, or when scrolling reaches a commit dated before a parent already shown, every
+  row of the graph was laid out again on the UI thread: 4 s for 300 000 Linux kernel commits.
+  The rows are now laid out where they are read, in the background, and the graph keeps
+  showing the previous rows until the new ones are ready, drawn exactly as before: the slowest
+  frame while loading 300 000 kernel commits went from 4.1 s to 0.3 s.
 
 ## [0.22.0] - 2026-11-16
 

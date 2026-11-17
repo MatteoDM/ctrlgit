@@ -50,6 +50,7 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         text_bright(),
     );
 }
+use crate::graph::full_layout::{FullLayout, LayoutInputs};
 use crate::graph::lane_store::LaneStore;
 use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
 use crate::icons::*;
@@ -1433,6 +1434,15 @@ pub struct GraphCanvasState {
     /// Where the lanes of `layouts` stand after their last row, to lay out rows appended to
     /// the history without laying out the others again.
     pub lanes: Option<GraphLanes>,
+    /// The next state's rows laid out by the thread that read them ([`FullLayout`]), taken by
+    /// [`Self::update_cache`] in place of laying them out when it was made from what it draws.
+    /// Set only together with that state, and dropped by [`Self::invalidate_cache`]: whatever
+    /// replaces the state otherwise must invalidate too, or a new rows buffer at the old one's
+    /// address could pass for the rows it was made from.
+    pub layout_ahead: Option<FullLayout>,
+    /// How many times all the rows were laid out here, on the UI thread, rather than taken
+    /// from a [`Self::layout_ahead`]: what the tests and the benchmark watch.
+    pub full_layouts_here: usize,
     /// The last row laid out, to tell rows appended from rows read again.
     pub last_row_hash: String,
     /// Row index of each commit, for keyboard navigation.
@@ -1529,6 +1539,8 @@ impl Default for GraphCanvasState {
         Self {
             layouts: LaneStore::default(),
             lanes: None,
+            layout_ahead: None,
+            full_layouts_here: 0,
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
             last_repo_root: String::new(),
@@ -1604,6 +1616,7 @@ impl GraphCanvasState {
     pub fn invalidate_cache(&mut self) {
         self.layouts = LaneStore::default();
         self.lanes = None;
+        self.layout_ahead = None;
         self.last_row_hash.clear();
         self.max_lanes = 0;
         self.stash_lanes = 0;
@@ -1627,28 +1640,8 @@ impl GraphCanvasState {
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
-        let is_path_filtered =
-            matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. }));
-        let filter_path = match &repo.filter {
-            Some(ctrlgit_core::types::Filter::Path { path, .. }) => Some(path.clone()),
-            _ => None,
-        };
-        let has_wip = match &repo.filter {
-            Some(ctrlgit_core::types::Filter::Path { path, .. }) => {
-                let trimmed = path.trim_matches('/');
-                repo.working
-                    .staged
-                    .iter()
-                    .chain(repo.working.unstaged.iter())
-                    .any(|fc| {
-                        let p = fc.path.trim_matches('/');
-                        p == trimmed
-                            || p.strip_prefix(trimmed)
-                                .is_some_and(|rest| rest.starts_with('/'))
-                    })
-            }
-            _ => repo.changes > 0,
-        };
+        let filter_path = crate::graph::full_layout::filter_path(repo);
+        let has_wip = crate::graph::full_layout::has_wip(repo);
         let same_top = self.last_repo_root == repo.root
             && self.last_head == head_hash
             && self.last_first_hash == first_hash
@@ -1656,13 +1649,10 @@ impl GraphCanvasState {
             && self.last_filter_path == filter_path
             && self.last_first_parent == repo.first_parent;
         if !same_top || self.last_rows_len != repo.rows.len() {
-            let stash_hashes: HashSet<String> = repo
-                .stashes
-                .iter()
-                .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
-                .map(|s| s.hash.clone())
-                .collect();
-            self.stash_lanes = stash_hashes.len();
+            // Taken now, used or not: a layout ahead is for the first layout of its state.
+            let ahead = self.layout_ahead.take();
+            let inputs = LayoutInputs::of(repo);
+            self.stash_lanes = inputs.stash_hashes.len();
             // More commits loaded: the rows laid out are still the first ones.
             let laid_out = self.last_rows_len;
             let appended = same_top
@@ -1679,7 +1669,7 @@ impl GraphCanvasState {
             };
             let extended = match self.lanes.as_mut() {
                 Some(lanes) if appended => {
-                    lanes.extend_each(&repo.rows[laid_out..], &stash_hashes, &mut store)
+                    lanes.extend_each(&repo.rows[laid_out..], &inputs.stash_hashes, &mut store)
                 }
                 _ => false,
             };
@@ -1692,31 +1682,19 @@ impl GraphCanvasState {
                         .map(|(i, r)| (r.hash.clone(), laid_out + i)),
                 );
             } else {
-                let mut layouts = LaneStore::default();
-                let mut max_lanes = 1;
-                let lanes = GraphLanes::lay_out_each(
-                    &repo.rows,
-                    repo.head.as_deref(),
-                    has_wip,
-                    &stash_hashes,
-                    crate::graph::lanes::LaneOptions {
-                        path_filtered: is_path_filtered,
-                        first_parent: repo.first_parent,
-                    },
-                    |layout| {
-                        max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
-                        layouts.push(&layout);
-                    },
-                );
-                self.lanes = Some(lanes);
-                self.max_lanes = max_lanes;
-                self.layouts = layouts;
-                self.hash_to_idx = repo
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| (r.hash.clone(), i))
-                    .collect();
+                // Laid out by the thread that read the rows, when it was made from these rows
+                // and these settings; otherwise here.
+                let full = match ahead {
+                    Some(full) if full.inputs == inputs => full,
+                    _ => {
+                        self.full_layouts_here += 1;
+                        FullLayout::with_inputs(repo, inputs)
+                    }
+                };
+                self.lanes = Some(full.lanes);
+                self.max_lanes = full.max_lanes;
+                self.layouts = full.layouts;
+                self.hash_to_idx = full.hash_to_idx;
             }
             self.last_repo_root = repo.root.clone();
             self.last_rows_len = repo.rows.len();

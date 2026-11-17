@@ -566,7 +566,7 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((epoch, root, result, announce)) = self.refresh_rx.try_recv() {
+        while let Ok((epoch, root, result, announce, layout)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
@@ -588,6 +588,9 @@ impl CtrlGitApp {
                     // New rows can match the old ones in count, first commit and HEAD while
                     // holding other commits, which the graph's own cache keys would miss.
                     self.graph_state.invalidate_cache();
+                    // Laid out with these rows on the refresh's thread: taken when they are
+                    // drawn, instead of laying them out again on this one.
+                    self.graph_state.layout_ahead = layout;
                     self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
                     Some(*state)
                 }

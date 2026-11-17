@@ -1318,9 +1318,13 @@ struct CountingAlloc;
 static LIVE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(feature = "heap-count")]
+static PEAK_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "heap-count")]
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        LIVE_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        let live = LIVE_BYTES.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        PEAK_BYTES.fetch_max(live + layout.size(), std::sync::atomic::Ordering::Relaxed);
         unsafe { std::alloc::System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
@@ -1328,7 +1332,8 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
         unsafe { std::alloc::System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
-        LIVE_BYTES.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
+        let live = LIVE_BYTES.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
+        PEAK_BYTES.fetch_max(live + new_size, std::sync::atomic::Ordering::Relaxed);
         LIVE_BYTES.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
         unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
     }
@@ -1344,6 +1349,24 @@ fn live_mb() -> f64 {
     return LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
     #[cfg(not(feature = "heap-count"))]
     f64::NAN
+}
+
+/// The most heap the test binary held since [`reset_peak_mb`], in MB; NaN without the
+/// `heap-count` feature.
+fn peak_mb() -> f64 {
+    #[cfg(feature = "heap-count")]
+    return PEAK_BYTES.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+    #[cfg(not(feature = "heap-count"))]
+    f64::NAN
+}
+
+/// Starts [`peak_mb`] again from the heap held now.
+fn reset_peak_mb() {
+    #[cfg(feature = "heap-count")]
+    PEAK_BYTES.store(
+        LIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// What clicking the graph's working-changes row does.

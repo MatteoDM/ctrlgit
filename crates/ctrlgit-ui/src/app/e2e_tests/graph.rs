@@ -1568,3 +1568,114 @@ fn e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_m
         }
     );
 }
+
+#[test]
+fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it() {
+    run_isolated!(
+        "e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it",
+        |area| {
+            // 300 commits on main and a branch off the 281st, among the first rows shown, dated
+            // before the 51st: git lists it after its parent, so the page that brings it reads
+            // the history again (`HistoryPage::Reload`), and the full read moves it above that
+            // parent.
+            let repo = fixture_repo(area);
+            let mut stream = String::new();
+            let date = 1_900_000_000;
+            for i in 0..300 {
+                let message = format!("main {i}");
+                let from = if i == 0 {
+                    "from refs/heads/main^0\n"
+                } else {
+                    ""
+                };
+                stream.push_str(&format!(
+                    "commit refs/heads/main\nmark :{}\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}\n",
+                    i + 1,
+                    date + 60 * (i + 1),
+                    message.len()
+                ));
+            }
+            stream.push_str(&format!(
+                "commit refs/heads/skewed\ncommitter E2E <e2e@example.invalid> {} +0000\ndata 6\nskewed\nfrom :281\n\n",
+                date + 60 * 50 + 30
+            ));
+            let mut import = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["fast-import", "--quiet"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("start git fast-import");
+            use std::io::Write;
+            import
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(stream.as_bytes())
+                .expect("write the history");
+            assert!(import.wait().expect("git fast-import").success());
+
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let refreshes = d.app.refresh_epoch;
+            d.step(vec![Event::PointerMoved(pos2(
+                VIEWPORT.x / 2.0,
+                VIEWPORT.y / 2.0,
+            ))]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the end of the history was not reached"
+                );
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -100_000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle();
+            assert!(
+                d.app.refresh_epoch > refreshes,
+                "the skewed commit read the history again"
+            );
+
+            let state = d.app.repo_state.as_ref().unwrap();
+            let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
+            let skewed = subjects.iter().position(|s| *s == "skewed").unwrap();
+            assert_eq!(subjects[skewed + 1], "main 280", "moved above its parent");
+            assert_eq!(state.rows.len(), 303);
+            assert!(state.changes > 0, "the working-tree row is drawn too");
+
+            // Every full layout came from the thread that read the rows, and it is the one
+            // laying them out here gives.
+            assert_eq!(d.app.graph_state.full_layouts_here, 0);
+            assert!(d.app.graph_state.layout_ahead.is_none());
+            let stashes = state.stashes.iter().map(|s| s.hash.clone()).collect();
+            let laid_out = crate::graph::lanes::compute_graph_lanes(
+                &state.rows,
+                state.head.as_deref(),
+                true,
+                &stashes,
+            );
+            assert_eq!(d.app.graph_state.layouts.to_vec(), laid_out);
+            assert_eq!(
+                d.app.graph_state.max_lanes,
+                crate::graph::lanes::max_lane_count(&laid_out)
+            );
+            assert_eq!(d.app.graph_state.hash_to_idx.len(), 303);
+            assert_eq!(
+                d.app.graph_state.hash_to_idx[&state.rows[skewed].hash],
+                skewed
+            );
+        },
+    );
+}

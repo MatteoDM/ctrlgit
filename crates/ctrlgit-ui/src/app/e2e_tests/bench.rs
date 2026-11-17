@@ -125,6 +125,7 @@ fn bench_graph_navigation() {
     report("arrow key until details shown", until_detail);
 
     // Scroll to the end of the graph until the whole history is loaded, a page at a time.
+    reset_peak_mb();
     let started = std::time::Instant::now();
     let mut frames = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(600);
@@ -204,6 +205,19 @@ fn bench_graph_navigation() {
         d.app.repo_state.as_ref().unwrap().rows.len(),
         live_mb()
     );
+    let slow: Vec<f64> = frames
+        .iter()
+        .filter(|f| f.as_millis() >= 100)
+        .map(|f| f.as_secs_f64() * 1000.0)
+        .collect();
+    eprintln!(
+        "frames of 100 ms or more while loading: {} ({:.0} ms in all), heap peak {:.1} MB, \
+         {} full layouts on the UI thread",
+        slow.len(),
+        slow.iter().sum::<f64>(),
+        peak_mb(),
+        d.app.graph_state.full_layouts_here
+    );
     report("frames while loading to the end", frames);
 
     // Deep in the loaded history, away from its end (no page loads): scrolling three rows a
@@ -216,7 +230,12 @@ fn bench_graph_navigation() {
     d.run_until("no page of commits loading", |app| {
         app.more_commits_epoch.is_none()
     });
+    // A history read again when the last page came (`Reload`) is laid out before it answers:
+    // the frames below measure the view, not that work on another thread.
+    let refreshing = d.app.is_refreshing;
+    d.run_until("no refresh running", |app| !app.is_refreshing);
     d.settle();
+    eprintln!("a refresh was running after loading: {refreshing}");
     let deep_scroll: Vec<_> = (0..100)
         .map(|i| {
             d.app.graph_state.pending_scroll_y = Some(row_y(rows / 2 + 3 * i));
