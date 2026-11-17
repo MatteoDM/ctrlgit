@@ -95,7 +95,17 @@ pub enum SidebarAction {
     // Patch & Archive Actions
     ExportArchive(String),
     // Repo Header & Switcher Actions
+    /// Open a repository in a tab of its own (the one it has, or a new one).
     OpenRepo(String),
+    /// Open a repository in the current tab, in place of the one shown there.
+    OpenRepoHere(String),
+    /// Add a repository as a tab without leaving the current one.
+    OpenRepoInBackground(String),
+    /// Move a repository of the Repositories view to another category.
+    MoveRepoToCategory {
+        path: String,
+        category: String,
+    },
     AddRepoPrompt,
     CloneRepoPrompt,
     // Worktree Actions
@@ -460,6 +470,13 @@ pub struct SidebarState {
     pub show_new_group_row: bool,
     pub new_group_focus: bool,
     pub edit_group_focus: bool,
+    /// A repository clicked once in the Repositories view, and when it opens: a second click
+    /// before then is a double click, which opens it in a new tab instead.
+    pub repo_click: Option<(String, f64)>,
+    /// The repository *Move to Category → New Category…* moves into the category being named.
+    pub new_group_for_repo: Option<String>,
+    /// The category a repository is dragged over, lit on its header (as of the last frame).
+    pub repo_drop_group: Option<String>,
     // File tree caching
     pub repo_files: Vec<String>,
     pub last_repo_root: String,
@@ -526,6 +543,9 @@ impl Default for SidebarState {
             show_new_group_row: false,
             new_group_focus: false,
             edit_group_focus: false,
+            repo_click: None,
+            new_group_for_repo: None,
+            repo_drop_group: None,
             repo_files: Vec::new(),
             last_repo_root: String::new(),
             files_loaded: false,
@@ -1035,6 +1055,92 @@ fn category_menu(
     }
 }
 
+/// What the menu of a repository's row in the Repositories view asked for.
+enum RepoMenuChoice {
+    Open(SidebarAction),
+    MoveTo(String),
+    NewCategory,
+    Reveal,
+    Terminal,
+    Editor,
+    CopyPath,
+    Remove,
+}
+
+/// The menu of a repository's row in the Repositories view, from a right click or its `…`.
+/// `others` are the categories it can move to.
+fn repo_menu(ui: &mut Ui, path: &str, others: &[&str]) -> Option<RepoMenuChoice> {
+    let mut choice = None;
+    if ui
+        .button("\u{E256} Open")
+        .on_hover_text("Open it in this tab, in place of the repository shown (click)")
+        .clicked()
+    {
+        choice = Some(RepoMenuChoice::Open(SidebarAction::OpenRepoHere(
+            path.to_string(),
+        )));
+    }
+    if ui
+        .button("\u{E3D4} Open in New Tab")
+        .on_hover_text("Open it in a tab of its own (double click)")
+        .clicked()
+    {
+        choice = Some(RepoMenuChoice::Open(SidebarAction::OpenRepo(
+            path.to_string(),
+        )));
+    }
+    if ui
+        .button("\u{E0E4} Open in Background Tab")
+        .on_hover_text("Add its tab and stay here (middle click)")
+        .clicked()
+    {
+        choice = Some(RepoMenuChoice::Open(SidebarAction::OpenRepoInBackground(
+            path.to_string(),
+        )));
+    }
+    ui.separator();
+    ui.menu_button("\u{E25A} Move to Category", |ui| {
+        for name in others {
+            if ui.button(*name).clicked() {
+                choice = Some(RepoMenuChoice::MoveTo(name.to_string()));
+            }
+        }
+        if !others.is_empty() {
+            ui.separator();
+        }
+        if ui.button("New Category…").clicked() {
+            choice = Some(RepoMenuChoice::NewCategory);
+        }
+    });
+    ui.separator();
+    if ui.button("\u{E24A} Reveal in File Manager").clicked() {
+        choice = Some(RepoMenuChoice::Reveal);
+    }
+    if ui.button("\u{EAE8} Open in Terminal").clicked() {
+        choice = Some(RepoMenuChoice::Terminal);
+    }
+    if crate::external_editor::external_entry(ui, |name| format!("\u{E34C} Open in {name}"))
+        .is_some()
+    {
+        choice = Some(RepoMenuChoice::Editor);
+    }
+    if ui.button("\u{E1CA} Copy Path").clicked() {
+        choice = Some(RepoMenuChoice::CopyPath);
+    }
+    ui.separator();
+    if ui
+        .button("\u{E4F6} Remove from CtrlGit")
+        .on_hover_text("Take it off this list; the folder stays on disk")
+        .clicked()
+    {
+        choice = Some(RepoMenuChoice::Remove);
+    }
+    if choice.is_some() {
+        crate::popup::close(ui);
+    }
+    choice
+}
+
 /// A name typed beside two buttons, *confirm* and *Cancel*: the buttons are laid out first,
 /// from the right, and the field takes the width left, so the row never runs past its column.
 /// Returns whether each button was clicked, and the field.
@@ -1151,6 +1257,21 @@ pub fn render_sidebar(
         }
     });
 
+    // A click on a repository of the Repositories view opens it once no second click came
+    // (a double click); leaving the view first forgets it.
+    if !state.show_repo_manager {
+        state.repo_click = None;
+    } else if let Some((path, at)) = state.repo_click.take() {
+        let now = ui.input(|i| i.time);
+        if now >= at {
+            requested_action = Some(SidebarAction::OpenRepoHere(path));
+            state.show_repo_manager = false;
+            return requested_action;
+        }
+        ui.ctx().request_repaint_after_secs((at - now) as f32);
+        state.repo_click = Some((path, at));
+    }
+
     // If Repo Manager mode is active, render Projects & Repositories Manager
     if state.show_repo_manager {
         ui.add_space(6.0);
@@ -1186,6 +1307,7 @@ pub fn render_sidebar(
                     .clicked()
             };
             if new_category_clicked {
+                state.new_group_for_repo = None;
                 state.show_new_group_row = true;
                 state.new_group_buffer.clear();
                 state.new_group_focus = true;
@@ -1215,12 +1337,21 @@ pub fn render_sidebar(
                 if (create || (enter_pressed && (r.has_focus() || r.lost_focus())))
                     && !state.new_group_buffer.trim().is_empty()
                 {
-                    config.add_group(state.new_group_buffer.trim());
+                    let name = state.new_group_buffer.trim().to_string();
+                    config.add_group(&name);
                     let _ = ctrlgit_core::config::save_config(config);
                     state.show_new_group_row = false;
+                    // From *Move to Category → New Category…*: the repository goes into it.
+                    if let Some(path) = state.new_group_for_repo.take() {
+                        requested_action = Some(SidebarAction::MoveRepoToCategory {
+                            path,
+                            category: name,
+                        });
+                    }
                 }
                 if cancel || (esc_pressed && (r.has_focus() || r.lost_focus())) {
                     state.show_new_group_row = false;
+                    state.new_group_for_repo = None;
                 }
             });
         }
@@ -1237,6 +1368,8 @@ pub fn render_sidebar(
             let mut group_rename = None;
             let mut repo_to_remove = None;
             let mut repo_to_move = None;
+            let mut drop_group_now = None;
+            let now = ui.input(|i| i.time);
 
             if config.repo_groups.is_empty() {
                 config.repo_groups.push(ctrlgit_core::config::RepoGroup {
@@ -1283,72 +1416,85 @@ pub fn render_sidebar(
                         let right_w = ui_px(14.0) + 6.0;
                         let left_w = (avail_w - right_w - 4.0).max(10.0);
 
-                        let row = ui.allocate_ui_with_layout(
-                            vec2(left_w, ui_px(20.0)),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.set_clip_rect(ui.max_rect());
-                                let drop_response = ui.interact(
-                                    ui.max_rect(),
-                                    ui.scope_id().with(("repo_group_drop", group.name.clone())),
-                                    Sense::click_and_drag(),
-                                );
-                                let is_drop_target = drop_response
-                                    .dnd_hover_payload::<RepoDragPayload>()
-                                    .is_some();
-                                if is_drop_target {
-                                    ui.painter().rect_filled(
+                        let row =
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, ui_px(20.0)),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_clip_rect(ui.max_rect());
+                                    let drop_response = ui.interact(
                                         ui.max_rect(),
-                                        CornerRadius::same(crate::theme::RADIUS_ROW),
-                                        accent().linear_multiply(0.18),
+                                        ui.scope_id().with(("repo_group_drop", group.name.clone())),
+                                        Sense::click_and_drag(),
                                     );
-                                }
-                                if let Some(payload) =
-                                    drop_response.dnd_release_payload::<RepoDragPayload>()
-                                    && !group.repos.contains(&payload.path)
-                                {
-                                    dropped_repo = Some(payload.path.clone());
-                                }
-                                if drop_response.clicked() {
-                                    toggle_group = true;
-                                }
-                                let (chevron_rect, _) =
-                                    ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
-                                paint_codicon(
-                                    ui.painter(),
-                                    chevron_rect,
-                                    if is_collapsed {
-                                        Codicon::ChevronRight
-                                    } else {
-                                        Codicon::ChevronDown
-                                    },
-                                    text_muted(),
-                                );
-                                let (icon_rect, _) = ui
-                                    .allocate_exact_size(crate::theme::icon_size(), Sense::hover());
-                                paint_codicon(ui.painter(), icon_rect, Codicon::Folder, info());
-                                // Not selectable: a click on the name is a click on the row.
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&group.name)
-                                            .font(font_body())
-                                            .strong()
-                                            .color(text_bright()),
-                                    )
-                                    .selectable(false)
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("({})", group.repos.len()))
-                                            .font(font_small())
-                                            .color(text_muted()),
-                                    )
-                                    .selectable(false),
-                                );
-                                drop_response
-                            },
-                        );
+                                    let hovered_payload = drop_response
+                                        .dnd_hover_payload::<RepoDragPayload>()
+                                        .filter(|payload| !group.repos.contains(&payload.path));
+                                    if hovered_payload.is_some() {
+                                        drop_group_now = Some(group.name.clone());
+                                    }
+                                    let is_drop_target = hovered_payload.is_some()
+                                        || (state.repo_drop_group.as_deref() == Some(&group.name)
+                                            && egui::DragAndDrop::has_payload_of_type::<
+                                                RepoDragPayload,
+                                            >(
+                                                ui.ctx()
+                                            ));
+                                    if is_drop_target {
+                                        ui.painter().rect_filled(
+                                            ui.max_rect(),
+                                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                                            accent().linear_multiply(0.18),
+                                        );
+                                    }
+                                    if let Some(payload) =
+                                        drop_response.dnd_release_payload::<RepoDragPayload>()
+                                        && !group.repos.contains(&payload.path)
+                                    {
+                                        dropped_repo = Some(payload.path.clone());
+                                    }
+                                    if drop_response.clicked() {
+                                        toggle_group = true;
+                                    }
+                                    let (chevron_rect, _) =
+                                        ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+                                    paint_codicon(
+                                        ui.painter(),
+                                        chevron_rect,
+                                        if is_collapsed {
+                                            Codicon::ChevronRight
+                                        } else {
+                                            Codicon::ChevronDown
+                                        },
+                                        text_muted(),
+                                    );
+                                    let (icon_rect, _) = ui.allocate_exact_size(
+                                        crate::theme::icon_size(),
+                                        Sense::hover(),
+                                    );
+                                    paint_codicon(ui.painter(), icon_rect, Codicon::Folder, info());
+                                    // Not selectable: a click on the name is a click on the row.
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&group.name)
+                                                .font(font_body())
+                                                .strong()
+                                                .color(text_bright()),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!("({})", group.repos.len()))
+                                                .font(font_small())
+                                                .color(text_muted()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    drop_response
+                                },
+                            );
 
                         if let Some(path) = dropped_repo.take() {
                             repo_to_move = Some((path, group.name.clone()));
@@ -1411,9 +1557,25 @@ pub fn render_sidebar(
                         vec2(ui.available_width(), ui_px(26.0)),
                         Sense::click_and_drag(),
                     );
+                    // Rows scrolled out of the view cost their place only.
+                    if !ui.is_rect_visible(row_rect) {
+                        continue;
+                    }
                     resp.dnd_set_drag_payload(RepoDragPayload {
                         path: repo_path.clone(),
                     });
+                    // A repository of another category dropped on a row moves into this one.
+                    let dragged_in = resp
+                        .dnd_hover_payload::<RepoDragPayload>()
+                        .filter(|payload| !group.repos.contains(&payload.path));
+                    if dragged_in.is_some() {
+                        drop_group_now = Some(group.name.clone());
+                    }
+                    if let Some(payload) = resp.dnd_release_payload::<RepoDragPayload>()
+                        && !group.repos.contains(&payload.path)
+                    {
+                        repo_to_move = Some((payload.path.clone(), group.name.clone()));
+                    }
 
                     if is_current {
                         ui.painter().rect_filled(
@@ -1429,21 +1591,95 @@ pub fn render_sidebar(
                         );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-
-                    if resp.clicked() {
-                        requested_action = Some(SidebarAction::OpenRepo(repo_path.clone()));
-                        state.show_repo_manager = false;
+                    if dragged_in.is_some() {
+                        ui.painter().rect_filled(
+                            row_rect,
+                            CornerRadius::same(crate::theme::RADIUS_ROW),
+                            accent().linear_multiply(0.18),
+                        );
                     }
 
-                    // Right X button to remove repo
+                    // A click opens the repository in this tab, once the time for a second
+                    // click has passed (see `repo_click`); a double click in a new tab; a
+                    // middle click in a tab behind this one, staying here.
+                    if resp.double_clicked() {
+                        state.repo_click = None;
+                        requested_action = Some(SidebarAction::OpenRepo(repo_path.clone()));
+                        state.show_repo_manager = false;
+                    } else if resp.clicked() {
+                        let wait = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+                        state.repo_click = Some((repo_path.clone(), now + wait));
+                        ui.ctx().request_repaint_after_secs(wait as f32);
+                    } else if resp.middle_clicked() {
+                        requested_action =
+                            Some(SidebarAction::OpenRepoInBackground(repo_path.clone()));
+                    }
+
+                    // `…` and ✕ at the right end, drawn while the pointer is on the row (or
+                    // the row's menu is open); always there to click and to be named.
+                    let size = ui_px(16.0);
                     let del_btn_rect = Rect::from_min_size(
-                        pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0),
-                        vec2(16.0, 16.0),
+                        pos2(
+                            row_rect.right() - size - 4.0,
+                            row_rect.center().y - size / 2.0,
+                        ),
+                        vec2(size, size),
                     );
-                    let del_resp = ui.allocate_rect(del_btn_rect, Sense::click());
+                    let menu_btn_rect = del_btn_rect.translate(vec2(-size - 2.0, 0.0));
+                    let menu_btn = crate::icons::accessible(
+                        ui.interact(
+                            menu_btn_rect,
+                            ui.scope_id().with(("repo_row_menu", repo_path)),
+                            Sense::click(),
+                        ),
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Repository Options: {base_name}"),
+                    )
+                    .on_hover_text("Options");
+                    let del_resp = crate::icons::accessible(
+                        ui.interact(
+                            del_btn_rect,
+                            ui.scope_id().with(("repo_row_remove", repo_path)),
+                            Sense::click(),
+                        ),
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Remove {base_name} from CtrlGit"),
+                    )
+                    .on_hover_text("Remove from CtrlGit (the folder stays on disk)");
                     if del_resp.clicked() {
                         repo_to_remove = Some(repo_path.clone());
                     }
+
+                    // Its own id: the context menu below closes its popup on a left click.
+                    let menu_id = menu_btn.id.with("repo_menu");
+                    let mut choice = None;
+                    let others = || -> Vec<&str> {
+                        config
+                            .repo_groups
+                            .iter()
+                            .map(|g| g.name.as_str())
+                            .filter(|name| *name != group.name)
+                            .collect()
+                    };
+                    egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
+                        choice = repo_menu(ui, repo_path, &others());
+                    });
+                    menu_btn.context_menu(|ui| {
+                        choice = repo_menu(ui, repo_path, &others());
+                    });
+                    resp.context_menu(|ui| {
+                        choice = repo_menu(ui, repo_path, &others());
+                    });
+                    let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                        || menu_btn.context_menu_opened()
+                        || resp.context_menu_opened();
+                    let show_buttons = menu_open
+                        || (ui.rect_contains_pointer(row_rect)
+                            && !egui::DragAndDrop::has_payload_of_type::<RepoDragPayload>(
+                                ui.ctx(),
+                            ));
 
                     let painter = ui.painter();
                     let icon_rect = Rect::from_min_size(
@@ -1459,25 +1695,26 @@ pub fn render_sidebar(
                         Codicon::Repo,
                         if is_current { info() } else { text_muted() },
                     );
-
-                    if del_resp.hovered() {
-                        painter.rect_filled(
-                            del_btn_rect,
-                            CornerRadius::same(crate::theme::RADIUS_SMALL),
-                            bg_active(),
-                        );
+                    if show_buttons {
+                        for (button, rect, icon, hot) in [
+                            (&menu_btn, menu_btn_rect, Codicon::Ellipsis, text_bright()),
+                            (&del_resp, del_btn_rect, Codicon::Close, danger()),
+                        ] {
+                            if button.hovered() {
+                                painter.rect_filled(
+                                    rect,
+                                    CornerRadius::same(crate::theme::RADIUS_SMALL),
+                                    bg_active(),
+                                );
+                            }
+                            paint_codicon(
+                                painter,
+                                rect.shrink(2.0),
+                                icon,
+                                if button.hovered() { hot } else { text_muted() },
+                            );
+                        }
                     }
-                    painter.text(
-                        del_btn_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "\u{E4F6}",
-                        font_small(),
-                        if del_resp.hovered() {
-                            danger()
-                        } else {
-                            text_muted()
-                        },
-                    );
 
                     let badges = if is_current {
                         vec![RowBadge::new("Active", "●", success())]
@@ -1487,7 +1724,9 @@ pub fn render_sidebar(
                     paint_row_label_and_badges(
                         painter,
                         row_rect,
-                        20.0,
+                        // The room of the two buttons, kept when they are hidden: the badge
+                        // does not move under the pointer.
+                        2.0 * size + 8.0,
                         base_name,
                         font_body(),
                         if is_current {
@@ -1498,63 +1737,45 @@ pub fn render_sidebar(
                         &badges,
                     );
 
-                    let path_owned = repo_path.clone();
-                    let current_grp = group.name.clone();
-                    let all_groups: Vec<String> =
-                        config.repo_groups.iter().map(|g| g.name.clone()).collect();
-                    resp.context_menu(|ui| {
-                        if ui.button("\u{E256} Open Repository").clicked() {
-                            requested_action = Some(SidebarAction::OpenRepo(path_owned.clone()));
-                            state.show_repo_manager = false;
-                            crate::popup::close(ui);
-                        }
-                        ui.menu_button("\u{E25A} Move to Category...", |ui| {
-                            for g_name in &all_groups {
-                                if *g_name != current_grp && ui.button(g_name).clicked() {
-                                    repo_to_move = Some((path_owned.clone(), g_name.clone()));
-                                    crate::popup::close(ui);
-                                }
+                    match choice {
+                        None => {}
+                        Some(RepoMenuChoice::Open(action)) => {
+                            if !matches!(action, SidebarAction::OpenRepoInBackground(_)) {
+                                state.show_repo_manager = false;
                             }
-                        });
-                        ui.separator();
-                        if ui.button("\u{E24A} Reveal in File Manager").clicked() {
-                            requested_action = Some(SidebarAction::RevealPath(path_owned.clone()));
-                            crate::popup::close(ui);
+                            requested_action = Some(action);
                         }
-                        if ui.button("\u{EAE8} Open in Terminal").clicked() {
-                            requested_action =
-                                Some(SidebarAction::TerminalPath(path_owned.clone()));
-                            crate::popup::close(ui);
+                        Some(RepoMenuChoice::MoveTo(category)) => {
+                            repo_to_move = Some((repo_path.clone(), category));
                         }
-                        if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name =
-                                ctrlgit_core::ops::editor_display_name(&config.editor_command);
-                            if ui.button(format!("\u{E34C} Open in {}", ed_name)).clicked() {
-                                requested_action =
-                                    Some(SidebarAction::EditorPath(path_owned.clone()));
-                                crate::popup::close(ui);
-                            }
+                        Some(RepoMenuChoice::NewCategory) => {
+                            state.show_new_group_row = true;
+                            state.new_group_buffer.clear();
+                            state.new_group_focus = true;
+                            state.new_group_for_repo = Some(repo_path.clone());
                         }
-                        if ui.button("\u{E1CA} Copy Path").clicked() {
-                            ui.ctx().copy_text(path_owned.clone());
-                            crate::popup::close(ui);
+                        Some(RepoMenuChoice::Reveal) => {
+                            requested_action = Some(SidebarAction::RevealPath(repo_path.clone()));
                         }
-                        ui.separator();
-                        if ui.button("\u{E4F6} Remove from CtrlGit").clicked() {
-                            repo_to_remove = Some(path_owned.clone());
-                            crate::popup::close(ui);
+                        Some(RepoMenuChoice::Terminal) => {
+                            requested_action = Some(SidebarAction::TerminalPath(repo_path.clone()));
                         }
-                    });
+                        Some(RepoMenuChoice::Editor) => {
+                            requested_action = Some(SidebarAction::EditorPath(repo_path.clone()));
+                        }
+                        Some(RepoMenuChoice::CopyPath) => ui.ctx().copy_text(repo_path.clone()),
+                        Some(RepoMenuChoice::Remove) => repo_to_remove = Some(repo_path.clone()),
+                    }
                 }
             }
+            state.repo_drop_group = drop_group_now;
 
             if let Some(r) = repo_to_remove {
                 config.remove_repo(&r);
                 let _ = ctrlgit_core::config::save_config(config);
             }
-            if let Some((r, target)) = repo_to_move {
-                config.move_repo_to_group(&r, &target);
-                let _ = ctrlgit_core::config::save_config(config);
+            if let Some((path, category)) = repo_to_move {
+                requested_action = Some(SidebarAction::MoveRepoToCategory { path, category });
             }
             if let Some((old, new)) = group_rename {
                 config.rename_group(&old, &new);

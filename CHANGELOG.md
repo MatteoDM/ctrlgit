@@ -33,10 +33,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Assistant*: *Use AI*, *AI commit messages*, *Auto-resolve conflicts with AI* (off, its button
   is gone and its palette command says why), and *Ask before sending*. *Preferences: Toggle AI
   Features* and *Preferences: Toggle Ask Before Sending to AI* in the palette.
+- **The Repositories view acts on each repository.** A click opens it in the current tab, in
+  place of the repository shown there, as a link in a browser; a double click opens it in a new
+  tab; a middle click adds its tab behind the current one and stays in the view (a repository
+  already in a tab opens there). A right click on its row, or its `…`, opens its menu: *Open*,
+  *Open in New Tab*, *Open in Background Tab*, *Move to Category* (with *New Category…*),
+  *Reveal in File Manager*, *Open in Terminal*, *Open in <editor>* (greyed out with the reason
+  when the editor isn't found), *Copy Path*, *Remove from CtrlGit*. A repository dragged onto
+  another category, its header or any of its rows, moves there, and the status bar says so; a
+  closed category stays closed. In the palette: *File: Open Recent Repository in This Tab…*,
+  *Tabs: Open Recent Repository in Background Tab…*, *File: Move Repository to Category…*,
+  *View: Toggle Repositories View*.
 - **A `+` in the PULL REQUESTS header opens *Create Pull Request*** (*Merge Request* on GitLab)
   for the branch checked out; on a detached HEAD it is greyed out and says why.
 
 ### Changed
+- **A click on a repository in the Repositories view opens it in the current tab**, no longer
+  in a tab added at the end; a double click does that now. The row shows its `…` and ✕ only
+  under the pointer, and the editor entry of its menu stays, greyed out, when the editor isn't
+  found.
 - **The AI asks before every request, commit messages included.** With *Ask before sending* (on
   by default) *AI Generate* first shows what goes and to whom, as *Auto-resolve with AI* did;
   turned off, both send at once unless the text may hold a password or a key.

@@ -32,6 +32,12 @@ pub enum PickKind {
     RebaseCurrentOnto,
     DeleteBranch,
     OpenRecent,
+    /// A recent repository opened in the current tab, in place of the one shown.
+    OpenRecentHere,
+    /// A recent repository added as a tab behind the current one.
+    OpenRecentInBackground,
+    /// The category of the Repositories view the open repository moves to.
+    MoveToCategory,
     /// The branch or tag a file is taken from (*Take File from Branch…*).
     TakeFileFrom,
     /// The remote branch a local branch tracks (*Set Upstream…*).
@@ -76,6 +82,12 @@ pub struct PaletteContext {
     pub redo_available: bool,
     pub repo_tabs: usize,
     pub has_recent_repos: bool,
+    /// A recent repository has no tab yet.
+    pub recent_not_in_tabs: bool,
+    /// The Repositories view is shown in the sidebar.
+    pub repositories_view: bool,
+    /// The Repositories view has a category other than the open repository's.
+    pub other_categories: bool,
     pub path_filter: bool,
     pub anything_hidden: bool,
     /// A diff is shown, whose Hex view can be toggled.
@@ -196,6 +208,10 @@ pub enum PaletteCommand {
     Redo,
     OpenRepo,
     OpenRecent,
+    OpenRecentHere,
+    OpenRecentInBackground,
+    ToggleRepositoriesView,
+    MoveRepoToCategory,
     CloneRepo,
     InitRepo,
     RevealInFileManager,
@@ -358,13 +374,17 @@ impl PaletteCommand {
         PaletteCommand::ActualSize,
         PaletteCommand::OpenRepo,
         PaletteCommand::OpenRecent,
+        PaletteCommand::OpenRecentHere,
         PaletteCommand::CloneRepo,
         PaletteCommand::InitRepo,
         PaletteCommand::CheckForUpdates,
         PaletteCommand::RevealInFileManager,
         PaletteCommand::OpenInTerminal,
         PaletteCommand::OpenInEditor,
+        PaletteCommand::MoveRepoToCategory,
+        PaletteCommand::ToggleRepositoriesView,
         PaletteCommand::NewRepoTab,
+        PaletteCommand::OpenRecentInBackground,
         PaletteCommand::CloseRepoTab,
         PaletteCommand::NextRepoTab,
         PaletteCommand::PrevRepoTab,
@@ -496,6 +516,12 @@ impl PaletteCommand {
             PaletteCommand::Redo => "Edit: Redo Git Action",
             PaletteCommand::OpenRepo => "File: Open Repository…",
             PaletteCommand::OpenRecent => "File: Open Recent Repository…",
+            PaletteCommand::OpenRecentHere => "File: Open Recent Repository in This Tab…",
+            PaletteCommand::OpenRecentInBackground => {
+                "Tabs: Open Recent Repository in Background Tab…"
+            }
+            PaletteCommand::ToggleRepositoriesView => "View: Toggle Repositories View",
+            PaletteCommand::MoveRepoToCategory => "File: Move Repository to Category…",
             PaletteCommand::CloneRepo => "File: Clone Repository…",
             PaletteCommand::InitRepo => "File: Create New Repository…",
             PaletteCommand::RevealInFileManager => "File: Reveal Repository in File Manager",
@@ -652,6 +678,7 @@ impl PaletteCommand {
             self,
             OpenRepo
                 | OpenRecent
+                | OpenRecentHere
                 | CloneRepo
                 | InitRepo
                 | CheckForUpdates
@@ -819,7 +846,13 @@ impl PaletteCommand {
             CloseRepoTab | NextRepoTab | PrevRepoTab if c.repo_tabs < 2 => {
                 Some("Only one repository is open")
             }
-            OpenRecent if !c.has_recent_repos => Some("No recent repositories"),
+            OpenRecent | OpenRecentHere if !c.has_recent_repos => Some("No recent repositories"),
+            OpenRecentInBackground if !c.recent_not_in_tabs => {
+                Some("Every recent repository is open in a tab")
+            }
+            MoveRepoToCategory if !c.other_categories => Some(
+                "There is no other category: add one with New Category in the Repositories view",
+            ),
             OpenInEditor if !c.editor_available => {
                 Some("No external editor found: choose one in Settings → External Tools")
             }
@@ -857,6 +890,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleAi => Some(c.ai_enabled),
             PaletteCommand::ToggleAiAskBeforeSending => Some(c.ai_ask),
             PaletteCommand::ToggleFirstParent => Some(c.first_parent),
+            PaletteCommand::ToggleRepositoriesView => Some(c.repositories_view),
             _ => None,
         }
     }
@@ -903,7 +937,9 @@ impl PaletteCommand {
             ActualSize => Codicon::Search,
             Undo => Codicon::Undo,
             Redo => Codicon::Redo,
-            OpenRepo | OpenRecent | RevealInFileManager => Codicon::FolderOpen,
+            OpenRepo | OpenRecent | OpenRecentHere | RevealInFileManager => Codicon::FolderOpen,
+            OpenRecentInBackground | ToggleRepositoriesView => Codicon::Repo,
+            MoveRepoToCategory => Codicon::Folder,
             CloneRepo | AddRemote => Codicon::Cloud,
             InitRepo => Codicon::Repo,
             OpenInEditor => Codicon::Edit,
@@ -1425,7 +1461,12 @@ impl CommandPaletteModal {
                             if is_pick {
                                 let item = &self.pick_items[self.matching_picks[idx]];
                                 let icon = match self.pick_kind {
-                                    Some(PickKind::OpenRecent) => Codicon::Repo,
+                                    Some(
+                                        PickKind::OpenRecent
+                                        | PickKind::OpenRecentHere
+                                        | PickKind::OpenRecentInBackground,
+                                    ) => Codicon::Repo,
+                                    Some(PickKind::MoveToCategory) => Codicon::Folder,
                                     Some(PickKind::PreviousCommitMessage) => Codicon::History,
                                     Some(PickKind::CoAuthor) => Codicon::Account,
                                     _ => Codicon::GitBranch,
@@ -1651,6 +1692,9 @@ mod tests {
             redo_available: true,
             repo_tabs: 2,
             has_recent_repos: true,
+            recent_not_in_tabs: true,
+            repositories_view: true,
+            other_categories: true,
             path_filter: true,
             anything_hidden: true,
             diff_shown: true,

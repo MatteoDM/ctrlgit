@@ -112,6 +112,13 @@ fn fixture_repo(area: &Path) -> PathBuf {
     canonical_path(&repo).expect("canonicalize fixture repository")
 }
 
+/// An icon drawn on the last frame: its glyph and where.
+#[derive(Clone, Debug)]
+struct IconHit {
+    glyph: char,
+    center: Pos2,
+}
+
 #[derive(Clone)]
 struct TextHit {
     text: String,
@@ -125,9 +132,10 @@ struct TextHit {
     monospace: bool,
 }
 
-fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
+fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut Vec<IconHit>) {
     match shape {
-        // Icons are glyphs of the icon font (Private Use Area), not text to read or click.
+        // Icons are glyphs of the icon font (Private Use Area), not text to read or click: they
+        // go apart, for the tests of what is drawn only on hover.
         Shape::Text(text)
             if !text.galley.job.text.is_empty()
                 && text
@@ -135,7 +143,15 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
                     .job
                     .text
                     .chars()
-                    .all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) => {}
+                    .all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) =>
+        {
+            if clip.intersects(text.visual_bounding_rect()) {
+                icons.extend(text.galley.job.text.chars().map(|glyph| IconHit {
+                    glyph,
+                    center: text.visual_bounding_rect().center(),
+                }));
+            }
+        }
         Shape::Text(text) => {
             // The glyphs' extent: a label continuing a wrapped row has a galley that starts at
             // the row's left edge, with its text indented after the previous widget.
@@ -171,7 +187,7 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>) {
         }
         Shape::Vec(shapes) => {
             for shape in shapes {
-                collect_texts(shape, clip, out);
+                collect_texts(shape, clip, out, icons);
             }
         }
         _ => {}
@@ -253,6 +269,8 @@ struct Driver {
     app: CtrlGitApp,
     widgets: Vec<Widget>,
     texts: Vec<TextHit>,
+    /// The icons drawn on the last frame.
+    icons: Vec<IconHit>,
     /// Text fields, whose text scrolls inside them when longer than the field.
     inputs: Vec<Rect>,
     /// Window size; the layout audit varies it.
@@ -304,6 +322,7 @@ impl Driver {
             app,
             widgets: Vec::new(),
             texts: Vec::new(),
+            icons: Vec::new(),
             inputs: Vec::new(),
             viewport: VIEWPORT,
             tessellate: false,
@@ -410,11 +429,12 @@ impl Driver {
                 .collect();
         }
 
-        let mut texts = Vec::new();
+        let (mut texts, mut icons) = (Vec::new(), Vec::new());
         for clipped in &output.shapes {
-            collect_texts(&clipped.shape, clipped.clip_rect, &mut texts);
+            collect_texts(&clipped.shape, clipped.clip_rect, &mut texts, &mut icons);
         }
         self.texts = texts;
+        self.icons = icons;
     }
 
     fn settle(&mut self) {
@@ -709,6 +729,13 @@ impl Driver {
                 .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
         };
         text_problems(self.texts.iter().filter(is_new), &self.inputs)
+    }
+
+    /// Whether the icon `glyph` is drawn inside `area` on the last frame.
+    fn icon_in(&self, glyph: char, area: Rect) -> bool {
+        self.icons
+            .iter()
+            .any(|icon| icon.glyph == glyph && area.contains(icon.center))
     }
 
     fn click_label(&mut self, label: &str) {

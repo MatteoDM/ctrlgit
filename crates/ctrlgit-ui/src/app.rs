@@ -777,6 +777,10 @@ pub struct CtrlGitApp {
     repo_views: HashMap<String, repo_view::RepoView>,
     /// Open repository paths in window tabs, ordered from left to right.
     pub open_repo_tabs: Vec<String>,
+    /// A repository asked to open in the current tab (a click in the Repositories view), and
+    /// the repository whose tab it takes: applied when it really opens, after any question
+    /// asked on the way, and only if that tab is still the one being left.
+    tab_to_replace: Option<(String, String)>,
 
     pub diff_tx: crossbeam_channel::Sender<DiffMessage>,
     pub diff_rx: crossbeam_channel::Receiver<DiffMessage>,
@@ -1316,6 +1320,7 @@ impl CtrlGitApp {
             repo_cache: Vec::new(),
             repo_views: HashMap::new(),
             open_repo_tabs,
+            tab_to_replace: None,
             diff_tx,
             diff_rx,
             diff_request_id: 0,

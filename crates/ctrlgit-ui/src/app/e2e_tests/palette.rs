@@ -676,3 +676,74 @@ fn e2e_the_newer_commands_run_from_the_palette_or_say_why_not() {
         }
     );
 }
+
+/// The ways of opening a repository of the Repositories view, and moving it to a category,
+/// are commands of the palette too (docs/reviews/PIANO_UI_2026-11-17.md, point 8).
+#[test]
+fn e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category() {
+    run_isolated!(
+        "e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category",
+        |area| {
+            let (mut d, root, other, third) = super::repos::repositories_in_categories(area, false);
+            d.app.sidebar_state.show_repo_manager = false;
+            d.app.config.recent_repos = vec![root.clone(), other.clone(), third.clone()];
+            let offered = |d: &Driver| -> Vec<String> {
+                d.app
+                    .command_palette
+                    .pick_items
+                    .iter()
+                    .map(|item| item.value.clone())
+                    .collect()
+            };
+
+            palette_with(&mut d, "open recent repository in background tab");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::OpenRecentInBackground)
+            );
+            assert_eq!(offered(&d), [other.clone(), third.clone()]);
+            d.type_text("other");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.app.open_repo_tabs, [root.clone(), other.clone()]);
+            assert_eq!(d.app.repo_root, root);
+
+            palette_with(&mut d, "open recent repository in this tab");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::OpenRecentHere)
+            );
+            d.type_text("third");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("third opened", |app| app.repo_root == third);
+            assert_eq!(d.app.open_repo_tabs, [third.clone(), other]);
+
+            palette_with(&mut d, "toggle repositories view");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.sidebar_state.show_repo_manager);
+
+            palette_with(&mut d, "move repository to category");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::MoveToCategory)
+            );
+            assert_eq!(offered(&d), ["Work"]);
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            let work = d
+                .app
+                .config
+                .repo_groups
+                .iter()
+                .find(|g| g.name == "Work")
+                .map(|g| g.repos.clone());
+            assert_eq!(work, Some(vec![third]));
+        }
+    );
+}

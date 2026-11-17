@@ -147,12 +147,51 @@ impl CtrlGitApp {
         }
     }
 
-    /// Opens the repository at `path`, asking first when leaving the current one would lose work
-    /// not saved yet (picks in the merge tool, an interactive rebase plan being edited).
+    /// Opens the repository at `path` in a tab of its own (the one it already has, or a new one
+    /// at the end), asking first when leaving the current one would lose work not saved yet
+    /// (picks in the merge tool, an interactive rebase plan being edited).
     pub fn open_repository(&mut self, path: String) {
+        self.open_repository_as(path, false);
+    }
+
+    /// Opens the repository at `path` in the current tab, in place of the repository shown
+    /// there, as a link opens in a browser's tab (a click in the Repositories view). A repository
+    /// that already has a tab opens there instead: a repository is never in two tabs.
+    pub fn open_repository_here(&mut self, path: String) {
+        self.open_repository_as(path, true);
+    }
+
+    /// Adds the repository at `path` as a tab without leaving the current one (a middle click
+    /// in the Repositories view), as the folders dropped after the first: it is read when its
+    /// tab is clicked. One that is no longer there is forgotten, as when opening it.
+    pub fn open_repository_in_background(&mut self, path: String) {
+        // A probe on the click, never per frame.
+        if !std::path::Path::new(&path).join(".git").exists() {
+            self.open_repository_now(path);
+            return;
+        }
+        let target = canonical_path(std::path::Path::new(&path))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path);
+        let name = repo_display_name(&target);
+        if self.open_repo_tabs.contains(&target) {
+            self.set_status(format!("{name} is already open in a tab"));
+            return;
+        }
+        self.open_repo_tabs.push(target);
+        self.remember_open_tabs();
+        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.set_status(format!("Opened {name} in a background tab"));
+    }
+
+    fn open_repository_as(&mut self, path: String, here: bool) {
         let target = canonical_path(std::path::Path::new(&path))
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| path.clone());
+        // Remembered past the questions below (unsaved work, trust), which end in
+        // `open_repository_now`; any other opening forgets it.
+        self.tab_to_replace = (here && !self.repo_root.is_empty() && target != self.repo_root)
+            .then(|| (target.clone(), self.repo_root.clone()));
         let reasons = self.unsaved_work(false);
         if target != self.repo_root && !reasons.is_empty() {
             self.prompt_modal = Some(PromptModal::LeaveConfirm {
@@ -509,8 +548,16 @@ impl CtrlGitApp {
             return;
         }
 
+        let replaced = self
+            .tab_to_replace
+            .take()
+            .filter(|(target, left)| *target == path && *left == self.repo_root)
+            .and_then(|(_, left)| self.open_repo_tabs.iter().position(|tab| *tab == left));
         if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
-            self.open_repo_tabs.push(path.clone());
+            match replaced {
+                Some(index) => self.open_repo_tabs[index] = path.clone(),
+                None => self.open_repo_tabs.push(path.clone()),
+            }
         }
 
         // A commit message edited for the operation in progress waits for the return.

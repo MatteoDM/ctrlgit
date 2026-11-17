@@ -415,6 +415,13 @@ impl CtrlGitApp {
             SidebarAction::OpenRepo(path) => {
                 *next_open_repo = Some(path);
             }
+            SidebarAction::OpenRepoHere(path) => self.open_repository_here(path),
+            SidebarAction::OpenRepoInBackground(path) => self.open_repository_in_background(path),
+            SidebarAction::MoveRepoToCategory { path, category } => {
+                self.config.move_repo_to_group(&path, &category);
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.set_status(format!("Moved {} to {category}", repo_display_name(&path)));
+            }
             SidebarAction::AddRemotePrompt => self.open_add_remote(),
             SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),
             SidebarAction::RenameRemotePrompt(name) => self.open_rename_remote(&name),
@@ -789,6 +796,17 @@ impl CtrlGitApp {
                 .recent_repos
                 .iter()
                 .any(|path| *path != self.repo_root),
+            recent_not_in_tabs: self
+                .config
+                .recent_repos
+                .iter()
+                .any(|path| !self.open_repo_tabs.contains(path)),
+            repositories_view: self.sidebar_state.show_repo_manager,
+            other_categories: self
+                .config
+                .repo_groups
+                .iter()
+                .any(|group| !group.repos.contains(&self.repo_root)),
             path_filter: self.graph_path_filter.is_some(),
             anything_hidden: !self.muted_branches.is_empty()
                 || !self.muted_tags.is_empty()
@@ -975,6 +993,20 @@ impl CtrlGitApp {
             }
             PickKind::DeleteBranch => self.delete_local_branch(value),
             PickKind::OpenRecent => self.open_repository(value),
+            PickKind::OpenRecentHere => self.open_repository_here(value),
+            PickKind::OpenRecentInBackground => self.open_repository_in_background(value),
+            PickKind::MoveToCategory => {
+                let root = self.repo_root.clone();
+                let mut next_open_repo = None;
+                self.dispatch_sidebar_action(
+                    ctx,
+                    SidebarAction::MoveRepoToCategory {
+                        path: root,
+                        category: value,
+                    },
+                    &mut next_open_repo,
+                );
+            }
             PickKind::TakeFileFrom => {
                 if let Some(path) = self.take_file_path.take() {
                     self.restore_file_version(value, path, false);
@@ -1167,21 +1199,56 @@ impl CtrlGitApp {
                 let ctx = self.repaint.clone();
                 self.set_zoom_factor(&ctx, zoom);
             }
-            PaletteCommand::OpenRecent => {
+            PaletteCommand::OpenRecent
+            | PaletteCommand::OpenRecentHere
+            | PaletteCommand::OpenRecentInBackground => {
+                let (kind, title) = match cmd {
+                    PaletteCommand::OpenRecentHere => (
+                        PickKind::OpenRecentHere,
+                        "Open a recent repository in this tab",
+                    ),
+                    PaletteCommand::OpenRecentInBackground => (
+                        PickKind::OpenRecentInBackground,
+                        "Open a recent repository in a background tab",
+                    ),
+                    _ => (PickKind::OpenRecent, "Open a recent repository"),
+                };
+                let behind = kind == PickKind::OpenRecentInBackground;
                 let items = self
                     .config
                     .recent_repos
                     .iter()
                     .filter(|path| **path != self.repo_root)
+                    .filter(|path| !behind || !self.open_repo_tabs.contains(path))
                     .map(|path| PickItem {
                         label: repo_display_name(path),
                         detail: path.clone(),
                         value: path.clone(),
                     })
                     .collect();
+                self.command_palette.open_pick(kind, title, items);
+            }
+            PaletteCommand::ToggleRepositoriesView => {
+                self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
+                if self.sidebar_state.show_repo_manager && !self.is_sidebar_visible() {
+                    self.toggle_sidebar();
+                }
+            }
+            PaletteCommand::MoveRepoToCategory => {
+                let items = self
+                    .config
+                    .repo_groups
+                    .iter()
+                    .filter(|group| !group.repos.contains(&self.repo_root))
+                    .map(|group| PickItem {
+                        label: group.name.clone(),
+                        detail: format!("{} repositories", group.repos.len()),
+                        value: group.name.clone(),
+                    })
+                    .collect();
                 self.command_palette.open_pick(
-                    PickKind::OpenRecent,
-                    "Open a recent repository",
+                    PickKind::MoveToCategory,
+                    "Move the repository to a category",
                     items,
                 );
             }

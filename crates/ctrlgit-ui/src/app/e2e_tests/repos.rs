@@ -1245,3 +1245,244 @@ fn e2e_a_tall_console_leaves_the_repositories_view_in_order() {
         }
     );
 }
+
+/// Two more repositories beside the fixture, `other` and `third`, in the categories
+/// `Repositories` (`repo`, `other`, and `third` unless `third_in_work`) and `Work`; the
+/// Repositories view open. Returns the three roots.
+pub(super) fn repositories_in_categories(
+    area: &Path,
+    third_in_work: bool,
+) -> (Driver, String, String, String) {
+    let repo = fixture_repo(area);
+    let mut roots = Vec::new();
+    for name in ["other", "third"] {
+        let path = area.join(name);
+        fs::create_dir_all(&path).expect("repository folder");
+        git(&path, &["init", "-q", "-b", "main"]);
+        git(&path, &["config", "user.name", "CtrlGit UI E2E"]);
+        git(&path, &["config", "user.email", "ui-e2e@example.invalid"]);
+        git(&path, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        roots.push(
+            canonical_path(&path)
+                .expect("canonical")
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
+    let (other, third) = (roots[0].clone(), roots[1].clone());
+    let mut d = Driver::open(&repo);
+    let root = d.app.repo_root.clone();
+    let (mut listed, mut work) = (vec![root.clone(), other.clone()], Vec::new());
+    if third_in_work {
+        work.push(third.clone());
+    } else {
+        listed.push(third.clone());
+    }
+    d.app.config.repo_groups = vec![
+        ctrlgit_core::config::RepoGroup {
+            name: "Repositories".into(),
+            repos: listed,
+        },
+        ctrlgit_core::config::RepoGroup {
+            name: "Work".into(),
+            repos: work,
+        },
+    ];
+    open_repositories_view(&mut d);
+    (d, root, other, third)
+}
+
+/// The middle of the row of the repository `name` in the Repositories view (the top bar names
+/// the open repository too).
+fn repo_row(d: &Driver, name: &str) -> Pos2 {
+    let right = d.app.config.sidebar_width.clamp(140.0, 600.0);
+    d.texts
+        .iter()
+        .filter(|hit| hit.text == name && hit.center.x < right && hit.center.y > TOOLBAR_HEIGHT)
+        .map(|hit| hit.center)
+        .next_back()
+        .unwrap_or_else(|| panic!("no row {name}: {:?}", d.visible_labels()))
+}
+
+fn status(d: &Driver) -> Option<String> {
+    d.app.status_message.as_ref().map(|(m, _)| m.clone())
+}
+
+/// A click on a repository of the Repositories view opens it in the current tab, a double
+/// click in a new tab, a middle click in a tab behind, staying in the view; one already in a
+/// tab opens there (docs/reviews/PIANO_UI_2026-11-17.md, point 8).
+#[test]
+fn e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row() {
+    run_isolated!(
+        "e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row",
+        |area| {
+            let (mut d, root, other, third) = repositories_in_categories(area, false);
+            assert_eq!(d.app.open_repo_tabs, std::slice::from_ref(&root));
+
+            // Middle click: a tab behind, the view stays.
+            d.click_with(repo_row(&d, "other"), PointerButton::Middle);
+            assert_eq!(d.app.open_repo_tabs, [root.clone(), other.clone()]);
+            assert_eq!(d.app.repo_root, root);
+            assert!(d.app.sidebar_state.show_repo_manager);
+            assert_eq!(
+                status(&d).as_deref(),
+                Some("Opened other in a background tab")
+            );
+
+            // Click: in this tab, once a second click can no longer come.
+            d.click(repo_row(&d, "third"));
+            assert_eq!(d.app.repo_root, root, "not before the double click time");
+            d.run_until("third read", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root == third)
+            });
+            assert_eq!(d.app.open_repo_tabs, [third.clone(), other.clone()]);
+            assert!(!d.app.sidebar_state.show_repo_manager);
+
+            // Double click: a new tab, and nothing replaced on the way.
+            open_repositories_view(&mut d);
+            d.double_click(repo_row(&d, "repo"));
+            assert!(!d.app.sidebar_state.show_repo_manager);
+            d.run_until("repo read", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root == root)
+            });
+            for _ in 0..30 {
+                d.step(Vec::new());
+            }
+            assert_eq!(
+                d.app.open_repo_tabs,
+                [third.clone(), other.clone(), root.clone()]
+            );
+            assert_eq!(d.app.repo_root, root);
+
+            // A repository already in a tab opens there, by any click.
+            open_repositories_view(&mut d);
+            d.click(repo_row(&d, "other"));
+            d.run_until("other opened", |app| app.repo_root == other);
+            assert_eq!(d.app.open_repo_tabs, [third, other, root]);
+        }
+    );
+}
+
+/// The row's `…` opens its menu with a left click, as a right click on the row does; the
+/// `…` and the ✕ are drawn only under the pointer; the menu moves the repository to another
+/// category or to a new one (point 8).
+#[test]
+fn e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover() {
+    run_isolated!(
+        "e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover",
+        |area| {
+            let (mut d, _root, other, _third) = repositories_in_categories(area, false);
+            let row = repo_row(&d, "other");
+            let right = d.app.config.sidebar_width.clamp(140.0, 600.0);
+            let band = Rect::from_min_max(pos2(0.0, row.y - 12.0), pos2(right, row.y + 12.0));
+            let (dots, close) = ('\u{E1FE}', '\u{E4F6}');
+
+            hover(&mut d, pos2(900.0, 600.0));
+            assert!(
+                !d.icon_in(dots, band) && !d.icon_in(close, band),
+                "no `…` nor close button away from the row"
+            );
+            hover(&mut d, row);
+            assert!(
+                d.icon_in(dots, band) && d.icon_in(close, band),
+                "`…` and close button under the pointer"
+            );
+
+            let menu = [
+                "\u{E256} Open",
+                "\u{E3D4} Open in New Tab",
+                "\u{E0E4} Open in Background Tab",
+                "\u{E25A} Move to Category",
+                "\u{E24A} Reveal in File Manager",
+                "\u{EAE8} Open in Terminal",
+                "\u{E1CA} Copy Path",
+                "\u{E4F6} Remove from CtrlGit",
+            ];
+            d.click_label("Repository Options: other");
+            for entry in menu {
+                assert!(
+                    d.has(entry),
+                    "`…` menu has {entry}: {:?}",
+                    d.visible_labels()
+                );
+            }
+            // The external editor is offered even when it isn't found (disabled, with why).
+            assert!(d.has_text_starting_with("\u{E34C} Open in "));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.has("\u{E0E4} Open in Background Tab"));
+
+            d.click_with(repo_row(&d, "other"), PointerButton::Secondary);
+            for entry in menu {
+                assert!(
+                    d.has(entry),
+                    "row menu has {entry}: {:?}",
+                    d.visible_labels()
+                );
+            }
+            d.click_label("\u{E25A} Move to Category");
+            d.click_label("Work");
+            let work = |d: &Driver, name: &str| {
+                d.app
+                    .config
+                    .repo_groups
+                    .iter()
+                    .find(|g| g.name == name)
+                    .map(|g| g.repos.clone())
+                    .unwrap_or_default()
+            };
+            assert_eq!(work(&d, "Work"), std::slice::from_ref(&other));
+            assert_eq!(status(&d).as_deref(), Some("Moved other to Work"));
+
+            // *New Category…* names a category and moves the repository into it.
+            d.click_label("Repository Options: other");
+            d.click_label("\u{E25A} Move to Category");
+            d.click_label("New Category…");
+            assert!(d.app.sidebar_state.show_new_group_row);
+            d.type_text("Later");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(work(&d, "Later"), [other]);
+            assert!(work(&d, "Work").is_empty());
+        }
+    );
+}
+
+/// A repository dragged onto another category, its header or one of its rows, moves there;
+/// a closed category stays closed and counts it (point 8).
+#[test]
+fn e2e_a_repository_dragged_onto_another_category_moves_there() {
+    run_isolated!(
+        "e2e_a_repository_dragged_onto_another_category_moves_there",
+        |area| {
+            let (mut d, root, other, third) = repositories_in_categories(area, true);
+            let group = |d: &Driver, name: &str| {
+                d.app
+                    .config
+                    .repo_groups
+                    .iter()
+                    .find(|g| g.name == name)
+                    .map(|g| g.repos.clone())
+                    .unwrap_or_default()
+            };
+
+            // Onto a row of the other category.
+            d.drag(repo_row(&d, "other"), repo_row(&d, "third"));
+            assert_eq!(group(&d, "Work"), [third.clone(), other.clone()]);
+            assert_eq!(status(&d).as_deref(), Some("Moved other to Work"));
+            assert_eq!(d.app.repo_root, root, "a drag opens nothing");
+
+            // Onto the header of a closed category: it stays closed, with one more.
+            d.click(d.text_center("Work").expect("Work header"));
+            assert!(d.app.sidebar_state.collapsed_repo_groups.contains("Work"));
+            d.drag(
+                repo_row(&d, "repo"),
+                d.text_center("Work").expect("Work header"),
+            );
+            assert_eq!(group(&d, "Work"), [third, other, root]);
+            assert!(d.app.sidebar_state.collapsed_repo_groups.contains("Work"));
+            assert!(d.has("(3)"), "{:?}", d.visible_labels());
+            assert_eq!(status(&d).as_deref(), Some("Moved repo to Work"));
+        }
+    );
+}
