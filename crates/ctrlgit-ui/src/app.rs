@@ -96,14 +96,14 @@ fn normalize_zoom_factor(zoom: f32) -> f32 {
     ((clamped * 100.0).round()) / 100.0
 }
 
-/// (epoch, repository root, refresh result, announce, the graph laid out for a full state read)
-/// sent by the background refresh thread.
+/// (epoch, repository root, refresh result, announce, what was worked out from a full state
+/// read) sent by the background refresh thread.
 type RefreshMessage = (
     u64,
     String,
     Option<(RefreshOutcome, RefreshCursor)>,
     bool,
-    Option<crate::graph::full_layout::FullLayout>,
+    refresh::RefreshAhead,
 );
 
 /// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page, its
@@ -563,6 +563,15 @@ pub struct CtrlGitApp {
     pub graph_search_hits: Vec<String>,
     pub graph_search_current: Option<usize>,
     graph_search_key: Option<(String, u64)>,
+    /// Where the rows appended since the hits were found start ([`Self::graph_search_rows_appended`]):
+    /// only those are searched, not every loaded row again for each page.
+    graph_search_unsearched: Option<usize>,
+    /// How many rows the graph search has searched in all: what the tests and the benchmark
+    /// watch.
+    pub(crate) graph_search_rows_searched: usize,
+    /// The hits of rows read again, found on the refresh's thread: (query, `graph_rows_epoch`,
+    /// hits), taken by [`Self::update_graph_search`] for that query and those rows.
+    graph_search_ahead: Option<(String, u64, Vec<String>)>,
     /// Bumped whenever the graph's rows are read again: new rows can match the old ones in
     /// count and first commit while holding other commits (a side branch rewritten).
     graph_rows_epoch: u64,
@@ -1162,6 +1171,9 @@ impl CtrlGitApp {
             graph_search_hits: Vec::new(),
             graph_search_current: None,
             graph_search_key: None,
+            graph_search_unsearched: None,
+            graph_search_rows_searched: 0,
+            graph_search_ahead: None,
             graph_rows_epoch: 0,
             graph_search_focus: false,
             graph_path_filter: None,
@@ -5458,6 +5470,71 @@ mod tests {
     }
 
     #[test]
+    fn the_graph_search_takes_the_hits_found_ahead_only_for_its_query_and_rows() {
+        use ctrlgit_core::types::{GraphRow, Row};
+        let row = |hash: &str, subject: &str| Row {
+            hash: hash.into(),
+            parents: Vec::new(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: subject.into(),
+            description: String::new(),
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: Vec::new(),
+                bottom: Vec::new(),
+            },
+        };
+        let ctx = egui::Context::default();
+        let (_folder, mut app) = app_with_no_repository(&ctx);
+        app.repo_state = Some(RepoState {
+            rows: vec![row("c", "fix one"), row("b", "other"), row("a", "fix two")],
+            ..RepoState::default()
+        });
+        app.graph_search_open = true;
+        app.search_query = " Fix ".into();
+        let epoch = app.graph_rows_epoch;
+        let found = |app: &CtrlGitApp| app.graph_search_hits.clone();
+
+        // Found for another query, or for rows before these: searched here.
+        for ahead in [
+            ("other".to_string(), epoch, vec!["b".to_string()]),
+            (
+                "fix".to_string(),
+                epoch.wrapping_sub(1),
+                vec!["b".to_string()],
+            ),
+        ] {
+            app.graph_search_key = None;
+            app.graph_search_ahead = Some(ahead);
+            app.update_graph_search();
+            assert_eq!(found(&app), ["c", "a"]);
+            assert!(app.graph_search_ahead.is_none(), "dropped once seen");
+        }
+
+        // Found for this query among these rows: taken as is (the thread found what a search
+        // here finds; a list no search gives shows it was taken), the rows not searched here.
+        app.graph_search_key = None;
+        let searched = app.graph_search_rows_searched;
+        app.graph_search_ahead = Some(("fix".into(), epoch, vec!["a".into()]));
+        app.update_graph_search();
+        assert_eq!(found(&app), ["a"]);
+        assert_eq!(app.graph_search_rows_searched, searched);
+        assert_eq!(
+            app.graph_state.search_matches,
+            Some(["a".to_string()].into_iter().collect())
+        );
+
+        // Closed: nothing kept.
+        app.graph_search_ahead = Some(("fix".into(), epoch, vec!["a".into()]));
+        app.graph_search_open = false;
+        app.update_graph_search();
+        assert!(app.graph_search_ahead.is_none() && app.graph_search_hits.is_empty());
+    }
+
+    #[test]
     fn a_diff_is_checked_for_binary_content_once_per_text() {
         let ctx = egui::Context::default();
         let (_folder, mut app) = app_with_no_repository(&ctx);
@@ -5525,7 +5602,7 @@ mod tests {
                     RefreshCursor::default(),
                 )),
                 true,
-                None,
+                Default::default(),
             ))
             .expect("send stale refresh result");
         app.refresh_tx
@@ -5537,7 +5614,7 @@ mod tests {
                     RefreshCursor::default(),
                 )),
                 true,
-                None,
+                Default::default(),
             ))
             .expect("send current refresh result");
         app.git_action_tx

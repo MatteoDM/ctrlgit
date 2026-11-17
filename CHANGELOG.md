@@ -32,6 +32,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   page's lanes are laid out in the background with the commits, drawn exactly as before. Loading
   300 000 kernel commits went from 209 frames of 100 ms or more (28.6 s in all) to 5, the ones
   where the history is read again whole, and from 89 s to 44 s.
+- **Reading a long history again no longer stutters either, and neither does the graph search
+  while commits load.** When scrolling reaches a commit dated before a parent already shown,
+  the history is read again whole; showing it froze the window for up to 270 ms on 285 000
+  Linux kernel commits, to free the previous rows and to find again whether the selected
+  commit is on the checked-out branch. Both now happen in the background, with the same
+  result. With the graph search open, each page of commits loaded searched every loaded commit
+  again (up to 100 ms a page); now only the new ones are searched, with the same matches.
 
 ## [0.22.0] - 2026-11-16
 

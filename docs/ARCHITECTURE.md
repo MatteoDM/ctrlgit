@@ -361,6 +361,19 @@ The commit graph uses a multi-lane routing algorithm:
   removes the working-tree row, a cached tab shown again). Until the refresh answers, the old
   rows stay drawn with their own layout; a stale refresh is dropped with its layout (the
   refresh epoch), and `invalidate_cache` drops a layout not taken yet.
+- **The rest of a full refresh off the UI thread too** (`refresh::RefreshAhead`): beside the
+  layout, on scoped threads of its own, the refresh's thread walks the new rows for the commit
+  whose details were shown when it started (the details panel's "on HEAD's branch":
+  `branch_menu::is_ancestor_indexed`, the same walk as `is_ancestor` through the layout's
+  `hash_to_idx`, built first, instead of a map of its own) and searches them for the graph
+  search's query (`search_rows`). Each
+  answer is taken only for the rows it was found in (`graph_rows_epoch`) and for the same
+  commit and HEAD (`InspectorState::cached_on_head`) or the same query
+  (`graph_search_ahead`); otherwise the UI thread finds it as before, so the answer is always
+  the one a walk or a search of the rows shown gives. What the new state replaces (the old
+  rows, the graph's hash index and lane store) is freed on a `ctrlgit-free` thread
+  (`worker::free_on_thread`). Loading 300 000 Linux kernel commits went from five frames of
+  260-270 ms, those of the rows read again, to none over 22 ms.
 - **Pages laid out where they are read** (`graph/full_layout.rs`): a page of commits appended
   (`HistoryPage::More`) is laid out by the `ctrlgit-bg-history` thread that reads it. When the
   page is asked for, the canvas hands it where its lanes stand after the last row
@@ -393,7 +406,7 @@ The commit graph uses a multi-lane routing algorithm:
 - **Overview ruler** (`code_view::overview_ruler`): replaces the vertical scrollbar of the diff and file views, in three lanes like VS Code's diff editor (removed and added lines under the view's slider on the right; caret, occurrences and find matches on the left), and scrolls by setting the `ScrollArea` offset on the next frame. Each lane joins its marks per pixel row on its own, so a unified diff whose removed and added lines alternate draws a few hundred rectangles, not one per line. Sideways scrolling is per column with a slide bar, or off when lines wrap.
 - **Text selection and find** (`code_view::CodeViewState`, `CodeDocument`): both views implement `CodeDocument` (a diff's lines in order, side by side the removed ones only on the left and the added ones only on the right) so the caret, the selection, the keyboard, Ctrl+C, the occurrences of the selection and the Ctrl+F bar are one implementation. One `interact` over the visible content turns presses, drags and multi-clicks into positions (`hit_test`, `nearest_byte`), found once a frame. Searches run once per query over the whole document (`find_all`, capped at 19 999 matches) and are cached with the layout (`MatchCache`); a frame looks up the visible lines' matches by binary search. In a working-tree diff, the lines the selection touches (and those picked with Ctrl+click) are what the stage, unstage and discard actions take (`selected_lines`), derived again only when the selection, the picked lines or the layout change. The occurrences of a selection are searched once the drag ends, not on every move.
 - **Hunk lines**: `parse_diff` and `ops::build_selected_patch` read a file header (`diff`, `index`, `---`, `+++`) only before a file's first `@@`; inside a hunk, `--- x` is the removed line `-- x`. Both number a hunk's lines the same way (without `\ No newline` lines), which is what the selection's `(hunk, line)` pairs refer to.
-- **Graph search** (`CtrlGitApp::update_graph_search`, `app/graph_search.rs`): matches the loaded commits in memory when the query changes or the rows are read again (a full refresh can bring as many commits with the same first one, a side branch rewritten); the canvas dims the others (`GraphCanvasState::search_matches`). The funnel button switches to the git-side `Filter::Message` over the whole history.
+- **Graph search** (`CtrlGitApp::update_graph_search`, `app/graph_search.rs`): matches the loaded commits in memory when the query changes or the rows are read again (a full refresh can bring as many commits with the same first one, a side branch rewritten; its thread searches them ahead, 4.1); the canvas dims the others (`GraphCanvasState::search_matches`). A page of commits appended searches only its own rows (`graph_search_rows_appended` moves the hits' key to the new `graph_rows_epoch` and marks where the new rows start), so the hits and the commit the search is on are those of a search of every row, at the cost of the page. The funnel button switches to the git-side `Filter::Message` over the whole history.
 - **Encodings** (`ctrlgit_core::encoding`): diffs and files read as UTF-8 unless one is picked; another encoding reads the diff through `git diff` as bytes (`ops::get_change_diff_in_encoding`) on the diff worker thread, and guessing uses byte order marks, UTF-8 validity and `chardetng`.
 - **Side-by-Side (Split) Metrics**: Computes column bounds and aligns deletion/addition blocks horizontally.
 

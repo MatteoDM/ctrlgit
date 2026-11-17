@@ -227,6 +227,9 @@ pub struct InspectorState {
     /// frame on 50 000 commits, 160 ms on 300 000. A known answer outlives a page of commits
     /// appended ([`Self::rows_appended`]).
     pub cached_on_head: Option<(String, String, u64, Option<bool>)>,
+    /// How many times the panel walked the rows itself for [`Self::cached_on_head`] (a refresh
+    /// that reads the rows again walks them on its own thread): what the tests watch.
+    pub on_head_walks: usize,
     /// The commit message's summary or description had the keyboard last frame.
     pub message_focused: bool,
     /// No dialog, menu or palette is on top, set by the app before each frame: Ctrl+Enter
@@ -301,6 +304,7 @@ impl Default for InspectorState {
             commit_links: None,
             rows_epoch: 0,
             cached_on_head: None,
+            on_head_walks: 0,
             message_focused: false,
             keys_free: true,
             commit_error: None,
@@ -473,6 +477,7 @@ fn on_head(state: &mut InspectorState, repo: &RepoState, hash: &str, head: &str)
             *answer != Some(false)
         }
         _ => {
+            state.on_head_walks += 1;
             let answer = crate::branch_menu::is_ancestor(repo, hash, head);
             state.cached_on_head =
                 Some((hash.to_string(), head.to_string(), state.rows_epoch, answer));

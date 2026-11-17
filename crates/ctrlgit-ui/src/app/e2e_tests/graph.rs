@@ -1573,52 +1573,88 @@ fn e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_m
     );
 }
 
+/// `commits` commits on main and a branch off the 20th newest, among the first rows shown,
+/// dated between the `older_than`th and the one after: git lists it after its parent, so the
+/// page that brings it reads the history again (`HistoryPage::Reload`), and the full read moves
+/// it above that parent.
+fn repo_with_a_commit_dated_before_its_parent(
+    area: &Path,
+    commits: usize,
+    older_than: usize,
+) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut stream = String::new();
+    let date = 1_900_000_000;
+    for i in 0..commits {
+        let message = format!("main {i}");
+        let from = if i == 0 {
+            "from refs/heads/main^0\n"
+        } else {
+            ""
+        };
+        stream.push_str(&format!(
+                "commit refs/heads/main\nmark :{}\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}\n",
+                i + 1,
+                date + 60 * (i + 1),
+                message.len()
+            ));
+    }
+    stream.push_str(&format!(
+            "commit refs/heads/skewed\ncommitter E2E <e2e@example.invalid> {} +0000\ndata 6\nskewed\nfrom :{}\n\n",
+            date + 60 * older_than + 30,
+            commits - 19
+        ));
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    repo
+}
+
+/// Scrolls the graph down until every commit is loaded, a page at a time, calling `each` after
+/// each frame.
+fn load_every_commit(d: &mut Driver, mut each: impl FnMut(&mut Driver)) {
+    d.step(vec![Event::PointerMoved(pos2(
+        VIEWPORT.x / 2.0,
+        VIEWPORT.y / 2.0,
+    ))]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the end of the history was not reached"
+        );
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -100_000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        each(d);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    d.settle();
+    each(d);
+}
+
 #[test]
 fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it() {
     run_isolated!(
         "e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it",
         |area| {
-            // 300 commits on main and a branch off the 281st, among the first rows shown, dated
-            // before the 51st: git lists it after its parent, so the page that brings it reads
-            // the history again (`HistoryPage::Reload`), and the full read moves it above that
-            // parent.
-            let repo = fixture_repo(area);
-            let mut stream = String::new();
-            let date = 1_900_000_000;
-            for i in 0..300 {
-                let message = format!("main {i}");
-                let from = if i == 0 {
-                    "from refs/heads/main^0\n"
-                } else {
-                    ""
-                };
-                stream.push_str(&format!(
-                    "commit refs/heads/main\nmark :{}\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}\n",
-                    i + 1,
-                    date + 60 * (i + 1),
-                    message.len()
-                ));
-            }
-            stream.push_str(&format!(
-                "commit refs/heads/skewed\ncommitter E2E <e2e@example.invalid> {} +0000\ndata 6\nskewed\nfrom :281\n\n",
-                date + 60 * 50 + 30
-            ));
-            let mut import = Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["fast-import", "--quiet"])
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .expect("start git fast-import");
-            use std::io::Write;
-            import
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(stream.as_bytes())
-                .expect("write the history");
-            assert!(import.wait().expect("git fast-import").success());
-
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
             let config = CtrlGitConfig {
                 initial_load_commits: 50,
                 repository_refresh_interval_seconds: 3600,
@@ -1627,26 +1663,7 @@ fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_rea
             let mut d = Driver::open_with_config(&repo, config);
             d.settle();
             let refreshes = d.app.refresh_epoch;
-            d.step(vec![Event::PointerMoved(pos2(
-                VIEWPORT.x / 2.0,
-                VIEWPORT.y / 2.0,
-            ))]);
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while d.app.repo_state.as_ref().is_some_and(|r| r.has_more) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the end of the history was not reached"
-                );
-                d.step(vec![Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, -100_000.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: Modifiers::NONE,
-                    source: egui::MouseWheelSource::Wheel,
-                }]);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            d.settle();
+            load_every_commit(&mut d, |_| {});
             assert!(
                 d.app.refresh_epoch > refreshes,
                 "the skewed commit read the history again"
@@ -1681,5 +1698,135 @@ fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_rea
                 skewed
             );
         },
+    );
+}
+
+/// A history read again while a commit's details are shown comes with whether that commit is on
+/// HEAD's branch, walked on the refresh's thread: the frame that shows the new rows walks
+/// nothing, and the answer is the one walking them gives.
+#[test]
+fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
+    run_isolated!(
+        "e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head",
+        |area| {
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let shown = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.rows.iter().find(|row| row.subject == "main 297"))
+                .map(|row| row.hash.clone())
+                .expect("main 297 among the first rows");
+            d.app.select_commit(shown.clone());
+            d.run_until("the commit's details", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == shown)
+            });
+            d.settle();
+            let walks = d.app.inspector_state.on_head_walks;
+            assert!(walks > 0, "walked here for the first rows");
+
+            let refreshes = d.app.refresh_epoch;
+            load_every_commit(&mut d, |_| {});
+            assert!(
+                d.app.refresh_epoch > refreshes,
+                "the skewed commit read the history again"
+            );
+            assert_eq!(
+                d.app.inspector_state.on_head_walks, walks,
+                "kept over the pages, walked on the refresh's thread for the rows read again"
+            );
+            let state = d.app.repo_state.as_ref().unwrap();
+            assert_eq!(state.rows.len(), 303);
+            let head = state.head.clone().expect("HEAD");
+            let walked = crate::branch_menu::is_ancestor(state, &shown, &head);
+            assert_eq!(walked, Some(true));
+            assert_eq!(
+                d.app.inspector_state.cached_on_head,
+                Some((shown, head, d.app.graph_rows_epoch, walked))
+            );
+        }
+    );
+}
+
+/// With the graph search open, each page of commits appended is searched alone, and a history
+/// read again is searched on the refresh's thread; the hits, the commits highlighted and the
+/// one the search is on are those a search of every row gives.
+#[test]
+fn e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds() {
+    run_isolated!(
+        "e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds",
+        |area| {
+            // Two pages of 500 appended to the first 50 rows, then the one with the skewed
+            // commit reads the history again.
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 1200, 150);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            d.key(Key::F, Modifiers::CTRL);
+            d.type_text("main 1");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.app.graph_search_current, Some(1));
+            let on = d.app.graph_search_hits[1].clone();
+            assert!(d.app.selected_hashes.contains(&on));
+
+            let searched = d.app.graph_search_rows_searched;
+            let refreshes = d.app.refresh_epoch;
+            let mut lengths = Vec::new();
+            load_every_commit(&mut d, |d| {
+                let rows = &d.app.repo_state.as_ref().unwrap().rows;
+                let query = CommitSearchQuery::parse("main 1");
+                let found: Vec<String> = rows
+                    .iter()
+                    .filter(|row| row.hash != "WORKTREE")
+                    .filter(|row| {
+                        query.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
+                    })
+                    .map(|row| row.hash.clone())
+                    .collect();
+                assert_eq!(d.app.graph_search_hits, found, "at {} rows", rows.len());
+                assert_eq!(
+                    d.app.graph_state.search_matches,
+                    Some(found.iter().cloned().collect()),
+                    "at {} rows",
+                    rows.len()
+                );
+                assert_eq!(d.app.graph_search_current, Some(1), "still on it");
+                assert!(d.app.selected_hashes.contains(&on));
+                if lengths.last() != Some(&rows.len()) {
+                    lengths.push(rows.len());
+                }
+            });
+            assert!(
+                d.app.refresh_epoch > refreshes,
+                "the skewed commit read the history again"
+            );
+            let rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            assert_eq!(
+                lengths,
+                [50, 550, 1050, rows],
+                "two pages appended, then all read again"
+            );
+            assert!(
+                d.app.graph_search_hits.len() > 300,
+                "hits on later pages too"
+            );
+            // Here each page's rows only, when it came; the rows read again were searched on the
+            // refresh's thread. Searching every row for each page would search 2 803 here.
+            let searched = d.app.graph_search_rows_searched - searched;
+            assert_eq!(searched, 1000, "rows searched on the UI thread");
+        }
     );
 }

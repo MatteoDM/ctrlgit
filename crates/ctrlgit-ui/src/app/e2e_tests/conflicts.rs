@@ -1544,7 +1544,7 @@ fn e2e_a_refresh_read_before_a_rebase_stopped_leaves_the_merge_tool_open() {
 
             d.app
                 .refresh_tx
-                .send((epoch, root, Some(stale), false, None))
+                .send((epoch, root, Some(stale), false, Default::default()))
                 .expect("send the refresh");
             d.step(Vec::new());
             assert!(

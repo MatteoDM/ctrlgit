@@ -124,6 +124,18 @@ fn bench_graph_navigation() {
     report("arrow key frames", key_frames);
     report("arrow key until details shown", until_detail);
 
+    // `CTRLGIT_BENCH_SEARCH=<query>`: the graph search open on it (funnel off) while loading.
+    let search = std::env::var("CTRLGIT_BENCH_SEARCH").ok();
+    if let Some(query) = &search {
+        d.app.graph_search_open = true;
+        d.app.search_query = query.clone();
+        d.settle();
+        eprintln!(
+            "graph search for {query:?}: {} hits in the first rows",
+            d.app.graph_search_hits.len()
+        );
+    }
+
     // Scroll to the end of the graph until the whole history is loaded, a page at a time.
     reset_peak_mb();
     let started = std::time::Instant::now();
@@ -220,6 +232,26 @@ fn bench_graph_navigation() {
         d.app.graph_state.pages_laid_out_here
     );
     report("frames while loading to the end", frames);
+    if let Some(query) = &search {
+        // The hits kept over the pages are the ones a search of all the rows finds.
+        d.step(Vec::new());
+        let parsed = CommitSearchQuery::parse(&query.trim().to_lowercase());
+        let expected: Vec<String> = d
+            .app
+            .repo_state
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.hash != "WORKTREE")
+            .filter(|row| {
+                parsed.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
+            })
+            .map(|row| row.hash.clone())
+            .collect();
+        assert_eq!(d.app.graph_search_hits, expected, "the hits of every row");
+        eprintln!("graph search after loading: {} hits", expected.len());
+    }
 
     // Deep in the loaded history, away from its end (no page loads): scrolling three rows a
     // frame, and jumps between rows at 30% and 60% of it, as a scrollbar drag does. The view

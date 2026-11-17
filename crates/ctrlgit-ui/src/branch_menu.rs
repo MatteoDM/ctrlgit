@@ -4,7 +4,7 @@
 
 use crate::icons::*;
 use crate::theme::*;
-use ctrlgit_core::types::{Branch, RepoState, Scope};
+use ctrlgit_core::types::{Branch, RepoState, Row, Scope};
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -206,6 +206,44 @@ pub fn is_ancestor(repo: &RepoState, ancestor: &str, descendant: &str) -> Option
             continue;
         };
         for parent in row_parents.iter() {
+            if parent == ancestor {
+                return Some(true);
+            }
+            stack.push(parent.as_str());
+        }
+    }
+    complete.then_some(false)
+}
+
+/// [`is_ancestor`] over `rows` looked up through `index` (each commit's row, as
+/// [`crate::graph::full_layout::FullLayout::index_of`] makes it): the same walk and answer,
+/// without a map of its own. The refresh's thread walks a history read again with the index it
+/// builds anyway, beside laying it out: 26 MB less at once on 285 000 kernel rows.
+pub fn is_ancestor_indexed(
+    rows: &[Row],
+    index: &HashMap<String, usize>,
+    ancestor: &str,
+    descendant: &str,
+) -> Option<bool> {
+    if ancestor == descendant {
+        return Some(true);
+    }
+    let mut seen = vec![false; rows.len()];
+    let mut stack = vec![descendant];
+    let mut complete = true;
+    while let Some(hash) = stack.pop() {
+        let Some(row) = index
+            .get(hash)
+            .and_then(|&i| rows.get(i).map(|row| (i, row)))
+        else {
+            complete = false;
+            continue;
+        };
+        let (i, row) = row;
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        for parent in row.parents.iter() {
             if parent == ancestor {
                 return Some(true);
             }
@@ -1369,6 +1407,59 @@ mod tests {
             None,
             "unknown past the loaded history"
         );
+    }
+
+    #[test]
+    fn ancestry_walked_with_the_rows_index_is_the_same_walk() {
+        // Histories of 60 commits with merges, parents past the rows (a history loaded in
+        // part), parents listed twice and a commit listed twice: every pair gives what
+        // `is_ancestor` gives.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..40 {
+            let count = 60;
+            let mut rows: Vec<Row> = (0..count)
+                .map(|i| {
+                    let parents = (0..next(3))
+                        .map(|_| match next(10) {
+                            0 => format!("past{}", next(5)),
+                            _ => format!("c{}", (i + 1 + next(8)).min(count + 2)),
+                        })
+                        .collect::<Vec<_>>();
+                    let mut row = repo().rows[0].clone();
+                    row.hash = format!("c{i}");
+                    row.parents = parents;
+                    row
+                })
+                .collect();
+            if next(2) == 0 {
+                let again = rows[next(count)].clone();
+                rows.push(again);
+            }
+            let repo = RepoState {
+                rows,
+                ..RepoState::default()
+            };
+            let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+            let hashes: Vec<String> = (0..count + 3)
+                .map(|i| format!("c{i}"))
+                .chain(["past1".to_string()])
+                .collect();
+            for ancestor in &hashes {
+                for descendant in &hashes {
+                    assert_eq!(
+                        is_ancestor_indexed(&repo.rows, &index, ancestor, descendant),
+                        is_ancestor(&repo, ancestor, descendant),
+                        "{ancestor} from {descendant}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

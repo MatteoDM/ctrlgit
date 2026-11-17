@@ -566,7 +566,7 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((epoch, root, result, announce, layout)) = self.refresh_rx.try_recv() {
+        while let Ok((epoch, root, result, announce, ahead)) = self.refresh_rx.try_recv() {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
@@ -590,8 +590,18 @@ impl CtrlGitApp {
                     self.graph_state.invalidate_cache();
                     // Laid out with these rows on the refresh's thread: taken when they are
                     // drawn, instead of laying them out again on this one.
-                    self.graph_state.layout_ahead = layout;
+                    self.graph_state.layout_ahead = ahead.layout;
                     self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                    // Walked over these rows on the refresh's thread: the details panel's answer
+                    // for the commit it showed, if it still shows it.
+                    if let Some((hash, head, answer)) = ahead.on_head {
+                        self.inspector_state.cached_on_head =
+                            Some((hash, head, self.graph_rows_epoch, answer));
+                    }
+                    // And the graph search's hits among them, for the query it searched.
+                    self.graph_search_ahead = ahead
+                        .search
+                        .map(|(query, hits)| (query, self.graph_rows_epoch, hits));
                     Some(*state)
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
@@ -628,7 +638,8 @@ impl CtrlGitApp {
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
-                        self.repo_state = Some(natural_order(new_state));
+                        let replaced = self.repo_state.replace(natural_order(new_state));
+                        crate::worker::free_on_thread(replaced);
                         self.status_after_refresh =
                             Some(format!("'{name}' no longer exists; showing every branch"));
                         self.set_solo(None);
@@ -654,7 +665,9 @@ impl CtrlGitApp {
                     ctrlgit_core::detect_forge_from_remotes(&new_state.remote_details);
                 let prev_forge = self.sidebar_state.forge_provider;
                 self.sidebar_state.forge_provider = detected_forge;
-                self.repo_state = Some(natural_order(new_state));
+                // The rows replaced are freed on a thread: up to 90 ms on 280 000 rows.
+                let replaced = self.repo_state.replace(natural_order(new_state));
+                crate::worker::free_on_thread(replaced);
                 // The remotes just read and the settings in memory: what the pull requests
                 // miss without an account.
                 self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();

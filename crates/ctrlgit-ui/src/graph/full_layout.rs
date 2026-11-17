@@ -119,6 +119,23 @@ impl FullLayout {
 
     /// The layout of `repo`'s rows, `inputs` being [`LayoutInputs::of`] it.
     pub fn with_inputs(repo: &RepoState, inputs: LayoutInputs) -> Self {
+        let mut layout = Self::without_index(repo, inputs);
+        layout.hash_to_idx = Self::index_of(&repo.rows);
+        layout
+    }
+
+    /// Each commit's row: [`Self::hash_to_idx`]. The refresh's thread builds it first and
+    /// walks the rows with it while they are laid out ([`Self::without_index`]).
+    pub fn index_of(rows: &[Row]) -> HashMap<String, usize> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| (r.hash.clone(), i))
+            .collect()
+    }
+
+    /// [`Self::with_inputs`] with an empty [`Self::hash_to_idx`], for [`Self::index_of`]
+    /// `repo`'s rows to be put there.
+    pub fn without_index(repo: &RepoState, inputs: LayoutInputs) -> Self {
         // Each row's layout is stored compact as soon as it is made: whole, a page of a
         // history with hundreds of lanes open is a thousand lines a row.
         let mut layouts = LaneStore::default();
@@ -137,18 +154,12 @@ impl FullLayout {
                 layouts.push(&layout);
             },
         );
-        let hash_to_idx = repo
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.hash.clone(), i))
-            .collect();
         Self {
             inputs,
             lanes,
             layouts,
             max_lanes,
-            hash_to_idx,
+            hash_to_idx: HashMap::new(),
         }
     }
 }

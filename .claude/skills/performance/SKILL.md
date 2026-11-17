@@ -253,6 +253,8 @@ CTRLGIT_BENCH_REPO=<scratch>/big-compare cargo test --release -p ctrlgit-ui --fe
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
 # a clone of the Linux kernel, stopped at 300 000 rows, what the rows hold printed every 100 000:
 CTRLGIT_BENCH_REPO=<linux> CTRLGIT_BENCH_MAX_ROWS=300000 CTRLGIT_BENCH_CHECKPOINT=100000 cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
+# the same with the graph search open on a query while the history loads (hits checked at the end):
+CTRLGIT_BENCH_REPO=<linux> CTRLGIT_BENCH_MAX_ROWS=300000 CTRLGIT_BENCH_SEARCH=fix cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture
 python scripts/bench_repos.py conflicts <scratch>/big-conflicts # a merge stopped at 300 conflicts, one 20 000 lines long
 CTRLGIT_BENCH_REPO=<scratch>/big-conflicts cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture
@@ -311,8 +313,10 @@ machine, after the work that introduced this skill:
 | idle graph frame with 9 399 refs and 50 001 changes (`big-wide`, Linux) | 3.45 ms (was 35 ms: every sidebar row and every changed file walked each frame) |
 | working changes, 50 001 files as a tree / flat; Files tab, 80 001 files all open (Linux) | 0.85 / 0.13 ms; 0.2 ms (was 13.2 / 7.5 ms; 12.4 ms) |
 | 100k-line diff, side by side: idle / scroll frame (Linux dev machine) | 2.2 ms / 2.9 ms (was 5.4 / 6.7 ms parsing the diff every frame) |
-| graph of 300 000 Linux kernel commits (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=300000`, Linux): heap / worst frame while loading | 0.5 GB / 4.0 s, a full re-layout after a `Reload` (was 10.8 GB, every row's lanes kept whole, / 5.4 s, a copy of every open lane's hash on every row) |
-| the same 300 000 rows, loaded by scrolling to the end with a commit selected: frames of 100 ms or more / time to the end (Linux) | 5, 0.9 s in all, the `Reload`s / 44 s (was 209, 28.6 s / 89 s: each page walked the whole history again for the details panel's "on HEAD's branch" (`inspector::on_head`), and was laid out on the UI thread, up to 10 ms a page) |
+| graph of 300 000 Linux kernel commits (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=300000`, Linux): heap / worst frame while loading | 0.5 GB / 22 ms (was 10.8 GB, every row's lanes kept whole, / 5.4 s, a copy of every open lane's hash on every row; then 4.0 s, a full re-layout after a `Reload` on the UI thread; then 273 ms, the old rows freed and the new ones walked there) |
+| the same 300 000 rows, loaded by scrolling to the end with a commit selected: frames of 100 ms or more, worst frame / time to the end (Linux) | 0, 22 ms / 44 s (was 5, 0.9 s in all, up to 273 ms: the frames of a `Reload` freed the old rows and walked the new ones for "on HEAD's branch" on the UI thread; before that 209, 28.6 s / 89 s: each page walked the whole history again for the details panel's "on HEAD's branch" (`inspector::on_head`), and was laid out on the UI thread, up to 10 ms a page) |
+| the same, with the graph search open (`CTRLGIT_BENCH_SEARCH=fix`): frames of 100 ms or more / worst frame / time to the end (Linux) | 174-179, 24 s in all / 171 ms / 89 s (was 372, 67 s / 381 ms / 122 s: each page searched every loaded row again, up to 100 ms, and a `Reload` searched them on the UI thread); the frames left are the "on HEAD's branch" walk of a commit not known to be on HEAD's branch (below) |
+| `bench-hist` (200 001 commits in a line) with the graph search open (`module 7`): worst frame while loading / time to the end (Linux) | 11 ms / 7 s (was 80 ms / 23 s) |
 | the same 300 000 rows: a jump between 30% and 60% / scrolling 3 rows a frame, median (max) | 4.7 ms / 3.3 ms (5.7 ms) (was 4.0 ms / 3.1 ms (4.5 ms) with the rows' lanes kept whole: the rows in view are now rebuilt from a checkpoint) |
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
@@ -353,12 +357,22 @@ prints before committing.
   Measure with `cargo run --release -p ctrlgit-ui --example bench_syntax [files]`, not a test:
   the test binary's counting allocator makes allocating threads wait on one atomic.
 
-Known remaining costs worth attacking next: a history read again whole (`HistoryPage::Reload`:
-a commit dated before a parent already shown, six times in the Linux kernel's first 300 000) is
-laid out on the refresh's thread, but its frame still takes 120-265 ms on 120 000-285 000 kernel
-rows: 20-85 ms applying the new state (the old rows are freed there) and 60-145 ms for the details
-panel's "on HEAD's branch" walk over the new rows (`inspector::on_head`, kept only over pages
-appended); a graph search open (funnel off) searches every loaded row again for each page; and
+- **A full refresh brings what the frame that shows it would compute**: the refresh's thread
+  also walks the new rows for the details panel's "on HEAD's branch" and searches them for the
+  graph search, beside the layout (`refresh::RefreshAhead`, each answer taken only for the rows,
+  commit and query it was found for), and what the new state replaces is freed on a thread
+  (`worker::free_on_thread`: 88 ms for 283 000 kernel rows, 25 ms for their hash index). A walk
+  beside the layout uses the layout's index (`is_ancestor_indexed`) rather than a map of its own:
+  26 MB more at once otherwise, while the old rows are still alive. Pages appended are searched
+  alone (`graph_search_rows_appended`).
+
+Known remaining costs worth attacking next: while a long history loads with a commit shown
+that is not known to be on HEAD's branch (the walk leaves the loaded rows: a commit not on
+HEAD's history, as a search's first hit often is), each page walks the whole loaded history
+again on the UI thread (`inspector::on_head`, 85-155 ms a page past 190 000 kernel rows: the
+174-179 slow frames with `CTRLGIT_BENCH_SEARCH=fix`; a walk resumed where the last one stopped
+would cost a page's rows); the heap figures of `bench_graph` on the kernel vary by about 60 MB
+between identical runs (peak 781-845 MB, end 484-548 MB), compare several runs; and
 the graph's rows themselves
 stay in memory (about 0.9 KB a row of strings, structs and the hash index on the kernel); the sidebar still visits every row of its open
 sections, builds the branch trees and (with a filter) lowercases every name each frame (1.8 ms

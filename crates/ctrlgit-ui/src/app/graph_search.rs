@@ -134,50 +134,95 @@ impl CtrlGitApp {
     }
 
     /// Finds the graph search's query among the loaded commits, in their message, author or
-    /// hash, when the query or the commits changed; the first one found is selected.
+    /// hash, when the query or the commits changed; the first one found is selected. When
+    /// commits were only appended, only those are searched: the hits of the rows before them
+    /// stay what they were (up to 100 ms a page on 300 000 rows of the Linux kernel otherwise).
     pub(super) fn update_graph_search(&mut self) {
-        let query = self.search_query.trim().to_lowercase();
         let rows = self
             .repo_state
             .as_ref()
             .map_or(&[][..], |repo| repo.rows.as_slice());
-        let key = (query.clone(), self.graph_rows_epoch);
-        let active = self.graph_search_open && !query.is_empty() && !self.graph_search_filter;
-        if !active {
+        let Some(query) = self.graph_search_query() else {
             self.graph_search_hits.clear();
             self.graph_search_current = None;
             self.graph_search_key = None;
+            self.graph_search_unsearched = None;
+            self.graph_search_ahead = None;
             self.graph_state.search_matches = None;
             return;
-        }
+        };
+        let key = (query.clone(), self.graph_rows_epoch);
         if self.graph_search_key.as_ref() == Some(&key) {
+            let Some(from) = self.graph_search_unsearched.take() else {
+                return;
+            };
+            let appended = rows.get(from..).unwrap_or_default();
+            self.graph_search_rows_searched += appended.len();
+            let found = search_rows(&query, appended);
+            match &mut self.graph_state.search_matches {
+                Some(matches) => matches.extend(found.iter().cloned()),
+                None => {
+                    self.graph_state.search_matches = Some(
+                        self.graph_search_hits
+                            .iter()
+                            .chain(&found)
+                            .cloned()
+                            .collect(),
+                    );
+                }
+            }
+            self.graph_search_hits.extend(found);
+            self.keep_graph_search_current();
             return;
         }
         let query_changed = self
             .graph_search_key
             .as_ref()
             .is_none_or(|old| old.0 != key.0);
-        let parsed_query = CommitSearchQuery::parse(&query);
-        self.graph_search_hits = rows
-            .iter()
-            .filter(|row| row.hash != "WORKTREE")
-            .filter(|row| {
-                parsed_query.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
-            })
-            .map(|row| row.hash.clone())
-            .collect();
+        // Rows read again come with their hits, found on the refresh's thread.
+        self.graph_search_hits = match self.graph_search_ahead.take() {
+            Some((found_for, epoch, hits)) if found_for == query && epoch == key.1 => hits,
+            _ => {
+                self.graph_search_rows_searched += rows.len();
+                search_rows(&query, rows)
+            }
+        };
         self.graph_state.search_matches = Some(self.graph_search_hits.iter().cloned().collect());
         self.graph_search_key = Some(key);
+        self.graph_search_unsearched = None;
         if query_changed {
             self.graph_search_current = None;
             self.step_graph_search(true);
         } else {
-            // More commits loaded: stay on the same one.
-            let current = self
-                .graph_search_current
-                .and_then(|_| self.selected_hashes.iter().next().cloned());
-            self.graph_search_current =
-                current.and_then(|hash| self.graph_search_hits.iter().position(|h| *h == hash));
+            self.keep_graph_search_current();
+        }
+    }
+
+    /// What the graph search looks for among the loaded commits, lowercased: `None` while it is
+    /// closed, empty, or filtering the graph instead (then git searches).
+    pub(super) fn graph_search_query(&self) -> Option<String> {
+        let query = self.search_query.trim().to_lowercase();
+        (self.graph_search_open && !query.is_empty() && !self.graph_search_filter).then_some(query)
+    }
+
+    /// More commits loaded: the search stays on the commit it is on.
+    fn keep_graph_search_current(&mut self) {
+        let current = self
+            .graph_search_current
+            .and_then(|_| self.selected_hashes.iter().next().cloned());
+        self.graph_search_current =
+            current.and_then(|hash| self.graph_search_hits.iter().position(|h| *h == hash));
+    }
+
+    /// The rows of `graph_rows_epoch` `from` got the rows from `searched` on appended, and are
+    /// now `to`'s: the graph search's hits stay those of the rows before, and
+    /// [`Self::update_graph_search`] searches only the rows appended.
+    pub(super) fn graph_search_rows_appended(&mut self, from: u64, to: u64, searched: usize) {
+        if let Some((_, epoch)) = &mut self.graph_search_key
+            && *epoch == from
+        {
+            *epoch = to;
+            self.graph_search_unsearched.get_or_insert(searched);
         }
     }
 
@@ -360,4 +405,16 @@ impl CtrlGitApp {
             self.refresh_state();
         }
     }
+}
+
+/// The hashes of `rows` the graph search's lowercased `query` finds, in graph order.
+pub(super) fn search_rows(query: &str, rows: &[Row]) -> Vec<String> {
+    let parsed_query = CommitSearchQuery::parse(query);
+    rows.iter()
+        .filter(|row| row.hash != "WORKTREE")
+        .filter(|row| {
+            parsed_query.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
+        })
+        .map(|row| row.hash.clone())
+        .collect()
 }

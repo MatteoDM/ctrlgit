@@ -706,8 +706,8 @@ impl CtrlGitApp {
                     })
                     .ok()
                     .flatten();
-                    let layout = super::refresh::lay_out_for_graph(&res);
-                    let _ = refresh_tx.send((epoch, root, res, true, layout));
+                    let ahead = super::refresh::read_ahead(&res, None, None);
+                    let _ = refresh_tx.send((epoch, root, res, true, ahead));
                 })
                 .ok();
         }

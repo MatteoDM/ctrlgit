@@ -36,6 +36,15 @@ pub(crate) fn on_thread<T: Send + 'static>(
     rx
 }
 
+/// Frees `value` on a thread of its own instead of this one: what a history read again
+/// replaces (every row's strings, the graph's index of them) took 20-110 ms to free on the UI
+/// thread on 100 000-300 000 rows of the Linux kernel. Freed here if no thread starts.
+pub(crate) fn free_on_thread<T: Send + 'static>(value: T) {
+    let _ = std::thread::Builder::new()
+        .name("ctrlgit-free".into())
+        .spawn(move || drop(value));
+}
+
 /// What [`answer_or`] says when the thread gave no answer.
 pub(crate) const LOST: &str =
     "CtrlGit hit an internal error and this stopped; details are in ctrlgit_crash.log";
@@ -59,5 +68,22 @@ mod tests {
         .join()
         .unwrap_err();
         assert_eq!(answer_or(&rx, || Err(LOST.into())), Some(Err(LOST.into())));
+    }
+
+    #[test]
+    fn a_value_freed_on_a_thread_is_dropped_there() {
+        struct Noisy(crossbeam_channel::Sender<Option<String>>);
+        impl Drop for Noisy {
+            fn drop(&mut self) {
+                let name = std::thread::current().name().map(str::to_string);
+                let _ = self.0.send(name);
+            }
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        free_on_thread(Noisy(tx));
+        let dropped_on = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("dropped");
+        assert_eq!(dropped_on.as_deref(), Some("ctrlgit-free"));
     }
 }

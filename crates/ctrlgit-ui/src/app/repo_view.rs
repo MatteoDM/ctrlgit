@@ -144,6 +144,8 @@ impl CtrlGitApp {
             self.search_query.trim().to_lowercase(),
             self.graph_rows_epoch.wrapping_sub(1),
         ));
+        self.graph_search_unsearched = None;
+        self.graph_search_ahead = None;
         self.graph_state.search_matches = None;
         self.graph_path_filter = view.graph_path_filter;
         self.solo_ref = view.solo_ref;
