@@ -204,6 +204,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   commits in the checked-out branch's history once, in the background with the history, so
   each is a lookup: the menu's frames take 6 ms and each arrow key 9 ms, with the same entries
   and details as before.
+- **Scrolling to the end of a very long history no longer stops to read all of it again.** A
+  commit dated before its parent (a wrong clock, a rebase; 396 pairs in the first 800 000 commits
+  of the Linux kernel) that fell in the page after its parent's made the graph read the whole
+  loaded history again: 13 times in the first 650 000 commits, from 1 s at 26 000 rows to 16 s at
+  623 000, 104 s of the 135 s the loading took. A page now takes in the commit together with its
+  parent, a few rows more than the 500 asked for (the walk reads 2 000 to 10 000 commits ahead to
+  see it, more the more rows are loaded), with the same rows and order as before. Loading 700 000
+  kernel commits went from 261-267 s to 54-55 s, with the same memory and no frame of 100 ms or
+  more; opening the first 1 000 rows takes 263-282 ms (198-310 ms before). A commit further from
+  its parent than that still reads the history again, 3 times in 800 000 commits.
 
 ## [0.22.0] - 2026-11-16
 

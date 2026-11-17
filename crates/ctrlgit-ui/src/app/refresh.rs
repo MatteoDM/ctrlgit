@@ -317,12 +317,17 @@ impl CtrlGitApp {
                 } => {
                     let searched = repo.rows.len();
                     repo.rows.extend(rows);
+                    let loaded = repo.rows.len();
                     // Laid out on the thread that read the page: taken when these rows are
                     // drawn, instead of laying them out on this one.
                     self.graph_state.page_ahead = layout;
                     repo.has_more = has_more;
                     repo.history = cursor;
-                    self.commit_limit += count;
+                    // At the end of the history the limit stays past the last row, so a commit
+                    // made later does not push the oldest one out. A page holds more than the
+                    // rows asked for when a child and its parent would otherwise be in two
+                    // pages: the limit is at least the rows loaded, what a full read of them reads.
+                    self.commit_limit = (self.commit_limit + count).max(loaded);
                     let appended_to = self.graph_rows_epoch;
                     self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
                     self.inspector_state

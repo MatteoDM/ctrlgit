@@ -13,6 +13,14 @@ use std::process::Command;
 /// The settings are global to the process: the tests take turns.
 static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Takes the turn on the process's settings, with a lookahead of two commits: the small histories
+/// here would otherwise be read whole by the first read and have no page to ask for.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    let turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::repo::set_history_lookahead(2);
+    turn
+}
+
 struct TestRepo(PathBuf);
 
 impl TestRepo {
@@ -234,7 +242,9 @@ fn assert_pages_match_full_reads_with(
                 panic!("page of {size} after {loaded} rows asked for a full read")
             }
         }
-        loaded += size;
+        // A page holds the extra rows a child and its parent need to be together: a full read
+        // of as many rows as there are.
+        loaded = state.rows.len();
         assert_eq!(
             rows(&state),
             full_read_rows(repo, loaded, filter, scope, config),
@@ -247,7 +257,7 @@ fn assert_pages_match_full_reads_with(
 
 #[test]
 fn pages_give_the_rows_of_a_full_read_in_process_and_with_git() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("pages");
     let stash = repo.git(&["rev-parse", "stash@{0}"]);
     let all = full_read(&repo, 1000, None, None);
@@ -298,7 +308,7 @@ fn pages_give_the_rows_of_a_full_read_in_process_and_with_git() {
 
 #[test]
 fn a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("first_parent");
     let config = first_parent_config(&repo);
     let stash = repo.git(&["rev-parse", "stash@{0}"]);
@@ -389,7 +399,7 @@ fn a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_read
 
 #[test]
 fn a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("processes");
     for in_process in [true, false] {
         inproc::set_enabled(in_process);
@@ -412,8 +422,8 @@ fn a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown(
 }
 
 #[test]
-fn a_commit_dated_before_a_parent_already_shown_reads_the_history_again() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+fn a_commit_dated_before_its_parent_stays_in_the_page_of_the_parent() {
+    let _turn = turn();
     let repo = TestRepo::new("skew");
     repo.commit("a.txt", "base", 1_700_000_100);
     repo.git(&["checkout", "-q", "-b", "skewed"]);
@@ -423,22 +433,96 @@ fn a_commit_dated_before_a_parent_already_shown_reads_the_history_again() {
     repo.commit("a.txt", "newest", 1_700_000_200);
     for in_process in [true, false] {
         inproc::set_enabled(in_process);
-        let mut state = full_read(&repo, 2, None, None);
+        // The first read of two rows takes the child in with its parent, as a full read of
+        // three rows has it: the child above its parent.
+        let state = full_read(&repo, 2, None, None);
         let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
-        assert_eq!(subjects, ["newest", "base"]);
-        let page = load_more_history(repo.root(), state.history.take().unwrap(), 1);
-        assert!(matches!(page, HistoryPage::Reload), "{page:?}");
-        // What the full read gives instead: the child moved above its parent.
-        let full = full_read(&repo, 3, None, None);
-        let subjects: Vec<&str> = full.rows.iter().map(|r| r.subject.as_str()).collect();
         assert_eq!(subjects, ["newest", "skewed child", "base"]);
+        assert!(!state.has_more && state.history.is_none());
+        let full = full_read(&repo, 3, None, None);
+        assert_eq!(rows(&state), rows(&full));
+    }
+    inproc::set_enabled(true);
+}
+
+/// A root, a chain of three commits older than `base`, and a child of `base` dated before them:
+/// git's order has the child four commits after its parent.
+fn skew_across_commits(name: &str) -> TestRepo {
+    let repo = TestRepo::new(name);
+    repo.commit("r.txt", "root", 1_700_000_010);
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    for (i, date) in [1_700_000_070, 1_700_000_080, 1_700_000_090]
+        .iter()
+        .enumerate()
+    {
+        repo.commit("o.txt", &format!("other {}", i + 1), *date);
+    }
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("a.txt", "base", 1_700_000_100);
+    repo.git(&["checkout", "-q", "-b", "skewed"]);
+    repo.commit("b.txt", "skewed child", 1_700_000_050);
+    repo.git(&["checkout", "-q", "main"]);
+    repo
+}
+
+#[test]
+fn a_child_further_from_its_parent_than_the_lookahead_reads_the_history_again() {
+    let _turn = turn();
+    ctrlgit_core::repo::set_history_lookahead(0);
+    let repo = skew_across_commits("skew-far");
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let mut state = full_read(&repo, 1, None, None);
+        let mut asked = None;
+        while state.has_more {
+            let cursor = state
+                .history
+                .take()
+                .expect("a cursor while there are more rows");
+            match load_more_history(repo.root(), cursor, 1) {
+                HistoryPage::More {
+                    rows,
+                    has_more,
+                    cursor,
+                } => {
+                    state.rows.extend(rows);
+                    state.has_more = has_more;
+                    state.history = cursor;
+                }
+                HistoryPage::Reload => {
+                    asked = Some(state.rows.len());
+                    break;
+                }
+            }
+        }
+        let loaded = asked.expect("the child past the parent asked for a full read");
+        // What the full read gives instead: the child above its parent.
+        let full = full_read(&repo, loaded + 1, None, None);
+        let subjects: Vec<&str> = full.rows.iter().map(|r| r.subject.as_str()).collect();
+        let child = subjects.iter().position(|s| *s == "skewed child").unwrap();
+        let base = subjects.iter().position(|s| *s == "base").unwrap();
+        assert!(child < base, "{subjects:?}");
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn reading_ahead_the_same_history_loads_in_pages_without_a_full_read() {
+    let _turn = turn();
+    ctrlgit_core::repo::set_history_lookahead(8);
+    let repo = skew_across_commits("skew-ahead");
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        // Pages of one row: none is asked to be read again, and each leaves the rows a full read
+        // of as many gives.
+        assert_pages_match_full_reads(&repo, 1, &[1], None, None);
     }
     inproc::set_enabled(true);
 }
 
 #[test]
 fn a_page_of_a_history_that_moved_reads_it_again() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("moved");
     let mut state = full_read(&repo, 5, None, None);
     repo.commit("main.txt", "made meanwhile", 1_800_000_000);
@@ -448,7 +532,7 @@ fn a_page_of_a_history_that_moved_reads_it_again() {
 
 #[test]
 fn in_solo_mode_a_stash_based_on_a_commit_of_the_page_reads_the_history_again() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = TestRepo::new("solo_stash");
     for i in 0..8 {
         repo.commit("a.txt", &format!("c{i}"), 1_700_000_000 + i * 60);
@@ -480,7 +564,7 @@ fn in_solo_mode_a_stash_based_on_a_commit_of_the_page_reads_the_history_again() 
 
 #[test]
 fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("search");
     let search = Filter::Message {
         query: "main".to_string(),
@@ -494,7 +578,7 @@ fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
 
 #[test]
 fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = branchy_history("muted_refs");
     let only_on_b = repo.git(&["rev-parse", "feature/b"]);
     repo.git(&["branch", "fresh", "feature/b~2"]);
@@ -548,7 +632,7 @@ fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on(
 
 #[test]
 fn every_stash_is_in_the_graph_however_many_there_are() {
-    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     let repo = TestRepo::new("many_stashes");
     repo.commit("main.txt", "first", 1_700_000_000);
     for i in 0..30 {

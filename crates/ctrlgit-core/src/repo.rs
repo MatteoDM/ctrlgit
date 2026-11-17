@@ -683,6 +683,39 @@ pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> His
     })
 }
 
+/// The most commits the walk reads past the page it gives, to see whether one of them has a parent
+/// in the page ([`HistoryWalk::page_len`]). The kernel's history has 396 such pairs in 800 000
+/// commits: 373 within 500 commits of each other, 392 within 10 000, the other 4 further. One this
+/// misses costs a full read of the history, which grows with it (16 s at 600 000 rows).
+const MAX_LOOKAHEAD: usize = 10_000;
+/// The least: reading ahead on the first read of a repository costs about 12 µs a commit, 100 to
+/// 200 ms for [`MAX_LOOKAHEAD`] on the kernel, and a full read of the few rows loaded then is cheap.
+const MIN_LOOKAHEAD: usize = 2_000;
+
+/// No override: [`lookahead`] decides.
+const LOOKAHEAD_BY_ROWS: usize = usize::MAX;
+
+static LOOKAHEAD: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(LOOKAHEAD_BY_ROWS);
+
+/// Fixes the commits read ahead; the tests of paging set a small number to have pages to ask for
+/// on small histories, and `0` to have a child further from its parent than the lookahead.
+#[doc(hidden)]
+pub fn set_history_lookahead(commits: usize) {
+    LOOKAHEAD.store(commits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Commits to read past the `target` ones a page reaches: as many as there are rows already, between
+/// [`MIN_LOOKAHEAD`] and [`MAX_LOOKAHEAD`]. A child it misses costs a full read of the rows loaded,
+/// so the more there are, the further it is worth looking. A function of the rows alone: a full read
+/// of as many rows looks as far as the page that reached them did.
+fn lookahead(target: usize) -> usize {
+    match LOOKAHEAD.load(std::sync::atomic::Ordering::Relaxed) {
+        LOOKAHEAD_BY_ROWS => target.clamp(MIN_LOOKAHEAD, MAX_LOOKAHEAD),
+        fixed => fixed,
+    }
+}
+
 /// The graph's walk of the history: what was given, what waits to be shown, and how to go on.
 #[derive(Clone)]
 struct HistoryWalk {
@@ -745,14 +778,16 @@ impl HistoryWalk {
         page
     }
 
-    /// The next `count` commits to show. The walk reaches as far as a full read of all the
-    /// rows shown so far would: `shown + snapshots + 1` commits, the last one telling whether
-    /// there are more.
+    /// The next `count` commits to show, and the few more a commit and its parent need to be in the
+    /// same page ([`Self::page_len`]). The walk reaches [`lookahead`] commits past what a full read
+    /// of all the rows shown so far would: `shown + snapshots + 1` commits, the last one telling
+    /// whether there are more.
     fn advance(&mut self, root: &str, count: usize) -> Result<Vec<Commit>, String> {
         let shown_after = self.shown + count;
         let target = shown_after + self.internal.len() + 1;
-        if !self.exhausted && self.walked < target {
-            let want = target - self.walked;
+        let reach = target + lookahead(target);
+        if !self.exhausted && self.walked < reach {
+            let want = reach - self.walked;
             let commits = match &mut self.source {
                 WalkSource::InProcess(walk) => walk.next(root, want)?,
                 WalkSource::Git { .. } => {
@@ -773,16 +808,70 @@ impl HistoryWalk {
             self.walked += commits.len();
             self.pending.extend(commits);
         }
+        let take = self.page_len(count);
         let mut page = Vec::new();
-        while page.len() < count
-            && let Some(commit) = self.pending.pop_front()
-        {
+        for commit in self.pending.drain(..take) {
             if !self.internal.contains(&commit.hash) {
                 page.push(commit);
             }
         }
         self.shown += page.len();
         Ok(page)
+    }
+
+    /// How many of the commits waiting go in the page of `count` commits to show: `count` of them,
+    /// and more while a commit of those that stay has a parent among those that go. Git's order is
+    /// by date alone, so a commit dated before its parent (clock skew) comes after it; a full read
+    /// puts the child first ([`children_before_parents`]), which a page appended to rows already
+    /// shown cannot do for a parent in an earlier page. The page grows to hold both instead, and
+    /// the full read of this many rows gives the same rows. A child further than [`MAX_LOOKAHEAD`]
+    /// from its parent is not seen in time: the page is the one that asks for a full read
+    /// ([`HistoryWalk::misplaced`]).
+    fn page_len(&self, count: usize) -> usize {
+        let mut shown = 0;
+        let mut len = 0;
+        for commit in &self.pending {
+            if shown == count {
+                break;
+            }
+            len += 1;
+            if !self.internal.contains(&commit.hash) {
+                shown += 1;
+            }
+        }
+        if len == self.pending.len() {
+            return len;
+        }
+        let index: HashMap<&str, usize> = self
+            .pending
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.hash.as_str(), i))
+            .collect();
+        // (parent, child): the parent comes out first, the child later.
+        let inverted: Vec<(usize, usize)> = self
+            .pending
+            .iter()
+            .enumerate()
+            .flat_map(|(child, c)| {
+                let index = &index;
+                c.parents
+                    .iter()
+                    .filter_map(move |p| index.get(p.as_str()).map(|&parent| (parent, child)))
+            })
+            .filter(|(parent, child)| parent < child)
+            .collect();
+        loop {
+            let crossing = inverted
+                .iter()
+                .filter(|(parent, child)| *parent < len && len <= *child)
+                .map(|(_, child)| *child)
+                .max();
+            match crossing {
+                Some(child) => len = child + 1,
+                None => return len,
+            }
+        }
     }
 
     /// Whether a commit walked after the rows shown so far is still to be shown.
@@ -797,11 +886,10 @@ impl HistoryWalk {
     /// that parent below the commit ([`children_before_parents`]), which appending can't do.
     fn misplaced(&self, page: &[Commit]) -> bool {
         let in_page: HashSet<&str> = page.iter().map(|c| c.hash.as_str()).collect();
+        let waiting: HashSet<&str> = self.pending.iter().map(|c| c.hash.as_str()).collect();
         let shown_before = |hash: &str| match &self.source {
             WalkSource::InProcess(walk) => {
-                walk.gave(hash)
-                    && !self.internal.contains(hash)
-                    && !self.pending.iter().any(|c| c.hash == hash)
+                walk.gave(hash) && !self.internal.contains(hash) && !waiting.contains(hash)
             }
             WalkSource::Git { shown_hashes } => shown_hashes.contains(hash),
         };
@@ -812,9 +900,11 @@ impl HistoryWalk {
 
     /// The stashes based on a commit of `page` or waiting to be shown.
     fn stashes_based_on(&self, stashes: &[Stash], page: &[Commit]) -> Vec<String> {
+        // The commit waiting that tells whether there are more rows, not the ones read ahead: a
+        // full read of these rows does not reach them.
         let walked: HashSet<&str> = page
             .iter()
-            .chain(&self.pending)
+            .chain(self.pending.front())
             .map(|c| c.hash.as_str())
             .collect();
         stashes

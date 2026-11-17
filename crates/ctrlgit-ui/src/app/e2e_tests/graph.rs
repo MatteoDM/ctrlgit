@@ -1650,10 +1650,47 @@ fn load_every_commit(d: &mut Driver, mut each: impl FnMut(&mut Driver)) {
 }
 
 #[test]
+fn e2e_a_commit_dated_before_its_parent_is_taken_in_with_the_parent_of_its_page() {
+    run_isolated!(
+        "e2e_a_commit_dated_before_its_parent_is_taken_in_with_the_parent_of_its_page",
+        |area| {
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let refreshes = d.app.refresh_epoch;
+            load_every_commit(&mut d, |_| {});
+            assert_eq!(
+                d.app.refresh_epoch, refreshes,
+                "the history was not read again: the first read looked far enough ahead"
+            );
+            let full = ctrlgit_core::repo::assemble_repo_state(
+                &d.app.repo_root,
+                10_000,
+                None,
+                None,
+                &CtrlGitConfig::default(),
+            )
+            .expect("read the whole history");
+            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            let state = d.app.repo_state.as_ref().unwrap();
+            assert_eq!(hashes(&state.rows), hashes(&full.rows));
+        }
+    );
+}
+
+#[test]
 fn e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it() {
     run_isolated!(
         "e2e_a_history_read_again_is_drawn_with_the_layout_made_by_the_thread_that_read_it",
         |area| {
+            // The skewed commit is further from its parent than the lookahead: the page that
+            // brings it cannot take it in and asks for the history again.
+            ctrlgit_core::repo::set_history_lookahead(0);
             let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
             let config = CtrlGitConfig {
                 initial_load_commits: 50,
@@ -1710,6 +1747,9 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
     run_isolated!(
         "e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head",
         |area| {
+            // The skewed commit is further from its parent than the lookahead: the page that
+            // brings it cannot take it in and asks for the history again.
+            ctrlgit_core::repo::set_history_lookahead(0);
             let repo = repo_with_a_commit_dated_before_its_parent(area, 300, 50);
             let config = CtrlGitConfig {
                 initial_load_commits: 50,
@@ -1847,6 +1887,9 @@ fn e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_search
     run_isolated!(
         "e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds",
         |area| {
+            // The skewed commit is further from its parent than the lookahead: the page that
+            // brings it cannot take it in and asks for the history again.
+            ctrlgit_core::repo::set_history_lookahead(0);
             // Two pages of 500 appended to the first 50 rows, then the one with the skewed
             // commit reads the history again.
             let repo = repo_with_a_commit_dated_before_its_parent(area, 1200, 150);

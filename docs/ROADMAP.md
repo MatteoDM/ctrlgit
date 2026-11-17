@@ -48,6 +48,11 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   `core.fsmonitor` acceso il refresh misura lettura in process e `git status` e usa la più veloce
   (`git/status_choice.rs`); su questo PC git con fsmonitor non vince mai (lanciato senza lock
   opzionali non salva il token del daemon). Da rifare con le misure del PC aziendale.
+- [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
+  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
+  walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph
+  sotto circa mezzo secondo), cercare chi lancia i `git log --no-walk %G?` (516 in una corsa di 700 000 righe) e
+  il percorso con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).
 
 Pull request e CI (dallo stesso piano):
 - [ ] PR da un fork su Azure DevOps (serve `forkSource` con l'id del repository); oggi rimanda a
@@ -106,6 +111,12 @@ Quello che i test automatici non vedono e che non si è potuto provare: servono 
 sistemi che mancavano. I passi dettagliati sono in
 [`reviews/VERIFICHE_MANUALI.md`](reviews/VERIFICHE_MANUALI.md).
 
+- [ ] **Windows: *Discard* con il Cestino su migliaia di file** (piano
+  [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md), sezione 5): *Discard all*
+  con *Move discarded files to the Recycle Bin* su un clone con 1 000, 5 000 e 20 000 file modificati; il
+  tempo, se il Cestino rifiuta per capienza e con quale messaggio. Su Linux la parte di git e dell'elenco dei
+  file è lineare (20 000 file in 2,9 s); il Cestino di Windows (una `IFileOperation`, una voce per file) non
+  è mai stato misurato.
 - [ ] **Test Connection con un token valido** su GitHub, GitLab e Azure DevOps (soprattutto
   Azure: `_apis/connectionData` senza versione), anche su un Azure DevOps Server.
 - [ ] **PR e MR di progetti privati** su GitLab e Azure DevOps: elenco, filtri, checkout.
