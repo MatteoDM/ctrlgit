@@ -38,8 +38,9 @@ fn the_git_on_path_is_looked_up_once_not_every_frame() {
 #[test]
 fn test_settings_categories_coverage() {
     let all = SettingsCategory::all();
-    assert_eq!(all.len(), 13);
+    assert_eq!(all.len(), 14);
     assert!(all.contains(&SettingsCategory::Integrations));
+    assert!(all.contains(&SettingsCategory::ExternalTools));
     for cat in all {
         assert!(!cat.title().is_empty());
         assert!(!cat.description().is_empty());

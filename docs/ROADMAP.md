@@ -80,8 +80,6 @@ Sicurezza e flusso:
   poco bella da usare. Nessuna funzione AI nuova finché non è deciso. Gli interruttori (AI accesa o
   spenta, per funzione) e l'avviso prima di ogni invio sono nel piano UI del 17/11/2026, punto 15:
   sono solo il controllo, la revisione resta qui.
-- [ ] **Diff esterno** (`git difftool`, anche `--dir-diff` di un commit): punto 12 del piano UI del
-  17/11/2026, fase 3. Si toglie da qui quando il piano lo chiude; se resta a metà, qui va quello che manca.
 
 Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di VS Code
 vorrebbero l'ambiente di VS Code, un'altra dipendenza esterna per poco guadagno); **più

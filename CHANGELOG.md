@@ -12,10 +12,49 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Open in Diff Tool.** A changed file, a file of a commit, a stash, several commits or
+  Compare opens in an external diff tool through `git difftool`, from its right-click menu or
+  *Git: Open File in Diff Tool*; a whole commit opens as two folders (`--dir-diff`) from the
+  commit's menu or *Git: Open Commit in Diff Tool (Folder Diff)*. The tool is git's own
+  (`diff.tool`, else `merge.tool`, with `difftool.<name>.cmd`) unless one is chosen in Settings
+  (`ctrlgit.diffTool.command`, with `$LOCAL` and `$REMOTE`); a terminal tool such as `vimdiff`
+  is refused with the reason, and the entries say why when no tool is found.
+- **Settings → External Tools**: the external editor, diff tool and merge tool on one page, each
+  with its presets marked ✓ when installed, its command and what it will run. Moved from
+  *General*; *Preferences: External Tools* opens it.
+- **Pull requests can be turned off, or read only when asked** (*Settings → Cloud & Forge
+  Integrations → Pull Requests, Merge Requests & CI*, for every repository): off, their section
+  and commands are gone and no request is sent for them (`ctrlgit.forge.pullRequests`); *Load
+  the list automatically* off, the section reads them only from its ↻, *Load Pull Requests* or
+  the palette (`ctrlgit.forge.pullRequestsAutoLoad`). *View: Toggle Pull Requests and Merge
+  Requests* and *View: Toggle Automatic Loading of Pull Requests* in the palette.
+- **The AI can be turned off, as a whole or per feature**, at the top of *Settings → AI
+  Assistant*: *Use AI*, *AI commit messages*, *Auto-resolve conflicts with AI* (off, its button
+  is gone and its palette command says why), and *Ask before sending*. *Preferences: Toggle AI
+  Features* and *Preferences: Toggle Ask Before Sending to AI* in the palette.
+- **A `+` in the PULL REQUESTS header opens *Create Pull Request*** (*Merge Request* on GitLab)
+  for the branch checked out; on a detached HEAD it is greyed out and says why.
+
 ### Changed
+- **The AI asks before every request, commit messages included.** With *Ask before sending* (on
+  by default) *AI Generate* first shows what goes and to whom, as *Auto-resolve with AI* did;
+  turned off, both send at once unless the text may hold a password or a key.
+- **The external merge tool opens from a conflicted file's menu and the palette** (*Open in
+  Meld*, …, and *Git: Open Conflict in External Merge Tool*), not only from the merge editor's
+  toolbar. The menu entry that opened CtrlGit's own merge editor, *Open in merge tool*, is now
+  *Open in Merge Editor*, and *Reopen conflict in merge tool* is *Reopen Conflict in Merge
+  Editor*.
+- **The PULL REQUESTS header refreshes with ↻**, no longer with a `+` that read as *Create*.
+  While the list was not read (*Load the list automatically* off) it shows no count.
+- **A commit's menu has *Open Commit in Diff Tool* under *View Diff in Stage***, and its two
+  *Export Commit as …* entries in one *Export Commit* submenu (*As Patch…*, *As Archive…*), so
+  the menu still fits a laptop's window.
+- **Settings looks for the tools on a thread of its own**: the editor's page looked its program
+  up on every frame it was drawn, and the merge tool's presets when Settings opened.
 - **A file's menu names both editors.** *Open in Editor*, which opened CtrlGit's own editor, is
   now *Edit in CtrlGit*, and next to it *Open in VS Code* opens the file in the external editor
-  of *Settings → General → External Code Editor*, named as its maker names it (VS Code, Cursor,
+  of *Settings → External Tools*, named as its maker names it (VS Code, Cursor,
   Zed, Sublime Text, IntelliJ IDEA, or the program's name); greyed out, with the reason, when
   that editor isn't found. In the working changes, a commit's or a stash's files, **Files**,
   the conflicted files and Compare (whose *Edit File* is now *Edit in CtrlGit* too).

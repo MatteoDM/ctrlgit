@@ -500,6 +500,10 @@ impl CtrlGitApp {
             SidebarAction::RefreshPullRequests => {
                 self.load_pull_requests_async();
             }
+            SidebarAction::CreatePullRequestForCurrentBranch => {
+                let head = self.current_branch_name();
+                self.open_create_pull_request(&head, None);
+            }
             SidebarAction::OpenPullRequestsModal => {
                 self.open_pull_requests_modal();
             }
@@ -663,8 +667,14 @@ impl CtrlGitApp {
                 if let Some(repo) = self.repo_state.as_ref() {
                     let pos = ctx.pointer_latest_pos().unwrap_or_default();
                     let ancestry = |a: &str, d: &str| self.graph_state.is_ancestor(repo, a, d);
-                    self.branch_drop_menu =
-                        Some(drop_menu_for(repo, &ancestry, &source, &target, pos));
+                    let mut menu = drop_menu_for(repo, &ancestry, &source, &target, pos);
+                    // Settings → Pull requests off: no request of the drop menu goes there.
+                    if !self.config.pull_requests_enabled {
+                        menu.actions.retain(|action| {
+                            !matches!(action, DropAction::CreatePullRequest { .. })
+                        });
+                    }
+                    self.branch_drop_menu = Some(menu);
                 }
             }
         }
@@ -799,6 +809,32 @@ impl CtrlGitApp {
                     || r.branches.iter().any(|b| !b.current)
             }),
             ci_status: self.config.forge_ci_status,
+            pull_requests: self.config.pull_requests_enabled,
+            pull_requests_auto: self.config.pull_requests_auto_load,
+            ai_enabled: self.config.ai.enabled,
+            ai_ask: self.config.ai.ask_before_sending,
+            ai_commit_off: self
+                .config
+                .ai
+                .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages),
+            diff_tool_file: self.shown_diff_for_diff_tool().is_some(),
+            commit_shown: self.commit_detail.is_some() || self.multi_commit_detail.is_some(),
+            // Looked up on a thread while the palette shows: unknown counts as there.
+            diff_tool_missing: repo.is_some()
+                && matches!(
+                    crate::external_editor::diff_tool_state(&self.repaint),
+                    Some(Err(_))
+                ),
+            diff_tool_no_folders: ctrlgit_core::difftool::DIFF_TOOL_PRESETS
+                .iter()
+                .any(|preset| {
+                    preset.command == self.config.diff_tool_command.trim() && !preset.folders
+                }),
+            merge_tool_missing: repo.is_some()
+                && matches!(
+                    crate::external_editor::merge_tool_state(&self.repaint),
+                    Some(Err(_))
+                ),
             sparse_checkout: health.is_some_and(|h| h.sparse),
             shallow: health.is_some_and(|h| h.shallow),
             maintenance_on: health.is_some_and(|h| h.maintenance),
@@ -1186,6 +1222,27 @@ impl CtrlGitApp {
             PaletteCommand::OpenAiSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::AiAssistant)
             }
+            PaletteCommand::OpenExternalToolsSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::ExternalTools)
+            }
+            PaletteCommand::ToggleAi => {
+                self.config.ai.enabled = !self.config.ai.enabled;
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.set_status(if self.config.ai.enabled {
+                    "AI features turned on"
+                } else {
+                    "AI features turned off: nothing is sent to an AI"
+                });
+            }
+            PaletteCommand::ToggleAiAskBeforeSending => {
+                self.config.ai.ask_before_sending = !self.config.ai.ask_before_sending;
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.set_status(if self.config.ai.ask_before_sending {
+                    "CtrlGit asks before sending anything to the AI"
+                } else {
+                    "CtrlGit sends to the AI without asking, unless a secret may be in it"
+                });
+            }
             PaletteCommand::OpenShortcuts => {
                 self.open_settings_page(crate::settings::SettingsCategory::Shortcuts)
             }
@@ -1435,6 +1492,48 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleCiStatus => {
                 self.toggle_ci_status();
+            }
+            PaletteCommand::TogglePullRequests => {
+                let on = !self.config.pull_requests_enabled;
+                self.set_pull_requests_enabled(on);
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.set_status(if on {
+                    "Pull requests turned on"
+                } else {
+                    "Pull requests turned off: no request is sent for them"
+                });
+            }
+            PaletteCommand::TogglePullRequestsAutoLoad => {
+                self.config.pull_requests_auto_load = !self.config.pull_requests_auto_load;
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                if self.config.pull_requests_auto_load {
+                    self.auto_load_pull_requests();
+                    self.set_status("Pull requests are read when a repository opens or refreshes");
+                } else {
+                    self.set_status("Pull requests are read only when you refresh their section");
+                }
+            }
+            PaletteCommand::OpenFileInDiffTool => {
+                if let Some((file, staged)) = self.shown_diff_for_diff_tool() {
+                    self.inspector_file_in_diff_tool(file, staged);
+                }
+            }
+            PaletteCommand::OpenCommitInDiffTool => {
+                if let Some(multi) = self.multi_commit_detail.as_ref() {
+                    let range = ctrlgit_core::difftool::DiffToolRange::Between {
+                        from: Some(multi.base.clone()),
+                        to: multi.target.clone(),
+                    };
+                    self.open_in_diff_tool(range, Vec::new(), true, "the commits selected".into());
+                } else if let Some(detail) = self.commit_detail.as_ref() {
+                    let (hash, parents) = (detail.hash.clone(), detail.parents.clone());
+                    self.commit_in_diff_tool(hash, parents);
+                }
+            }
+            PaletteCommand::OpenConflictInMergeTool => {
+                if let Some(path) = self.conflict_for_merge_tool() {
+                    self.launch_merge_tool(path);
+                }
             }
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();

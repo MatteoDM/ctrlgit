@@ -472,6 +472,8 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
             app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
             app.config.ai.model = "llama3".into();
             app.config.ai.endpoint = "http://127.0.0.1:9".into();
+            // Straight to the request: the question before it is another test's.
+            app.config.ai.ask_before_sending = false;
         });
         d.settle();
         d.click_label("\u{E6A2} AI Generate");

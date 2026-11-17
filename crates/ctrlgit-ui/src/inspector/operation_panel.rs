@@ -382,9 +382,17 @@ pub fn render_operation_panel(
                             action = Some(InspectorAction::SelectConflictFile(file.clone()));
                         }
                         response.context_menu(|ui| {
-                            if ui.button("Open in merge tool").clicked() {
+                            if ui
+                                .button("Open in Merge Editor")
+                                .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
+                                .clicked()
+                            {
                                 action = Some(InspectorAction::SelectConflictFile(file.clone()));
                                 crate::popup::close(ui);
+                            }
+                            if crate::external_editor::merge_tool_entry(ui) {
+                                action =
+                                    Some(InspectorAction::OpenInExternalMergeTool(file.path.clone()));
                             }
                             if ui
                                 .button("Mark resolved")
@@ -421,8 +429,8 @@ pub fn render_operation_panel(
                         }
                         response.context_menu(|ui| {
                             if ui
-                                .button("Reopen conflict in merge tool")
-                                .on_hover_text("Restore this file's conflict markers and reopen it in the merge tool")
+                                .button("Reopen Conflict in Merge Editor")
+                                .on_hover_text("Restore this file's conflict markers and reopen it in the merge editor")
                                 .clicked()
                             {
                                 action = Some(InspectorAction::RestartConflicts(Some(vec![file.path.clone()])));

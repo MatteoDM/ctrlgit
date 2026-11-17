@@ -778,3 +778,123 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         assert!(!d.app.ai_generating);
     });
 }
+
+/// A stand-in for Ollama on this computer: answers every request with a commit message, and
+/// counts them.
+fn ollama_stub() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            let mut length = 0usize;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer =
+                r#"{"response":"feat: answer of the stub\n\nWritten by the test's Ollama."}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (base, asked)
+}
+
+/// The switches of Settings → AI Assistant: off, no AI button shows and the palette says why;
+/// on, a commit message asks first what goes and to whom (nothing leaves before), and with
+/// *Ask before sending* off it goes at once.
+#[test]
+fn e2e_ai_switches_hide_the_buttons_and_every_send_is_confirmed_first() {
+    run_isolated!(
+        "e2e_ai_switches_hide_the_buttons_and_every_send_is_confirmed_first",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            use std::sync::atomic::Ordering;
+            let (endpoint, asked) = ollama_stub();
+            let repo = fixture_repo(area);
+            git(&repo, &["add", "dir/b.txt"]);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::AiProvider::Ollama;
+                app.config.ai.endpoint = endpoint.clone();
+                app.config.ai.model = "stub-model".into();
+            });
+            d.settle();
+            assert!(d.has("\u{E6A2} AI Generate"), "{:?}", d.visible_labels());
+
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("AI Assistant");
+            d.settle();
+            for row in [
+                "Use AI",
+                "AI commit messages",
+                "Auto-resolve conflicts with AI",
+                "Ask before sending",
+            ] {
+                assert!(d.has(row), "{row}: {:?}", d.visible_labels());
+            }
+            d.click_label("Use AI");
+            assert!(!d.app.config.ai.enabled);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.has("\u{E6A2} AI Generate"), "no AI button with AI off");
+            assert!(
+                PaletteCommand::AiGenerateCommitMessage
+                    .unavailable(&d.app.palette_context())
+                    .is_some_and(|why| why.starts_with("AI is off"))
+            );
+            d.app.trigger_ai_commit_generation();
+            assert!(!d.app.ai_generating);
+
+            // Commit messages alone off: the same.
+            d.app.config.ai.enabled = true;
+            d.app.config.ai.commit_messages = false;
+            d.settle();
+            assert!(!d.has("\u{E6A2} AI Generate"));
+            d.app.config.ai.commit_messages = true;
+            d.settle();
+
+            // On, asking first: what goes is shown, and nothing went yet.
+            d.click_label("\u{E6A2} AI Generate");
+            d.run_until("the question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::SendCommitToAi { .. }))
+            });
+            d.settle();
+            assert!(
+                d.has("Show exactly what is sent"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing before the answer");
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing after Cancel");
+
+            // Without asking: it goes at once, and the message comes back.
+            d.app
+                .execute_palette_command(PaletteCommand::ToggleAiAskBeforeSending);
+            assert!(!d.app.config.ai.ask_before_sending);
+            d.click_label("\u{E6A2} AI Generate");
+            d.run_until("the message of the stub", |app| {
+                app.inspector_state
+                    .commit_message
+                    .contains("answer of the stub")
+            });
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+    );
+}

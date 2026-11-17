@@ -406,7 +406,7 @@ pub fn conflict_marker_sizes(
 pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeToolOutcome> {
     let program = merge_tool_program(command).ok_or_else(|| {
         AppError::General(format!(
-            "The merge tool '{}' is not installed or not in PATH. Choose another one in Settings → General → Merge Tool.",
+            "The merge tool '{}' is not installed or not in PATH. Choose another one in Settings → External Tools.",
             merge_tool_name(command)
         ))
     })?;

@@ -282,9 +282,8 @@ fn render_header(
                     ),
                 ),
                 (None, _) => (
-                    "Open in merge tool".to_string(),
-                    "No merge tool found: choose one in Settings → General → Merge Tool"
-                        .to_string(),
+                    "Open in External Merge Tool".to_string(),
+                    "No merge tool found: choose one in Settings → External Tools".to_string(),
                 ),
             };
             if ui
@@ -360,7 +359,7 @@ fn render_output_toolbar(
             if crate::toolbar::find_button(ui, true) {
                 state.request_find();
             }
-            if !state.synthetic_conflict {
+            if !state.synthetic_conflict && !state.ai_off {
                 let label = if state.ai_running() {
                     "Asking the AI…"
                 } else {

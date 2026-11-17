@@ -65,6 +65,7 @@ impl ConflictEditorState {
             incoming_label: "Incoming (theirs)".to_string(),
             external_tool: None,
             external_running: false,
+            ai_off: false,
             file_position: None,
             pending_pane_y: None,
             pending_output_lines: None,

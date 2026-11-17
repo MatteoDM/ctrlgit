@@ -30,6 +30,14 @@ use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Compare the file in the external diff tool (`git difftool`): of the working tree
+    /// (`staged` says which side), or of the commit, stash or range shown (`staged` `None`).
+    OpenInDiffTool {
+        file: FileChange,
+        staged: Option<bool>,
+    },
+    /// Resolve the conflicted file in the external merge tool of Settings.
+    OpenInExternalMergeTool(String),
     /// Show the lists of changed files as a tree, or one path per file.
     SetFileView {
         tree: bool,
@@ -242,6 +250,9 @@ pub struct InspectorState {
     /// No dialog, menu or palette is on top, set by the app before each frame: Ctrl+Enter
     /// commits from outside the message only then, and only when no text field has the keyboard.
     pub keys_free: bool,
+    /// Settings → AI Assistant turned AI commit messages off (or all of the AI): the commit box
+    /// has no *AI Generate*. Set by the app before each frame.
+    pub ai_commit_off: bool,
     /// What git said when it refused the last commit, shown above the commit button until the
     /// next attempt, a commit that works or a click on Dismiss.
     pub commit_error: Option<String>,
@@ -314,6 +325,7 @@ impl Default for InspectorState {
             on_head_rows: 0,
             message_focused: false,
             keys_free: true,
+            ai_commit_off: false,
             commit_error: None,
             commit_error_height: 0.0,
             setup_note_height: 0.0,
@@ -799,6 +811,16 @@ pub fn render_inspector(
                                                 ));
                                         }
                                         None => {}
+                                    }
+                                    if crate::external_editor::diff_tool_entry(
+                                        ui,
+                                        crate::external_editor::OPEN_IN_DIFF_TOOL,
+                                        None,
+                                    ) {
+                                        requested_action = Some(InspectorAction::OpenInDiffTool {
+                                            file: file.clone(),
+                                            staged: None,
+                                        });
                                     }
                                     if ui.button("Open in Folder").clicked() {
                                         requested_action =
@@ -1298,10 +1320,19 @@ pub fn render_inspector(
                                     Some(InspectorAction::SelectConflictFile(file.clone()));
                             }
                             response.context_menu(|ui| {
-                                if ui.button("Open in merge tool").clicked() {
+                                if ui
+                                    .button("Open in Merge Editor")
+                                    .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
+                                    .clicked()
+                                {
                                     requested_action =
                                         Some(InspectorAction::SelectConflictFile(file.clone()));
                                     crate::popup::close(ui);
+                                }
+                                if crate::external_editor::merge_tool_entry(ui) {
+                                    requested_action = Some(
+                                        InspectorAction::OpenInExternalMergeTool(file.path.clone()),
+                                    );
                                 }
                                 match crate::external_editor::file_menu_entries(ui) {
                                     Some(EditorChoice::BuiltIn) => {
@@ -1716,6 +1747,18 @@ pub fn render_inspector(
                                     }
                                     None => {}
                                 }
+                                if !multi
+                                    && crate::external_editor::diff_tool_entry(
+                                        ui,
+                                        crate::external_editor::OPEN_IN_DIFF_TOOL,
+                                        diff_tool_blocked(file, false),
+                                    )
+                                {
+                                    requested_action = Some(InspectorAction::OpenInDiffTool {
+                                        file: file.clone(),
+                                        staged: Some(false),
+                                    });
+                                }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
                                     crate::popup::close(ui);
@@ -2107,6 +2150,18 @@ pub fn render_inspector(
                                     }
                                     None => {}
                                 }
+                                if !multi
+                                    && crate::external_editor::diff_tool_entry(
+                                        ui,
+                                        crate::external_editor::OPEN_IN_DIFF_TOOL,
+                                        diff_tool_blocked(file, true),
+                                    )
+                                {
+                                    requested_action = Some(InspectorAction::OpenInDiffTool {
+                                        file: file.clone(),
+                                        staged: Some(true),
+                                    });
+                                }
                                 if ui.button("Open in Folder").clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
                                     crate::popup::close(ui);
@@ -2319,7 +2374,8 @@ pub fn render_inspector(
                     "commit_box_header",
                     ui_px(60.0),
                     |ui| {
-                        if ui.button("\u{E6A2} AI Generate")
+                        if !state.ai_commit_off
+                            && ui.button("\u{E6A2} AI Generate")
                             .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Assistant")
                             .clicked()
                         {
@@ -2957,10 +3013,20 @@ mod commit_blocked_tests {
     }
 }
 
+/// Why a file of the working tree can't go to the diff tool: `git difftool` compares tracked
+/// files, and an untracked one is not in the index yet.
+pub(crate) fn diff_tool_blocked(file: &FileChange, staged: bool) -> Option<&'static str> {
+    (!staged && file.status.starts_with('?'))
+        .then_some("An untracked file has no other version to compare: stage it first")
+}
+
 impl From<FileRowAction> for InspectorAction {
     fn from(action: FileRowAction) -> Self {
         match action {
             FileRowAction::Open(file) => InspectorAction::SelectFile(file),
+            FileRowAction::OpenInDiffTool(file) => {
+                InspectorAction::OpenInDiffTool { file, staged: None }
+            }
             FileRowAction::OpenInEditor(path) => InspectorAction::OpenInEditor(path),
             FileRowAction::OpenInExternalEditor(path) => {
                 InspectorAction::OpenInExternalEditor(path)

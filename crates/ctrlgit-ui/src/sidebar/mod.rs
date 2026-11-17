@@ -113,6 +113,8 @@ pub enum SidebarAction {
     /// this repository; [`ctrlgit_core::forge::PullRequestItem::head_repo`]).
     CheckoutPullRequest(u64, String, String),
     RefreshPullRequests,
+    /// The `+` of the PULL REQUESTS section: *Create Pull Request* for the branch checked out.
+    CreatePullRequestForCurrentBranch,
     /// Show one pull request: the pull requests dialog, filtered to it.
     ShowPullRequest(u64),
     OpenPullRequestsModal,
@@ -617,12 +619,48 @@ fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
 
 #[derive(Default)]
 struct SectionHeaderResponse {
+    /// The first of the header's buttons, its `+` in most sections.
     add_clicked: bool,
+    /// The second one, left of the first.
+    second_clicked: bool,
     title_clicked: bool,
     eye_clicked: bool,
     dropped_payload: Option<crate::branch_menu::BranchDragPayload>,
     /// The title's response, for a menu of the whole section.
     title_response: Option<egui::Response>,
+}
+
+/// A button at the right of a section's title: its icon, what it does, and why it can't now.
+#[derive(Clone, Copy)]
+struct HeaderButton<'a> {
+    icon: Codicon,
+    tooltip: &'a str,
+    disabled: Option<&'a str>,
+}
+
+impl<'a> HeaderButton<'a> {
+    /// The `+` that adds one more of the section's items.
+    fn add(tooltip: &'a str) -> Self {
+        Self {
+            icon: Codicon::Add,
+            tooltip,
+            disabled: None,
+        }
+    }
+}
+
+/// "pull requests" as a button says it: "Pull Requests".
+fn title_case(words: &str) -> String {
+    words
+        .split(' ')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The LOCAL section's menu entry that deletes the merged and gone branches together.
@@ -849,23 +887,28 @@ fn render_collapsing_section_header(
     ui: &mut Ui,
     icon: Codicon,
     title: &str,
-    count: usize,
-    add_tooltip: Option<&str>,
+    count: Option<usize>,
+    buttons: &[HeaderButton],
     eye_state: Option<(bool, &'static str, &'static str)>,
 ) -> SectionHeaderResponse {
     let avail_w = ui.available_width();
-    let has_add = add_tooltip.is_some();
-    let add_w = if has_add { ui_px(18.0) } else { 0.0 };
+    let button_w = ui_px(18.0);
     let has_eye = eye_state.is_some();
     let eye_w = if has_eye { ui_px(18.0) } else { 0.0 };
     let spacing = ui.spacing().item_spacing.x;
-    let count_text = format!("({})", count);
-    let count_w = crate::fit::text_width(ui, &count_text, font_small()) + 4.0;
+    // No count for a list not read yet: "(0)" would say it is empty.
+    let count_text = count.map_or_else(String::new, |count| format!("({count})"));
+    let compact = avail_w < 190.0;
+    // Narrow, the count takes the title's place at the left: no room for it at the right.
+    let count_w = if compact {
+        0.0
+    } else {
+        crate::fit::text_width(ui, &count_text, font_small()) + 4.0
+    };
     let right_total_w = count_w
-        + if has_add { add_w + spacing } else { 0.0 }
+        + buttons.len() as f32 * (button_w + spacing)
         + if has_eye { eye_w + spacing } else { 0.0 }
         + 10.0;
-    let compact = avail_w < 190.0;
     let left_w = (avail_w - right_total_w).max(20.0);
 
     let mut response = SectionHeaderResponse::default();
@@ -947,10 +990,18 @@ fn render_collapsing_section_header(
                     response.eye_clicked = true;
                 }
             }
-            if let Some(tooltip) = add_tooltip
-                && codicon_icon_button(ui, Codicon::Add, 11.0, tooltip).clicked()
-            {
-                response.add_clicked = true;
+            for (index, button) in buttons.iter().enumerate() {
+                let enabled = button.disabled.is_none();
+                let hover = button.disabled.unwrap_or(button.tooltip);
+                let clicked =
+                    codicon_icon_button_enabled(ui, button.icon, 11.0, enabled, hover).clicked();
+                // Named by what it does even when disabled, with the reason in its hover.
+                if clicked && enabled {
+                    match index {
+                        0 => response.add_clicked = true,
+                        _ => response.second_clicked = true,
+                    }
+                }
             }
             if !compact {
                 ui.label(
@@ -1936,8 +1987,8 @@ pub fn render_sidebar(
                 ui,
                 Codicon::GitBranch,
                 "LOCAL",
-                repo.branches.len(),
-                Some("Create branch..."),
+                Some(repo.branches.len()),
+                &[HeaderButton::add("Create branch...")],
                 eye_state,
             );
             add_branch_clicked |= header.add_clicked;
@@ -2192,8 +2243,8 @@ pub fn render_sidebar(
                     ui,
                     Codicon::Cloud,
                     "REMOTE",
-                    repo.remote_branches.len(),
-                    Some("Add remote..."),
+                    Some(repo.remote_branches.len()),
+                    &[HeaderButton::add("Add remote...")],
                     eye_state,
                 );
                 add_remote_clicked |= header.add_clicked;
@@ -2562,7 +2613,9 @@ Push:  {push}"));
         }
 
         // Pull Requests / Merge Requests (PULL REQUESTS / MERGE REQUESTS)
-        if state.forge_provider != ctrlgit_core::forge::ForgeProvider::None || !state.pull_requests.is_empty() {
+        if config.pull_requests_enabled
+            && (state.forge_provider != ctrlgit_core::forge::ForgeProvider::None || !state.pull_requests.is_empty())
+        {
             let active_state = state
                 .pull_requests_filter_state
                 .as_deref()
@@ -2622,20 +2675,56 @@ Push:  {push}"));
             // GitLab's words: merge requests, numbered `!12`.
             let (request_term, number_sign) = if is_gitlab { ("Merge Request", "!") } else { ("Pull Request", "#") };
 
+            // Read on request only: nothing listed yet, which "(0)" would call an empty list.
+            let not_loaded = !config.pull_requests_auto_load
+                && !state.pull_requests_loaded
+                && !state.pull_requests_loading
+                && state.pull_requests_error.is_none()
+                && state.pull_requests.is_empty();
+            let create_label = format!("Create {request_term}");
+            let create_tip = match repo.branch.as_deref().filter(|_| repo.head.is_some()) {
+                Some(branch) => format!("Create a {} for '{branch}'…", request_term.to_lowercase()),
+                None => String::new(),
+            };
+            // Said on the `+` before it is clicked: the window needs a branch to propose.
+            let create_blocked = if repo.head.is_none() {
+                Some(format!("{create_label}: the repository has no commit yet"))
+            } else if repo.branch.is_none() {
+                Some(format!("{create_label}: HEAD is not on a branch; check out a branch first"))
+            } else {
+                None
+            };
+            let refresh_tip = format!("Refresh {item_label}");
+            let mut create_pr_clicked = false;
             let mut prs_header = prs_collapsing.show_header(ui, |ui| {
                 let header = render_collapsing_section_header(
                     ui,
                     Codicon::GitFork,
                     section_title,
-                    matching_prs.len(),
-                    Some("Refresh pull requests"),
+                    (!not_loaded).then_some(matching_prs.len()),
+                    &[
+                        HeaderButton {
+                            icon: Codicon::Add,
+                            tooltip: if create_tip.is_empty() { &create_label } else { &create_tip },
+                            disabled: create_blocked.as_deref(),
+                        },
+                        HeaderButton {
+                            icon: Codicon::Refresh,
+                            tooltip: &refresh_tip,
+                            disabled: None,
+                        },
+                    ],
                     None,
                 );
-                refresh_prs_clicked |= header.add_clicked;
+                create_pr_clicked |= header.add_clicked;
+                refresh_prs_clicked |= header.second_clicked;
                 prs_title_clicked = header.title_clicked;
             });
             if refresh_prs_clicked {
                 requested_action = Some(SidebarAction::RefreshPullRequests);
+            }
+            if create_pr_clicked {
+                requested_action = Some(SidebarAction::CreatePullRequestForCurrentBranch);
             }
             if prs_title_clicked {
                 prs_header.toggle();
@@ -2662,7 +2751,20 @@ Push:  {push}"));
                         }
                     });
                 }
-                if state.pull_requests_loading {
+                if not_loaded {
+                    // Settings → Load automatically is off: nothing was asked of the server.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Not loaded yet").font(font_small()).color(text_dim()));
+                        if ui
+                            .small_button(format!("Load {}", title_case(item_label)))
+                            .on_hover_text(format!("Read the {item_label} from the server now; Settings → Cloud & Forge Integrations loads them automatically"))
+                            .clicked()
+                        {
+                            requested_action = Some(SidebarAction::RefreshPullRequests);
+                        }
+                    });
+                } else if state.pull_requests_loading {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
                         ui.spinner();
@@ -2943,7 +3045,7 @@ Right-click for options",
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", repo.submodules.len(), Some("Add submodule..."), None);
+                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", Some(repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
                 add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
@@ -3133,8 +3235,8 @@ Right-click for options",
                     ui,
                     Codicon::Tag,
                     "TAGS",
-                    repo.tags.len() + repo.remote_only_tags.len(),
-                    Some("Create tag..."),
+                    Some(repo.tags.len() + repo.remote_only_tags.len()),
+                    &[HeaderButton::add("Create tag...")],
                     eye_state,
                 );
                 add_tag_clicked |= header.add_clicked;
@@ -3439,7 +3541,7 @@ Right-click for options",
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", repo.worktrees.len(), Some("Add worktree..."), None);
+                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", Some(repo.worktrees.len()), &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
             });
@@ -3613,8 +3715,8 @@ Right-click for options",
                 ui,
                 Codicon::Stash,
                 "STASHES",
-                repo.stashes.len(),
-                Some("Stash changes..."),
+                Some(repo.stashes.len()),
+                &[HeaderButton::add("Stash changes...")],
                 eye_state,
             );
             add_stash_clicked |= header.add_clicked;

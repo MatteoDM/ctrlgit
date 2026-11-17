@@ -16,6 +16,10 @@ use ctrlgit_core::forge::{
 /// The label of the push *Publish and Create* runs: its answer goes back to the window.
 pub(super) const PUBLISH_FOR_PULL_REQUEST: &str = "Publish branch";
 
+/// Why nothing of the pull requests runs: Settings turned them off.
+pub(crate) const PULL_REQUESTS_OFF: &str =
+    "Pull requests are off: turn them on in Settings → Cloud & Forge Integrations";
+
 /// The repository on a hosting service a remote is, from its URLs (in memory: no file read).
 fn forge_of(detail: &ctrlgit_core::types::RemoteDetail) -> Option<ForgeRemoteInfo> {
     [&detail.fetch_url, &detail.push_url]
@@ -35,6 +39,10 @@ impl CtrlGitApp {
     /// `origin/feature`), into `base` when given (a remote branch, or a local branch whose
     /// remote one is meant), else into the usual target.
     pub(super) fn open_create_pull_request(&mut self, head: &str, base: Option<&str>) {
+        if !self.config.pull_requests_enabled {
+            self.set_status(PULL_REQUESTS_OFF);
+            return;
+        }
         let Some(repo) = &self.repo_state else {
             return;
         };
@@ -274,8 +282,12 @@ impl CtrlGitApp {
                     };
                     window.phase = CreatePrPhase::Done(created);
                     self.set_status(status);
-                    // The sidebar's list shows it.
-                    self.load_pull_requests_async();
+                    // The sidebar's list shows it, if the list was read.
+                    if self.sidebar_state.pull_requests_loaded {
+                        self.load_pull_requests_async();
+                    } else {
+                        self.auto_load_pull_requests();
+                    }
                 }
                 Err(error) => {
                     window.phase = CreatePrPhase::Editing;

@@ -8,9 +8,7 @@ use ctrlgit_core::config::{
     APP_VERSION, CONFIG_SCHEMA_VERSION, CtrlGitConfig, export_config_to_path, get_config_path,
     import_config_from_path, save_config,
 };
-use ctrlgit_core::mergetool::{
-    MERGE_TOOL_PRESETS, effective_merge_tool, merge_tool_name, merge_tool_program,
-};
+use ctrlgit_core::mergetool::MERGE_TOOL_PRESETS;
 use ctrlgit_core::types::RepoState;
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::time::Instant;
@@ -26,6 +24,7 @@ mod shortcuts;
 mod ssh;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod widgets;
 
 use ai::*;
@@ -41,6 +40,7 @@ pub use ssh::SshPageState;
 use ssh::*;
 #[cfg(test)]
 pub(crate) use ssh::{PASSPHRASE_FIELDS, passphrase_field_id};
+use tools::*;
 use widgets::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,7 @@ pub enum SettingsCategory {
     GitLfs,
     DiffBlame,
     Editor,
+    ExternalTools,
     Confirmations,
     AiAssistant,
     Shortcuts,
@@ -73,6 +74,7 @@ impl SettingsCategory {
             SettingsCategory::GitLfs,
             SettingsCategory::DiffBlame,
             SettingsCategory::Editor,
+            SettingsCategory::ExternalTools,
             SettingsCategory::Confirmations,
             SettingsCategory::AiAssistant,
             SettingsCategory::Shortcuts,
@@ -91,6 +93,7 @@ impl SettingsCategory {
             SettingsCategory::GitLfs => "Git LFS",
             SettingsCategory::DiffBlame => "Diff & Blame",
             SettingsCategory::Editor => "Editor & Line Endings",
+            SettingsCategory::ExternalTools => "External Tools",
             SettingsCategory::Confirmations => "Confirmations",
             SettingsCategory::AiAssistant => "AI Assistant",
             SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
@@ -129,6 +132,9 @@ impl SettingsCategory {
             SettingsCategory::Editor => {
                 "Code font size, tab width, line endings and Git's CRLF conversion"
             }
+            SettingsCategory::ExternalTools => {
+                "The editor, diff tool and merge tool CtrlGit opens: presets, what is installed, and what will run"
+            }
             SettingsCategory::Confirmations => {
                 "Ask before discarding changes, resetting, or deleting stashes"
             }
@@ -153,6 +159,7 @@ impl SettingsCategory {
             SettingsCategory::GitLfs => Codicon::Cloud,
             SettingsCategory::DiffBlame => Codicon::DiffUnified,
             SettingsCategory::Editor => Codicon::Code,
+            SettingsCategory::ExternalTools => Codicon::GitCompare,
             SettingsCategory::Confirmations => Codicon::Warning,
             SettingsCategory::AiAssistant => Codicon::Edit,
             SettingsCategory::Shortcuts => Codicon::Keyboard,
@@ -362,10 +369,7 @@ pub struct SettingsState {
     pub clone_folder_input: String,
     pub editor_command_input: String,
     pub merge_tool_input: String,
-    /// Which merge tool presets are installed, checked once when Settings opens (it scans PATH).
-    pub merge_tools_installed: Vec<bool>,
-    /// The configured merge tool's resolved program, for the command being edited.
-    pub merge_tool_detected: Option<(String, Option<String>)>,
+    pub diff_tool_input: String,
     /// `core.autocrlf` of the repository and the global config, read once per repository (git
     /// runs a process per read) as `(repo_root, local, global)`.
     pub autocrlf: Option<(String, Option<String>, Option<String>)>,
@@ -461,8 +465,7 @@ impl Default for SettingsState {
             clone_folder_input: String::new(),
             editor_command_input: String::new(),
             merge_tool_input: String::new(),
-            merge_tools_installed: Vec::new(),
-            merge_tool_detected: None,
+            diff_tool_input: String::new(),
             autocrlf: None,
             update_refs: None,
             request_clone_folder_picker: false,
@@ -531,7 +534,7 @@ impl SettingsState {
         self.clone_folder_input = config.clone_default_folder.clone();
         self.editor_command_input = config.editor_command.clone();
         self.merge_tool_input = config.merge_tool_command.clone();
-        self.merge_tool_detected = None;
+        self.diff_tool_input = config.diff_tool_command.clone();
         self.git_executable_input = config.git_executable_path.clone();
     }
 
@@ -638,7 +641,7 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
 
         // The categories scroll; the footer (version, export, import, reset) stays in view under
         // them when they all fit above it, or else follows them in the scrolling list.
-        let row_pitch = 32.0 + ui.spacing().item_spacing.y;
+        let row_pitch = CATEGORY_ROW_H + ui.spacing().item_spacing.y;
         let categories_height = SettingsCategory::all().len() as f32 * row_pitch + 8.0;
         let pinned = ui.available_height() - state.sidebar_footer_height >= categories_height;
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -678,11 +681,14 @@ impl SettingsState {
     }
 }
 
+/// The height of a category's row: fourteen of them and the footer fit a 1366×768 laptop.
+const CATEGORY_ROW_H: f32 = 29.0;
+
 fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
     for cat in SettingsCategory::all() {
         let is_selected = state.active_category == *cat;
         let full_w = ui.available_width() - 8.0;
-        let item_h = 32.0;
+        let item_h = CATEGORY_ROW_H;
 
         let (rect, resp) = ui.allocate_exact_size(vec2(full_w, item_h), Sense::click());
         // Painted, so named here: a screen reader says the page, and which one is open.
@@ -933,11 +939,10 @@ pub fn render_settings_content(
         state.clone_folder_input = config.clone_default_folder.clone();
         state.editor_command_input = config.editor_command.clone();
         state.merge_tool_input = config.merge_tool_command.clone();
+        state.diff_tool_input = config.diff_tool_command.clone();
         state.git_executable_input = config.git_executable_path.clone();
-        state.merge_tools_installed = MERGE_TOOL_PRESETS
-            .iter()
-            .map(|preset| merge_tool_program(preset.command).is_some())
-            .collect();
+        // A tool installed since the last visit shows up: the page asks again.
+        crate::tool_probe::forget_all();
         state.initialized = true;
     }
 
@@ -1097,6 +1102,13 @@ pub fn render_settings_content(
                     render_submodules_worktrees_section(&mut hidden, &mut scratch, None);
                     render_diff_blame_section(&mut hidden, &mut scratch, None);
                     render_editor_section(&mut hidden, &mut scratch, state, repo_root, None);
+                    render_external_tools_section(
+                        &mut hidden,
+                        &mut scratch,
+                        state,
+                        repo_root,
+                        None,
+                    );
                     render_confirmations_section(&mut hidden, &mut scratch, None);
                     render_large_repos_section(&mut hidden, state, repo_root, None);
                     render_ai_assistant_section(&mut hidden, &mut scratch, state, repo_root, None);
@@ -1119,6 +1131,13 @@ pub fn render_settings_content(
                 render_large_repos_section(ui, state, repo_root, Some(&filter_str));
                 changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                 changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
+                changed |= render_external_tools_section(
+                    ui,
+                    config,
+                    state,
+                    repo_root,
+                    Some(&filter_str),
+                );
                 changed |= render_confirmations_section(ui, config, Some(&filter_str));
                 changed |=
                     render_ai_assistant_section(ui, config, state, repo_root, Some(&filter_str));
@@ -1180,6 +1199,10 @@ pub fn render_settings_content(
                     }
                     SettingsCategory::Editor => {
                         changed |= render_editor_section(ui, config, state, repo_root, None);
+                    }
+                    SettingsCategory::ExternalTools => {
+                        changed |=
+                            render_external_tools_section(ui, config, state, repo_root, None);
                     }
                     SettingsCategory::Confirmations => {
                         changed |= render_confirmations_section(ui, config, None);

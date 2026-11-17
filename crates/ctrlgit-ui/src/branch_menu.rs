@@ -561,6 +561,21 @@ pub fn local_to_reset<'a>(repo: &'a RepoState, remote_name: &str) -> Option<&'a 
 
 /// Whether a remote of the repository is on a service where a pull request opens in the
 /// browser (GitHub, GitLab, Bitbucket, Azure DevOps, and the servers of the accounts of Settings).
+fn pull_requests_slot() -> egui::Id {
+    egui::Id::unique("ctrlgit_pull_requests_on")
+}
+
+/// Says the menus whether pull requests are on in Settings, for this frame.
+pub fn publish_pull_requests(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(pull_requests_slot(), on));
+}
+
+/// Whether pull requests are on, as the app published it (on when it didn't).
+pub fn pull_requests_on(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(pull_requests_slot()))
+        .unwrap_or(true)
+}
+
 pub fn has_forge_remote(repo: &RepoState) -> bool {
     repo.remote_details.iter().any(|remote| {
         [&remote.fetch_url, &remote.push_url]
@@ -1381,8 +1396,9 @@ pub fn local_branch_menu(
         }
     }
     // A branch of a repository on GitHub, GitLab, Bitbucket or Azure DevOps: its pull request
-    // (a branch the server lacks is published first, from the window).
-    if has_forge_remote(repo) {
+    // (a branch the server lacks is published first, from the window). Not with pull requests
+    // off in Settings.
+    if has_forge_remote(repo) && pull_requests_on(ui.ctx()) {
         item(
             ui,
             "\u{E0A0} Create Pull Request…".into(),

@@ -70,6 +70,11 @@ impl CtrlGitApp {
                                 .autolink_rules
                                 .clone_from(&self.config.forge_autolinks);
                         }
+                        self.inspector_state.ai_commit_off = self
+                            .config
+                            .ai
+                            .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
+                            .is_some();
                         self.inspector_state.keys_free = self.prompt_modal.is_none()
                             && !self.command_palette.is_open
                             && !self.clone_repo_modal.is_open
@@ -261,6 +266,12 @@ impl CtrlGitApp {
                                 InspectorAction::OpenInExternalEditor(path) => {
                                     self.open_file_in_external_editor(&path);
                                 }
+                                InspectorAction::OpenInDiffTool { file, staged } => {
+                                    self.inspector_file_in_diff_tool(file, staged);
+                                }
+                                InspectorAction::OpenInExternalMergeTool(path) => {
+                                    self.launch_merge_tool(path);
+                                }
                                 InspectorAction::RevealInFolder(path) => {
                                     self.reveal_path_in_folder(&path);
                                 }
@@ -442,6 +453,11 @@ impl CtrlGitApp {
                     .take()
                     .filter(|path| *path == editor.path)
                     .map(|_| ConflictMergeAction::Save);
+                editor.ai_off = self
+                    .config
+                    .ai
+                    .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
+                    .is_some();
                 let conflict_action = render_conflict_merge(ui, editor).or(queued_save);
                 self.config.conflicts_panes_share = editor.panes_share;
                 if std::mem::take(&mut editor.panes_share_dropped) {
@@ -450,7 +466,7 @@ impl CtrlGitApp {
 
                 match conflict_action {
                     Some(ConflictMergeAction::OpenExternal) => {
-                        self.launch_merge_tool(ui.ctx(), file.path.clone());
+                        self.launch_merge_tool(file.path.clone());
                     }
                     Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
                     Some(ConflictMergeAction::Close) => close_conflict = true,
@@ -1512,6 +1528,9 @@ impl CtrlGitApp {
                             self.set_status("Copied commit message");
                         }
                         GraphAction::OpenCommitOnService(hash) => self.open_commit_on_service(&hash),
+                        GraphAction::OpenCommitInDiffTool { hash, parents } => {
+                            self.commit_in_diff_tool(hash, parents)
+                        }
                         GraphAction::CopyCommitLink(hash) => self.copy_commit_link(ui.ctx(), &hash),
                         GraphAction::SearchCode(hash) => self.open_code_search(hash),
                         GraphAction::CopySha(hash) => {

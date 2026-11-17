@@ -136,9 +136,11 @@ impl CtrlGitApp {
                         self.ai_generating = false;
                         if self.prompt_modal.is_none() {
                             // "Sending..." was said before the check: nothing has gone yet.
-                            self.set_status(
-                                "\u{E6A2} Nothing sent yet: the changes may hold a password or a key.",
-                            );
+                            self.set_status(if send.doubtful.is_empty() {
+                                "\u{E6A2} Nothing sent yet: confirm what goes to the AI."
+                            } else {
+                                "\u{E6A2} Nothing sent yet: the changes may hold a password or a key."
+                            });
                             let text = send.text().lines().map(str::to_string).collect();
                             self.prompt_modal = Some(PromptModal::SendCommitToAi {
                                 root,
@@ -180,6 +182,9 @@ impl CtrlGitApp {
         }
         while let Ok((root, path, result)) = self.merge_tool_rx.try_recv() {
             self.finish_merge_tool(root, path, result);
+        }
+        while let Ok((root, result)) = self.diff_tool_rx.try_recv() {
+            self.finish_diff_tool(root, result);
         }
         self.take_askpass_question(ctx);
         while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
@@ -681,7 +686,7 @@ impl CtrlGitApp {
                         && !self.sidebar_state.pull_requests_loading
                         && self.sidebar_state.pull_requests_error.is_none())
                 {
-                    self.load_pull_requests_async();
+                    self.auto_load_pull_requests();
                 }
                 self.maybe_auto_open_conflict_view();
                 if let Some(status) = self.status_after_refresh.take() {

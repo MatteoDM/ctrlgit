@@ -679,7 +679,7 @@ impl CtrlGitApp {
             self.is_refreshing = false;
             self.sidebar_state.forge_provider = detected_forge;
             if detected_forge != ctrlgit_core::ForgeProvider::None {
-                self.load_pull_requests_async();
+                self.auto_load_pull_requests();
             }
             self.maybe_auto_open_conflict_view();
             self.refresh_incremental();

@@ -637,6 +637,8 @@ pub(crate) fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filenam
 /// What a file of a commit's (or a stash's) list asks for.
 pub enum FileRowAction {
     Open(FileChange),
+    /// Compare this file of the commit (or stash, or range) in the external diff tool.
+    OpenInDiffTool(FileChange),
     /// Open this file in the built-in CtrlGit editor.
     OpenInEditor(String),
     /// Open this file in the external editor of Settings.
@@ -689,6 +691,10 @@ pub(crate) fn commit_file_menu(
             *action = Some(FileRowAction::OpenInExternalEditor(file.path.clone()));
         }
         None => {}
+    }
+    if crate::external_editor::diff_tool_entry(ui, crate::external_editor::OPEN_IN_DIFF_TOOL, None)
+    {
+        *action = Some(FileRowAction::OpenInDiffTool(file.clone()));
     }
     if ui.button("Open in Folder").clicked() {
         *action = Some(FileRowAction::RevealInFolder(file.path.clone()));
@@ -1369,6 +1375,18 @@ pub fn render_working_tree_node(
                         action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
                     }
                     None => {}
+                }
+                if !multi
+                    && crate::external_editor::diff_tool_entry(
+                        ui,
+                        crate::external_editor::OPEN_IN_DIFF_TOOL,
+                        super::diff_tool_blocked(file, is_staged),
+                    )
+                {
+                    action = Some(InspectorAction::OpenInDiffTool {
+                        file: file.clone(),
+                        staged: Some(is_staged),
+                    });
                 }
                 if ui.button("Open in Folder").clicked() {
                     action = Some(InspectorAction::RevealInFolder(f_path.clone()));

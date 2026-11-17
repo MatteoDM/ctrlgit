@@ -1,0 +1,394 @@
+//! External diff tools, run through `git difftool` as on the command line: the tool git is
+//! set to (`diff.tool`, else `merge.tool`, with its `difftool.<name>.cmd` or `.path`), or one
+//! chosen in CtrlGit's Settings, which git then runs as `difftool.ctrlgit.cmd` with `$LOCAL`
+//! and `$REMOTE`. A file, the changes of a commit, or a whole folder (`--dir-diff`).
+
+use crate::error::{AppError, AppResult};
+use crate::mergetool::{merge_tool_program, split_command};
+
+/// A known diff tool and the command that compares two files (or folders) in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffToolPreset {
+    pub name: &'static str,
+    pub command: &'static str,
+    /// Whether it compares two folders (`--dir-diff`); VS Code compares files only.
+    pub folders: bool,
+}
+
+/// Presets in the order they are offered and auto-detected.
+pub const DIFF_TOOL_PRESETS: &[DiffToolPreset] = &[
+    DiffToolPreset {
+        name: "VS Code",
+        command: "code --wait --diff $LOCAL $REMOTE",
+        folders: false,
+    },
+    DiffToolPreset {
+        name: "VSCodium",
+        command: "codium --wait --diff $LOCAL $REMOTE",
+        folders: false,
+    },
+    DiffToolPreset {
+        name: "Meld",
+        command: "meld $LOCAL $REMOTE",
+        folders: true,
+    },
+    DiffToolPreset {
+        name: "KDiff3",
+        command: "kdiff3 $LOCAL $REMOTE",
+        folders: true,
+    },
+    DiffToolPreset {
+        name: "Beyond Compare",
+        command: "bcompare $LOCAL $REMOTE",
+        folders: true,
+    },
+    DiffToolPreset {
+        name: "WinMerge",
+        command: "WinMergeU -u -e $LOCAL $REMOTE",
+        folders: true,
+    },
+    DiffToolPreset {
+        name: "P4Merge",
+        command: "p4merge $LOCAL $REMOTE",
+        folders: false,
+    },
+    DiffToolPreset {
+        name: "Sublime Merge",
+        command: "smerge mergetool $LOCAL $REMOTE",
+        folders: false,
+    },
+    DiffToolPreset {
+        name: "IntelliJ IDEA",
+        command: "idea diff $LOCAL $REMOTE",
+        folders: true,
+    },
+];
+
+/// The tools git knows that run inside a terminal: CtrlGit starts git without one, so they
+/// could never show anything.
+const TERMINAL_TOOLS: &[&str] = &[
+    "vimdiff",
+    "vimdiff1",
+    "vimdiff2",
+    "vimdiff3",
+    "nvimdiff",
+    "nvimdiff1",
+    "nvimdiff2",
+    "nvimdiff3",
+    "emerge",
+];
+
+/// A readable name for a diff tool command: the preset's name, or the program's file name
+/// (`/opt/tools/mydiff` is "mydiff").
+pub fn diff_tool_name(command: &str) -> String {
+    DIFF_TOOL_PRESETS
+        .iter()
+        .find(|preset| preset.command == command.trim())
+        .map(|preset| preset.name.to_string())
+        .or_else(|| {
+            let program = split_command(command).into_iter().next()?;
+            let name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+            Some(name.to_string()).filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "diff tool".to_string())
+}
+
+/// The diff tool `git difftool` would run: the one of Settings, else the one git is set to,
+/// else the first preset installed here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffTool {
+    /// A command of Settings (or a preset), with `$LOCAL` and `$REMOTE`.
+    Command { command: String, name: String },
+    /// The tool named by git's `diff.tool` (or `merge.tool`), run as git runs it.
+    Git { tool: String, key: &'static str },
+}
+
+impl DiffTool {
+    /// Its name, as menus and messages say it.
+    pub fn name(&self) -> String {
+        match self {
+            DiffTool::Command { name, .. } => name.clone(),
+            DiffTool::Git { tool, .. } => tool.clone(),
+        }
+    }
+
+    /// Whether it can compare two folders: unknown for a tool of git's, which is tried.
+    pub fn compares_folders(&self) -> bool {
+        match self {
+            DiffTool::Command { command, .. } => DIFF_TOOL_PRESETS
+                .iter()
+                .find(|preset| preset.command == command.trim())
+                .is_none_or(|preset| preset.folders),
+            DiffTool::Git { .. } => true,
+        }
+    }
+}
+
+/// The tool git is set to compare with in `root` (`diff.tool`, else `merge.tool`, as
+/// `git difftool` falls back), and the key it was read from. One `git config`.
+/// Without a repository (`root` empty), the user's global setting.
+pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
+    let pattern = r"^(diff|merge)\.tool$";
+    let listing = if root.trim().is_empty() {
+        crate::git::exec::git_exec(
+            std::env::temp_dir(),
+            &["config", "--global", "-z", "--get-regexp", pattern],
+        )
+    } else {
+        crate::git::exec::git_exec(root, &["config", "-z", "--get-regexp", pattern])
+    }
+    .ok()?;
+    let mut diff = None;
+    let mut merge = None;
+    for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.to_ascii_lowercase().as_str() {
+            "diff.tool" => diff = Some(value.to_string()),
+            "merge.tool" => merge = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    diff.map(|tool| (tool, "diff.tool"))
+        .or_else(|| merge.map(|tool| (tool, "merge.tool")))
+}
+
+/// Which diff tool would run in `root` with `configured` (Settings' command, empty for git's
+/// own choice), or why none can. Runs `git config` and looks programs up on PATH: on a thread.
+pub fn resolve_diff_tool(root: &str, configured: &str) -> Result<DiffTool, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let name = diff_tool_name(configured);
+        if merge_tool_program(configured).is_none() {
+            return Err(format!(
+                "The diff tool '{name}' was not found: choose another one in Settings → External Tools"
+            ));
+        }
+        return Ok(DiffTool::Command {
+            command: configured.to_string(),
+            name,
+        });
+    }
+    if let Some((tool, key)) = git_diff_tool(root) {
+        if TERMINAL_TOOLS.contains(&tool.to_ascii_lowercase().as_str()) {
+            return Err(format!(
+                "git's {key} is '{tool}', which runs in a terminal: choose a windowed tool in Settings → External Tools"
+            ));
+        }
+        return Ok(DiffTool::Git { tool, key });
+    }
+    DIFF_TOOL_PRESETS
+        .iter()
+        .find(|preset| merge_tool_program(preset.command).is_some())
+        .map(|preset| DiffTool::Command {
+            command: preset.command.to_string(),
+            name: preset.name.to_string(),
+        })
+        .ok_or_else(|| {
+            "No diff tool: choose one in Settings → External Tools, or set git's diff.tool"
+                .to_string()
+        })
+}
+
+/// What is compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffToolRange {
+    /// The working tree against the index (`git difftool`).
+    Unstaged,
+    /// The index against `HEAD` (`git difftool --cached`).
+    Staged,
+    /// Two commits; `from` `None` is the empty tree (a first commit).
+    Between { from: Option<String>, to: String },
+}
+
+/// `command`'s words as one line for git's shell (`difftool.<name>.cmd`): each word quoted,
+/// with `$LOCAL` and `$REMOTE` left for the shell to put the files in. The program is
+/// `program`, the path it was found at.
+fn shell_command(command: &str, program: &str) -> String {
+    let quote = |word: &str| {
+        let mut quoted = String::from("\"");
+        let mut rest = word;
+        while !rest.is_empty() {
+            let next = ["$LOCAL", "$REMOTE"]
+                .iter()
+                .filter_map(|name| rest.find(name).map(|at| (at, *name)))
+                .min();
+            let (plain, variable) = match next {
+                Some((at, name)) => (&rest[..at], Some(name)),
+                None => (rest, None),
+            };
+            for ch in plain.chars() {
+                if matches!(ch, '"' | '\\' | '$' | '`') {
+                    quoted.push('\\');
+                }
+                quoted.push(ch);
+            }
+            match variable {
+                Some(name) => {
+                    quoted.push_str(name);
+                    rest = &rest[plain.len() + name.len()..];
+                }
+                None => rest = "",
+            }
+        }
+        quoted.push('"');
+        quoted
+    };
+    let words = split_command(command);
+    let program = if cfg!(windows) {
+        program.replace('\\', "/")
+    } else {
+        program.to_string()
+    };
+    std::iter::once(quote(&program))
+        .chain(words.iter().skip(1).map(|word| quote(word)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The arguments of `git` that compare `range` (the `paths` only, if any; every file in two
+/// folders with `folders`) in `tool`.
+pub fn diff_tool_arguments(
+    tool: &DiffTool,
+    range: &DiffToolRange,
+    paths: &[String],
+    folders: bool,
+) -> AppResult<Vec<String>> {
+    let mut args: Vec<String> = Vec::new();
+    match tool {
+        DiffTool::Command { command, .. } => {
+            let program = merge_tool_program(command).ok_or_else(|| {
+                AppError::General(format!(
+                    "The diff tool '{}' was not found: choose another one in Settings → External Tools",
+                    diff_tool_name(command)
+                ))
+            })?;
+            args.push("-c".into());
+            args.push(format!(
+                "difftool.ctrlgit.cmd={}",
+                shell_command(command, &program.to_string_lossy())
+            ));
+            args.extend(["difftool".into(), "--tool=ctrlgit".into()]);
+        }
+        DiffTool::Git { .. } => args.push("difftool".into()),
+    }
+    // Never "Launch 'meld' [Y/n]?": nobody could answer it.
+    args.push("--no-prompt".into());
+    if folders {
+        args.push("--dir-diff".into());
+    }
+    match range {
+        DiffToolRange::Unstaged => {}
+        DiffToolRange::Staged => args.push("--cached".into()),
+        DiffToolRange::Between { from, to } => {
+            args.push(
+                from.clone()
+                    .unwrap_or_else(|| crate::types::EMPTY_TREE_SHA1.to_string()),
+            );
+            args.push(to.clone());
+        }
+    }
+    args.push("--".into());
+    args.extend(paths.iter().cloned());
+    Ok(args)
+}
+
+/// Opens `range` in the diff tool (`configured`, see [`resolve_diff_tool`]) and waits until it
+/// is closed; with `folders`, two folders with every file changed, else one file after the
+/// other. Returns the tool's name. Blocks: run it on a thread.
+pub fn run_diff_tool(
+    root: &str,
+    configured: &str,
+    range: &DiffToolRange,
+    paths: &[String],
+    folders: bool,
+) -> AppResult<String> {
+    let tool = resolve_diff_tool(root, configured).map_err(AppError::General)?;
+    if folders && !tool.compares_folders() {
+        return Err(AppError::General(format!(
+            "{} compares files, not folders: choose a tool such as Meld or Beyond Compare in Settings → External Tools",
+            tool.name()
+        )));
+    }
+    let args = diff_tool_arguments(&tool, range, paths, folders)?;
+    crate::git::exec::git_exec(root, &args)?;
+    Ok(tool.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_goes_to_git_quoted_with_the_files_left_to_the_shell() {
+        assert_eq!(
+            shell_command("meld $LOCAL $REMOTE", "/usr/bin/meld"),
+            r#""/usr/bin/meld" "$LOCAL" "$REMOTE""#
+        );
+        assert_eq!(
+            shell_command(r#"tool -o "a $b" --left=$LOCAL x`y`"#, "/opt/my tool/tool"),
+            r#""/opt/my tool/tool" "-o" "a \$b" "--left=$LOCAL" "x\`y\`""#
+        );
+    }
+
+    #[test]
+    fn the_arguments_compare_what_was_asked() {
+        let git = DiffTool::Git {
+            tool: "meld".into(),
+            key: "diff.tool",
+        };
+        let args = |range, paths: &[&str], folders| {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            diff_tool_arguments(&git, &range, &paths, folders).unwrap()
+        };
+        assert_eq!(
+            args(DiffToolRange::Unstaged, &["a.txt"], false),
+            ["difftool", "--no-prompt", "--", "a.txt"]
+        );
+        assert_eq!(
+            args(DiffToolRange::Staged, &["a.txt"], false),
+            ["difftool", "--no-prompt", "--cached", "--", "a.txt"]
+        );
+        assert_eq!(
+            args(
+                DiffToolRange::Between {
+                    from: None,
+                    to: "abc".into()
+                },
+                &[],
+                true
+            ),
+            [
+                "difftool",
+                "--no-prompt",
+                "--dir-diff",
+                crate::types::EMPTY_TREE_SHA1,
+                "abc",
+                "--"
+            ]
+        );
+    }
+
+    #[test]
+    fn tools_are_named_and_vs_code_compares_no_folders() {
+        assert_eq!(diff_tool_name(DIFF_TOOL_PRESETS[2].command), "Meld");
+        assert_eq!(diff_tool_name("/opt/x/mydiff $LOCAL $REMOTE"), "mydiff");
+        assert_eq!(
+            diff_tool_name(r#""C:\Program Files\Tool\tool.exe" $LOCAL $REMOTE"#),
+            "tool.exe"
+        );
+        let code = DiffTool::Command {
+            command: DIFF_TOOL_PRESETS[0].command.into(),
+            name: "VS Code".into(),
+        };
+        assert!(!code.compares_folders());
+        let custom = DiffTool::Command {
+            command: "mydiff $LOCAL $REMOTE".into(),
+            name: "mydiff".into(),
+        };
+        assert!(custom.compares_folders());
+    }
+}

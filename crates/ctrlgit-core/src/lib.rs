@@ -10,6 +10,7 @@ pub mod commit_message;
 pub mod config;
 pub mod conflict_text;
 pub mod credential_cache;
+pub mod difftool;
 pub mod encoding;
 pub mod error;
 pub mod forge;

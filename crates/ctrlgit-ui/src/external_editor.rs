@@ -64,7 +64,7 @@ pub fn open_label(name: &str) -> String {
 /// The reason the external editor's entry is disabled.
 pub fn missing_reason(editor: &ExternalEditor) -> String {
     format!(
-        "'{}' was not found. Choose an editor in Settings → General → External Code Editor",
+        "'{}' was not found. Choose an editor in Settings → External Tools",
         editor.command.trim()
     )
 }
@@ -104,4 +104,117 @@ pub fn external_entry(ui: &mut Ui, label: impl Fn(&str) -> String) -> Option<Edi
         ))
         .on_disabled_hover_text(missing_reason(&editor));
     response.clicked().then_some(EditorChoice::External)
+}
+
+/// The repository and the command of Settings the diff tool runs with, published by the app
+/// once per frame (two strings), for the menus' *Open in Diff Tool*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolPlace {
+    root: String,
+    command: String,
+}
+
+fn diff_slot() -> Id {
+    Id::unique("ctrlgit_diff_tool_place")
+}
+
+fn merge_slot() -> Id {
+    Id::unique("ctrlgit_merge_tool_place")
+}
+
+fn publish_place(ctx: &Context, slot: Id, root: &str, command: &str) {
+    let known: Option<Arc<ToolPlace>> = ctx.data(|d| d.get_temp(slot));
+    if known
+        .as_ref()
+        .is_some_and(|known| known.root == root && known.command == command)
+    {
+        return;
+    }
+    let place = Arc::new(ToolPlace {
+        root: root.to_string(),
+        command: command.to_string(),
+    });
+    ctx.data_mut(|d| d.insert_temp(slot, place));
+}
+
+/// Makes the diff and merge tools of Settings the ones the menus offer, in `root`.
+pub fn publish_tools(ctx: &Context, root: &str, diff_tool: &str, merge_tool: &str) {
+    publish_place(ctx, diff_slot(), root, diff_tool);
+    publish_place(ctx, merge_slot(), root, merge_tool);
+}
+
+/// The label of the diff tool's entry in the files' menus.
+pub const OPEN_IN_DIFF_TOOL: &str = "Open in Diff Tool";
+
+/// What the diff tool of Settings is, as far as known: `None` while it is looked up (on a
+/// thread, asked only when a menu or the palette shows it), else its name or why there is
+/// none.
+pub fn diff_tool_state(ctx: &Context) -> Option<Result<String, String>> {
+    let place: Arc<ToolPlace> = ctx.data(|d| d.get_temp(diff_slot()))?;
+    crate::tool_probe::get(
+        ctx,
+        &crate::tool_probe::Probe::DiffTool {
+            root: place.root.clone(),
+            command: place.command.clone(),
+        },
+    )
+    .map(|answer| answer.map(|found| found.name))
+}
+
+/// *Open in Diff Tool* (`label`), disabled with the reason when `blocked` says why this file
+/// can't go, or when no diff tool is found. Closes the menu and says whether it was clicked.
+pub fn diff_tool_entry(ui: &mut Ui, label: &str, blocked: Option<&str>) -> bool {
+    let state = diff_tool_state(ui.ctx());
+    let missing = match &state {
+        Some(Err(why)) => Some(why.clone()),
+        _ => None,
+    };
+    let reason = blocked.map(str::to_string).or(missing);
+    let hover = match &state {
+        Some(Ok(name)) => format!("Compare it in {name} (git difftool)"),
+        _ => "Compare it in the diff tool of Settings (git difftool)".to_string(),
+    };
+    let response = ui
+        .add_enabled(reason.is_none(), egui::Button::new(label))
+        .on_hover_text(hover)
+        .on_disabled_hover_text(reason.unwrap_or_default());
+    let clicked = response.clicked();
+    if clicked {
+        crate::popup::close(ui);
+    }
+    clicked
+}
+
+/// The external merge tool of Settings: its name for the menus ("Meld"), or why there is none.
+/// `None` while the first installed preset is looked up.
+pub fn merge_tool_state(ctx: &Context) -> Option<Result<String, String>> {
+    let place: Arc<ToolPlace> = ctx.data(|d| d.get_temp(merge_slot()))?;
+    crate::tool_probe::get(
+        ctx,
+        &crate::tool_probe::Probe::MergeTool(place.command.clone()),
+    )
+    .map(|answer| answer.map(|found| found.name))
+}
+
+/// *Open in <merge tool>* in a conflicted file's menu: the external 3-way merge tool,
+/// disabled with the reason when none is found. Closes the menu and says whether it was
+/// clicked.
+pub fn merge_tool_entry(ui: &mut Ui) -> bool {
+    let state = merge_tool_state(ui.ctx());
+    let (label, reason) = match &state {
+        Some(Ok(name)) => (format!("Open in {name}"), None),
+        Some(Err(why)) => ("Open in External Merge Tool".to_string(), Some(why.clone())),
+        None => ("Open in External Merge Tool".to_string(), None),
+    };
+    let response = ui
+        .add_enabled(reason.is_none(), egui::Button::new(label))
+        .on_hover_text(
+            "Resolve the file in the external 3-way merge tool of Settings; when it closes, the file is marked resolved if no conflict markers are left",
+        )
+        .on_disabled_hover_text(reason.unwrap_or_default());
+    let clicked = response.clicked();
+    if clicked {
+        crate::popup::close(ui);
+    }
+    clicked
 }

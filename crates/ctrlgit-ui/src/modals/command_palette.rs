@@ -93,6 +93,24 @@ pub struct PaletteContext {
     pub other_refs: bool,
     /// The CI status is shown (`ctrlgit.forge.ciStatus`).
     pub ci_status: bool,
+    /// Pull requests are on (`ctrlgit.forge.pullRequests`), and read by themselves
+    /// (`ctrlgit.forge.pullRequestsAutoLoad`).
+    pub pull_requests: bool,
+    pub pull_requests_auto: bool,
+    /// AI is on (`ctrlgit.ai.enabled`), asks before sending, and why its commit messages can't
+    /// be asked for.
+    pub ai_enabled: bool,
+    pub ai_ask: bool,
+    pub ai_commit_off: Option<&'static str>,
+    /// A diff of a file whose two sides the diff tool can compare is on screen.
+    pub diff_tool_file: bool,
+    /// A commit (or range) is shown in the inspector, to open whole in the diff tool.
+    pub commit_shown: bool,
+    /// No diff tool was found, or the one set compares no folders.
+    pub diff_tool_missing: bool,
+    pub diff_tool_no_folders: bool,
+    /// No external merge tool was found.
+    pub merge_tool_missing: bool,
     /// What the repository's health read said (`app/large_repo.rs`): its sparse checkout is
     /// on, it is a shallow clone, background maintenance runs on it, the file system monitor
     /// and the untracked cache are both on, and why maintenance or the monitor can't run.
@@ -214,6 +232,14 @@ pub enum PaletteCommand {
     RefreshPullRequests,
     RefreshCiStatus,
     ToggleCiStatus,
+    TogglePullRequests,
+    TogglePullRequestsAutoLoad,
+    ToggleAi,
+    ToggleAiAskBeforeSending,
+    OpenExternalToolsSettings,
+    OpenFileInDiffTool,
+    OpenCommitInDiffTool,
+    OpenConflictInMergeTool,
     UnmuteAllBranches,
     ViewLfsLocks,
     LfsPrune,
@@ -246,6 +272,10 @@ pub enum PaletteCommand {
     RangeDiffUpstream,
     CheckForUpdates,
 }
+
+/// Why nothing of the pull requests runs.
+const PULL_REQUESTS_OFF: &str =
+    "Pull requests are off: turn them on in Settings → Cloud & Forge Integrations";
 
 /// The categories a title starts with, as VS Code writes them: "Git: Push".
 pub const TITLE_PREFIXES: &[&str] = &[
@@ -305,6 +335,9 @@ impl PaletteCommand {
         PaletteCommand::RefreshPullRequests,
         PaletteCommand::RefreshCiStatus,
         PaletteCommand::ToggleCiStatus,
+        PaletteCommand::OpenFileInDiffTool,
+        PaletteCommand::OpenCommitInDiffTool,
+        PaletteCommand::OpenConflictInMergeTool,
         PaletteCommand::Undo,
         PaletteCommand::Redo,
         PaletteCommand::Refresh,
@@ -342,6 +375,11 @@ impl PaletteCommand {
         PaletteCommand::OpenConfirmationsSettings,
         PaletteCommand::OpenThemeSettings,
         PaletteCommand::OpenAiSettings,
+        PaletteCommand::ToggleAi,
+        PaletteCommand::ToggleAiAskBeforeSending,
+        PaletteCommand::OpenExternalToolsSettings,
+        PaletteCommand::TogglePullRequests,
+        PaletteCommand::TogglePullRequestsAutoLoad,
         PaletteCommand::OpenShortcuts,
         PaletteCommand::ToggleCommitSignoff,
         PaletteCommand::ToggleCommitGpgSign,
@@ -513,6 +551,20 @@ impl PaletteCommand {
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests",
             PaletteCommand::RefreshCiStatus => "Git: Refresh CI Status",
             PaletteCommand::ToggleCiStatus => "View: Toggle CI Status of Commits and Pull Requests",
+            PaletteCommand::TogglePullRequests => "View: Toggle Pull Requests and Merge Requests",
+            PaletteCommand::TogglePullRequestsAutoLoad => {
+                "View: Toggle Automatic Loading of Pull Requests"
+            }
+            PaletteCommand::ToggleAi => "Preferences: Toggle AI Features",
+            PaletteCommand::ToggleAiAskBeforeSending => {
+                "Preferences: Toggle Ask Before Sending to AI"
+            }
+            PaletteCommand::OpenExternalToolsSettings => {
+                "Preferences: External Tools (Editor, Diff Tool, Merge Tool)"
+            }
+            PaletteCommand::OpenFileInDiffTool => "Git: Open File in Diff Tool",
+            PaletteCommand::OpenCommitInDiffTool => "Git: Open Commit in Diff Tool (Folder Diff)",
+            PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
             PaletteCommand::LfsPrune => {
@@ -614,6 +666,11 @@ impl PaletteCommand {
                 | OpenConfirmationsSettings
                 | OpenThemeSettings
                 | OpenAiSettings
+                | ToggleAi
+                | ToggleAiAskBeforeSending
+                | OpenExternalToolsSettings
+                | TogglePullRequests
+                | TogglePullRequestsAutoLoad
                 | OpenShortcuts
                 | LfsOpenSettings
                 | OpenLargeRepoSettings
@@ -719,6 +776,32 @@ impl PaletteCommand {
             RefreshCiStatus if !c.ci_status => {
                 Some("CI status is off: turn it on in Settings → Cloud & Forge Integrations")
             }
+            CreatePullRequest
+            | CheckoutPullRequest
+            | RefreshPullRequests
+            | TogglePullRequestsAutoLoad
+                if !c.pull_requests =>
+            {
+                Some(PULL_REQUESTS_OFF)
+            }
+            AiGenerateCommitMessage if c.ai_commit_off.is_some() => c.ai_commit_off,
+            ToggleAiAskBeforeSending if !c.ai_enabled => {
+                Some("AI is off: turn it on in Settings → AI Assistant")
+            }
+            OpenFileInDiffTool if !c.diff_tool_file => {
+                Some("Open the diff of a changed file or of a commit's file first")
+            }
+            OpenCommitInDiffTool if !c.commit_shown => Some("Select a commit in the graph first"),
+            OpenFileInDiffTool | OpenCommitInDiffTool if c.diff_tool_missing => {
+                Some("No diff tool found: choose one in Settings → External Tools")
+            }
+            OpenCommitInDiffTool if c.diff_tool_no_folders => Some(
+                "The diff tool of Settings compares files, not folders: choose another one in Settings → External Tools",
+            ),
+            OpenConflictInMergeTool if !c.has_conflicts => Some("No conflicts to resolve"),
+            OpenConflictInMergeTool if c.merge_tool_missing => {
+                Some("No merge tool found: choose one in Settings → External Tools")
+            }
             CreatePullRequest if !c.on_branch => Some(DETACHED),
             CreatePullRequest if !c.forge_remote => {
                 Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
@@ -738,7 +821,7 @@ impl PaletteCommand {
             }
             OpenRecent if !c.has_recent_repos => Some("No recent repositories"),
             OpenInEditor if !c.editor_available => {
-                Some("No external editor found: choose one in Settings → Editor")
+                Some("No external editor found: choose one in Settings → External Tools")
             }
             ChooseSparseFolders | WriteCommitGraph if !c.has_commits => Some(NO_COMMITS),
             DisableSparseCheckout if !c.sparse_checkout => Some("The sparse checkout is off"),
@@ -769,6 +852,10 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
             PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
             PaletteCommand::ToggleCiStatus => Some(c.ci_status),
+            PaletteCommand::TogglePullRequests => Some(c.pull_requests),
+            PaletteCommand::TogglePullRequestsAutoLoad => Some(c.pull_requests_auto),
+            PaletteCommand::ToggleAi => Some(c.ai_enabled),
+            PaletteCommand::ToggleAiAskBeforeSending => Some(c.ai_ask),
             PaletteCommand::ToggleFirstParent => Some(c.first_parent),
             _ => None,
         }
@@ -833,7 +920,14 @@ impl PaletteCommand {
             ManageLocallyIgnored | UnmuteAllBranches => Codicon::Eye,
             ClearAssumeUnchanged | ClearSkipWorktree | SyncAllSubmodules | UpdateAllSubmodules
             | RefreshPullRequests | RefreshCiStatus => Codicon::Refresh,
-            ToggleCiStatus => Codicon::Check,
+            ToggleCiStatus | TogglePullRequestsAutoLoad | ToggleAiAskBeforeSending => {
+                Codicon::Check
+            }
+            TogglePullRequests => Codicon::GitFork,
+            ToggleAi => Codicon::Edit,
+            OpenExternalToolsSettings => Codicon::Settings,
+            OpenFileInDiffTool | OpenCommitInDiffTool => Codicon::DiffSplit,
+            OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
@@ -1576,7 +1670,76 @@ mod tests {
             has_message_history: true,
             first_parent: false,
             line_history: None,
+            pull_requests: true,
+            pull_requests_auto: true,
+            ai_enabled: true,
+            ai_ask: true,
+            ai_commit_off: None,
+            diff_tool_file: true,
+            commit_shown: true,
+            diff_tool_missing: false,
+            diff_tool_no_folders: false,
+            merge_tool_missing: false,
         }
+    }
+
+    /// Pull requests, the AI and the external tools turned off or missing: their commands say
+    /// why, and those of Settings still run.
+    #[test]
+    fn switched_off_features_and_missing_tools_say_why() {
+        let mut off = everything();
+        off.pull_requests = false;
+        off.ai_enabled = false;
+        off.ai_commit_off = Some("AI is off: turn it on in Settings → AI Assistant");
+        off.diff_tool_missing = true;
+        off.merge_tool_missing = true;
+        off.has_conflicts = true;
+        for command in [
+            PaletteCommand::CreatePullRequest,
+            PaletteCommand::CheckoutPullRequest,
+            PaletteCommand::RefreshPullRequests,
+            PaletteCommand::TogglePullRequestsAutoLoad,
+        ] {
+            assert_eq!(
+                command.unavailable(&off),
+                Some(PULL_REQUESTS_OFF),
+                "{command:?}"
+            );
+        }
+        assert!(
+            PaletteCommand::AiGenerateCommitMessage
+                .unavailable(&off)
+                .is_some_and(|why| why.starts_with("AI is off"))
+        );
+        for command in [
+            PaletteCommand::OpenFileInDiffTool,
+            PaletteCommand::OpenCommitInDiffTool,
+            PaletteCommand::OpenConflictInMergeTool,
+        ] {
+            assert!(
+                command
+                    .unavailable(&off)
+                    .is_some_and(|why| why.contains("Settings → External Tools")),
+                "{command:?}"
+            );
+        }
+        for command in [
+            PaletteCommand::TogglePullRequests,
+            PaletteCommand::ToggleAi,
+            PaletteCommand::OpenExternalToolsSettings,
+        ] {
+            assert_eq!(command.unavailable(&off), None, "{command:?}");
+        }
+        assert_eq!(PaletteCommand::TogglePullRequests.state(&off), Some(false));
+        assert_eq!(PaletteCommand::ToggleAi.state(&everything()), Some(true));
+        let mut code = everything();
+        code.diff_tool_no_folders = true;
+        assert!(
+            PaletteCommand::OpenCommitInDiffTool
+                .unavailable(&code)
+                .is_some()
+        );
+        assert_eq!(PaletteCommand::OpenFileInDiffTool.unavailable(&code), None);
     }
 
     fn key(key: Key) -> RawInput {

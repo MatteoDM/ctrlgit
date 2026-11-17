@@ -5,12 +5,21 @@
 use super::*;
 
 impl CtrlGitApp {
-    /// Asks before anything leaves the machine, every time and for this file alone. What the
+    /// Asks before anything leaves the machine (unless Settings → AI Assistant → Ask before
+    /// sending is off and nothing in it may be a secret), for this file alone. What the
     /// answer to that sends is built here, so that what is shown is exactly what goes.
     pub(super) fn confirm_conflicts_for_ai(&mut self, again: Option<usize>) {
         let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
             return;
         };
+        if let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
+        {
+            self.set_status(off);
+            return;
+        }
         if let Some(refusal) = editor.ai_refusal() {
             let refusal = refusal.to_string();
             self.set_status(refusal);
@@ -28,6 +37,14 @@ impl CtrlGitApp {
             .cloned()
             .unwrap_or_default();
         match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
+            // Settings → Ask before sending off: what goes without a doubt goes at once.
+            Ok(send)
+                if !self.config.ai.ask_before_sending
+                    && send.doubtful.is_empty()
+                    && send.withheld.is_empty() =>
+            {
+                self.send_conflicts_to_ai(Box::new(send));
+            }
             Ok(send) => {
                 let requests = send.batches.len();
                 let mut text = Vec::new();
@@ -418,22 +435,26 @@ impl CtrlGitApp {
 
     /// Opens `path`'s conflict in the external merge tool on a worker thread; the result comes
     /// back through `merge_tool_rx` when the tool is closed.
-    pub(super) fn launch_merge_tool(&mut self, ctx: &egui::Context, path: String) {
+    pub(super) fn launch_merge_tool(&mut self, path: String) {
         let Some(command) = effective_merge_tool(&self.config.merge_tool_command) else {
-            self.set_status("No merge tool found: choose one in Settings → General → Merge Tool");
-            self.settings_state.active_category = crate::settings::SettingsCategory::General;
-            self.settings_state.search_query = "merge tool".to_string();
-            self.active_tab = AppTab::Settings;
+            self.set_status("No merge tool found: choose one in Settings → External Tools");
+            self.open_settings_page(crate::settings::SettingsCategory::ExternalTools);
             return;
         };
         let tool = merge_tool_name(&command);
-        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+        // The merge editor waits only if it shows this file (a conflict's menu may name another).
+        if let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| editor.path == path)
+        {
             editor.external_running = true;
         }
         self.set_status(format!("Waiting for {tool} to close…"));
         let root = self.repo_root.clone();
         let tx = self.merge_tool_tx.clone();
-        let ctx = ctx.clone();
+        let ctx = self.repaint.clone();
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-merge-tool".into())
             .spawn(move || {

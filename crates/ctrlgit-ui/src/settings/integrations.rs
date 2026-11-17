@@ -896,9 +896,23 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
     ui.add_space(16.0);
     card_frame(
         ui,
-        "Pull Requests & Code Review Display",
-        "Configure default display filters and limits for pull requests and merge requests in the sidebar",
+        "Pull Requests, Merge Requests & CI",
+        "Whether CtrlGit reads pull requests (merge requests on GitLab) and CI statuses from the hosting service, when, and how the sidebar lists them",
         |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Pull requests and merge requests",
+                "The PULL REQUESTS section of the sidebar, Create Pull Request and Check Out Pull Request (ctrlgit.forge.pullRequests). Off, CtrlGit sends no request for them",
+                &mut config.pull_requests_enabled,
+            );
+            ui.add_enabled_ui(config.pull_requests_enabled, |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Load the list automatically",
+                    "Read the pull requests when a repository opens and at each refresh (ctrlgit.forge.pullRequestsAutoLoad). Off, only when you click Refresh in their section or run Git: Refresh Pull Requests",
+                    &mut config.pull_requests_auto_load,
+                );
+            });
             changed |= setting_toggle_row(
                 ui,
                 "CI Status",

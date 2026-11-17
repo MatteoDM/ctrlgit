@@ -179,7 +179,7 @@ impl CtrlGitApp {
     pub(super) fn refresh_state_with_status(&mut self, announce: bool) {
         self.start_refresh(announce, true);
         if self.sidebar_state.forge_provider != ctrlgit_core::ForgeProvider::None {
-            self.load_pull_requests_async();
+            self.auto_load_pull_requests();
         }
     }
 

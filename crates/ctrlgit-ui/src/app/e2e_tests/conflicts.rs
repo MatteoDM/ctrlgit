@@ -900,7 +900,7 @@ fn e2e_settings_choose_a_merge_tool_preset() {
         d.key(Key::Comma, Modifiers::CTRL);
         d.click_label("\u{E30C} Filter settings...");
         d.type_text("merge tool");
-        assert!(d.has("Merge Tool"), "{:?}", d.visible_labels());
+        assert!(d.has("External Merge Tool"), "{:?}", d.visible_labels());
         // The label gains a ✓ when the tool is installed, so match its start.
         let preset = d
             .texts

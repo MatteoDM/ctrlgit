@@ -607,6 +607,12 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.mergeTool.command", default)]
     pub merge_tool_command: String,
 
+    /// The diff tool `git difftool` runs, with `$LOCAL` and `$REMOTE` (see
+    /// `difftool::DIFF_TOOL_PRESETS`). Empty uses git's `diff.tool`, else the first installed
+    /// preset.
+    #[serde(rename = "ctrlgit.diffTool.command", default)]
+    pub diff_tool_command: String,
+
     #[serde(rename = "ctrlgit.editor.autoOpen", default = "default_false")]
     pub auto_open_in_editor: bool,
 
@@ -980,6 +986,19 @@ pub struct AppConfig {
     /// commits of the graph, the branches of the sidebar and the pull requests.
     #[serde(rename = "ctrlgit.forge.ciStatus", default = "default_true")]
     pub forge_ci_status: bool,
+
+    /// The pull requests (merge requests on GitLab): their list in the sidebar, *Create Pull
+    /// Request* and *Check Out Pull Request*. Off, CtrlGit sends no request for them.
+    #[serde(rename = "ctrlgit.forge.pullRequests", default = "default_true")]
+    pub pull_requests_enabled: bool,
+
+    /// Whether the list of pull requests is read when a repository opens and refreshes; off,
+    /// only when asked (the section's refresh, the palette).
+    #[serde(
+        rename = "ctrlgit.forge.pullRequestsAutoLoad",
+        default = "default_true"
+    )]
+    pub pull_requests_auto_load: bool,
 
     /// The user's links in commit messages (Jira's `ABC-123`): a prefix, and the address with
     /// `<num>` where the number goes (GitLens' autolinks). `#123` and `!45` link to the
@@ -1507,6 +1526,7 @@ impl Default for AppConfig {
             ssh_strict_host_key_checking: default_ssh_host_key_checking(),
             ssh_passphrase_storage: default_ssh_passphrase_storage(),
             merge_tool_command: String::new(),
+            diff_tool_command: String::new(),
             auto_open_in_editor: default_false(),
             graph_branch_label_colors: default_true(),
             branches_open_in: default_branches_open_in(),
@@ -1566,6 +1586,8 @@ impl Default for AppConfig {
             lfs_prune_older_than_days: default_lfs_prune_days(),
             integrations: IntegrationsConfig::default(),
             forge_ci_status: default_true(),
+            pull_requests_enabled: default_true(),
+            pull_requests_auto_load: default_true(),
             forge_autolinks: Vec::new(),
             unknown_settings: BTreeMap::new(),
         }
@@ -2090,6 +2112,27 @@ mod tests {
         assert!(reset.graph_hidden_refs.contains_key("/r/one"));
     }
     use super::*;
+
+    #[test]
+    fn older_config_files_keep_pull_requests_on_and_git_s_diff_tool() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
+        assert!(config.pull_requests_enabled && config.pull_requests_auto_load);
+        assert!(config.diff_tool_command.is_empty());
+        let off: AppConfig = serde_json::from_str(
+            r#"{"ctrlgit.forge.pullRequests":false,"ctrlgit.forge.pullRequestsAutoLoad":false,
+                "ctrlgit.diffTool.command":"meld $LOCAL $REMOTE"}"#,
+        )
+        .unwrap();
+        assert!(!off.pull_requests_enabled && !off.pull_requests_auto_load);
+        assert_eq!(off.diff_tool_command, "meld $LOCAL $REMOTE");
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            saved.contains(r#""ctrlgit.forge.pullRequests":false"#),
+            "{saved}"
+        );
+        assert!(saved.contains(r#""ctrlgit.diffTool.command":"meld $LOCAL $REMOTE""#));
+    }
 
     #[test]
     fn older_config_files_show_the_ci_status() {

@@ -59,6 +59,7 @@ ctrlgit/
     │   │   ├── interactive_rebase.rs # Interactive cherry-pick / rebase plans run as one `git rebase -i`
     │   │   ├── launch_env.rs     # macOS: the PATH and locale an app opened from the Dock lacks; Windows: git's HOME
     │   │   ├── mergetool.rs      # External 3-way merge tools: presets, command template, running one
+    │   │   ├── difftool.rs       # External diff tools through `git difftool`: presets, git's diff.tool, --dir-diff
     │   │   ├── ops/              # Every Git operation, one module per subject, re-exported as `ops::*`
     │   │   │   ├── mod.rs        # Shared helpers and the re-exports
     │   │   │   ├── branch.rs     # Checkout (with autostash), fast-forward, create, rename, delete
@@ -155,7 +156,8 @@ ctrlgit/
         │   ├── console.rs        # Live Git diagnostic command log drawer
         │   ├── dialog.rs         # Safe native dialog launcher
         │   ├── external.rs       # Opens folders, files and links with the system's program, on a thread
-        │   ├── external_editor.rs # A file's menu: Edit in CtrlGit, Open in <the external editor>
+        │   ├── external_editor.rs # A file's menu: Edit in CtrlGit, Open in <the external editor>, Open in Diff Tool, the external merge tool
+        │   ├── tool_probe.rs     # Which external tools are installed and what a command runs: looked up on a thread, cached
         │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
         │   ├── graph/
         │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters

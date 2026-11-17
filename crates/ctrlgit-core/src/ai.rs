@@ -226,6 +226,30 @@ pub struct AiConfig {
     /// How long a commit message may take ([`AiConfig::commit_timeout`]).
     #[serde(default = "default_commit_timeout_seconds")]
     pub commit_timeout_seconds: u32,
+    /// Whether CtrlGit uses AI at all: off, no AI button shows and nothing is sent.
+    #[serde(default = "default_on")]
+    pub enabled: bool,
+    /// *Generate commit message*, when [`AiConfig::enabled`].
+    #[serde(default = "default_on")]
+    pub commit_messages: bool,
+    /// *Auto-resolve with AI* in the merge editor, when [`AiConfig::enabled`].
+    #[serde(default = "default_on")]
+    pub conflicts: bool,
+    /// Whether every request shows what goes, and to whom, before it goes. Off, a request whose
+    /// text may hold a password or a key still asks.
+    #[serde(default = "default_on")]
+    pub ask_before_sending: bool,
+}
+
+fn default_on() -> bool {
+    true
+}
+
+/// Which AI feature is meant, for [`AiConfig::feature_off`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiFeature {
+    CommitMessages,
+    Conflicts,
 }
 
 /// The KB that can be asked to go out for the conflicts of a file: from one request
@@ -276,11 +300,32 @@ impl Default for AiConfig {
             conflict_timeout_seconds: default_conflict_timeout_seconds(),
             commit_max_diff_kb: default_commit_max_diff_kb(),
             commit_timeout_seconds: default_commit_timeout_seconds(),
+            enabled: true,
+            commit_messages: true,
+            conflicts: true,
+            ask_before_sending: true,
         }
     }
 }
 
 impl AiConfig {
+    /// Why `feature` can't be used with these settings (AI off, or that feature off), with the
+    /// page that turns it on; `None` when it can.
+    pub fn feature_off(&self, feature: AiFeature) -> Option<&'static str> {
+        if !self.enabled {
+            return Some("AI is off: turn it on in Settings → AI Assistant");
+        }
+        match feature {
+            AiFeature::CommitMessages if !self.commit_messages => {
+                Some("AI commit messages are off: turn them on in Settings → AI Assistant")
+            }
+            AiFeature::Conflicts if !self.conflicts => {
+                Some("Auto-resolve with AI is off: turn it on in Settings → AI Assistant")
+            }
+            _ => None,
+        }
+    }
+
     /// The most that goes out for the conflicts of a file, so that a huge conflict never leaves
     /// the machine by accident. The value can come from a file edited by hand.
     fn conflict_limit_bytes(&self) -> usize {
@@ -3383,6 +3428,32 @@ mod tests {
             recipient_among(&settings, |_| true),
             Ok(AiRecipient::Endpoint)
         );
+    }
+
+    #[test]
+    fn older_settings_keep_the_ai_on_and_asking_and_each_switch_says_why() {
+        let config: AiConfig = serde_json::from_str(
+            r#"{"provider":"Ollama","model":"m","endpoint":"http://127.0.0.1:1","prompt_style":"Standard","max_tokens":10,"temperature":0.1}"#,
+        )
+        .unwrap();
+        assert!(config.enabled && config.commit_messages && config.conflicts);
+        assert!(config.ask_before_sending);
+        assert_eq!(config.feature_off(AiFeature::CommitMessages), None);
+        let off = AiConfig {
+            enabled: false,
+            ..config.clone()
+        };
+        assert!(
+            off.feature_off(AiFeature::Conflicts)
+                .unwrap()
+                .starts_with("AI is off")
+        );
+        let no_commits = AiConfig {
+            commit_messages: false,
+            ..config
+        };
+        assert!(no_commits.feature_off(AiFeature::CommitMessages).is_some());
+        assert_eq!(no_commits.feature_off(AiFeature::Conflicts), None);
     }
 
     #[test]

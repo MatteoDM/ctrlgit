@@ -114,6 +114,9 @@ pub struct ConflictEditorState {
     pub external_tool: Option<String>,
     /// Set while the external merge tool is open on this file.
     pub external_running: bool,
+    /// Settings → AI Assistant turned Auto-resolve with AI off (or all of the AI): no button
+    /// asks the AI. Set by the app before each frame.
+    pub ai_off: bool,
     /// This file's place among the conflicted ones and how many there are.
     pub file_position: Option<(usize, usize)>,
     pending_pane_y: Option<f32>,

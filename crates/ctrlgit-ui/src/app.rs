@@ -850,6 +850,13 @@ pub struct CtrlGitApp {
         crossbeam_channel::Sender<(String, String, Result<MergeToolOutcome, String>)>,
     pub merge_tool_rx:
         crossbeam_channel::Receiver<(String, String, Result<MergeToolOutcome, String>)>,
+    /// What the external diff tool left once closed, in which repository: its name, or why it
+    /// failed.
+    pub diff_tool_tx: crossbeam_channel::Sender<(String, Result<String, String>)>,
+    /// The pull requests' switches of Settings as last acted on (on, read automatically): a
+    /// change made on the Settings page is followed on the next frame.
+    pull_requests_settings_seen: (bool, bool),
+    pub diff_tool_rx: crossbeam_channel::Receiver<(String, Result<String, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
     pub auto_fetch_running: bool,
@@ -1094,6 +1101,8 @@ impl CtrlGitApp {
         let (more_commits_tx, more_commits_rx) = unbounded();
         let (auto_fetch_tx, auto_fetch_rx) = unbounded();
         let (merge_tool_tx, merge_tool_rx) = unbounded();
+        let (diff_tool_tx, diff_tool_rx) = unbounded();
+        let pull_requests_settings = (config.pull_requests_enabled, config.pull_requests_auto_load);
         let (diff_tx, diff_rx) = unbounded();
         let (blame_tx, blame_rx) = unbounded();
         let (history_tx, history_rx) = unbounded();
@@ -1344,6 +1353,9 @@ impl CtrlGitApp {
             auto_fetch_rx,
             merge_tool_tx,
             merge_tool_rx,
+            diff_tool_tx,
+            diff_tool_rx,
+            pull_requests_settings_seen: pull_requests_settings,
             auto_fetch_running: false,
             next_auto_fetch: Instant::now() + FIRST_AUTO_FETCH_DELAY,
             auto_fetch_failing: false,
@@ -1476,6 +1488,14 @@ impl CtrlGitApp {
             self.set_status("AI commit generation already in progress...");
             return;
         }
+        if let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
+        {
+            self.set_status(off);
+            return;
+        }
 
         let recipient = match ctrlgit_core::ai::ai_recipient(&self.config.ai) {
             Ok(recipient) => recipient,
@@ -1491,10 +1511,19 @@ impl CtrlGitApp {
         } else {
             ""
         };
-        self.set_status(format!(
-            "\u{E6A2} Sending the changes to {}{tools} for a commit message...",
-            recipient.describe(&self.config.ai)
-        ));
+        let ask = self.config.ai.ask_before_sending;
+        if ask {
+            // Nothing goes before the user saw what: the confirmation comes first.
+            self.set_status(format!(
+                "\u{E6A2} Reading the changes to show what would go to {}...",
+                recipient.describe(&self.config.ai)
+            ));
+        } else {
+            self.set_status(format!(
+                "\u{E6A2} Sending the changes to {}{tools} for a commit message...",
+                recipient.describe(&self.config.ai)
+            ));
+        }
 
         let tx = self.ai_commit_tx.clone();
         let ai_config = self.config.ai.clone();
@@ -1502,7 +1531,7 @@ impl CtrlGitApp {
         std::thread::spawn(move || {
             let answer =
                 match ctrlgit_core::ai::prepare_ai_commit_message(&root, &ai_config, recipient) {
-                    Ok(send) if !send.doubtful.is_empty() => {
+                    Ok(send) if ask || !send.doubtful.is_empty() => {
                         AiCommitAnswer::Confirm(Box::new(send))
                     }
                     Ok(send) => AiCommitAnswer::Message(ctrlgit_core::ai::send_ai_commit_message(
@@ -1656,6 +1685,10 @@ impl CtrlGitApp {
     }
 
     pub fn open_pull_requests_modal(&mut self) {
+        if !self.config.pull_requests_enabled {
+            self.set_status(create_pull_request::PULL_REQUESTS_OFF);
+            return;
+        }
         if self.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::None
             && !self.repo_root.is_empty()
         {
@@ -1767,8 +1800,14 @@ impl CtrlGitApp {
             .ok();
     }
 
+    /// Reads the pull requests of the repository from its hosting service, on a thread: when
+    /// asked (the section's refresh, the palette, the dialog). With pull requests off in
+    /// Settings nothing is sent.
     pub fn load_pull_requests_async(&mut self) {
-        if self.repo_root.is_empty() || self.sidebar_state.pull_requests_loading {
+        if self.repo_root.is_empty()
+            || self.sidebar_state.pull_requests_loading
+            || !self.config.pull_requests_enabled
+        {
             return;
         }
         let root = self.repo_root.clone();
@@ -1803,6 +1842,27 @@ impl CtrlGitApp {
                 ctx.request_repaint();
             })
             .ok();
+    }
+
+    /// [`Self::load_pull_requests_async`] for what the user did not ask: a repository opened, a
+    /// refresh. Only with *Load automatically* on (and pull requests on) in Settings.
+    pub(crate) fn auto_load_pull_requests(&mut self) {
+        if self.config.pull_requests_auto_load {
+            self.load_pull_requests_async();
+        }
+    }
+
+    /// Turns the pull requests on or off (Settings, the palette): off forgets the list read,
+    /// on reads it again when it loads by itself.
+    pub(crate) fn set_pull_requests_enabled(&mut self, on: bool) {
+        self.config.pull_requests_enabled = on;
+        if on {
+            self.auto_load_pull_requests();
+        } else {
+            self.sidebar_state.pull_requests.clear();
+            self.sidebar_state.pull_requests_loaded = false;
+            self.sidebar_state.pull_requests_error = None;
+        }
     }
 
     /// What the pull requests of a repository on a Bitbucket server without an account in
@@ -4059,6 +4119,21 @@ impl eframe::App for CtrlGitApp {
 
         // The external editor the files' menus offer (from answers kept in `ctrlgit_core`).
         crate::external_editor::publish(&ctx, &self.config.editor_command);
+        crate::branch_menu::publish_pull_requests(&ctx, self.config.pull_requests_enabled);
+        let pull_requests = (
+            self.config.pull_requests_enabled,
+            self.config.pull_requests_auto_load,
+        );
+        if pull_requests != self.pull_requests_settings_seen {
+            self.pull_requests_settings_seen = pull_requests;
+            self.set_pull_requests_enabled(pull_requests.0);
+        }
+        crate::external_editor::publish_tools(
+            &ctx,
+            &self.repo_root,
+            &self.config.diff_tool_command,
+            &self.config.merge_tool_command,
+        );
 
         // Keyboard Shortcuts
         self.handle_shortcuts(ui, &mut next_open_repo, &mut next_close_tab);
@@ -5904,6 +5979,7 @@ mod conflict_preview;
 mod conflicts;
 mod create_pull_request;
 mod diffs;
+mod external_tools;
 mod git_check;
 mod graph_search;
 mod graph_tab;

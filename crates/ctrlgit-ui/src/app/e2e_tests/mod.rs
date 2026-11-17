@@ -1718,6 +1718,7 @@ mod compare;
 mod conflicts;
 mod dialogs;
 mod diffs;
+mod external_tools;
 mod graph;
 mod jobs;
 mod large_repos;

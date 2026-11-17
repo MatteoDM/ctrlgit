@@ -1294,29 +1294,38 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::SendCommitToAi { root, send, text, show_text } => {
-                        let files = match send.doubtful.as_slice() {
-                            [file] => format!("The changes to '{file}' may hold"),
-                            files => format!("The changes to {} files may hold", files.len()),
-                        };
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{files} a password or a key: a value given to something named like one."
-                            ))
-                            .color(warning()),
-                        );
-                        if send.doubtful.len() > 1 {
-                            for file in send.doubtful.iter().take(8) {
-                                ui.label(egui::RichText::new(format!("• {file}")).font(font_small()).color(text_secondary()));
+                        let doubtful = !send.doubtful.is_empty();
+                        if doubtful {
+                            let files = match send.doubtful.as_slice() {
+                                [file] => format!("The changes to '{file}' may hold"),
+                                files => format!("The changes to {} files may hold", files.len()),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{files} a password or a key: a value given to something named like one."
+                                ))
+                                .color(warning()),
+                            );
+                            if send.doubtful.len() > 1 {
+                                for file in send.doubtful.iter().take(8) {
+                                    ui.label(egui::RichText::new(format!("• {file}")).font(font_small()).color(text_secondary()));
+                                }
                             }
+                            ui.add_space(4.0);
                         }
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(format!(
+                        let question = if doubtful {
+                            format!(
                                 "Send them to {} for a commit message? They will leave this computer. Send them only if it is a placeholder, or may go there.",
                                 send.who
-                            ))
-                            .color(text_primary()),
-                        );
+                            )
+                        } else {
+                            format!(
+                                "Send the changes ({} lines) to {} for a commit message? They will leave this computer unless the model runs on it. Settings → AI Assistant → Ask before sending turns this question off.",
+                                text.len(),
+                                send.who
+                            )
+                        };
+                        ui.label(egui::RichText::new(question).color(text_primary()));
                         if let Some(caution) = send.caution {
                             ui.label(egui::RichText::new(caution).color(warning()));
                         }
@@ -1341,7 +1350,8 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button("Send to AI", Tone::Warning)).clicked() {
+                                let tone = if doubtful { Tone::Warning } else { Tone::Accent };
+                                if ui.add(solid_button("Send to AI", tone)).clicked() {
                                     *run = Some(DialogRun::SendCommitToAi { root: root.clone(), send: send.clone() });
                                     close = true;
                                 }

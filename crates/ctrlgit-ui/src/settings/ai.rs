@@ -38,11 +38,70 @@ pub(super) fn render_ai_assistant_section(
             "temperature",
             "diff",
             "endpoint",
+            "off",
+            "send",
+            "ask",
+            "privacy",
         ],
     ) {
         return false;
     }
 
+    changed |= render_ai_switches(ui, config);
+    // Off, the rest stays readable but can't be changed by mistake: nothing uses it.
+    ui.add_enabled_ui(config.ai.enabled, |ui| {
+        changed |= render_ai_provider_cards(ui, config, state, repo_root);
+    });
+    changed
+}
+
+/// Whether CtrlGit uses AI at all, for which features, and whether it asks before sending.
+fn render_ai_switches(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let mut changed = false;
+    card_frame(
+        ui,
+        "AI Features",
+        "What may go to the AI, and when you are asked first",
+        |ui| {
+            changed |= setting_toggle_row(
+                ui,
+                "Use AI",
+                "Off, CtrlGit shows no AI button and sends nothing to an AI (ctrlgit.ai enabled)",
+                &mut config.ai.enabled,
+            );
+            ui.add_enabled_ui(config.ai.enabled, |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "AI commit messages",
+                    "AI Generate in the commit box, and AI: Generate Commit Message in the palette",
+                    &mut config.ai.commit_messages,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Auto-resolve conflicts with AI",
+                    "Auto-resolve with AI in the merge editor",
+                    &mut config.ai.conflicts,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Ask before sending",
+                    "Show what goes and to whom before every request, for commit messages and conflicts alike. Off, a request goes at once, unless what it sends may hold a password or a key",
+                    &mut config.ai.ask_before_sending,
+                );
+            });
+        },
+    );
+    changed
+}
+
+/// The provider, the models, the key and the limits.
+fn render_ai_provider_cards(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    repo_root: &str,
+) -> bool {
+    let mut changed = false;
     card_frame(
         ui,
         "AI Provider & Model",

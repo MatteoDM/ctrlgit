@@ -1335,6 +1335,9 @@ pub fn paint_dashed_bezier(
     }
 }
 
+/// The commit menu's entry that opens the whole commit in the external diff tool.
+pub const OPEN_COMMIT_IN_DIFF_TOOL: &str = "\u{E23A} Open Commit in Diff Tool";
+
 pub enum GraphAction {
     SelectCommit(String),
     ToggleSelectCommit(String),
@@ -1375,6 +1378,11 @@ pub enum GraphAction {
     CopySubject(String),
     /// Open the commit's page on the repository's service (GitHub, GitLab, ...).
     OpenCommitOnService(String),
+    /// Compare the whole commit in the external diff tool: before and after, as two folders.
+    OpenCommitInDiffTool {
+        hash: String,
+        parents: Vec<String>,
+    },
     /// Copy the address of the commit's page on the repository's service.
     CopyCommitLink(String),
     /// Search the files of this commit (`git grep`).
@@ -3035,6 +3043,16 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                         crate::popup::close(ui);
                     }
+                    if crate::external_editor::diff_tool_entry(
+                        ui,
+                        OPEN_COMMIT_IN_DIFF_TOOL,
+                        None,
+                    ) {
+                        requested_action = Some(GraphAction::OpenCommitInDiffTool {
+                            hash: row.hash.clone(),
+                            parents: row.parents.clone(),
+                        });
+                    }
                     if ui.button("\u{E182} Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         crate::popup::close(ui);
@@ -3318,14 +3336,18 @@ pub fn render_graph_canvas(
                         ui.separator();
                     }
                     ui.separator();
-                    if ui.button("\u{EE52} Export Commit as Patch...").clicked() {
-                        requested_action = Some(GraphAction::ExportCommitPatch(row.hash.clone()));
-                        crate::popup::close(ui);
-                    }
-                    if ui.button("\u{E00C} Export Commit as Archive...").clicked() {
-                        requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
-                        crate::popup::close(ui);
-                    }
+                    // One row for both: the menu already reaches the bottom of a laptop's window.
+                    ui.menu_button("\u{EE52} Export Commit", |ui| {
+                        if ui.button("As Patch...").clicked() {
+                            requested_action =
+                                Some(GraphAction::ExportCommitPatch(row.hash.clone()));
+                            crate::popup::close(ui);
+                        }
+                        if ui.button("As Archive (.zip / .tar.gz)...").clicked() {
+                            requested_action = Some(GraphAction::ExportArchive(row.hash.clone()));
+                            crate::popup::close(ui);
+                        }
+                    });
                     if ui
                         .button("\u{E30C} Search Code at This Commit…")
                         .on_hover_text("Find text in the files as this commit has them (git grep)")

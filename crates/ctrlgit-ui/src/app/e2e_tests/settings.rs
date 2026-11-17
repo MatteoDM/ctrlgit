@@ -629,6 +629,11 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                 let tag = |what: &str| format!("[{}x{} {what}]", size.x, size.y);
                 let mut overlay = |d: &mut Driver, what: &str, open: &dyn Fn(&mut Driver)| {
                     // Otherwise background text that is still loading counts as part of the overlay.
+                    // A file's or a commit's menu looks the diff tool up once, on a thread, with
+                    // a `git config` the console counts: done first, it can't move the status
+                    // bar's text under the menu.
+                    let _ = crate::external_editor::diff_tool_state(&d.ctx);
+                    crate::tool_probe::settle();
                     d.settle_until_still();
                     let before = d.texts.clone();
                     open(d);

@@ -1980,3 +1980,243 @@ fn e2e_a_click_on_a_remote_row_opens_and_closes_it() {
         assert!(d.has(branch), "and leaves the remote open");
     });
 }
+
+/// [`bitbucket_server_answering`] counting the requests for pull requests it gets.
+fn bitbucket_server_counting(
+    token: &'static str,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            if request.contains("pull-requests") {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let mut signed = false;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                signed |= line
+                    .trim()
+                    .eq_ignore_ascii_case(&format!("authorization: bearer {token}"));
+                line.clear();
+            }
+            let (status, body) = if signed {
+                (
+                    "200 OK",
+                    r#"{"values":[{"id":12,"title":"Fix the build","state":"OPEN",
+                        "author":{"user":{"name":"ada","displayName":"Ada L"}},
+                        "fromRef":{"displayId":"fix","latestCommit":"0123456789012345678901234567890123456789"},
+                        "toRef":{"displayId":"main"},"updatedDate":1794700000000}],"isLastPage":true}"#,
+                )
+            } else {
+                (
+                    "401 Unauthorized",
+                    r#"{"errors":[{"message":"Authentication failed."}]}"#,
+                )
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (base, asked)
+}
+
+/// With pull requests off in Settings no request for them leaves CtrlGit, their section and
+/// commands are gone or say why; on but read on request only, nothing goes until the section
+/// asks; then the header's refresh reads them again, and *Load automatically* reads them by
+/// itself.
+#[test]
+fn e2e_pull_requests_off_send_nothing_and_load_only_when_asked() {
+    run_isolated!(
+        "e2e_pull_requests_off_send_nothing_and_load_only_when_asked",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            use std::sync::atomic::Ordering;
+            let (server, asked) = bitbucket_server_counting("dc-token");
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "ssh://git@127.0.0.1:2222/PROJ/app.git",
+                ],
+            );
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.forge_ci_status = false;
+                app.config.pull_requests_enabled = false;
+            });
+            d.app
+                .config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.clone(),
+                    username: "ada".to_string(),
+                    token: "dc-token".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
+                    ..Default::default()
+                });
+            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            d.app.sidebar_state.pull_requests_open = true;
+            d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
+
+            // 1. Off: the service is known, but nothing is asked of it.
+            d.app.refresh_state();
+            d.run_until("the service of the remote", |app| {
+                app.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::BitbucketDataCenter
+                    && !app.is_refreshing
+            });
+            for _ in 0..20 {
+                d.step(Vec::new());
+            }
+            d.app
+                .execute_palette_command(PaletteCommand::CheckoutPullRequest);
+            d.app
+                .execute_palette_command(PaletteCommand::CreatePullRequest);
+            d.settle();
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                0,
+                "no request with pull requests off"
+            );
+            assert!(!d.app.sidebar_state.pull_requests_loading, "none started");
+            assert!(!d.has("PULL REQUESTS"), "{:?}", d.visible_labels());
+            assert!(d.app.create_pr.is_none() && d.app.prompt_modal.is_none());
+            let context = d.app.palette_context();
+            for command in [
+                PaletteCommand::CreatePullRequest,
+                PaletteCommand::CheckoutPullRequest,
+                PaletteCommand::RefreshPullRequests,
+            ] {
+                assert!(
+                    command
+                        .unavailable(&context)
+                        .is_some_and(|why| why.starts_with("Pull requests are off")),
+                    "{command:?}"
+                );
+            }
+
+            // 2. On, read on request: still nothing until the section asks.
+            d.app.config.pull_requests_auto_load = false;
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequests);
+            assert!(d.app.config.pull_requests_enabled);
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            for _ in 0..20 {
+                d.step(Vec::new());
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing read by itself");
+            assert!(!d.app.sidebar_state.pull_requests_loading, "none started");
+            assert!(
+                d.has("PULL REQUESTS") && d.has("Not loaded yet"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Load Pull Requests");
+            d.run_until("the pull requests of the server", |app| {
+                !app.sidebar_state.pull_requests.is_empty()
+            });
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            d.settle();
+            assert!(d.has("#12: Fix the build"), "{:?}", d.visible_labels());
+
+            // The header's ↻ reads them again.
+            d.click_label("Refresh pull requests");
+            d.run_until("a second read", |app| {
+                asked.load(Ordering::SeqCst) == 2 && !app.sidebar_state.pull_requests_loading
+            });
+
+            // 3. Read automatically: turning it on reads them.
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequestsAutoLoad);
+            assert!(d.app.config.pull_requests_auto_load);
+            d.run_until("a read by itself", |_| asked.load(Ordering::SeqCst) == 3);
+
+            // Off again: the list is forgotten and the section goes.
+            d.app
+                .execute_palette_command(PaletteCommand::TogglePullRequests);
+            d.settle();
+            assert!(d.app.sidebar_state.pull_requests.is_empty());
+            assert!(!d.has("PULL REQUESTS"));
+        }
+    );
+}
+
+/// The PULL REQUESTS header refreshes with ↻ and has a real `+` that opens *Create Pull
+/// Request* for the branch checked out; on a detached HEAD the `+` says why it can't.
+#[test]
+fn e2e_the_pull_requests_header_refreshes_with_an_arrow_and_creates_with_a_plus() {
+    run_isolated!(
+        "e2e_the_pull_requests_header_refreshes_with_an_arrow_and_creates_with_a_plus",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/example/repo.git",
+                ],
+            );
+            // Read on request: the test never asks GitHub.
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.pull_requests_auto_load = false;
+                app.config.forge_ci_status = false;
+            });
+            d.app.refresh_state();
+            d.run_until("the service of the remote", |app| {
+                app.sidebar_state.forge_provider == ctrlgit_core::ForgeProvider::GitHub
+                    && !app.is_refreshing
+            });
+            d.app.sidebar_state.pull_requests_open = true;
+            d.settle();
+            assert!(d.has("PULL REQUESTS"), "{:?}", d.visible_labels());
+            assert!(d.has("Refresh pull requests"), "{:?}", d.visible_labels());
+            let plus = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Create a pull request for 'main'…")
+                .map(|w| w.center)
+                .unwrap_or_else(|| panic!("the + of the header: {:?}", d.visible_labels()));
+            d.click(plus);
+            d.settle();
+            assert!(d.app.create_pr.is_some(), "the + opens Create Pull Request");
+            d.app.create_pr = None;
+            d.settle();
+
+            // A detached HEAD: the + says why, and opens nothing.
+            git(&repo, &["checkout", "-q", "--detach"]);
+            d.app.refresh_state();
+            d.run_until("the detached HEAD", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.branch.is_none()) && !app.is_refreshing
+            });
+            d.settle();
+            let blocked = d
+                .widgets
+                .iter()
+                .find(|w| {
+                    w.label
+                        .starts_with("Create Pull Request: HEAD is not on a branch")
+                })
+                .map(|w| w.center)
+                .unwrap_or_else(|| panic!("the + says why: {:?}", d.visible_labels()));
+            d.click(blocked);
+            d.settle();
+            assert!(d.app.create_pr.is_none());
+        }
+    );
+}

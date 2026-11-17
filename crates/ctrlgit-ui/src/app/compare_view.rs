@@ -2195,6 +2195,7 @@ impl CtrlGitApp {
             }
             HeaderClick::Edit => self.compare_edit(path),
             HeaderClick::External => self.open_file_in_external_editor(&path),
+            HeaderClick::DiffTool => self.compare_in_diff_tool(Some(path)),
             HeaderClick::Reveal => self.reveal_path_in_folder(&path),
             HeaderClick::Filter => {
                 self.set_graph_path_filter(Some(path));
@@ -2283,6 +2284,7 @@ impl CtrlGitApp {
         let mut folder_to_toggle = None;
         let mut path_to_edit: Option<String> = None;
         let mut path_to_open_externally: Option<String> = None;
+        let mut path_to_diff_tool: Option<String> = None;
         let mut path_to_reveal: Option<String> = None;
         let mut path_to_filter: Option<String> = None;
         let Some(list) = self.compare_list.as_mut() else {
@@ -2399,6 +2401,9 @@ impl CtrlGitApp {
                                 Some(CompareFileMenuAction::OpenExternally(p)) => {
                                     path_to_open_externally = Some(p);
                                 }
+                                Some(CompareFileMenuAction::OpenInDiffTool(p)) => {
+                                    path_to_diff_tool = Some(p);
+                                }
                                 Some(CompareFileMenuAction::RevealInFolder(p)) => {
                                     path_to_reveal = Some(p);
                                 }
@@ -2443,6 +2448,9 @@ impl CtrlGitApp {
                         Some(CompareFileMenuAction::OpenExternally(p)) => {
                             path_to_open_externally = Some(p);
                         }
+                        Some(CompareFileMenuAction::OpenInDiffTool(p)) => {
+                            path_to_diff_tool = Some(p);
+                        }
                         Some(CompareFileMenuAction::RevealInFolder(p)) => {
                             path_to_reveal = Some(p);
                         }
@@ -2474,6 +2482,9 @@ impl CtrlGitApp {
         }
         if let Some(path) = path_to_edit {
             self.compare_edit(path);
+        }
+        if let Some(path) = path_to_diff_tool {
+            self.compare_in_diff_tool(Some(path));
         }
         if let Some(path) = path_to_open_externally {
             self.open_file_in_external_editor(&path);
@@ -2670,6 +2681,8 @@ enum HeaderClick {
     Edit,
     /// Open the file in the external editor of Settings.
     External,
+    /// Compare its two revisions in the external diff tool.
+    DiffTool,
     Reveal,
     Filter,
 }
@@ -2820,6 +2833,13 @@ fn file_header(
             Some(EditorChoice::BuiltIn) => clicked = Some(HeaderClick::Edit),
             Some(EditorChoice::External) => clicked = Some(HeaderClick::External),
             None => {}
+        }
+        if crate::external_editor::diff_tool_entry(
+            ui,
+            crate::external_editor::OPEN_IN_DIFF_TOOL,
+            None,
+        ) {
+            clicked = Some(HeaderClick::DiffTool);
         }
         if ui.button("Open in Folder").clicked() {
             clicked = Some(HeaderClick::Reveal);
@@ -2975,6 +2995,8 @@ enum CompareFileMenuAction {
     OpenInEditor(String),
     /// Open the file in the external editor of Settings.
     OpenExternally(String),
+    /// Compare the file's two revisions in the external diff tool.
+    OpenInDiffTool(String),
     RevealInFolder(String),
     FilterGraph(String),
     /// Bring these paths back as this revision has them.
@@ -3005,6 +3027,13 @@ fn file_row_menu(
                 action = Some(CompareFileMenuAction::OpenExternally(file.path.clone()));
             }
             None => {}
+        }
+        if crate::external_editor::diff_tool_entry(
+            ui,
+            crate::external_editor::OPEN_IN_DIFF_TOOL,
+            None,
+        ) {
+            action = Some(CompareFileMenuAction::OpenInDiffTool(file.path.clone()));
         }
         if ui.button("Open in Folder").clicked() {
             action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));
