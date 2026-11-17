@@ -157,7 +157,7 @@ ctrlgit/
         │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
         │   ├── graph/
         │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
-        │   │   ├── full_layout.rs # All the rows laid out on the refresh's thread, taken by the canvas
+        │   │   ├── full_layout.rs # Rows laid out on the thread that read them (a refresh, a page), taken by the canvas
         │   │   ├── lane_store.rs # The rows' lane layouts kept compact, the rows on screen rebuilt
         │   │   ├── lanes.rs      # Topological routing, merge convergence, and Bézier curves
         │   │   └── mod.rs        # Graph view state
@@ -361,6 +361,16 @@ The commit graph uses a multi-lane routing algorithm:
   removes the working-tree row, a cached tab shown again). Until the refresh answers, the old
   rows stay drawn with their own layout; a stale refresh is dropped with its layout (the
   refresh epoch), and `invalidate_cache` drops a layout not taken yet.
+- **Pages laid out where they are read** (`graph/full_layout.rs`): a page of commits appended
+  (`HistoryPage::More`) is laid out by the `ctrlgit-bg-history` thread that reads it. When the
+  page is asked for, the canvas hands it where its lanes stand after the last row
+  (`page_start`: a copy of its `GraphLanes`, a `LaneStore::tail` that encodes rows as the store
+  would, the stashes drawn); `PageStart::lay_out` lays the page out from them and the layout
+  comes back with the rows. `update_cache` takes it (`page_ahead`) only when it continues the
+  very lanes, rows (hashes and parents) and stashes it would lay out itself
+  (`PageLayout::continues`, `GraphLanes` being `Eq`) and the store has not moved since
+  (`LaneStore::append`), and lays the page out on the UI thread otherwise; the result is the
+  same either way, so no layout made for other rows can be drawn.
 
 ### 4.2 GPU Painting (`graph/canvas.rs`)
 - Graph rendering is executed via native GPU painter primitives (`painter.circle_filled`, `painter.line_segment`, cubic Bézier curves).

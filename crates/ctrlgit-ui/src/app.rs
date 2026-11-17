@@ -106,9 +106,15 @@ type RefreshMessage = (
     Option<crate::graph::full_layout::FullLayout>,
 );
 
-/// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page) sent by
-/// the thread that loads more commits into the graph.
-type MoreCommitsMessage = (String, u64, usize, HistoryPage);
+/// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page, its
+/// lanes laid out) sent by the thread that loads more commits into the graph.
+type MoreCommitsMessage = (
+    String,
+    u64,
+    usize,
+    HistoryPage,
+    Option<crate::graph::full_layout::PageLayout>,
+);
 
 /// The commits loaded each time the graph is scrolled to its end.
 const MORE_COMMITS_PAGE: usize = 500;

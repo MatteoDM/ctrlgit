@@ -222,9 +222,11 @@ pub struct InspectorState {
     pub commit_links: Option<commit_info::CommitLinks>,
     /// Which rows the repository holds (the app's `graph_rows_epoch`), set before each frame.
     pub rows_epoch: u64,
-    /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`):
-    /// finding it walks the loaded rows, 8 ms a frame on 50 000 commits.
-    pub cached_on_head: Option<(String, String, u64, bool)>,
+    /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`), as
+    /// [`crate::branch_menu::is_ancestor`] answers: finding it walks the loaded rows, 8 ms a
+    /// frame on 50 000 commits, 160 ms on 300 000. A known answer outlives a page of commits
+    /// appended ([`Self::rows_appended`]).
+    pub cached_on_head: Option<(String, String, u64, Option<bool>)>,
     /// The commit message's summary or description had the keyboard last frame.
     pub message_focused: bool,
     /// No dialog, menu or palette is on top, set by the app before each frame: Ctrl+Enter
@@ -311,6 +313,21 @@ impl Default for InspectorState {
 }
 
 impl InspectorState {
+    /// The rows of `rows_epoch` `from` got a page of commits appended, and are now `to`'s.
+    /// Whether the commit shown is in HEAD's history, once known, stays the same: a path from
+    /// HEAD through the loaded rows is still there, and a walk that ended inside them reaches
+    /// none of the rows appended. Only an answer the walk could not give (it left the loaded
+    /// rows) is found again. Otherwise each page loaded would walk the whole history again
+    /// while a commit is shown: frames of 100-160 ms past 120 000 rows of the Linux kernel.
+    pub fn rows_appended(&mut self, from: u64, to: u64) {
+        if let Some((_, _, epoch, answer)) = &mut self.cached_on_head
+            && *epoch == from
+            && answer.is_some()
+        {
+            *epoch = to;
+        }
+    }
+
     /// Forgets the files selected in both sections of the working changes.
     pub fn clear_file_selection(&mut self) {
         self.selected_files.clear();
@@ -452,11 +469,14 @@ pub struct MultiCommitDetail {
 /// told), found once for each commit, HEAD and rows.
 fn on_head(state: &mut InspectorState, repo: &RepoState, hash: &str, head: &str) -> bool {
     match &state.cached_on_head {
-        Some((h, hd, epoch, on)) if h == hash && hd == head && *epoch == state.rows_epoch => *on,
+        Some((h, hd, epoch, answer)) if h == hash && hd == head && *epoch == state.rows_epoch => {
+            *answer != Some(false)
+        }
         _ => {
-            let on = crate::branch_menu::is_ancestor(repo, hash, head) != Some(false);
-            state.cached_on_head = Some((hash.to_string(), head.to_string(), state.rows_epoch, on));
-            on
+            let answer = crate::branch_menu::is_ancestor(repo, hash, head);
+            state.cached_on_head =
+                Some((hash.to_string(), head.to_string(), state.rows_epoch, answer));
+            answer != Some(false)
         }
     }
 }
@@ -3213,6 +3233,79 @@ mod tests {
         );
         state.rows_epoch += 1;
         assert!(on_head(&mut state, &repo, "d", "b"));
+    }
+
+    #[test]
+    fn whether_the_commit_is_on_head_is_kept_over_rows_appended_once_known() {
+        use ctrlgit_core::types::{GraphRow, Row};
+        let row = |hash: &str, parents: &[&str]| Row {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            description: String::new(),
+            graph: GraphRow {
+                col: 0,
+                color: 0,
+                top: Vec::new(),
+                bottom: Vec::new(),
+            },
+        };
+        // HEAD `c` on `b`, `d` a side branch off `a`; the first page holds `c` and `d`.
+        let all = [
+            row("c", &["b"]),
+            row("d", &["a"]),
+            row("b", &["a"]),
+            row("a", &[]),
+        ];
+        let first_page = |state: &mut InspectorState| {
+            *state = InspectorState::default();
+            RepoState {
+                rows: all[..2].to_vec(),
+                ..RepoState::default()
+            }
+        };
+        let append = |state: &mut InspectorState, repo: &mut RepoState| {
+            repo.rows.extend(all[2..].iter().cloned());
+            state.rows_appended(state.rows_epoch, state.rows_epoch + 1);
+            state.rows_epoch += 1;
+        };
+        let walked = |repo: &RepoState, hash: &str| {
+            crate::branch_menu::is_ancestor(repo, hash, "c") != Some(false)
+        };
+        let mut state = InspectorState::default();
+
+        // Known from the first page: `b` is HEAD's parent. Kept, and what walking the
+        // longer rows answers.
+        let mut repo = first_page(&mut state);
+        assert!(on_head(&mut state, &repo, "b", "c"));
+        append(&mut state, &mut repo);
+        assert_eq!(state.cached_on_head.as_ref().unwrap().2, state.rows_epoch);
+        assert_eq!(on_head(&mut state, &repo, "b", "c"), walked(&repo, "b"));
+
+        // Not known from the first page (the walk leaves it at `b`): shown as on HEAD until
+        // the rows tell, then found again.
+        let mut repo = first_page(&mut state);
+        assert!(on_head(&mut state, &repo, "d", "c"));
+        append(&mut state, &mut repo);
+        assert!(!on_head(&mut state, &repo, "d", "c"), "found again");
+        assert_eq!(state.cached_on_head.as_ref().unwrap().3, Some(false));
+
+        // Known not to be on HEAD once the rows hold all of HEAD's history: kept over the
+        // next page.
+        state.rows_appended(state.rows_epoch, state.rows_epoch + 1);
+        state.rows_epoch += 1;
+        assert_eq!(state.cached_on_head.as_ref().unwrap().2, state.rows_epoch);
+        assert!(!on_head(&mut state, &repo, "d", "c"));
+
+        // An answer is kept only for the rows it was found in.
+        state.rows_appended(state.rows_epoch + 1, state.rows_epoch + 2);
+        assert_ne!(
+            state.cached_on_head.as_ref().unwrap().2,
+            state.rows_epoch + 2
+        );
     }
 
     #[test]

@@ -25,6 +25,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   The rows are now laid out where they are read, in the background, and the graph keeps
   showing the previous rows until the new ones are ready, drawn exactly as before: the slowest
   frame while loading 300 000 kernel commits went from 4.1 s to 0.3 s.
+- **Scrolling to the end of a long history no longer stutters.** With a commit selected, each
+  page of 500 commits loaded while scrolling had the details panel walk the whole loaded history
+  again to tell whether that commit is on the checked-out branch: frames of 100-280 ms past
+  120 000 Linux kernel commits. The answer is now kept when commits are only appended, and each
+  page's lanes are laid out in the background with the commits, drawn exactly as before. Loading
+  300 000 kernel commits went from 209 frames of 100 ms or more (28.6 s in all) to 5, the ones
+  where the history is read again whole, and from 89 s to 44 s.
 
 ## [0.22.0] - 2026-11-16
 

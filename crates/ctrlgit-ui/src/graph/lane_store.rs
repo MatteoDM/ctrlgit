@@ -40,7 +40,7 @@ enum Op {
     Line,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowHead {
     col: usize,
     color: usize,
@@ -51,7 +51,7 @@ struct RowHead {
 
 /// Where the rows from a checkpoint on start: their ops, their lines, and the bottom of the
 /// row above, whole.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Checkpoint {
     op: usize,
     line: usize,
@@ -248,6 +248,9 @@ fn decode_row(
 /// and the rows last asked for rebuilt whole.
 #[derive(Default, Debug)]
 pub struct LaneStore {
+    /// The row the first one stored is: 0, but for the rows of a [`LaneStoreTail`], which go
+    /// after another store's. Only where its checkpoints fall depends on it.
+    first_row: usize,
     heads: Vec<RowHead>,
     ops: Vec<Op>,
     lines: Vec<GraphLine>,
@@ -293,7 +296,7 @@ impl LaneStore {
         layout: &GraphRowLayout,
         tamper: impl FnOnce(&mut [Op], &mut Vec<GraphLine>, usize),
     ) {
-        let row = self.heads.len();
+        let row = self.first_row + self.heads.len();
         if row.is_multiple_of(CHECKPOINT_ROWS) {
             self.checkpoints.push(Checkpoint {
                 op: self.ops.len(),
@@ -360,6 +363,59 @@ impl LaneStore {
             self.checkpoint_bottom.clear();
             self.checkpoint_bottom.extend_from_slice(&layout.bottom);
         }
+    }
+
+    /// An empty tail of this store: rows pushed there are encoded as pushing them here would
+    /// encode them, and [`Self::append`] adds them to it. Made where the rows are laid out on
+    /// another thread (a page of commits appended to the history).
+    pub fn tail(&self) -> LaneStoreTail {
+        LaneStoreTail {
+            from_top: self.next_top.clone(),
+            from_checkpoint_bottom: self.checkpoint_bottom.clone(),
+            store: LaneStore {
+                first_row: self.len(),
+                next_top: self.next_top.clone(),
+                checkpoint_bottom: self.checkpoint_bottom.clone(),
+                ..LaneStore::default()
+            },
+        }
+    }
+
+    /// Adds the rows of `tail` after the last one, as if each had been pushed here: `false`,
+    /// and nothing added, unless it was made from this store as it is now (no row pushed or
+    /// appended since [`Self::tail`]).
+    pub fn append(&mut self, tail: LaneStoreTail) -> bool {
+        debug_assert_eq!(self.first_row, 0, "a tail is appended to a whole store");
+        if tail.store.first_row != self.len()
+            || tail.from_top != self.next_top
+            || tail.from_checkpoint_bottom != self.checkpoint_bottom
+        {
+            return false;
+        }
+        let LaneStore {
+            heads,
+            ops,
+            lines,
+            checkpoints,
+            next_top,
+            checkpoint_bottom,
+            whole_rows,
+            ..
+        } = tail.store;
+        let (op_base, line_base) = (self.ops.len(), self.lines.len());
+        self.checkpoints
+            .extend(checkpoints.into_iter().map(|checkpoint| Checkpoint {
+                op: op_base + checkpoint.op,
+                line: line_base + checkpoint.line,
+                ..checkpoint
+            }));
+        self.heads.extend_from_slice(&heads);
+        self.ops.extend_from_slice(&ops);
+        self.lines.extend_from_slice(&lines);
+        self.next_top = next_top;
+        self.checkpoint_bottom = checkpoint_bottom;
+        self.whole_rows += whole_rows;
+        true
     }
 
     /// The layout of row `index`, when it is among the rows [`Self::prepare`] rebuilt last.
@@ -537,6 +593,32 @@ impl LaneStore {
                 .iter()
                 .map(|s| s.by_lane.capacity() * 4 + lines(&s.top) + lines(&s.bottom))
                 .sum::<usize>()
+    }
+}
+
+/// Rows stored after the last row of a [`LaneStore`], away from it ([`LaneStore::tail`]), to
+/// be added to it by [`LaneStore::append`].
+#[derive(Debug)]
+pub struct LaneStoreTail {
+    store: LaneStore,
+    /// What the store's next row was to be encoded against when the tail was made: it is
+    /// appended only to a store still there.
+    from_top: Vec<GraphLine>,
+    from_checkpoint_bottom: Vec<GraphLine>,
+}
+
+impl LaneStoreTail {
+    /// Stores `layout` as the next row.
+    pub fn push(&mut self, layout: &GraphRowLayout) {
+        self.store.push(layout);
+    }
+
+    pub fn len(&self) -> usize {
+        self.store.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store.is_empty()
     }
 }
 
@@ -734,6 +816,114 @@ mod tests {
         assert_eq!(store.to_vec(), layouts);
         assert_windows(&mut store, &layouts, 0, 45, "rows kept whole");
         assert_windows(&mut store, &layouts, 500, 23, "rows kept whole");
+    }
+
+    /// Everything a store encoded, to compare two of them.
+    fn encoded(
+        store: &LaneStore,
+    ) -> (
+        &[RowHead],
+        &[Op],
+        &[GraphLine],
+        &[Checkpoint],
+        &[GraphLine],
+        &[GraphLine],
+        usize,
+    ) {
+        (
+            &store.heads,
+            &store.ops,
+            &store.lines,
+            &store.checkpoints,
+            &store.next_top,
+            &store.checkpoint_bottom,
+            store.whole_rows,
+        )
+    }
+
+    /// Pushes `layout`, its encoding broken when `broken` (it is kept whole).
+    fn push_maybe_broken(store: &mut LaneStore, layout: &GraphRowLayout, broken: bool) {
+        store.push_with(layout, |ops, _, _| {
+            if broken && let Some(Op::Copy(n)) = ops.iter_mut().find(|op| matches!(op, Op::Copy(_)))
+            {
+                *n -= 1;
+            }
+        });
+    }
+
+    #[test]
+    fn rows_stored_in_a_tail_and_appended_are_stored_as_pushed_in_place() {
+        let rows = random_rows(&mut Rng(41), 900);
+        let (_, layouts) = GraphLanes::lay_out(&rows, Some("h3"), true, &HashSet::new());
+        // Some rows kept whole, to see them counted after the append too.
+        let broken = |index: usize| index % 97 == 5;
+        let mut in_place = LaneStore::default();
+        for (index, layout) in layouts.iter().enumerate() {
+            push_maybe_broken(&mut in_place, layout, broken(index));
+        }
+        assert!(in_place.whole_rows() > 0);
+        // Pages cut anywhere: on a checkpoint, next to one, empty, the whole history.
+        let cuts = [0, 1, 127, 128, 129, 300, 384, 500, 899, layouts.len()];
+        for (start, end) in cuts.iter().zip(cuts.iter().skip(1)).map(|(a, b)| (*a, *b)) {
+            for (from, to) in [(start, end), (start, layouts.len()), (0, end)] {
+                let mut store = LaneStore::default();
+                for (index, layout) in layouts[..from].iter().enumerate() {
+                    push_maybe_broken(&mut store, layout, broken(index));
+                }
+                let mut tail = store.tail();
+                for (index, layout) in layouts.iter().enumerate().take(to).skip(from) {
+                    push_maybe_broken(&mut tail.store, layout, broken(index));
+                }
+                assert_eq!(tail.len(), to - from);
+                assert!(store.append(tail), "rows {from}..{to}");
+                // The rest pushed in place after the append.
+                for (index, layout) in layouts.iter().enumerate().skip(to) {
+                    push_maybe_broken(&mut store, layout, broken(index));
+                }
+                assert_eq!(
+                    encoded(&store),
+                    encoded(&in_place),
+                    "rows {from}..{to} appended"
+                );
+                assert_windows(&mut store, &layouts, 0, 61, "appended");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tail_is_appended_only_to_the_store_as_it_was_made_from() {
+        let rows = random_rows(&mut Rng(43), 400);
+        let (_, layouts) = GraphLanes::lay_out(&rows, None, false, &HashSet::new());
+        let fill = |n: usize| stored(&layouts[..n]);
+        let tail_of = |store: &LaneStore, from: usize| {
+            let mut tail = store.tail();
+            for layout in &layouts[from..from + 50] {
+                tail.push(layout);
+            }
+            tail
+        };
+
+        // A row stored since the tail was made.
+        let mut store = fill(200);
+        let tail = tail_of(&store, 200);
+        store.push(&layouts[200]);
+        let before = encoded(&store).0.len();
+        assert!(!store.append(tail));
+        assert_eq!(encoded(&store).0.len(), before, "nothing added");
+
+        // Another store with as many rows.
+        let other_rows = random_rows(&mut Rng(44), 400);
+        let (_, other) = GraphLanes::lay_out(&other_rows, None, false, &HashSet::new());
+        let mut store = stored(&other[..200]);
+        assert!(!store.append(tail_of(&fill(200), 200)));
+        assert_eq!(store.to_vec(), other[..200].to_vec());
+
+        // The store emptied and filled again up to the same row: the same rows, appended.
+        let mut store = fill(200);
+        let tail = tail_of(&store, 200);
+        store = fill(200);
+        assert!(store.append(tail));
+        assert_eq!(store.to_vec(), layouts[..250].to_vec());
     }
 
     #[test]

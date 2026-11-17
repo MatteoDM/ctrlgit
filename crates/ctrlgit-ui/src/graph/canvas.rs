@@ -50,9 +50,9 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         text_bright(),
     );
 }
-use crate::graph::full_layout::{FullLayout, LayoutInputs};
+use crate::graph::full_layout::{FullLayout, LayoutInputs, PageLayout, PageStart};
 use crate::graph::lane_store::LaneStore;
-use crate::graph::lanes::{GraphLanes, GraphRowLayout, max_lane_count};
+use crate::graph::lanes::{GraphLanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Row, Stash, Worktree};
@@ -1443,6 +1443,13 @@ pub struct GraphCanvasState {
     /// How many times all the rows were laid out here, on the UI thread, rather than taken
     /// from a [`Self::layout_ahead`]: what the tests and the benchmark watch.
     pub full_layouts_here: usize,
+    /// The page of commits just appended to the rows, laid out by the thread that read it
+    /// from a [`Self::page_start`] ([`PageLayout`]): taken by [`Self::update_cache`] in place
+    /// of laying the page out when it continues the very lanes and rows drawn.
+    pub page_ahead: Option<PageLayout>,
+    /// How many pages of commits appended were laid out here, on the UI thread, rather than
+    /// taken from a [`Self::page_ahead`]: what the tests and the benchmark watch.
+    pub pages_laid_out_here: usize,
     /// The last row laid out, to tell rows appended from rows read again.
     pub last_row_hash: String,
     /// Row index of each commit, for keyboard navigation.
@@ -1541,6 +1548,8 @@ impl Default for GraphCanvasState {
             lanes: None,
             layout_ahead: None,
             full_layouts_here: 0,
+            page_ahead: None,
+            pages_laid_out_here: 0,
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
             last_repo_root: String::new(),
@@ -1617,6 +1626,7 @@ impl GraphCanvasState {
         self.layouts = LaneStore::default();
         self.lanes = None;
         self.layout_ahead = None;
+        self.page_ahead = None;
         self.last_row_hash.clear();
         self.max_lanes = 0;
         self.stash_lanes = 0;
@@ -1637,6 +1647,25 @@ impl GraphCanvasState {
         self.worktrees_by_hash.clear();
     }
 
+    /// Where the rows laid out stand after the last one, for the next page of `repo`'s
+    /// commits to be laid out by the thread that reads it; `None` unless they are `repo`'s
+    /// rows, all laid out.
+    pub fn page_start(&self, repo: &RepoState) -> Option<PageStart> {
+        let lanes = self.lanes.as_ref()?;
+        let last = repo.rows.last()?;
+        if self.last_repo_root != repo.root
+            || self.last_rows_len != repo.rows.len()
+            || self.last_row_hash != last.hash
+        {
+            return None;
+        }
+        Some(PageStart {
+            lanes: lanes.clone(),
+            store: self.layouts.tail(),
+            stash_hashes: crate::graph::full_layout::drawn_stashes(repo),
+        })
+    }
+
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");
@@ -1649,8 +1678,10 @@ impl GraphCanvasState {
             && self.last_filter_path == filter_path
             && self.last_first_parent == repo.first_parent;
         if !same_top || self.last_rows_len != repo.rows.len() {
-            // Taken now, used or not: a layout ahead is for the first layout of its state.
+            // Taken now, used or not: a layout ahead is for the first layout of its state, a
+            // page ahead for the rows that come with it.
             let ahead = self.layout_ahead.take();
+            let page = self.page_ahead.take();
             let inputs = LayoutInputs::of(repo);
             self.stash_lanes = inputs.stash_hashes.len();
             // More commits loaded: the rows laid out are still the first ones.
@@ -1659,17 +1690,41 @@ impl GraphCanvasState {
                 && laid_out > 0
                 && repo.rows.len() > laid_out
                 && repo.rows[laid_out - 1].hash == self.last_row_hash;
-            // Each row's layout is stored compact as soon as it is made: whole, a page of a
-            // history with hundreds of lanes open is a thousand lines a row.
             let mut max_lanes = 1;
-            let layouts = &mut self.layouts;
-            let mut store = |layout: GraphRowLayout| {
-                max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
-                layouts.push(&layout);
-            };
             let extended = match self.lanes.as_mut() {
                 Some(lanes) if appended => {
-                    lanes.extend_each(&repo.rows[laid_out..], &inputs.stash_hashes, &mut store)
+                    let rows = &repo.rows[laid_out..];
+                    // Laid out by the thread that read the page, when it was laid out from
+                    // these lanes, rows and stashes, for the store as it is; otherwise here.
+                    let taken = page
+                        .filter(|page| page.continues(lanes, rows, &inputs.stash_hashes))
+                        .is_some_and(|page| {
+                            let PageLayout {
+                                lanes: after,
+                                layouts,
+                                max_lanes: widest,
+                                ..
+                            } = page;
+                            let appended = self.layouts.append(layouts);
+                            if appended {
+                                *lanes = after;
+                                max_lanes = widest;
+                            }
+                            appended
+                        });
+                    taken || {
+                        // Each row's layout is stored compact as soon as it is made: whole, a
+                        // page of a history with hundreds of lanes open is a thousand lines a
+                        // row.
+                        let layouts = &mut self.layouts;
+                        let here = lanes.extend_each(rows, &inputs.stash_hashes, |layout| {
+                            max_lanes =
+                                max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
+                            layouts.push(&layout);
+                        });
+                        self.pages_laid_out_here += usize::from(here);
+                        here
+                    }
                 }
                 _ => false,
             };

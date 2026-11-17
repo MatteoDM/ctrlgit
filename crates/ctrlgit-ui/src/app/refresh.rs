@@ -245,7 +245,9 @@ impl CtrlGitApp {
 
     /// Loads `count` more commits into the graph: the history continues where its rows end,
     /// on a background thread, and the page is appended to them. Rows that can only be read
-    /// again whole (a message search, a history that moved) are, with the larger limit.
+    /// again whole (a message search, a history that moved) are, with the larger limit. The
+    /// thread also lays the page's lanes out, from where the graph's stand after the last row
+    /// ([`lay_out_page`]).
     pub(super) fn load_more_commits(&mut self, count: usize) {
         let busy = self.more_commits_epoch == Some(self.graph_rows_epoch);
         let Some(repo) = self.repo_state.as_mut() else {
@@ -264,6 +266,7 @@ impl CtrlGitApp {
             self.refresh_state();
             return;
         };
+        let start = self.graph_state.page_start(repo);
         let root = self.repo_root.clone();
         let epoch = self.graph_rows_epoch;
         let tx = self.more_commits_tx.clone();
@@ -272,14 +275,15 @@ impl CtrlGitApp {
             .name("ctrlgit-bg-history".into())
             .spawn(move || {
                 let page = load_more_history(&root, cursor, count);
-                let _ = tx.send((root, epoch, count, page));
+                let layout = lay_out_page(&page, start);
+                let _ = tx.send((root, epoch, count, page, layout));
             })
             .ok();
     }
 
     /// Appends a page of commits loaded by [`Self::load_more_commits`] to the rows it continues.
     pub(super) fn apply_more_commits(&mut self, ctx: &egui::Context) {
-        while let Ok((root, epoch, count, page)) = self.more_commits_rx.try_recv() {
+        while let Ok((root, epoch, count, page, layout)) = self.more_commits_rx.try_recv() {
             if self.more_commits_epoch == Some(epoch) {
                 self.more_commits_epoch = None;
             }
@@ -296,10 +300,16 @@ impl CtrlGitApp {
                     cursor,
                 } => {
                     repo.rows.extend(rows);
+                    // Laid out on the thread that read the page: taken when these rows are
+                    // drawn, instead of laying them out on this one.
+                    self.graph_state.page_ahead = layout;
                     repo.has_more = has_more;
                     repo.history = cursor;
                     self.commit_limit += count;
+                    let appended_to = self.graph_rows_epoch;
                     self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                    self.inspector_state
+                        .rows_appended(appended_to, self.graph_rows_epoch);
                 }
                 HistoryPage::Reload => {
                     self.commit_limit += count;
@@ -473,6 +483,22 @@ impl CtrlGitApp {
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
     }
+}
+
+/// A page of commits appended to the graph laid out on the thread that read it, from `start`
+/// (where the graph's lanes stood after its last row when the page was asked for): the canvas
+/// takes this layout instead of laying the page out on the UI thread when it continues the
+/// very lanes and rows it draws (10 ms a page of 500 deep in the Linux kernel's history).
+/// `None`, and the canvas lays out itself, when there is no page or no start, the page brings
+/// HEAD the working-tree row waits for, or laying it out failed.
+pub(super) fn lay_out_page(
+    page: &HistoryPage,
+    start: Option<crate::graph::full_layout::PageStart>,
+) -> Option<crate::graph::full_layout::PageLayout> {
+    let (HistoryPage::More { rows, .. }, Some(start)) = (page, start) else {
+        return None;
+    };
+    repo_work::run_caught(|| start.lay_out(rows)).ok().flatten()
 }
 
 /// The graph's rows laid out when a refresh read the whole state again, on the refresh's own

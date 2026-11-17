@@ -7,10 +7,16 @@
 //! laying out on the UI thread when it was made from the very rows and settings it draws
 //! ([`LayoutInputs`]), and lays out itself otherwise. The old rows stay drawn, with their own
 //! layout, until the new ones and theirs arrive together.
+//!
+//! A page of commits appended to the rows (`HistoryPage::More`) is laid out the same way by the
+//! thread that reads it ([`PageStart::lay_out`]), from a copy of where the canvas's lanes and
+//! store stood after the last row when the page was asked for. The canvas takes the page's
+//! layout ([`PageLayout::continues`]) only when it would lay out the very same rows from the
+//! very same lanes, and lays them out itself otherwise.
 
-use crate::graph::lane_store::LaneStore;
+use crate::graph::lane_store::{LaneStore, LaneStoreTail};
 use crate::graph::lanes::{GraphLanes, LaneOptions, max_lane_count};
-use ctrlgit_core::types::{Filter, RepoState};
+use ctrlgit_core::types::{Filter, RepoState, Row};
 use std::collections::{HashMap, HashSet};
 
 /// Everything the layout of a state's rows depends on: two states with equal inputs have the
@@ -45,18 +51,22 @@ impl LayoutInputs {
             has_wip: has_wip(repo),
             filter_path: filter_path(repo),
             first_parent: repo.first_parent,
-            stash_hashes: repo
-                .stashes
-                .iter()
-                .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
-                .map(|s| s.hash.clone())
-                .collect(),
+            stash_hashes: drawn_stashes(repo),
             rows_at: repo.rows.as_ptr() as usize,
             rows_len: repo.rows.len(),
             first_hash: hash(repo.rows.first()),
             last_hash: hash(repo.rows.last()),
         }
     }
+}
+
+/// The stashes the graph draws: the muted ones left out.
+pub fn drawn_stashes(repo: &RepoState) -> HashSet<String> {
+    repo.stashes
+        .iter()
+        .filter(|s| !crate::branch_menu::is_stash_muted(repo, &s.r#ref, &s.hash))
+        .map(|s| s.hash.clone())
+        .collect()
 }
 
 /// The path the history is filtered to, if it is.
@@ -140,6 +150,80 @@ impl FullLayout {
             max_lanes,
             hash_to_idx,
         }
+    }
+}
+
+/// Where the rows laid out stand, for a page of commits appended to them to be laid out on
+/// another thread ([`crate::graph::GraphCanvasState::page_start`]).
+pub struct PageStart {
+    pub(crate) lanes: GraphLanes,
+    pub(crate) store: LaneStoreTail,
+    /// The stashes drawn ([`LayoutInputs::stash_hashes`]).
+    pub(crate) stash_hashes: HashSet<String>,
+}
+
+impl PageStart {
+    /// The layout of `rows`, appended to the rows this start was taken after: what
+    /// [`GraphLanes::extend_each`] would make of them there. `None` when all the rows are to be
+    /// laid out again (HEAD, which the working-tree row waits for, is among them).
+    pub fn lay_out(self, rows: &[Row]) -> Option<PageLayout> {
+        let Self {
+            lanes: lanes_before,
+            mut store,
+            stash_hashes,
+        } = self;
+        let mut lanes = lanes_before.clone();
+        let mut max_lanes = 1;
+        let laid_out = lanes.extend_each(rows, &stash_hashes, |layout| {
+            max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
+            store.push(&layout);
+        });
+        laid_out.then(|| PageLayout {
+            lanes_before,
+            stash_hashes,
+            rows: rows
+                .iter()
+                .map(|row| (row.hash.clone(), row.parents.clone()))
+                .collect(),
+            lanes,
+            layouts: store,
+            max_lanes,
+        })
+    }
+}
+
+/// A page of commits laid out by the thread that read it ([`PageStart::lay_out`]).
+pub struct PageLayout {
+    /// What it was laid out from: the lanes after the last row, the stashes drawn, and the
+    /// page's commits with their parents.
+    lanes_before: GraphLanes,
+    stash_hashes: HashSet<String>,
+    rows: Vec<(String, Vec<String>)>,
+    /// Where the lanes stand after the page.
+    pub lanes: GraphLanes,
+    pub layouts: LaneStoreTail,
+    /// The lanes the widest row of the page takes.
+    pub max_lanes: usize,
+}
+
+impl PageLayout {
+    /// Whether this is the layout of `rows` appended after rows laid out into `lanes`, with
+    /// `stash_hashes` drawn: the layout [`GraphLanes::extend_each`] gives, as everything it
+    /// depends on is the same. (The store it goes to is checked by [`LaneStore::append`].)
+    pub fn continues(
+        &self,
+        lanes: &GraphLanes,
+        rows: &[Row],
+        stash_hashes: &HashSet<String>,
+    ) -> bool {
+        self.rows.len() == rows.len()
+            && self
+                .rows
+                .iter()
+                .zip(rows)
+                .all(|((hash, parents), row)| *hash == row.hash && *parents == row.parents)
+            && self.stash_hashes == *stash_hashes
+            && self.lanes_before == *lanes
     }
 }
 
@@ -362,5 +446,112 @@ mod tests {
         };
         canvas.invalidate_cache();
         assert!(canvas.layout_ahead.is_none());
+    }
+
+    /// `repo` with its first `n` rows.
+    fn first_rows(repo: &RepoState, n: usize) -> RepoState {
+        let mut shorter = repo.clone();
+        shorter.rows.truncate(n);
+        shorter
+    }
+
+    /// The page of `rows` laid out ahead from the canvas of `laid_out`.
+    fn page_after(laid_out: &RepoState, rows: &[Row]) -> Option<PageLayout> {
+        let mut canvas = GraphCanvasState::default();
+        canvas.update_cache(laid_out);
+        canvas
+            .page_start(laid_out)
+            .expect("all the rows laid out")
+            .lay_out(rows)
+    }
+
+    #[test]
+    fn a_page_laid_out_ahead_is_taken_and_draws_what_the_canvas_would() {
+        for (what, repo) in states() {
+            for cut in 1..repo.rows.len() {
+                let what = format!("{what}, page from row {cut}");
+                let shorter = first_rows(&repo, cut);
+                let mut canvas = GraphCanvasState::default();
+                canvas.update_cache(&shorter);
+                let start = canvas.page_start(&shorter).expect("all the rows laid out");
+                let page = start.lay_out(&repo.rows[cut..]);
+                let made = page.is_some();
+                canvas.page_ahead = page;
+                canvas.update_cache(&repo);
+                assert!(canvas.page_ahead.is_none(), "{what}");
+                assert_eq!(canvas.pages_laid_out_here, 0, "{what}: taken");
+                // The working-tree row waiting for HEAD on the page: everything laid out
+                // again, as without a page ahead.
+                let full_layouts = if made { 1 } else { 2 };
+                assert_eq!(canvas.full_layouts_here, full_layouts, "{what}");
+                let here = laid_out_here(&repo);
+                assert_eq!(drawn(&canvas), drawn(&here), "{what}");
+                assert_eq!(canvas.lanes, here.lanes, "{what}: the next page continues");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_laid_out_from_other_lanes_rows_or_stashes_is_never_drawn() {
+        let repo = state();
+        let cut = 3;
+        let shorter = first_rows(&repo, cut);
+        // Marked, to tell it apart from the canvas's own layout if it were drawn.
+        let marked = |page: Option<PageLayout>| {
+            let mut page = page.expect("laid out");
+            page.max_lanes = 99;
+            page
+        };
+        let canvas_with = |page: PageLayout| {
+            let mut canvas = GraphCanvasState::default();
+            canvas.update_cache(&shorter);
+            canvas.page_ahead = Some(page);
+            canvas
+        };
+
+        let mut canvas = canvas_with(marked(page_after(&shorter, &repo.rows[cut..])));
+        canvas.update_cache(&repo);
+        assert_eq!(
+            canvas.max_lanes, 99,
+            "the very lanes and rows it was made from"
+        );
+
+        let mut other_rows = repo.rows[cut..].to_vec();
+        other_rows[1].parents = vec!["c2".into()];
+        let mut path = shorter.clone();
+        path.filter = path_filter();
+        let mut muted = shorter.clone();
+        muted.scope = muted_stashes();
+        let others = [
+            ("other rows", marked(page_after(&shorter, &other_rows))),
+            (
+                "fewer rows",
+                marked(page_after(&shorter, &repo.rows[cut..cut + 2])),
+            ),
+            ("other lanes", marked(page_after(&path, &repo.rows[cut..]))),
+            (
+                "other stashes",
+                marked(page_after(&muted, &repo.rows[cut..])),
+            ),
+        ];
+        for (what, page) in others {
+            let mut canvas = canvas_with(page);
+            canvas.update_cache(&repo);
+            assert_eq!(canvas.pages_laid_out_here, 1, "{what}: laid out here");
+            assert!(canvas.page_ahead.is_none(), "{what}: dropped");
+            assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{what}");
+        }
+
+        // Another state taken meanwhile, or another repository opened.
+        let mut canvas = canvas_with(marked(page_after(&shorter, &repo.rows[cut..])));
+        canvas.invalidate_cache();
+        assert!(canvas.page_ahead.is_none());
+        // Rows read again whole: laid out whole, the page dropped.
+        let mut canvas = canvas_with(marked(page_after(&shorter, &repo.rows[cut..])));
+        let mut moved = repo.clone();
+        moved.head = Some("c3".into());
+        canvas.update_cache(&moved);
+        assert!(canvas.page_ahead.is_none());
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&moved)));
     }
 }

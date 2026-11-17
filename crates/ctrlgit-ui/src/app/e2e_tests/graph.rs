@@ -423,6 +423,10 @@ fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_histo
                 laid_out,
                 "the lanes continue across the pages"
             );
+            // Each page was laid out by the thread that read it, not here.
+            assert_eq!(d.app.graph_state.pages_laid_out_here, 0);
+            assert_eq!(d.app.graph_state.full_layouts_here, 0);
+            assert!(d.app.graph_state.page_ahead.is_none());
             assert_eq!(
                 d.app.graph_state.max_lanes,
                 crate::graph::lanes::max_lane_count(&laid_out)

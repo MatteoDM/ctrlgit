@@ -212,11 +212,12 @@ fn bench_graph_navigation() {
         .collect();
     eprintln!(
         "frames of 100 ms or more while loading: {} ({:.0} ms in all), heap peak {:.1} MB, \
-         {} full layouts on the UI thread",
+         {} full layouts and {} pages laid out on the UI thread",
         slow.len(),
         slow.iter().sum::<f64>(),
         peak_mb(),
-        d.app.graph_state.full_layouts_here
+        d.app.graph_state.full_layouts_here,
+        d.app.graph_state.pages_laid_out_here
     );
     report("frames while loading to the end", frames);
 

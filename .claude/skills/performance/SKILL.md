@@ -312,6 +312,7 @@ machine, after the work that introduced this skill:
 | working changes, 50 001 files as a tree / flat; Files tab, 80 001 files all open (Linux) | 0.85 / 0.13 ms; 0.2 ms (was 13.2 / 7.5 ms; 12.4 ms) |
 | 100k-line diff, side by side: idle / scroll frame (Linux dev machine) | 2.2 ms / 2.9 ms (was 5.4 / 6.7 ms parsing the diff every frame) |
 | graph of 300 000 Linux kernel commits (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=300000`, Linux): heap / worst frame while loading | 0.5 GB / 4.0 s, a full re-layout after a `Reload` (was 10.8 GB, every row's lanes kept whole, / 5.4 s, a copy of every open lane's hash on every row) |
+| the same 300 000 rows, loaded by scrolling to the end with a commit selected: frames of 100 ms or more / time to the end (Linux) | 5, 0.9 s in all, the `Reload`s / 44 s (was 209, 28.6 s / 89 s: each page walked the whole history again for the details panel's "on HEAD's branch" (`inspector::on_head`), and was laid out on the UI thread, up to 10 ms a page) |
 | the same 300 000 rows: a jump between 30% and 60% / scrolling 3 rows a frame, median (max) | 4.7 ms / 3.3 ms (5.7 ms) (was 4.0 ms / 3.1 ms (4.5 ms) with the rows' lanes kept whole: the rows in view are now rebuilt from a checkpoint) |
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
@@ -353,9 +354,12 @@ prints before committing.
   the test binary's counting allocator makes allocating threads wait on one atomic.
 
 Known remaining costs worth attacking next: a history read again whole (`HistoryPage::Reload`:
-a commit dated before a parent already shown, six times in the Linux kernel's first 300 000)
-lays out every row again on the UI thread, 3.75 s for 283 000 kernel rows (2.5 s when the lanes
-were kept whole; storing them compact adds about 4.5 µs a row), and the graph's rows themselves
+a commit dated before a parent already shown, six times in the Linux kernel's first 300 000) is
+laid out on the refresh's thread, but its frame still takes 120-265 ms on 120 000-285 000 kernel
+rows: 20-85 ms applying the new state (the old rows are freed there) and 60-145 ms for the details
+panel's "on HEAD's branch" walk over the new rows (`inspector::on_head`, kept only over pages
+appended); a graph search open (funnel off) searches every loaded row again for each page; and
+the graph's rows themselves
 stay in memory (about 0.9 KB a row of strings, structs and the hash index on the kernel); the sidebar still visits every row of its open
 sections, builds the branch trees and (with a filter) lowercases every name each frame (1.8 ms
 with 9 400 refs on Linux; on Windows 2.1 ms, 2.5–4 ms with a filter typed, 1.7 ms even when the

@@ -21,6 +21,7 @@ pub struct GraphRowLayout {
 
 /// Faithful port of the battle-tested Git Graph / VS Code lane allocation algorithm.
 /// Assigns commits to lanes one row at a time with correct convergence and branch continuity.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphLayout {
     lanes: Vec<Option<String>>,
     colors: Vec<usize>,
@@ -230,7 +231,8 @@ pub fn compute_graph_lanes(
 
 /// The lanes of the graph's rows, kept after laying them out so that rows appended to the
 /// history continue from where the last ones left the lanes: the same layouts as laying out
-/// all the rows at once.
+/// all the rows at once. Two equal `GraphLanes` lay out the same rows the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphLanes {
     layout: GraphLayout,
     /// HEAD, when the working-tree row waits for it and it is not among the rows laid out:
