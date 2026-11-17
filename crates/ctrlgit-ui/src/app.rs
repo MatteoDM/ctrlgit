@@ -5563,7 +5563,16 @@ mod tests {
             }
         }
         drop(app);
-        fs::remove_dir_all(&repo_path).expect("remove UI render repository");
+        // A background read can still hold a file of the repository for a moment after the
+        // app is gone (on Windows the folder can't be removed meanwhile).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Err(error) = fs::remove_dir_all(&repo_path) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "remove UI render repository: {error}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// The diff panel asks up to three times a frame whether the diff is binary, and each

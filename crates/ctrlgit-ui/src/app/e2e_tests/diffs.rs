@@ -683,6 +683,9 @@ fn e2e_diffs_and_refreshes_start_no_git_process() {
             Some(PromptModal::CreateTag { name, .. }) => *name = "v1".into(),
             _ => panic!("expected the tag dialog"),
         }
+        // The commit's menu asked which diff tool its *Open in Diff Tool* runs: one
+        // `git config` on the tool thread, which can end after the click. It is the menu's.
+        crate::tool_probe::settle();
         let before = last_git_command_id();
         d.click_label("Create Tag");
         d.run_until("the tag and the refresh after it", |app| {
