@@ -232,12 +232,23 @@ impl CtrlGitApp {
 
     /// The image of the file view, read again when the file is ([`Self::load_editor_file`]).
     pub(super) fn render_file_image(&mut self, ui: &mut egui::Ui, path: &str) {
-        let key = format!("file:{}:{}", self.repo_root, path);
+        let rev = self.editor_revision.clone();
+        let key = format!(
+            "file:{}:{}:{}",
+            self.repo_root,
+            rev.as_deref().unwrap_or(""),
+            path
+        );
         if !self.image_diff_state.is_for(&key) {
             let (root, file) = (self.repo_root.clone(), path.to_string());
             self.image_diff_state
-                .load(ui.ctx(), key, is_svg_path(path), move || {
-                    (None, read_file_image_raw_bytes(&root, &file))
+                .load(ui.ctx(), key, is_svg_path(path), move || match rev {
+                    // The image as committed, at the revision the file view reads.
+                    Some(rev) => (
+                        None,
+                        ctrlgit_core::repo::read_file_raw_bytes(&root, Some(&rev), &file).ok(),
+                    ),
+                    None => (None, read_file_image_raw_bytes(&root, &file)),
                 });
         }
         self.image_diff_state.render_single(ui);
@@ -630,6 +641,12 @@ impl CtrlGitApp {
     /// Reads the open file in the encoding picked for it (UTF-8 unless one was).
     pub(super) fn load_editor_file(&mut self, path: &str) {
         use ctrlgit_core::encoding;
+        if let Some(rev) = self.editor_revision.clone() {
+            // A file of a commit: read again on a worker, in the encoding picked.
+            let preview = self.editor_preview;
+            self.open_file_at(path.to_string(), Some(rev), preview, None, None);
+            return;
+        }
         self.image_diff_state.reset_cache();
         if is_raster_image_path(path) {
             // No text: the image is read on a thread when it is drawn.

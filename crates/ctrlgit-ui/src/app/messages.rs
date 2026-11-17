@@ -376,7 +376,13 @@ impl CtrlGitApp {
         }
         if self.views_open.1 && !views_open.1 {
             crate::inspector::blame_view::release_file_layouts(ctx);
+            // The preview's documents, images and the way back go with the file view.
+            self.markdown.release();
+            self.preview_back.clear();
+            self.editor_revision = None;
         }
+        self.receive_revision_read();
+        self.follow_mermaid_setting();
         // Their history shows images too, in the textures of the view that closed.
         if self.views_open != views_open && views_open == (false, false) {
             self.image_diff_state.reset_cache();

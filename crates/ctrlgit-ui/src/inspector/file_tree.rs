@@ -305,6 +305,8 @@ pub enum RepoTreeAction {
     LfsLock(String, bool),
     /// Replace the file with its version on a branch or tag chosen next.
     TakeFromBranch(String),
+    /// Show the Markdown file in the preview.
+    PreviewMarkdown(String),
 }
 
 /// The menu entry that replaces a file of the working tree with its version on a branch or tag,
@@ -560,6 +562,9 @@ pub fn render_repo_tree_node_actions(
                     }
                     None => {}
                 }
+                if crate::markdown::preview_entry(ui, &f_path) {
+                    selected = Some(RepoTreeAction::PreviewMarkdown(f_path.clone()));
+                }
                 if ui.button("Open in Folder").clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(f_path.clone()));
                     crate::popup::close(ui);
@@ -656,6 +661,8 @@ pub enum FileRowAction {
     },
     /// Save the file as the commit has it somewhere else.
     SaveVersionAs(FileChange),
+    /// Show the Markdown file as the commit has it, in the preview.
+    PreviewMarkdown(FileChange),
 }
 
 /// What a list of files belongs to, for what its menu offers.
@@ -691,6 +698,9 @@ pub(crate) fn commit_file_menu(
             *action = Some(FileRowAction::OpenInExternalEditor(file.path.clone()));
         }
         None => {}
+    }
+    if crate::markdown::preview_entry(ui, &file.path) {
+        *action = Some(FileRowAction::PreviewMarkdown(file.clone()));
     }
     if crate::external_editor::diff_tool_entry(ui, crate::external_editor::OPEN_IN_DIFF_TOOL, None)
     {
@@ -1375,6 +1385,12 @@ pub fn render_working_tree_node(
                         action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
                     }
                     None => {}
+                }
+                if !multi && crate::markdown::preview_entry(ui, &f_path) {
+                    action = Some(InspectorAction::PreviewMarkdown {
+                        file: file.clone(),
+                        working_tree: true,
+                    });
                 }
                 if !multi
                     && crate::external_editor::diff_tool_entry(

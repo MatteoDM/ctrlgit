@@ -770,6 +770,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.diff.wordWrap", default = "default_false")]
     pub diff_word_wrap: bool,
 
+    /// Draw the Mermaid blocks of the Markdown preview as diagrams; off, they show as code. The
+    /// preview's toolbar switches them for the session.
+    #[serde(rename = "ctrlgit.markdown.mermaidDiagrams", default = "default_true")]
+    pub markdown_mermaid_diagrams: bool,
+
     /// Hide changes that are only whitespace at the start or end of lines in the diff view
     /// (the diff header's "Show Leading/Trailing Whitespace Differences" toggle, off here).
     #[serde(
@@ -1541,6 +1546,7 @@ impl Default for AppConfig {
             diff_style: default_diff_style(),
             files_tree_view: default_true(),
             diff_word_wrap: default_false(),
+            markdown_mermaid_diagrams: default_true(),
             diff_ignore_trim_whitespace: default_false(),
             cherry_pick_prompt_confirmation: default_true(),
             initial_load_commits: default_load_commits(),
@@ -2455,6 +2461,8 @@ mod tests {
         assert!(config.git_in_process_reads);
         assert!(!config.git_use_custom_executable);
         assert!(!config.diff_word_wrap);
+        // The Markdown preview came later: its diagrams are on.
+        assert!(config.markdown_mermaid_diagrams);
         assert!(!config.diff_ignore_trim_whitespace);
         assert_eq!(config.git_executable_path, "");
         assert!(config.conflicts_hide_sidebar);

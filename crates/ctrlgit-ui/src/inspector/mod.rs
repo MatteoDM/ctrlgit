@@ -30,6 +30,11 @@ use std::collections::HashSet;
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Show a Markdown file in the preview: the working tree's, or as the commit shown has it.
+    PreviewMarkdown {
+        file: FileChange,
+        working_tree: bool,
+    },
     /// Compare the file in the external diff tool (`git difftool`): of the working tree
     /// (`staged` says which side), or of the commit, stash or range shown (`staged` `None`).
     OpenInDiffTool {
@@ -811,6 +816,12 @@ pub fn render_inspector(
                                                 ));
                                         }
                                         None => {}
+                                    }
+                                    if crate::markdown::preview_entry(ui, &f_path) {
+                                        requested_action = Some(InspectorAction::PreviewMarkdown {
+                                            file: file.clone(),
+                                            working_tree: false,
+                                        });
                                     }
                                     if crate::external_editor::diff_tool_entry(
                                         ui,
@@ -1747,6 +1758,12 @@ pub fn render_inspector(
                                     }
                                     None => {}
                                 }
+                                if !multi && crate::markdown::preview_entry(ui, &f_path) {
+                                    requested_action = Some(InspectorAction::PreviewMarkdown {
+                                        file: file.clone(),
+                                        working_tree: true,
+                                    });
+                                }
                                 if !multi
                                     && crate::external_editor::diff_tool_entry(
                                         ui,
@@ -2149,6 +2166,12 @@ pub fn render_inspector(
                                         requested_action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
                                     }
                                     None => {}
+                                }
+                                if !multi && crate::markdown::preview_entry(ui, &f_path) {
+                                    requested_action = Some(InspectorAction::PreviewMarkdown {
+                                        file: file.clone(),
+                                        working_tree: true,
+                                    });
                                 }
                                 if !multi
                                     && crate::external_editor::diff_tool_entry(
@@ -3038,6 +3061,10 @@ impl From<FileRowAction> for InspectorAction {
                 InspectorAction::RestoreFileVersion { file, before }
             }
             FileRowAction::SaveVersionAs(file) => InspectorAction::SaveFileVersionAs(file),
+            FileRowAction::PreviewMarkdown(file) => InspectorAction::PreviewMarkdown {
+                file,
+                working_tree: false,
+            },
         }
     }
 }

@@ -1314,3 +1314,133 @@ fn bench_sidebar() {
     measure(&mut d, "filter matching nothing");
     d.app.config.show_sidebar = true;
 }
+
+/// Frame times and heap of a long Markdown file, in its source (the file view as it was before
+/// the preview) and in its preview:
+/// `CTRLGIT_BENCH_REPO=/path CTRLGIT_BENCH_MD=CHANGELOG.md cargo test --release -p ctrlgit-ui
+/// --features heap-count --lib bench_markdown -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO and CTRLGIT_BENCH_MD"]
+fn bench_markdown() {
+    let (Some(repo), Some(file)) = (
+        std::env::var_os("CTRLGIT_BENCH_REPO"),
+        std::env::var("CTRLGIT_BENCH_MD").ok(),
+    ) else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        icons: Vec::new(),
+        inputs: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+        clock: 0.0,
+        copied: None,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    d.settle();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut times: Vec<Duration>| {
+        times.sort();
+        eprintln!(
+            "{what}: median {:.2} ms, p90 {:.2} ms, max {:.2} ms over {} frames",
+            ms(times[times.len() / 2]),
+            ms(times[times.len() * 9 / 10]),
+            ms(*times.last().unwrap()),
+            times.len()
+        );
+    };
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, delta),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let over_text = pos2(900.0, 500.0);
+    let heap_before = live_mb();
+
+    for preview in [false, true] {
+        let what = if preview { "preview" } else { "source" };
+        let started = std::time::Instant::now();
+        if preview {
+            d.app.open_markdown_preview(file.clone(), None);
+            d.run_until("the preview to be read", |app| app.markdown.kept_docs() > 0);
+        } else {
+            d.app.editor_preview = false;
+            d.app.open_editor_file(file.clone());
+        }
+        let mut first_frames = Vec::new();
+        for _ in 0..3 {
+            first_frames.push(time(&mut d, Vec::new()));
+        }
+        eprintln!(
+            "{what}: open {:.0?} (first frames {:.1} / {:.1} / {:.1} ms), heap {:.1} MB",
+            started.elapsed(),
+            ms(first_frames[0]),
+            ms(first_frames[1]),
+            ms(first_frames[2]),
+            live_mb()
+        );
+        let idle: Vec<_> = (0..60)
+            .map(|_| time(&mut d, vec![Event::PointerMoved(over_text)]))
+            .collect();
+        report(&format!("{what} idle"), idle);
+        let scroll: Vec<_> = (0..300)
+            .map(|i| time(&mut d, vec![wheel(if i < 250 { -300.0 } else { 300.0 })]))
+            .collect();
+        report(&format!("{what} scrolling"), scroll);
+        if preview {
+            // Jumps to headings across the document, as its links and anchors do.
+            let doc = d
+                .app
+                .markdown
+                .doc(&d.ctx.clone(), &d.app.editor_file_content.clone().unwrap())
+                .unwrap();
+            let mut anchors: Vec<(usize, String)> =
+                doc.anchors.iter().map(|(k, v)| (*v, k.clone())).collect();
+            anchors.sort();
+            let mut jumps = Vec::new();
+            for step in 1..=10 {
+                let (_, anchor) = &anchors[anchors.len() * step / 11];
+                d.app.markdown.view.go_to_anchor(Some(anchor.clone()));
+                jumps.push(time(&mut d, Vec::new()));
+                jumps.push(time(&mut d, Vec::new()));
+            }
+            report("preview jumps to a heading (two frames each)", jumps);
+            eprintln!(
+                "preview: {} blocks, document heap {:.1} MB, layouts {:.1} MB",
+                doc.blocks.len(),
+                doc.heap_bytes() as f64 / 1048576.0,
+                d.app.markdown.view.heap_bytes() as f64 / 1048576.0
+            );
+        }
+    }
+    d.app.editor_file_path = None;
+    d.app.editor_file_content = None;
+    for _ in 0..5 {
+        d.step(Vec::new());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    d.step(Vec::new());
+    eprintln!(
+        "heap: {:.1} MB before, {:.1} MB after closing the file",
+        heap_before,
+        live_mb()
+    );
+}

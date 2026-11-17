@@ -263,6 +263,9 @@ impl CtrlGitApp {
                                 InspectorAction::OpenInEditor(path) => {
                                     self.open_file_in_editor(path);
                                 }
+                                InspectorAction::PreviewMarkdown { file, working_tree } => {
+                                    self.preview_file_change(&file, working_tree);
+                                }
                                 InspectorAction::OpenInExternalEditor(path) => {
                                     self.open_file_in_external_editor(&path);
                                 }
@@ -573,6 +576,7 @@ impl CtrlGitApp {
                 let mut encoding_choice = None;
                 let mut large_diff_wanted = false;
                 let mut save_file = false;
+                let mut open_preview = false;
                 ui.vertical(|ui| {
                     // Center-Stage Diff Top Bar (tabbed editor)
                     let is_working_tree = self.inspector_state.is_working_tree;
@@ -671,6 +675,17 @@ impl CtrlGitApp {
                                         self.inspector_state.diff_selection.show_file_spot(spot);
                                     }
                                 }
+                            }
+                            if crate::markdown::is_markdown_path(&file.path)
+                                && codicon_icon_button(
+                                    ui,
+                                    Codicon::Eye,
+                                    14.0,
+                                    &crate::keys::Shortcut::MarkdownPreview.hint("Open Markdown Preview"),
+                                )
+                                .clicked()
+                            {
+                                open_preview = true;
                             }
                             if toolbar::history_toggle(ui, self.diff_history_active) {
                                 self.diff_history_active = !self.diff_history_active;
@@ -879,6 +894,10 @@ impl CtrlGitApp {
                     }
                     if save_file {
                         self.save_editor_file(&file.path);
+                    }
+                    if open_preview {
+                        self.toggle_markdown_preview();
+                        return;
                     }
                     ui.separator();
 
@@ -1107,6 +1126,7 @@ impl CtrlGitApp {
             } else if let (Some(file_path), Some(content)) = (&self.editor_file_path.clone(), &self.editor_file_content.clone()) {
                 let mut toggle_blame = false;
                 let mut close_editor = false;
+                let revision = self.editor_revision.clone();
                 let text_options = TextOptions {
                     word_wrap: self.config.diff_word_wrap,
                     encoding: self.editor_encoding,
@@ -1117,7 +1137,15 @@ impl CtrlGitApp {
                         && !self.editor_blame_active
                         && !self.editor_edit_mode
                         && !self.editor_history_active,
+                    markdown: crate::markdown::is_markdown_path(file_path),
+                    preview: self.editor_preview
+                        && !self.editor_blame_active
+                        && !self.editor_edit_mode
+                        && !self.editor_history_active,
+                    revision: revision.as_deref(),
+                    diagrams: self.markdown.diagrams,
                 };
+                let previewing = text_options.markdown && text_options.preview;
                 let image_shown = text_options.image_shown;
                 let mut text_requests = TextRequests {
                     edit_active: self.editor_edit_mode,
@@ -1144,7 +1172,8 @@ impl CtrlGitApp {
                             )
                         })
                 });
-                if editor_back {
+                // Back along the preview's links first, then out of the file.
+                if editor_back && !self.preview_go_back() {
                     close_editor = true;
                 }
 
@@ -1168,8 +1197,10 @@ impl CtrlGitApp {
                 if let Some(rect) = other_body {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         if self.editor_history_active {
-                            self.keep_file_history_on(file_path, None);
+                            self.keep_file_history_on(file_path, self.editor_revision.clone());
                             self.render_history_body(ui);
+                        } else if previewing {
+                            self.render_markdown_preview(ui);
                         } else if self.editor_edit_mode {
                             self.render_editor_file_body(ui, file_path);
                         } else if image_shown {
@@ -1217,8 +1248,16 @@ impl CtrlGitApp {
                     if self.editor_history_active {
                         self.editor_blame_active = false;
                         self.editor_edit_mode = false;
-                        self.open_file_history(file_path, None);
+                        self.open_file_history(file_path, self.editor_revision.clone());
                     }
+                }
+                if text_requests.toggle_diagrams {
+                    self.toggle_mermaid_diagrams();
+                }
+                if let Some(preview) = text_requests.preview
+                    && preview != previewing
+                {
+                    self.toggle_markdown_preview();
                 }
                 if text_requests.toggle_wrap {
                     self.toggle_word_wrap();
@@ -1233,7 +1272,8 @@ impl CtrlGitApp {
                         self.editor_edit_mode = false;
                         self.editor_history_active = false;
                         if self.editor_blame_result.is_none() {
-                            self.request_blame(BlameTarget::Editor, file_path.clone(), (None, file_path.clone()));
+                            let rev = self.editor_revision.clone();
+                            self.request_blame(BlameTarget::Editor, file_path.clone(), (rev, file_path.clone()));
                         }
                     }
                 }

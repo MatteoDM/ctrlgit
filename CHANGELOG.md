@@ -13,6 +13,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Markdown preview.** A `.md` file opened from **Files**, from a commit's or the working
+  changes' file menu (*Open Markdown Preview*), or from the eye in the header of its diff, reads
+  as a page: the *Preview / Source* switch in its header, `Ctrl+Shift+V` and *View: Toggle
+  Markdown Preview* flip it, and the choice is kept for the next Markdown file. Drawn by CtrlGit
+  in the theme's colours (read with `pulldown-cmark`): headings, lists and task lists, tables,
+  quotes and GitHub's alerts (`> [!NOTE]`), footnotes, code blocks in their syntax colours with
+  *Copy*, the repository's images (at most 20 MB, shown at most 2048 pixels wide); raw HTML is
+  shown as text and remote images as their alt text, never fetched. Its text can be selected
+  and copied. A relative link (`docs/X.md`, `../README.md#section`, `#section`) opens the file
+  at the same revision being read — a file of a commit opens as that commit has it, read-only,
+  named *at abc1234* in the header — at its heading; `Alt+←` or the mouse's back button goes
+  back along the links. `http`, `https` and `mailto` links open in the browser; any other
+  scheme (`file:`, `javascript:`, `ms-msdt:`…) is not opened and the link's tooltip and the
+  status bar say why; a link to a file the revision doesn't have says so. Long documents are
+  read in the background and only what is on screen is laid out.
+- **Mermaid diagrams in the Markdown preview**: a ```` ```mermaid ```` block (flowchart,
+  sequence, class, state, ER, Gantt, pie, git graph, journey, timeline) is drawn in the theme's
+  colours by `merman`, a Rust port of Mermaid (no browser, Node or `mmdc`), in the background
+  with a time limit. One that can't be drawn stays its code, with the reason. *Settings → Diff &
+  Blame → Draw Mermaid diagrams* (`ctrlgit.markdown.mermaidDiagrams`, on by default) is the
+  default; the preview's header and *View: Toggle Mermaid Diagrams in the Markdown Preview*
+  switch them for the session. *Preferences: Diff, Blame and Markdown Preview* opens the page.
 - **Open in Diff Tool.** A changed file, a file of a commit, a stash, several commits or
   Compare opens in an external diff tool through `git difftool`, from its right-click menu or
   *Git: Open File in Diff Tool*; a whole commit opens as two folders (`--dir-diff`) from the

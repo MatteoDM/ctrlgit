@@ -893,6 +893,18 @@ impl CtrlGitApp {
         if entry(ui, "Word Wrap", Some(crate::keys::Shortcut::WordWrap)) {
             self.toggle_word_wrap();
         }
+        let markdown = self.markdown_preview_possible();
+        let preview = ui
+            .add_enabled(
+                markdown,
+                egui::Button::new("Markdown Preview")
+                    .shortcut_text(crate::keys::Shortcut::MarkdownPreview.label()),
+            )
+            .on_disabled_hover_text(markdown_view::MARKDOWN_FIRST);
+        if preview.clicked() {
+            crate::popup::close(ui);
+            self.toggle_markdown_preview();
+        }
         ui.separator();
         if entry(ui, "Zoom In", Some(crate::keys::Shortcut::ZoomIn)) {
             let zoom = normalize_zoom_factor(self.config.ui_zoom_factor) + UI_ZOOM_STEP;

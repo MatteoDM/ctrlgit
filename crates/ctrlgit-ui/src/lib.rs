@@ -14,6 +14,7 @@ pub mod graph;
 pub mod icons;
 pub mod inspector;
 pub mod keys;
+pub mod markdown;
 pub mod modals;
 pub mod popup;
 pub mod rebase_editor;

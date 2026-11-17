@@ -55,6 +55,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and a *Collapse All* / *Expand All Folders* button in the header of a commit's, a comparison's and the working changes' files.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch, as in GitKraken.
+- **Markdown Preview**: a `.md` file reads as a page (*Preview / Source* in its header, `Ctrl + Shift + V`), in the theme's colours: headings, lists and task lists, tables, quotes and GitHub's alerts, code in its syntax colours, the repository's images and Mermaid diagrams (drawn in Rust, no browser). Its links open files of the same revision, anchors go to their heading, web pages open in the browser; any other scheme (`file:`, `javascript:`…) and remote images are never opened.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
 
 ### 📦 Comprehensive Stash Operations
@@ -216,6 +217,8 @@ ctrlgit-app/
 | **Close Modal / Exit Settings** | `Esc` | Global |
 | **Back to Parent Repository** | `Alt + Left` | Submodule |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
+| **Toggle Markdown Preview** | `Ctrl + Shift + V` | File view / Diff of a `.md` file |
+| **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
 | **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X`, `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor |
@@ -378,6 +381,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.diff.style": "unified",
   "ctrlgit.files.treeView": true,
   "ctrlgit.diff.wordWrap": false,
+  "ctrlgit.markdown.mermaidDiagrams": true,
   "ctrlgit.diff.ignoreTrimWhitespace": false,
   "ctrlgit.flowDiff.collapseUnchanged": true,
   "ctrlgit.blame.enabled": true,

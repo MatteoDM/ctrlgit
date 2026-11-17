@@ -96,6 +96,12 @@ pub struct PaletteContext {
     pub signoff: bool,
     pub sign_commits: bool,
     pub word_wrap: bool,
+    /// A Markdown file is on screen, in the file view or as a diff.
+    pub markdown_file: bool,
+    /// The file view shows its Markdown preview.
+    pub markdown_preview: bool,
+    /// The preview draws Mermaid blocks as diagrams.
+    pub mermaid_diagrams: bool,
     /// A file is on screen (a diff, the file view, its history).
     pub file_shown: bool,
     /// A version of a file on screen can be restored or saved: a file of the commit shown,
@@ -201,6 +207,7 @@ pub enum PaletteCommand {
     ToggleConsole,
     ToggleTerminal,
     ToggleWordWrap,
+    ToggleMarkdownPreview,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -253,6 +260,8 @@ pub enum PaletteCommand {
     ToggleAi,
     ToggleAiAskBeforeSending,
     OpenExternalToolsSettings,
+    OpenDiffSettings,
+    ToggleMermaidDiagrams,
     OpenFileInDiffTool,
     OpenCommitInDiffTool,
     OpenConflictInMergeTool,
@@ -368,6 +377,8 @@ impl PaletteCommand {
         PaletteCommand::ToggleConsole,
         PaletteCommand::ToggleTerminal,
         PaletteCommand::ToggleWordWrap,
+        PaletteCommand::ToggleMarkdownPreview,
+        PaletteCommand::ToggleMermaidDiagrams,
         PaletteCommand::ToggleHexDiff,
         PaletteCommand::ZoomIn,
         PaletteCommand::ZoomOut,
@@ -398,6 +409,7 @@ impl PaletteCommand {
         PaletteCommand::ToggleAi,
         PaletteCommand::ToggleAiAskBeforeSending,
         PaletteCommand::OpenExternalToolsSettings,
+        PaletteCommand::OpenDiffSettings,
         PaletteCommand::TogglePullRequests,
         PaletteCommand::TogglePullRequestsAutoLoad,
         PaletteCommand::OpenShortcuts,
@@ -509,6 +521,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleConsole => "View: Toggle Git Console Drawer",
             PaletteCommand::ToggleTerminal => "View: Toggle Terminal Drawer",
             PaletteCommand::ToggleWordWrap => "View: Toggle Word Wrap",
+            PaletteCommand::ToggleMarkdownPreview => "View: Toggle Markdown Preview",
             PaletteCommand::ZoomIn => "View: Zoom In",
             PaletteCommand::ZoomOut => "View: Zoom Out",
             PaletteCommand::ActualSize => "View: Actual Size",
@@ -588,6 +601,10 @@ impl PaletteCommand {
             PaletteCommand::OpenExternalToolsSettings => {
                 "Preferences: External Tools (Editor, Diff Tool, Merge Tool)"
             }
+            PaletteCommand::OpenDiffSettings => "Preferences: Diff, Blame and Markdown Preview",
+            PaletteCommand::ToggleMermaidDiagrams => {
+                "View: Toggle Mermaid Diagrams in the Markdown Preview"
+            }
             PaletteCommand::OpenFileInDiffTool => "Git: Open File in Diff Tool",
             PaletteCommand::OpenCommitInDiffTool => "Git: Open Commit in Diff Tool (Folder Diff)",
             PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
@@ -649,6 +666,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleInspector => Some(Shortcut::ToggleInspector),
             PaletteCommand::ToggleConsole => Some(Shortcut::ToggleConsole),
             PaletteCommand::ToggleWordWrap => Some(Shortcut::WordWrap),
+            PaletteCommand::ToggleMarkdownPreview => Some(Shortcut::MarkdownPreview),
             PaletteCommand::ZoomIn => Some(Shortcut::ZoomIn),
             PaletteCommand::ZoomOut => Some(Shortcut::ZoomOut),
             PaletteCommand::ActualSize => Some(Shortcut::ActualSize),
@@ -696,6 +714,7 @@ impl PaletteCommand {
                 | ToggleAi
                 | ToggleAiAskBeforeSending
                 | OpenExternalToolsSettings
+                | OpenDiffSettings
                 | TogglePullRequests
                 | TogglePullRequestsAutoLoad
                 | OpenShortcuts
@@ -838,6 +857,7 @@ impl PaletteCommand {
             ClearPathFilter if !c.path_filter => Some("The graph is not filtered by a path"),
             UnmuteAllBranches if !c.anything_hidden => Some("Nothing is hidden in the graph"),
             ToggleHexDiff if !c.diff_shown => Some("Open a file's diff first"),
+            ToggleMarkdownPreview if !c.markdown_file => Some("Open a Markdown file (.md) first"),
             TakeFileFromBranch if !c.file_shown => Some("Open a file first"),
             TakeFileFromBranch if !c.other_refs => Some("No other branch or tag"),
             RestoreShownVersion | SaveShownVersionAs if !c.version_shown => {
@@ -884,6 +904,8 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => Some(c.signoff),
             PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
             PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
+            PaletteCommand::ToggleMarkdownPreview => Some(c.markdown_preview),
+            PaletteCommand::ToggleMermaidDiagrams => Some(c.mermaid_diagrams),
             PaletteCommand::ToggleCiStatus => Some(c.ci_status),
             PaletteCommand::TogglePullRequests => Some(c.pull_requests),
             PaletteCommand::TogglePullRequestsAutoLoad => Some(c.pull_requests_auto),
@@ -932,6 +954,7 @@ impl PaletteCommand {
             ToggleConsole | ToggleHexDiff => Codicon::Code,
             ToggleTerminal | OpenInTerminal => Codicon::Terminal,
             ToggleWordWrap => Codicon::WordWrap,
+            ToggleMarkdownPreview => Codicon::Eye,
             ZoomIn => Codicon::Plus,
             ZoomOut => Codicon::Minus,
             ActualSize => Codicon::Search,
@@ -961,7 +984,8 @@ impl PaletteCommand {
             }
             TogglePullRequests => Codicon::GitFork,
             ToggleAi => Codicon::Edit,
-            OpenExternalToolsSettings => Codicon::Settings,
+            OpenExternalToolsSettings | OpenDiffSettings => Codicon::Settings,
+            ToggleMermaidDiagrams => Codicon::ListTree,
             OpenFileInDiffTool | OpenCommitInDiffTool => Codicon::DiffSplit,
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
@@ -1702,6 +1726,9 @@ mod tests {
             signoff: false,
             sign_commits: false,
             word_wrap: false,
+            markdown_file: true,
+            markdown_preview: false,
+            mermaid_diagrams: true,
             sparse_checkout: true,
             shallow: true,
             maintenance_on: false,

@@ -149,8 +149,8 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: Keys::Text("Mouse Back"),
         action: "Back to Graph",
-        context: "Diff / Settings",
-        description: "Return directly to commit graph (Thumb / Extra button 1)",
+        context: "Diff / Settings / Markdown preview",
+        description: "Return directly to commit graph (Thumb / Extra button 1); in the Markdown preview, back along the links followed first",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::ReturnToParent]),
@@ -163,6 +163,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         action: "Toggle Word Wrap",
         context: "Diff / File / Compare",
         description: "Wrap long lines instead of scrolling sideways",
+    },
+    ShortcutDef {
+        keys: Keys::Of(&[Shortcut::MarkdownPreview]),
+        action: "Toggle Markdown Preview",
+        context: "File / Diff of a .md file",
+        description: "Show a Markdown file as it reads, with its links and images, or its source",
     },
     ShortcutDef {
         keys: Keys::Text("Up  /  Down"),

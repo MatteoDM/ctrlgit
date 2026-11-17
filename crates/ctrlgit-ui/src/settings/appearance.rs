@@ -532,6 +532,25 @@ pub(super) fn render_diff_blame_section(
         config.diff_ignore_trim_whitespace = !show_trim_whitespace;
     }
 
+    if matches_filter(
+        filter,
+        &["markdown", "preview", "mermaid", "diagram", "readme", "md"],
+    ) {
+        card_frame(
+            ui,
+            "Markdown Preview",
+            "How a .md file reads in its preview (the file view's Preview / Source switch)",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    "Draw Mermaid diagrams",
+                    "Show ```mermaid blocks as diagrams, drawn in the background with a time limit; off, they show as code. The preview's toolbar switches them for the session",
+                    &mut config.markdown_mermaid_diagrams,
+                );
+            },
+        );
+    }
+
     if matches_filter(filter, &["blame", "author", "age", "heatmap", "whitespace"]) {
         card_frame(
             ui,

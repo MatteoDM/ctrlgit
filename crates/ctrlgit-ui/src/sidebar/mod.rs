@@ -133,6 +133,8 @@ pub enum SidebarAction {
     OpenIntegrationsSettings,
     // File Explorer Actions
     OpenFile(String),
+    /// Show a Markdown file of the working tree in the preview.
+    PreviewMarkdown(String),
     EditFile(String),
     /// A file of the repository (its path in it), in the external editor of Settings.
     OpenFileExternally(String),
@@ -2108,6 +2110,11 @@ pub fn render_sidebar(
                                     RepoTreeAction::EditFile(path) => {
                                         state.selected_file = Some(path.clone());
                                         requested_action = Some(SidebarAction::EditFile(path));
+                                    }
+                                    RepoTreeAction::PreviewMarkdown(path) => {
+                                        state.selected_file = Some(path.clone());
+                                        requested_action =
+                                            Some(SidebarAction::PreviewMarkdown(path));
                                     }
                                     RepoTreeAction::OpenExternally(path) => {
                                         requested_action =

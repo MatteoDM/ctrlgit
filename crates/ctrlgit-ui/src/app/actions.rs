@@ -473,6 +473,10 @@ impl CtrlGitApp {
                 self.open_editor_file(path);
                 self.editor_from_files = true;
             }
+            SidebarAction::PreviewMarkdown(path) => {
+                self.open_markdown_preview(path, None);
+                self.editor_from_files = true;
+            }
             SidebarAction::EditFile(path) => {
                 self.open_file_in_editor(path);
                 self.editor_from_files = true;
@@ -819,6 +823,9 @@ impl CtrlGitApp {
             signoff: self.inspector_state.signoff,
             sign_commits: self.inspector_state.gpg_sign,
             word_wrap: self.config.diff_word_wrap,
+            markdown_file: repo.is_some() && self.markdown_preview_possible(),
+            markdown_preview: self.editor_preview && self.editor_shows_markdown(),
+            mermaid_diagrams: self.markdown.diagrams,
             file_shown: repo.is_some() && self.shown_file_path().is_some(),
             version_shown: repo.is_some() && self.shown_file_version().is_some(),
             other_refs: repo.is_some_and(|r| {
@@ -1292,6 +1299,10 @@ impl CtrlGitApp {
             PaletteCommand::OpenExternalToolsSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::ExternalTools)
             }
+            PaletteCommand::OpenDiffSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::DiffBlame)
+            }
+            PaletteCommand::ToggleMermaidDiagrams => self.toggle_mermaid_diagrams(),
             PaletteCommand::ToggleAi => {
                 self.config.ai.enabled = !self.config.ai.enabled;
                 let _ = ctrlgit_core::config::save_config(&self.config);
@@ -1381,6 +1392,9 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleWordWrap => {
                 self.toggle_word_wrap();
+            }
+            PaletteCommand::ToggleMarkdownPreview => {
+                self.toggle_markdown_preview();
             }
             PaletteCommand::Undo => {
                 self.run_undo();

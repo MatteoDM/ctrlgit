@@ -28,6 +28,12 @@ open = { workspace = true }
 crossbeam-channel = { workspace = true }
 which = { workspace = true }
 regex = { workspace = true }
+pulldown-cmark = { workspace = true }
+merman = { workspace = true }
+resvg = { workspace = true }
+ab_glyph = { workspace = true }
+epaint_default_fonts = { workspace = true }
+serde_json = { workspace = true }
 syntect = { workspace = true }
 two-face = { workspace = true }
 image = { workspace = true }

@@ -664,6 +664,19 @@ pub struct CtrlGitApp {
     pub editor_blame_result: Option<FileBlameResult>,
     pub editor_blame_active: bool,
     pub editor_edit_mode: bool,
+    /// The file view shows its Markdown preview instead of its text. Kept for the next
+    /// Markdown file opened, as the last choice.
+    pub editor_preview: bool,
+    /// The commit the file view shows its file at (read-only); `None` for the working tree.
+    pub editor_revision: Option<String>,
+    /// A file of a commit being read for the file view.
+    editor_revision_read: Option<markdown_view::RevisionRead>,
+    /// Where the preview's links came from, to go back to (Alt+←, the mouse's back button).
+    pub preview_back: Vec<markdown_view::PreviewPlace>,
+    /// The Markdown preview's documents, its place in the one shown, its images.
+    pub markdown: crate::markdown::Markdown,
+    /// The setting of the Mermaid diagrams last followed: a change resets the view's switch.
+    mermaid_setting_seen: Option<bool>,
     pub diff_blame_active: bool,
     pub diff_blame_result: Option<FileBlameResult>,
     /// What `diff_blame_result` is, or is being read, about.
@@ -1247,6 +1260,12 @@ impl CtrlGitApp {
             editor_blame_result: None,
             editor_blame_active: false,
             editor_edit_mode: false,
+            editor_preview: false,
+            editor_revision: None,
+            editor_revision_read: None,
+            preview_back: Vec::new(),
+            markdown: crate::markdown::Markdown::default(),
+            mermaid_setting_seen: None,
             diff_blame_active: false,
             diff_file_mode: false,
             editors: HashMap::new(),
@@ -3444,7 +3463,18 @@ impl CtrlGitApp {
     }
 
     pub fn open_editor_file(&mut self, path: String) {
+        self.show_editor_file(path.clone());
+        self.load_editor_file(&path);
+        if self.editor_blame_active {
+            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
+        }
+    }
+
+    /// The file view made ready for `path`, its text not read yet.
+    fn show_editor_file(&mut self, path: String) {
         self.active_tab = AppTab::Graph;
+        self.editor_revision = None;
+        self.editor_revision_read = None;
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
@@ -3454,11 +3484,11 @@ impl CtrlGitApp {
         self.editor_from_files = false;
         self.editor_file_path = Some(path.clone());
         self.editor_view = CodeViewState::default();
-        self.load_editor_file(&path);
         self.editor_blame_result = None;
         self.editor_blame_active &= !is_raster_image_path(&path);
-        if self.editor_blame_active {
-            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
+        // A Markdown file opens as the last one was shown; the others as text.
+        if crate::markdown::is_markdown_path(&path) && self.editor_preview {
+            self.editor_blame_active = false;
         }
     }
 
@@ -6003,6 +6033,7 @@ mod restore_file;
 pub(crate) use repo_work::run_caught;
 mod code_search;
 mod line_history;
+mod markdown_view;
 mod range_diff;
 mod shortcuts;
 mod status_bar;

@@ -1,0 +1,343 @@
+//! The Markdown preview of the file view: opening it (from the toolbar, the palette, the menus
+//! and a diff), reading a file at a commit for it, following its links at the same revision,
+//! and going back along them.
+
+use super::*;
+use crate::markdown::{LinkTarget, PreviewAction, Source, is_markdown_path};
+
+/// A file of a commit being read for the file view, and how to show it once read.
+pub(super) struct RevisionRead {
+    pub path: String,
+    pub rev: String,
+    pub preview: bool,
+    pub anchor: Option<String>,
+    /// Where the file view was, to go back to, when a link opened it.
+    pub from: Option<PreviewPlace>,
+    pub answer: crossbeam_channel::Receiver<Result<Vec<u8>, String>>,
+}
+
+/// A place of the file view to go back to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewPlace {
+    pub path: String,
+    pub rev: Option<String>,
+    pub preview: bool,
+}
+
+/// The longest way back kept.
+const MAX_BACK: usize = 50;
+
+fn short(rev: &str) -> &str {
+    &rev[..rev.len().min(7)]
+}
+
+impl CtrlGitApp {
+    /// Whether the file view shows a Markdown file.
+    pub(super) fn editor_shows_markdown(&self) -> bool {
+        self.editor_file_path
+            .as_deref()
+            .is_some_and(is_markdown_path)
+    }
+
+    /// The file view's place, to come back to.
+    fn preview_place(&self) -> Option<PreviewPlace> {
+        Some(PreviewPlace {
+            path: self.editor_file_path.clone()?,
+            rev: self.editor_revision.clone(),
+            preview: self.editor_preview,
+        })
+    }
+
+    /// Opens `path` in the file view, as committed in `rev` (or the working tree's), in its
+    /// preview when `preview` and it is Markdown.
+    pub fn open_markdown_preview(&mut self, path: String, rev: Option<String>) {
+        if !is_markdown_path(&path) {
+            self.set_status(format!("{path} is not a Markdown file"));
+            return;
+        }
+        self.open_file_at(path, rev, true, None, None);
+    }
+
+    /// Opens `path` in the file view at `rev` (`None`: the working tree), from `from` (a link
+    /// was followed there) and at the heading `anchor`. A file of a commit is read on a worker:
+    /// the view changes when it arrives, or says why it can't.
+    pub(super) fn open_file_at(
+        &mut self,
+        path: String,
+        rev: Option<String>,
+        preview: bool,
+        anchor: Option<String>,
+        from: Option<PreviewPlace>,
+    ) {
+        match rev {
+            None => {
+                let from_files = self.editor_from_files;
+                self.open_editor_file(path.clone());
+                self.editor_from_files = from_files;
+                self.editor_preview = preview && is_markdown_path(&path);
+                self.markdown.view.reset();
+                self.markdown.view.go_to_anchor(anchor);
+                if let Some(from) = from {
+                    self.push_back(from);
+                }
+            }
+            Some(rev) => {
+                let root = self.repo_root.clone();
+                let (read_path, read_rev) = (path.clone(), rev.clone());
+                let answer =
+                    crate::worker::on_thread(&self.repaint, "ctrlgit-file-at", move || {
+                        match crate::markdown::read_at_revision(&root, &read_rev, &read_path) {
+                            Ok(Some(bytes)) => Ok(bytes),
+                            Ok(None) | Err(_) => Err(format!(
+                                "{read_path} does not exist at {}",
+                                short(&read_rev)
+                            )),
+                        }
+                    });
+                self.editor_revision_read = Some(RevisionRead {
+                    path,
+                    rev,
+                    preview,
+                    anchor,
+                    from,
+                    answer,
+                });
+            }
+        }
+    }
+
+    fn push_back(&mut self, place: PreviewPlace) {
+        // The Files tab shows which file the link led to.
+        self.sidebar_state.selected_file = self.editor_file_path.clone();
+        if self.preview_back.last() != Some(&place) {
+            self.preview_back.push(place);
+        }
+        if self.preview_back.len() > MAX_BACK {
+            self.preview_back.remove(0);
+        }
+    }
+
+    /// Shows the file of a commit read for the file view, once it is here.
+    pub(super) fn receive_revision_read(&mut self) {
+        let Some(read) = self.editor_revision_read.as_ref() else {
+            return;
+        };
+        let Some(answer) =
+            crate::worker::answer_or(&read.answer, || Err(crate::worker::LOST.to_string()))
+        else {
+            return;
+        };
+        let read = self.editor_revision_read.take().expect("checked above");
+        let bytes = match answer {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                self.set_status(reason);
+                return;
+            }
+        };
+        if bytes.starts_with(b"tree ") && !is_raster_image_path(&read.path) {
+            // `git show <rev>:<folder>` lists the folder.
+            let listing = String::from_utf8_lossy(&bytes);
+            if listing.starts_with(&format!("tree {}:", read.rev)) {
+                self.set_status(format!("{} is a folder: only files open here", read.path));
+                return;
+            }
+        }
+        let choice = self
+            .file_encodings
+            .get(&read.path)
+            .map_or(ctrlgit_core::encoding::UTF8, String::as_str);
+        let (content, encoding) = ctrlgit_core::encoding::decode(&bytes, choice);
+        let same_file = self.editor_file_path.as_deref() == Some(read.path.as_str())
+            && self.editor_revision.as_deref() == Some(read.rev.as_str());
+        if !same_file {
+            let from_files = self.editor_from_files;
+            self.show_editor_file(read.path.clone());
+            self.editor_from_files = from_files;
+            self.markdown.view.reset();
+        }
+        self.editor_revision = Some(read.rev);
+        self.editor_has_invalid_text = content.contains('\u{FFFD}');
+        self.editor_encoding = encoding;
+        self.editor_file_content = Some(content.into());
+        self.editor_preview = read.preview && is_markdown_path(&read.path);
+        if read.anchor.is_some() || !same_file {
+            self.markdown.view.go_to_anchor(read.anchor);
+        }
+        if let Some(from) = read.from {
+            self.push_back(from);
+        }
+    }
+
+    /// The preview on, or off, in the file view; or, over the diff of a Markdown file, its
+    /// preview at the same revision. The toolbar's switch, the palette and Ctrl+Shift+V.
+    pub fn toggle_markdown_preview(&mut self) {
+        if self.editor_shows_markdown() && self.inspector_state.selected_file.is_none() {
+            self.editor_preview = !self.editor_preview;
+            if self.editor_preview {
+                self.editor_edit_mode = false;
+                self.editor_blame_active = false;
+                self.editor_history_active = false;
+            }
+            return;
+        }
+        if let Some(file) = self.inspector_state.selected_file.clone()
+            && is_markdown_path(&file.path)
+        {
+            let working_tree = self.inspector_state.is_working_tree;
+            self.preview_file_change(&file, working_tree);
+            return;
+        }
+        self.set_status(MARKDOWN_FIRST);
+    }
+
+    /// *Open Markdown Preview* of a file in a list: the working tree's, or as the commit (or
+    /// commits) shown have it.
+    pub(super) fn preview_file_change(&mut self, file: &FileChange, working_tree: bool) {
+        if working_tree {
+            if file.status.contains('D') {
+                self.set_status(format!("{} is deleted in the working tree", file.path));
+                return;
+            }
+            self.open_markdown_preview(file.path.clone(), None);
+        } else if let Some((rev, path)) = self.committed_version(file) {
+            self.open_markdown_preview(path, Some(rev));
+        }
+    }
+
+    /// Mermaid blocks as diagrams, or as code, for this session: the preview's switch and the
+    /// palette. The setting stays the default.
+    pub fn toggle_mermaid_diagrams(&mut self) {
+        self.markdown.diagrams = !self.markdown.diagrams;
+        self.set_status(if self.markdown.diagrams {
+            "Mermaid diagrams drawn in the Markdown preview"
+        } else {
+            "Mermaid diagrams shown as code in the Markdown preview"
+        });
+    }
+
+    /// Follows the setting when it changes (and at the start).
+    pub(super) fn follow_mermaid_setting(&mut self) {
+        let setting = self.config.markdown_mermaid_diagrams;
+        if self.mermaid_setting_seen != Some(setting) {
+            self.mermaid_setting_seen = Some(setting);
+            self.markdown.diagrams = setting;
+        }
+    }
+
+    /// Whether a diagram of the preview is still being drawn (tests).
+    #[cfg(test)]
+    pub(super) fn markdown_diagram_pending(&self) -> bool {
+        self.markdown.mermaid.is_empty() || self.markdown.mermaid.drawing()
+    }
+
+    /// Whether the palette's *Toggle Markdown Preview* has a file to act on.
+    pub(super) fn markdown_preview_possible(&self) -> bool {
+        (self.editor_shows_markdown() && self.inspector_state.selected_file.is_none())
+            || self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .is_some_and(|file| is_markdown_path(&file.path))
+    }
+
+    /// Goes back along the links followed in the preview; `false` when there is nowhere to go.
+    pub(super) fn preview_go_back(&mut self) -> bool {
+        let Some(place) = self.preview_back.pop() else {
+            return false;
+        };
+        self.sidebar_state.selected_file = Some(place.path.clone());
+        match place.rev {
+            None => {
+                let from_files = self.editor_from_files;
+                self.open_editor_file(place.path);
+                self.editor_from_files = from_files;
+                self.editor_preview = place.preview;
+                self.markdown.view.reset();
+            }
+            Some(rev) => self.open_file_at(place.path, Some(rev), place.preview, None, None),
+        }
+        true
+    }
+
+    /// The body of the file view in its preview.
+    pub(super) fn render_markdown_preview(&mut self, ui: &mut egui::Ui) {
+        let (Some(path), Some(text)) = (
+            self.editor_file_path.clone(),
+            self.editor_file_content.clone(),
+        ) else {
+            return;
+        };
+        let rev = self.editor_revision.clone();
+        let root = self.repo_root.clone();
+        let source = Source {
+            root: &root,
+            rev: rev.as_deref(),
+            path: &path,
+        };
+        if let Some(action) = self.markdown.show(ui, &text, &source) {
+            self.preview_action(action, ui.ctx());
+        }
+    }
+
+    fn preview_action(&mut self, action: PreviewAction, ctx: &egui::Context) {
+        match action {
+            PreviewAction::Copy(text) => {
+                ctx.copy_text(text);
+                self.set_status("Copied the code");
+            }
+            PreviewAction::Open(target) => self.follow_markdown_link(target, ctx),
+        }
+    }
+
+    /// Follows a link of the preview: a heading here, a file of the repository at the same
+    /// revision, a web page in the browser; anything else is refused with the reason.
+    pub(super) fn follow_markdown_link(&mut self, target: LinkTarget, ctx: &egui::Context) {
+        match target {
+            LinkTarget::Anchor(anchor) => self.markdown.view.go_to_anchor(Some(anchor)),
+            LinkTarget::Web(url) => {
+                self.set_status(format!("Opening {url} in the browser"));
+                let shown = url.clone();
+                crate::external::open(ctx, url, move |error| {
+                    format!("Could not open {shown}: {error}")
+                });
+            }
+            LinkTarget::Refused(reason) => self.set_status(reason),
+            LinkTarget::File { path, anchor } => {
+                let here = self.preview_place();
+                let rev = self.editor_revision.clone();
+                if path.is_empty() {
+                    self.set_status(
+                        "The link leads to the repository's root folder: only files open here",
+                    );
+                    return;
+                }
+                if here.as_ref().is_some_and(|h| h.path == path) {
+                    self.markdown.view.go_to_anchor(anchor);
+                    return;
+                }
+                let preview = is_markdown_path(&path);
+                match rev {
+                    None => {
+                        // One probe, on a click.
+                        let full = std::path::Path::new(&self.repo_root).join(&path);
+                        match std::fs::metadata(&full) {
+                            Ok(meta) if meta.is_dir() => {
+                                self.set_status(format!(
+                                    "{path} is a folder: only files open here"
+                                ));
+                            }
+                            Ok(_) => self.open_file_at(path, None, preview, anchor, here),
+                            Err(_) => self
+                                .set_status(format!("{path} does not exist in the working tree")),
+                        }
+                    }
+                    Some(rev) => self.open_file_at(path, Some(rev), preview, anchor, here),
+                }
+            }
+        }
+    }
+}
+
+/// Why *Toggle Markdown Preview* has nothing to do.
+pub(super) const MARKDOWN_FIRST: &str = "Open a Markdown file (.md) first";

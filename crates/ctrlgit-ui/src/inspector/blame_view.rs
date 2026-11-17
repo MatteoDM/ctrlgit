@@ -22,6 +22,14 @@ pub struct TextOptions<'a> {
     pub history_active: bool,
     /// The file is an image and shown as one, in place of its text.
     pub image_shown: bool,
+    /// The file is Markdown: the toolbar has the Preview / Source switch.
+    pub markdown: bool,
+    /// Its preview is shown in place of its text.
+    pub preview: bool,
+    /// The commit the file is read at (read-only); `None` for the working tree.
+    pub revision: Option<&'a str>,
+    /// The preview draws Mermaid blocks as diagrams.
+    pub diagrams: bool,
 }
 
 /// What the file view's toolbar asked for.
@@ -38,6 +46,10 @@ pub struct TextRequests {
     pub reveal_in_folder: bool,
     pub filter_graph: bool,
     pub step_file: Option<bool>,
+    /// Preview (`true`) or Source (`false`) chosen.
+    pub preview: Option<bool>,
+    /// The preview's Mermaid switch was clicked.
+    pub toggle_diagrams: bool,
 }
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
@@ -64,8 +76,12 @@ pub fn render_file_editor_view(
 
     ui.vertical(|ui| {
         // Top Toolbar
-        let can_find =
-            !is_blame_active && !requests.edit_active && !text.history_active && !text.image_shown;
+        let previewing = text.markdown && text.preview;
+        let can_find = !is_blame_active
+            && !requests.edit_active
+            && !text.history_active
+            && !text.image_shown
+            && !previewing;
         let (back, file_step) = crate::toolbar::bar(
             ui,
             "file_bar",
@@ -74,10 +90,19 @@ pub fn render_file_editor_view(
                     *on_close = true;
                 }
                 ui.separator();
+                if text.markdown {
+                    if let Some(preview) = crate::toolbar::markdown_toggle(ui, previewing) {
+                        requests.preview = Some(preview);
+                    }
+                    if previewing && crate::toolbar::diagrams_toggle(ui, text.diagrams) {
+                        requests.toggle_diagrams = true;
+                    }
+                    ui.separator();
+                }
                 if crate::toolbar::wrap_toggle(
                     ui,
                     text.word_wrap,
-                    !is_blame_active && !text.history_active && !text.image_shown,
+                    !is_blame_active && !text.history_active && !text.image_shown && !previewing,
                 ) {
                     requests.toggle_wrap = true;
                 }
@@ -100,7 +125,9 @@ pub fn render_file_editor_view(
                 if blame_allowed && crate::toolbar::blame_toggle(ui, is_blame_active, has_text) {
                     *on_toggle_blame = true;
                 }
-                if crate::toolbar::edit_toggle(ui, requests.edit_active, has_text) {
+                if text.revision.is_some() {
+                    crate::toolbar::edit_toggle_read_only(ui);
+                } else if crate::toolbar::edit_toggle(ui, requests.edit_active, has_text) {
                     requests.toggle_edit = true;
                 }
                 if crate::toolbar::history_toggle(ui, text.history_active) {
@@ -138,8 +165,17 @@ pub fn render_file_editor_view(
                 let lines_str = format!("({} lines)", total_lines);
                 let show_lines = has_text && !narrow;
                 let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
-                let path_room =
-                    (ui.available_width() - if show_lines { lines_w } else { 0.0 } - 4.0).max(20.0);
+                let rev_str = text
+                    .revision
+                    .map(|rev| format!("at {}", &rev[..rev.len().min(7)]));
+                let rev_w = rev_str
+                    .as_deref()
+                    .map_or(0.0, |r| crate::fit::text_width(ui, r, font_small()) + 8.0);
+                let path_room = (ui.available_width()
+                    - if show_lines { lines_w } else { 0.0 }
+                    - rev_w
+                    - 4.0)
+                    .max(20.0);
                 let p_resp = crate::fit::path_label(
                     ui,
                     file_path,
@@ -161,6 +197,16 @@ pub fn render_file_editor_view(
                             .color(text_dim()),
                     );
                 }
+                if let (Some(rev_str), Some(rev)) = (rev_str, text.revision) {
+                    ui.label(
+                        egui::RichText::new(rev_str)
+                            .font(font_small())
+                            .color(info()),
+                    )
+                    .on_hover_text(format!(
+                        "The file as committed in {rev}, read-only. Its links open files of the same commit."
+                    ));
+                }
                 (back, step)
             },
         );
@@ -172,7 +218,7 @@ pub fn render_file_editor_view(
         ui.separator();
 
         // Editor Body
-        if text.history_active || requests.edit_active || text.image_shown {
+        if text.history_active || requests.edit_active || text.image_shown || previewing {
             other_body(ui);
         } else if is_blame_active {
             if let Some(blame) = blame_result {

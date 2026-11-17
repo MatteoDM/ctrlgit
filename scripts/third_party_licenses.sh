@@ -24,4 +24,29 @@ mkdir -p "$(dirname "$out")"
 # whose license cannot be read stops the release instead of being left out.
 (cd "$root" && cargo about generate --frozen --fail --workspace \
   -c packaging/about.toml -o "$out" packaging/about.hbs)
+
+# merman-render (the Markdown preview's Mermaid diagrams) carries code translated from Mermaid,
+# D3, fmin and others: its THIRD_PARTY_NOTICES.md and the license files it lists ship too, which
+# cargo-about, reading only the crate's own license, leaves out.
+merman_version=$(awk '/^name = "merman-render"$/ { getline; gsub(/"/, "", $3); print $3 }' "$root/Cargo.lock")
+merman_dir=""
+for dir in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/merman-render-"$merman_version"; do
+  [ -f "$dir/THIRD_PARTY_NOTICES.md" ] && merman_dir=$dir
+done
+if [ -z "$merman_version" ] || [ -z "$merman_dir" ]; then
+  echo "merman-render $merman_version sources not found: run cargo fetch --locked" >&2
+  exit 1
+fi
+{
+  printf '\n================================================================================\n'
+  printf 'merman-render %s: components it carries\n' "$merman_version"
+  printf '================================================================================\n'
+  cat "$merman_dir/THIRD_PARTY_NOTICES.md"
+  find "$merman_dir/THIRD_PARTY_LICENSES" -type f | LC_ALL=C sort | while read -r file; do
+    printf '\n--------------------------------------------------------------------------------\n'
+    printf '%s\n' "${file#"$merman_dir"/}"
+    printf -- '--------------------------------------------------------------------------------\n'
+    cat "$file"
+  done
+} >> "$out"
 echo "wrote $out"

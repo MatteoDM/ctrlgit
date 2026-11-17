@@ -195,6 +195,54 @@ pub fn find_button(ui: &mut Ui, enabled: bool) -> bool {
     .clicked()
 }
 
+/// The Markdown preview's switch: *Preview* and *Source*, side by side. Returns the one
+/// clicked, `true` for the preview.
+pub fn markdown_toggle(ui: &mut Ui, preview: bool) -> Option<bool> {
+    let mut clicked = None;
+    let choices = [
+        (
+            true,
+            Codicon::Eye,
+            Shortcut::MarkdownPreview.hint("Preview"),
+        ),
+        (
+            false,
+            Codicon::Code,
+            Shortcut::MarkdownPreview.hint("Source"),
+        ),
+    ];
+    for (choice, icon, tip) in choices {
+        if codicon_icon_toggle_button_enabled(ui, icon, ICON, true, preview == choice, &tip)
+            .clicked()
+        {
+            clicked = Some(choice);
+        }
+    }
+    clicked
+}
+
+/// The preview's switch of its Mermaid diagrams, for the session.
+pub fn diagrams_toggle(ui: &mut Ui, on: bool) -> bool {
+    let tip = if on {
+        "Show Mermaid Diagrams as Code"
+    } else {
+        "Draw Mermaid Diagrams"
+    };
+    codicon_icon_toggle_button_enabled(ui, Codicon::ListTree, ICON, true, on, tip).clicked()
+}
+
+/// The edit switch of a file read at a commit: there to say why it can't be edited.
+pub fn edit_toggle_read_only(ui: &mut Ui) {
+    codicon_icon_toggle_button_enabled(
+        ui,
+        Codicon::Edit,
+        ICON,
+        false,
+        false,
+        "This is the file as committed: open it from the working tree to edit it",
+    );
+}
+
 pub fn blame_toggle(ui: &mut Ui, on: bool, enabled: bool) -> bool {
     codicon_icon_toggle_button_enabled(ui, Codicon::Blame, ICON, enabled, on, "Toggle Git Blame")
         .clicked()

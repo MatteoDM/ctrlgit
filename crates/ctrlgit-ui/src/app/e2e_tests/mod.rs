@@ -1750,6 +1750,7 @@ mod graph;
 mod jobs;
 mod large_repos;
 mod layout;
+mod markdown;
 mod palette;
 mod pull_request_window;
 mod remotes;

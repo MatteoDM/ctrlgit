@@ -1,0 +1,1271 @@
+//! Drawing a read Markdown document: only the blocks in view are laid out and painted. Each
+//! block has a height, estimated from its text until it is laid out once, and the view keeps the
+//! block at its top in place while the estimates above it turn into real heights.
+
+use super::images::{ImageCache, ImageState};
+use super::links::{LinkTarget, classify};
+use super::parse::*;
+use crate::theme::*;
+use egui::text::LayoutJob;
+use egui::{
+    Align, Color32, CornerRadius, CursorIcon, FontId, Galley, Pos2, Rect, Sense, Stroke,
+    TextFormat, Ui, pos2, vec2,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+/// The widest the text gets: longer lines are hard to read.
+const MAX_TEXT_WIDTH: f32 = 920.0;
+/// The room a list level takes on the left.
+const LIST_INDENT: f32 = 24.0;
+/// The room a quote level takes on the left.
+const QUOTE_INDENT: f32 = 16.0;
+const CODE_PAD: f32 = 10.0;
+const CELL_PAD: f32 = 8.0;
+/// The tallest an image is drawn, before the width allows less.
+const MAX_IMAGE_HEIGHT: f32 = 640.0;
+/// Laid-out blocks kept beyond those on screen, to scroll back without laying them out again.
+const KEPT_LAYOUTS: usize = 400;
+
+fn body_size() -> f32 {
+    14.0 * ui_font_scale()
+}
+
+fn code_size() -> f32 {
+    12.5 * ui_font_scale()
+}
+
+fn heading_size(level: u8) -> f32 {
+    body_size()
+        * match level {
+            1 => 1.9,
+            2 => 1.5,
+            3 => 1.25,
+            4 => 1.1,
+            5 => 1.0,
+            _ => 0.95,
+        }
+}
+
+/// The colour of a link's text.
+pub fn link_color() -> Color32 {
+    info()
+}
+
+/// What the preview asks of the app after a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewAction {
+    /// A link was clicked: where it leads (anchors of this document are followed here).
+    Open(LinkTarget),
+    /// Copy this text (a code block's *Copy*).
+    Copy(String),
+}
+
+/// Where the document comes from, for the links and images in it.
+pub struct Source<'a> {
+    pub root: &'a str,
+    /// The commit it is read at; `None` for the working tree.
+    pub rev: Option<&'a str>,
+    /// Its path in the repository.
+    pub path: &'a str,
+}
+
+/// A block laid out at a width.
+enum Laid {
+    /// A paragraph, heading, list item or block of HTML: one text.
+    Text {
+        galley: Arc<Galley>,
+        /// Where the text starts, from the block's left and top.
+        at: egui::Vec2,
+        marker: Option<Arc<Galley>>,
+    },
+    Code {
+        galley: Arc<Galley>,
+        box_h: f32,
+        /// Why a diagram is shown as its code.
+        note: Option<Arc<Galley>>,
+    },
+    /// A Mermaid diagram, drawn.
+    Diagram {
+        size: egui::Vec2,
+    },
+    Row {
+        cells: Vec<(Arc<Galley>, f32, f32)>,
+        height: f32,
+    },
+    Rule,
+    Image {
+        size: egui::Vec2,
+    },
+}
+
+struct Layout {
+    /// The width it was laid out at, the text size and its image's or diagram's state.
+    key: (u32, u32, u8),
+    laid: Laid,
+    height: f32,
+}
+
+/// The preview's place in its document and the layouts of the blocks seen.
+#[derive(Default)]
+pub struct PreviewState {
+    doc: Weak<Doc>,
+    /// Each block's height: estimated, or measured if `measured`.
+    heights: Vec<f32>,
+    measured: Vec<bool>,
+    tops: Vec<f32>,
+    tops_dirty: bool,
+    /// The width and text size the estimates are for.
+    estimated_for: (u32, u32),
+    layouts: HashMap<usize, Layout>,
+    /// Each table's column widths for a width.
+    columns: HashMap<(u32, u32), Vec<f32>>,
+    /// The block at the top of the view and how far above the view's top it starts.
+    anchor: Option<(usize, f32)>,
+    /// A block to bring to the top on the next frame.
+    jump: Option<usize>,
+    /// An anchor (`#section`) to go to once the document is read.
+    pending_anchor: Option<String>,
+    offset: f32,
+    view_height: f32,
+    /// The blocks drawn last frame.
+    pub shown: std::ops::Range<usize>,
+}
+
+impl PreviewState {
+    /// Shows the heading `anchor` leads to, now or when the document arrives.
+    pub fn go_to_anchor(&mut self, anchor: Option<String>) {
+        self.pending_anchor = anchor;
+        if self.pending_anchor.is_none() {
+            self.jump = Some(0);
+        }
+    }
+
+    /// Forgets the document: the next one starts at its top (or at its pending anchor).
+    pub fn reset(&mut self) {
+        let pending = self.pending_anchor.take();
+        *self = PreviewState::default();
+        self.pending_anchor = pending;
+    }
+
+    /// The block at the top of the view, for tests and for coming back to the same place.
+    pub fn top_block(&self) -> Option<usize> {
+        self.anchor.map(|(block, _)| block)
+    }
+
+    /// Roughly how much memory the laid-out blocks hold.
+    pub fn heap_bytes(&self) -> usize {
+        self.heights.capacity() * 9 + self.tops.capacity() * 4 + self.layouts.len() * 512
+    }
+
+    fn adopt(&mut self, doc: &Arc<Doc>) {
+        if self.doc.upgrade().is_some_and(|d| Arc::ptr_eq(&d, doc)) {
+            return;
+        }
+        let pending = self.pending_anchor.take();
+        let jump = self.jump.take();
+        *self = PreviewState {
+            doc: Arc::downgrade(doc),
+            pending_anchor: pending,
+            jump,
+            ..PreviewState::default()
+        };
+    }
+}
+
+/// Text sizes the estimates use, measured once a frame.
+struct Metrics {
+    row_h: f32,
+    char_w: f32,
+    code_row_h: f32,
+}
+
+impl Metrics {
+    fn new(ui: &Ui) -> Self {
+        let painter = ui.painter();
+        let body = painter.layout_no_wrap(
+            "The quick brown fox jumps over the lazy dog".to_string(),
+            FontId::proportional(body_size()),
+            Color32::WHITE,
+        );
+        let code = painter.layout_no_wrap(
+            "x".to_string(),
+            FontId::monospace(code_size()),
+            Color32::WHITE,
+        );
+        Metrics {
+            row_h: body.size().y,
+            char_w: body.size().x / 43.0,
+            code_row_h: code.size().y,
+        }
+    }
+}
+
+/// The space above a block.
+fn margin_above(block: &Block, previous: Option<&Block>) -> f32 {
+    let s = ui_font_scale();
+    let base = match &block.kind {
+        Kind::Heading { level, .. } => {
+            if *level <= 2 {
+                24.0
+            } else {
+                18.0
+            }
+        }
+        Kind::Item { .. } => {
+            if matches!(previous.map(|p| &p.kind), Some(Kind::Item { .. })) || block.tight {
+                4.0
+            } else {
+                10.0
+            }
+        }
+        Kind::TableRow { table, .. } => match previous.map(|p| &p.kind) {
+            Some(Kind::TableRow { table: other, .. }) if other == table => 0.0,
+            _ => 12.0,
+        },
+        _ if block.indent > 0 && block.tight => 4.0,
+        _ => 12.0,
+    };
+    if previous.is_none() {
+        4.0 * s
+    } else {
+        base * s
+    }
+}
+
+/// Where a block's content starts, from the text column's left.
+fn block_left(block: &Block) -> f32 {
+    let s = ui_font_scale();
+    block.indent as f32 * LIST_INDENT * s + block.quote as f32 * QUOTE_INDENT * s
+}
+
+fn lines_for(chars: usize, hard_lines: usize, width: f32, char_w: f32) -> f32 {
+    let per_line = (width / char_w.max(1.0)).max(8.0);
+    ((chars as f32 / per_line).ceil()).max(hard_lines.max(1) as f32)
+}
+
+fn inline_estimate(text: &Inline, width: f32, m: &Metrics, size_factor: f32) -> f32 {
+    let chars = text.text.len();
+    let hard = text.text.bytes().filter(|b| *b == b'\n').count() + 1;
+    lines_for(chars, hard, width, m.char_w * size_factor) * m.row_h * size_factor
+}
+
+/// A block's height before it is laid out: close enough that the slide bar doesn't jump much.
+fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) -> f32 {
+    let avail = (width - block_left(block)).max(40.0);
+    let content = match &block.kind {
+        Kind::Heading { level, text, .. } => {
+            let factor = heading_size(*level) / body_size();
+            inline_estimate(text, avail, m, factor) + if *level <= 2 { 9.0 } else { 0.0 }
+        }
+        Kind::Paragraph(text) | Kind::Item { text, .. } => inline_estimate(text, avail, m, 1.0),
+        Kind::Code { text, .. } => {
+            text.lines().count().max(1) as f32 * m.code_row_h + 2.0 * CODE_PAD
+        }
+        Kind::Html(text) => text.lines().count().max(1) as f32 * m.code_row_h,
+        Kind::TableRow { cells, .. } => {
+            let cell_w = avail / cells.len().max(1) as f32;
+            cells
+                .iter()
+                .map(|cell| inline_estimate(cell, (cell_w - 2.0 * CELL_PAD).max(20.0), m, 1.0))
+                .fold(m.row_h, f32::max)
+                + 2.0 * CELL_PAD
+        }
+        Kind::Rule => 1.0,
+        Kind::Image { .. } => m.row_h * 2.0,
+    };
+    margin_above(block, previous) + content
+}
+
+/// The text format of a run.
+fn format(style: Style, size: f32, base: Color32) -> TextFormat {
+    let mut fmt = TextFormat::simple(FontId::proportional(size), base);
+    if style.has(Style::CODE) || style.has(Style::HTML) {
+        fmt.font_id = FontId::monospace(size * 0.88);
+        fmt.background = bg_tertiary();
+    }
+    if style.has(Style::BOLD) {
+        fmt.color = text_bright();
+        // No bold face in the interface's font: a stronger colour and a hair of extra spacing.
+        fmt.extra_letter_spacing = 0.2;
+    }
+    if style.has(Style::ITALIC) {
+        fmt.italics = true;
+    }
+    if style.has(Style::HTML) {
+        fmt.color = text_muted();
+    }
+    if style.has(Style::LINK) {
+        fmt.color = link_color();
+    }
+    if style.has(Style::IMAGE) {
+        fmt.color = text_muted();
+        fmt.italics = true;
+        fmt.background = bg_tertiary();
+    }
+    if style.has(Style::SMALL) {
+        fmt.font_id.size *= 0.75;
+        fmt.valign = Align::TOP;
+    }
+    if style.has(Style::STRIKE) {
+        fmt.strikethrough = Stroke::new(1.0, fmt.color);
+    }
+    fmt
+}
+
+fn inline_job(text: &Inline, size: f32, base: Color32, wrap: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    for (range, style) in text.styled() {
+        job.append(&text.text[range], 0.0, format(style, size, base));
+    }
+    if job.text.is_empty() {
+        job.append(
+            " ",
+            0.0,
+            TextFormat::simple(FontId::proportional(size), base),
+        );
+    }
+    job
+}
+
+fn code_job(text: &str, tokens: &[crate::syntax::LineTokens]) -> LayoutJob {
+    let font = FontId::monospace(code_size());
+    let mut job = LayoutJob::default();
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            job.append("\n", 0.0, TextFormat::simple(font.clone(), text_primary()));
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        match tokens.get(index) {
+            Some(line_tokens) if !line_tokens.is_empty() => {
+                let part =
+                    crate::syntax::line_job(line, line_tokens, font.clone(), text_primary(), 1.0);
+                for section in &part.sections {
+                    job.append(
+                        &part.text[section.byte_range.start.0..section.byte_range.end.0],
+                        0.0,
+                        section.format.clone(),
+                    );
+                }
+            }
+            _ => job.append(line, 0.0, TextFormat::simple(font.clone(), text_primary())),
+        }
+    }
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+
+fn marker_text(marker: &Marker) -> String {
+    match marker {
+        Marker::Bullet(depth) => match depth % 3 {
+            0 => "•",
+            1 => "◦",
+            _ => "▪",
+        }
+        .to_string(),
+        Marker::Number(n) => format!("{n}."),
+        Marker::Task(_) => String::new(),
+        Marker::Footnote(label) => format!("[{label}]"),
+    }
+}
+
+/// The widths of a table's columns at `width`: each its text's natural width, shrunk in
+/// proportion when they don't fit.
+fn column_widths(table: &Table, width: f32, m: &Metrics) -> Vec<f32> {
+    let natural: Vec<f32> = table
+        .chars
+        .iter()
+        .map(|chars| (*chars as f32 * m.char_w * 1.3 + 2.0 * CELL_PAD + 6.0).max(36.0))
+        .collect();
+    let total: f32 = natural.iter().sum();
+    if total <= width || total <= 0.0 {
+        return natural;
+    }
+    natural
+        .iter()
+        .map(|w| (w * width / total).max(36.0))
+        .collect()
+}
+
+fn lay_out(
+    ui: &Ui,
+    doc: &Doc,
+    index: usize,
+    width: f32,
+    m: &Metrics,
+    columns: &mut HashMap<(u32, u32), Vec<f32>>,
+    images: &ImageCache,
+    mermaid: &mut super::mermaid::MermaidCache,
+    diagrams: bool,
+    source: &Source,
+    ready: u8,
+) -> Layout {
+    let block = &doc.blocks[index];
+    let previous = index.checked_sub(1).map(|i| &doc.blocks[i]);
+    let margin = margin_above(block, previous);
+    let left = block_left(block);
+    let avail = (width - left).max(40.0);
+    let painter = ui.painter();
+    let text_color = text_primary();
+    let (laid, content_h) = match &block.kind {
+        Kind::Heading { level, text, .. } => {
+            let color = if *level == 6 {
+                text_muted()
+            } else {
+                text_bright()
+            };
+            let galley = painter.layout_job(inline_job(text, heading_size(*level), color, avail));
+            let h = galley.size().y + if *level <= 2 { 9.0 } else { 0.0 };
+            (
+                Laid::Text {
+                    galley,
+                    at: vec2(left, 0.0),
+                    marker: None,
+                },
+                h,
+            )
+        }
+        Kind::Paragraph(text) => {
+            let color = if block.alert.is_some() && block.quote > 0 && is_alert_title(doc, index) {
+                alert_color(block.alert)
+            } else {
+                text_color
+            };
+            let galley = painter.layout_job(inline_job(text, body_size(), color, avail));
+            let h = galley.size().y;
+            (
+                Laid::Text {
+                    galley,
+                    at: vec2(left, 0.0),
+                    marker: None,
+                },
+                h,
+            )
+        }
+        Kind::Item { marker, text } => {
+            let galley = painter.layout_job(inline_job(text, body_size(), text_color, avail));
+            let marker = (!matches!(marker, Marker::Task(_))).then(|| {
+                painter.layout_no_wrap(
+                    marker_text(marker),
+                    FontId::proportional(body_size()),
+                    text_muted(),
+                )
+            });
+            let task_room = if matches!(block_marker(block), Some(Marker::Task(_))) {
+                body_size() + 6.0
+            } else {
+                0.0
+            };
+            let galley = if task_room > 0.0 {
+                painter.layout_job(inline_job(text, body_size(), text_color, avail - task_room))
+            } else {
+                galley
+            };
+            let h = galley.size().y;
+            (
+                Laid::Text {
+                    galley,
+                    at: vec2(left + task_room, 0.0),
+                    marker,
+                },
+                h,
+            )
+        }
+        Kind::Code { text, tokens, lang } => {
+            let mut note = None;
+            if super::mermaid::is_mermaid(lang) && diagrams {
+                match mermaid.request(ui.ctx(), text) {
+                    super::mermaid::DiagramState::Ready { size, .. } => {
+                        let fit = (avail - 8.0).max(40.0) / size.x;
+                        let size = size * fit.min(1.0);
+                        return Layout {
+                            key: (width as u32, (ui_font_scale() * 100.0) as u32, ready),
+                            laid: Laid::Diagram { size },
+                            height: margin + size.y + 8.0,
+                        };
+                    }
+                    super::mermaid::DiagramState::Failed(reason) => {
+                        note = Some(painter.layout_job(LayoutJob::simple(
+                            format!("Diagram not drawn: {reason}"),
+                            FontId::proportional(body_size() * 0.85),
+                            warning(),
+                            avail,
+                        )));
+                    }
+                    super::mermaid::DiagramState::Drawing => {}
+                }
+            }
+            let galley = if super::mermaid::is_mermaid(lang) {
+                painter.layout_job(code_job(text, &[]))
+            } else {
+                painter.layout_job(code_job(text, tokens))
+            };
+            let box_h = galley.size().y + 2.0 * CODE_PAD;
+            let note_h = note.as_ref().map_or(0.0, |n| n.size().y + 4.0);
+            (
+                Laid::Code {
+                    galley,
+                    box_h,
+                    note,
+                },
+                box_h + note_h,
+            )
+        }
+        Kind::Html(text) => {
+            let mut job = LayoutJob::simple(
+                text.clone(),
+                FontId::monospace(code_size()),
+                text_muted(),
+                avail,
+            );
+            job.wrap.break_anywhere = true;
+            let galley = painter.layout_job(job);
+            let h = galley.size().y;
+            (
+                Laid::Text {
+                    galley,
+                    at: vec2(left, 0.0),
+                    marker: None,
+                },
+                h,
+            )
+        }
+        Kind::TableRow {
+            table,
+            header,
+            cells,
+        } => {
+            let widths = columns
+                .entry((*table, avail as u32))
+                .or_insert_with(|| {
+                    doc.tables
+                        .get(*table as usize)
+                        .map(|t| column_widths(t, avail, m))
+                        .unwrap_or_default()
+                })
+                .clone();
+            let mut x = left;
+            let mut laid_cells = Vec::with_capacity(cells.len());
+            let mut height: f32 = 0.0;
+            for (column, cell) in cells.iter().enumerate() {
+                let w = widths.get(column).copied().unwrap_or(80.0);
+                let color = if *header { text_bright() } else { text_color };
+                let job = inline_job(cell, body_size(), color, (w - 2.0 * CELL_PAD).max(10.0));
+                let galley = painter.layout_job(job);
+                height = height.max(galley.size().y);
+                laid_cells.push((galley, x, w));
+                x += w;
+            }
+            let height = height + 2.0 * CELL_PAD;
+            (
+                Laid::Row {
+                    cells: laid_cells,
+                    height,
+                },
+                height,
+            )
+        }
+        Kind::Rule => (Laid::Rule, 9.0),
+        Kind::Image { url, .. } => {
+            let size = match images.state(source, url) {
+                Some(ImageState::Ready { size, .. }) => {
+                    let mut size = *size;
+                    let fit = (avail / size.x)
+                        .min(MAX_IMAGE_HEIGHT * ui_font_scale() / size.y)
+                        .min(1.0);
+                    size *= fit;
+                    size
+                }
+                _ => vec2(avail.min(320.0), m.row_h * 2.0),
+            };
+            (Laid::Image { size }, size.y)
+        }
+    };
+    Layout {
+        key: (width as u32, (ui_font_scale() * 100.0) as u32, ready),
+        laid,
+        height: margin + content_h,
+    }
+}
+
+fn block_marker(block: &Block) -> Option<&Marker> {
+    match &block.kind {
+        Kind::Item { marker, .. } => Some(marker),
+        _ => None,
+    }
+}
+
+/// Whether the paragraph at `index` is the title line of an alert (`> [!NOTE]`).
+fn is_alert_title(doc: &Doc, index: usize) -> bool {
+    let block = &doc.blocks[index];
+    let Some(alert) = block.alert else {
+        return false;
+    };
+    let Kind::Paragraph(text) = &block.kind else {
+        return false;
+    };
+    text.text == alert.title()
+        && index
+            .checked_sub(1)
+            .and_then(|i| doc.blocks.get(i))
+            .is_none_or(|prev| prev.quote < block.quote || prev.alert != block.alert)
+}
+
+fn alert_color(alert: Option<Alert>) -> Color32 {
+    match alert {
+        Some(Alert::Note) => info(),
+        Some(Alert::Tip) => success(),
+        Some(Alert::Important) => purple(),
+        Some(Alert::Warning) => warning(),
+        Some(Alert::Caution) => danger(),
+        None => border(),
+    }
+}
+
+/// Draws `doc` filling `ui`, with only the blocks in view laid out. Returns what a click asked.
+pub fn show(
+    ui: &mut Ui,
+    doc: &Arc<Doc>,
+    state: &mut PreviewState,
+    images: &mut ImageCache,
+    mermaid: &mut super::mermaid::MermaidCache,
+    diagrams: bool,
+    source: &Source,
+) -> Option<PreviewAction> {
+    state.adopt(doc);
+    let mut action = None;
+    let rect = ui.available_rect_before_wrap();
+    let m = Metrics::new(ui);
+    let side_pad = 24.0 * ui_font_scale();
+    let width =
+        (rect.width() - 2.0 * side_pad - 12.0).clamp(80.0, MAX_TEXT_WIDTH * ui_font_scale());
+    let scale_key = (ui_font_scale() * 100.0) as u32;
+
+    // Estimates for every block, again only when the width or the text size change.
+    let estimate_key = (width as u32 / 16, scale_key);
+    let count = doc.blocks.len();
+    if state.heights.len() != count || state.estimated_for != estimate_key {
+        state.heights = (0..count)
+            .map(|i| {
+                estimate(
+                    &doc.blocks[i],
+                    i.checked_sub(1).map(|p| &doc.blocks[p]),
+                    width,
+                    &m,
+                )
+            })
+            .collect();
+        state.measured = vec![false; count];
+        state.estimated_for = estimate_key;
+        state.tops_dirty = true;
+    }
+    let layout_key = |ready: u8| (width as u32, scale_key, ready);
+
+    // The heading an anchor leads to, once the document is here.
+    if let Some(anchor) = state.pending_anchor.take() {
+        match doc.anchor(&anchor) {
+            Some(block) => state.jump = Some(block),
+            None => {
+                state.jump = Some(0);
+                action = Some(PreviewAction::Open(LinkTarget::Refused(format!(
+                    "No heading #{anchor} in this document"
+                ))));
+            }
+        }
+    }
+
+    // Lay out what will be on screen first, so it is placed with real heights.
+    let view_h = rect.height();
+    for _ in 0..2 {
+        if state.tops_dirty {
+            recompute_tops(state);
+        }
+        let top = match (state.jump, state.anchor) {
+            (Some(block), _) => state.tops.get(block).copied().unwrap_or(0.0),
+            (None, Some((block, below))) => state.tops.get(block).copied().unwrap_or(0.0) - below,
+            (None, None) => state.offset,
+        };
+        let range = blocks_in(&state.tops, top - 200.0, top + view_h + 200.0);
+        let mut changed = false;
+        for index in range {
+            let ready = block_ready(
+                ui.ctx(),
+                &doc.blocks[index],
+                images,
+                mermaid,
+                diagrams,
+                source,
+            );
+            let fresh = state
+                .layouts
+                .get(&index)
+                .is_some_and(|l| l.key == layout_key(ready));
+            if !fresh {
+                let layout = lay_out(
+                    ui,
+                    doc,
+                    index,
+                    width,
+                    &m,
+                    &mut state.columns,
+                    images,
+                    mermaid,
+                    diagrams,
+                    source,
+                    ready,
+                );
+                if (state.heights[index] - layout.height).abs() > 0.1 || !state.measured[index] {
+                    state.heights[index] = layout.height;
+                    state.measured[index] = true;
+                    changed = true;
+                }
+                state.layouts.insert(index, layout);
+            }
+        }
+        if !changed {
+            break;
+        }
+        state.tops_dirty = true;
+    }
+    if state.tops_dirty {
+        recompute_tops(state);
+    }
+    let total = state.tops.last().copied().unwrap_or(0.0) + 24.0 * ui_font_scale();
+    let max_offset = (total - view_h).max(0.0);
+    let forced = if let Some(block) = state.jump.take() {
+        Some(
+            state
+                .tops
+                .get(block)
+                .copied()
+                .unwrap_or(0.0)
+                .min(max_offset),
+        )
+    } else if let Some((block, below)) = state.anchor {
+        let want = (state.tops.get(block).copied().unwrap_or(0.0) - below).clamp(0.0, max_offset);
+        ((want - state.offset).abs() > 0.5).then_some(want)
+    } else {
+        None
+    };
+
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("markdown_preview")
+        .auto_shrink([false, false]);
+    if let Some(offset) = forced {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    inner.spacing_mut().scroll.kinetic.rubber_band = false;
+    let mut shown = 0..0;
+    let output = area.show_viewport(&mut inner, |ui, viewport| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let origin = ui.min_rect().min;
+        let content_left = origin.x
+            + ((rect.width() - width) / 2.0)
+                .max(side_pad)
+                .min(rect.width());
+        ui.set_min_size(vec2(rect.width() - 12.0, total));
+        let range = blocks_in(&state.tops, viewport.top(), viewport.bottom());
+        shown = range.clone();
+        for index in range {
+            let top = origin.y + state.tops[index];
+            let block = &doc.blocks[index];
+            let previous = index.checked_sub(1).map(|i| &doc.blocks[i]);
+            let block_top = top + margin_above(block, previous);
+            let height = state.heights[index];
+            let Some(layout) = state.layouts.get(&index) else {
+                continue;
+            };
+            // Quote bars, beside everything inside the quote.
+            if block.quote > 0 {
+                let indent_left =
+                    content_left + block.indent as f32 * LIST_INDENT * ui_font_scale();
+                for level in 0..block.quote {
+                    let x = indent_left + level as f32 * QUOTE_INDENT * ui_font_scale() + 2.0;
+                    let next_same = doc.blocks.get(index + 1).is_some_and(|n| n.quote > level);
+                    let bar_top = if previous.is_some_and(|p| p.quote > level) {
+                        top
+                    } else {
+                        block_top
+                    };
+                    let bar_bottom = top + height + if next_same { 0.0 } else { 2.0 };
+                    let color = if level + 1 == block.quote {
+                        alert_color(block.alert)
+                    } else {
+                        border()
+                    };
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(pos2(x, bar_top), pos2(x + 3.0, bar_bottom)),
+                        CornerRadius::ZERO,
+                        color,
+                    );
+                }
+            }
+            let left = content_left + block_left(block);
+            match &layout.laid {
+                Laid::Text { galley, at, marker } => {
+                    let pos = pos2(content_left + at.x, block_top + at.y);
+                    if let Some(marker) = marker {
+                        let marker_pos = pos2(left - marker.size().x - 6.0, block_top);
+                        ui.painter()
+                            .galley(marker_pos, marker.clone(), text_muted());
+                    }
+                    if let Some(Marker::Task(done)) = block_marker(block) {
+                        paint_task_box(ui, pos2(left, block_top), *done, &m);
+                    }
+                    if let Kind::Heading { level, .. } = &block.kind
+                        && *level <= 2
+                    {
+                        let y = block_top + galley.size().y + 5.0;
+                        ui.painter().hline(
+                            content_left..=content_left + width,
+                            y,
+                            Stroke::new(1.0, border()),
+                        );
+                    }
+                    if let Some(found) = text_label(ui, galley, pos, inline_of(block), source) {
+                        action = Some(found);
+                    }
+                }
+                Laid::Code {
+                    galley,
+                    box_h,
+                    note,
+                } => {
+                    let box_rect = Rect::from_min_size(
+                        pos2(left, block_top),
+                        vec2(width - block_left(block), *box_h),
+                    );
+                    if let Some(found) = code_box(ui, index, galley, box_rect, block) {
+                        action = Some(found);
+                    }
+                    if let Some(note) = note {
+                        ui.painter().galley(
+                            pos2(left, box_rect.bottom() + 4.0),
+                            note.clone(),
+                            warning(),
+                        );
+                    }
+                }
+                Laid::Diagram { size } => {
+                    let rect = Rect::from_min_size(pos2(left + 4.0, block_top + 4.0), *size);
+                    if let Kind::Code { text, .. } = &block.kind
+                        && let super::mermaid::DiagramState::Ready { texture, .. } =
+                            mermaid.request(ui.ctx(), text)
+                    {
+                        let texture = texture.clone();
+                        if let Some(found) = super::mermaid::paint(ui, &texture, rect, text) {
+                            action = Some(found);
+                        }
+                    }
+                }
+                Laid::Row {
+                    cells,
+                    height: row_h,
+                } => {
+                    let header = matches!(block.kind, Kind::TableRow { header: true, .. });
+                    let row_w: f32 = cells.iter().map(|(_, _, w)| w).sum();
+                    let row_rect = Rect::from_min_size(pos2(left, block_top), vec2(row_w, *row_h));
+                    if header {
+                        ui.painter()
+                            .rect_filled(row_rect, CornerRadius::ZERO, bg_tertiary());
+                    }
+                    let Kind::TableRow { cells: texts, .. } = &block.kind else {
+                        continue;
+                    };
+                    for (column, (galley, x, w)) in cells.iter().enumerate() {
+                        let cell_rect = Rect::from_min_size(
+                            pos2(content_left + x, block_top),
+                            vec2(*w, *row_h),
+                        );
+                        ui.painter().rect_stroke(
+                            cell_rect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0, border()),
+                            egui::StrokeKind::Inside,
+                        );
+                        let inner_w = w - 2.0 * CELL_PAD;
+                        let room = (inner_w - galley.size().x).max(0.0);
+                        let align = doc
+                            .tables
+                            .get(table_of(block) as usize)
+                            .and_then(|t| t.align.get(column))
+                            .copied();
+                        let x_in = cell_rect.left()
+                            + CELL_PAD
+                            + match align {
+                                Some(pulldown_cmark::Alignment::Center) => room / 2.0,
+                                Some(pulldown_cmark::Alignment::Right) => room,
+                                _ => 0.0,
+                            };
+                        let pos = pos2(x_in, block_top + CELL_PAD);
+                        if let Some(found) = text_label(ui, galley, pos, texts.get(column), source)
+                        {
+                            action = Some(found);
+                        }
+                    }
+                }
+                Laid::Rule => {
+                    ui.painter().hline(
+                        left..=content_left + width,
+                        block_top + 4.0,
+                        Stroke::new(2.0, border()),
+                    );
+                }
+                Laid::Image { size } => {
+                    if let Kind::Image { url, alt, link } = &block.kind {
+                        let rect = Rect::from_min_size(pos2(left, block_top), *size);
+                        if let Some(found) =
+                            image_block(ui, images, source, url, alt, link.as_deref(), rect)
+                        {
+                            action = Some(found);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    // Keep the layouts near the view; drop the rest beyond a bound.
+    if state.layouts.len() > KEPT_LAYOUTS {
+        let keep = shown.start.saturating_sub(KEPT_LAYOUTS / 2)..shown.end + KEPT_LAYOUTS / 2;
+        state.layouts.retain(|index, _| keep.contains(index));
+    }
+    finish(state, output.state.clamped_offset().y, view_h, shown);
+    action
+}
+
+/// The state of a block's image or diagram, part of its layout's key: 1 drawn, 2 failed, 0
+/// neither (or still being read).
+fn block_ready(
+    ctx: &egui::Context,
+    block: &Block,
+    images: &ImageCache,
+    mermaid: &mut super::mermaid::MermaidCache,
+    diagrams: bool,
+    source: &Source,
+) -> u8 {
+    match &block.kind {
+        Kind::Image { url, .. } => match images.state(source, url) {
+            Some(ImageState::Ready { .. }) => 1,
+            Some(ImageState::Failed(_)) => 2,
+            _ => 0,
+        },
+        Kind::Code { lang, text, .. } if diagrams && super::mermaid::is_mermaid(lang) => {
+            match mermaid.request(ctx, text) {
+                super::mermaid::DiagramState::Ready { .. } => 1,
+                super::mermaid::DiagramState::Failed(_) => 2,
+                super::mermaid::DiagramState::Drawing => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn table_of(block: &Block) -> u32 {
+    match &block.kind {
+        Kind::TableRow { table, .. } => *table,
+        _ => 0,
+    }
+}
+
+fn inline_of(block: &Block) -> Option<&Inline> {
+    match &block.kind {
+        Kind::Heading { text, .. } | Kind::Paragraph(text) | Kind::Item { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
+fn recompute_tops(state: &mut PreviewState) {
+    state.tops.clear();
+    state.tops.reserve(state.heights.len() + 1);
+    let mut y = 0.0;
+    state.tops.push(0.0);
+    for h in &state.heights {
+        y += h;
+        state.tops.push(y);
+    }
+    state.tops_dirty = false;
+}
+
+fn blocks_in(tops: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
+    let count = tops.len().saturating_sub(1);
+    let first = tops
+        .partition_point(|&t| t <= top)
+        .saturating_sub(1)
+        .min(count);
+    let end = tops.partition_point(|&t| t < bottom).min(count);
+    first..end.max(first)
+}
+
+fn finish(state: &mut PreviewState, offset: f32, view_height: f32, shown: std::ops::Range<usize>) {
+    let count = state.tops.len().saturating_sub(1);
+    state.view_height = view_height;
+    state.offset = offset;
+    state.shown = shown;
+    state.anchor = (count > 0).then(|| {
+        let top = state
+            .tops
+            .partition_point(|&t| t <= offset)
+            .saturating_sub(1)
+            .min(count - 1);
+        (top, state.tops[top] - offset)
+    });
+}
+
+fn paint_task_box(ui: &Ui, at: Pos2, done: bool, m: &Metrics) {
+    let side = (m.row_h * 0.7).round();
+    let rect = Rect::from_min_size(pos2(at.x, at.y + (m.row_h - side) / 2.0), vec2(side, side));
+    let painter = ui.painter();
+    if done {
+        painter.rect_filled(rect, CornerRadius::same(3), accent());
+        let a = pos2(rect.left() + side * 0.22, rect.center().y);
+        let b = pos2(rect.left() + side * 0.42, rect.bottom() - side * 0.25);
+        let c = pos2(rect.right() - side * 0.2, rect.top() + side * 0.25);
+        painter.line_segment([a, b], Stroke::new(1.6, on_accent()));
+        painter.line_segment([b, c], Stroke::new(1.6, on_accent()));
+    } else {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(1.2, text_muted()),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// A text the user can select and copy, with its links: a hovered link shows where it goes
+/// (or why it won't open), a click follows it.
+fn text_label(
+    ui: &mut Ui,
+    galley: &Arc<Galley>,
+    pos: Pos2,
+    inline: Option<&Inline>,
+    source: &Source,
+) -> Option<PreviewAction> {
+    let rect = Rect::from_min_size(pos, galley.size());
+    let response = ui.put(rect, egui::Label::new(galley.clone()).selectable(true));
+    let inline = inline?;
+    if inline.links.is_empty() && inline.images.is_empty() {
+        return None;
+    }
+    let pointer = response.hover_pos()?;
+    let local = pointer - pos;
+    // Only over the text itself, not the empty end of a line.
+    if !galley
+        .rows
+        .iter()
+        .any(|row| row.rect().contains(pos2(local.x, local.y)))
+    {
+        return None;
+    }
+    let cursor = galley.cursor_from_pos(local);
+    let byte = char_to_byte(&inline.text, cursor.index.0);
+    let link = inline
+        .links
+        .iter()
+        .find(|link| (link.range.start as usize..link.range.end as usize).contains(&byte));
+    let image = inline
+        .images
+        .iter()
+        .find(|image| (image.range.start as usize..image.range.end as usize).contains(&byte));
+    if let Some(image) = image {
+        let tip = format!("Remote image not loaded: {}", image.url);
+        if link.is_none() {
+            response.clone().on_hover_text(tip);
+            return None;
+        }
+    }
+    let link = link?;
+    let target = classify(&link.url, source.path);
+    ui.ctx().set_cursor_icon(match target {
+        LinkTarget::Refused(_) => CursorIcon::NotAllowed,
+        _ => CursorIcon::PointingHand,
+    });
+    underline(
+        ui,
+        galley,
+        pos,
+        inline,
+        link.range.start as usize..link.range.end as usize,
+    );
+    let tip = link_tip(&target, &link.url, source);
+    let response = response.on_hover_text(tip);
+    response.clicked().then_some(PreviewAction::Open(target))
+}
+
+/// What a link's tooltip says: where it goes, or why it won't.
+pub fn link_tip(target: &LinkTarget, url: &str, source: &Source) -> String {
+    match target {
+        LinkTarget::Anchor(anchor) => format!("Go to #{anchor}"),
+        LinkTarget::File { path, anchor } => {
+            let at = source.rev.map_or("in the working tree".to_string(), |rev| {
+                format!("at {}", short(rev))
+            });
+            let anchor = anchor.as_ref().map_or(String::new(), |a| format!("#{a}"));
+            format!("Open {path}{anchor} {at}")
+        }
+        LinkTarget::Web(_) => format!("Open {url} in the browser"),
+        LinkTarget::Refused(reason) => reason.clone(),
+    }
+}
+
+fn short(rev: &str) -> &str {
+    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &rev[..7]
+    } else {
+        rev
+    }
+}
+
+fn char_to_byte(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Underlines the glyphs of `range` (bytes of the text) in the galley.
+fn underline(ui: &Ui, galley: &Galley, pos: Pos2, inline: &Inline, range: std::ops::Range<usize>) {
+    let first = inline.text[..range.start.min(inline.text.len())]
+        .chars()
+        .count();
+    let count = inline.text[range.start.min(inline.text.len())..range.end.min(inline.text.len())]
+        .chars()
+        .count();
+    let mut index = 0usize;
+    for row in &galley.rows {
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for glyph in &row.glyphs {
+            if index >= first && index < first + count {
+                min_x = min_x.min(glyph.pos.x);
+                max_x = max_x.max(glyph.pos.x + glyph.advance_width);
+            }
+            index += 1;
+        }
+        if row.ends_with_newline {
+            index += 1;
+        }
+        if min_x.is_finite() {
+            let y = pos.y + row.pos.y + row.size.y - 2.0;
+            ui.painter().hline(
+                pos.x + min_x..=pos.x + max_x,
+                y,
+                Stroke::new(1.0, link_color()),
+            );
+        }
+    }
+}
+
+/// A code block: its box, the code (scrolled sideways when long) and *Copy* while hovered.
+fn code_box(
+    ui: &mut Ui,
+    index: usize,
+    galley: &Arc<Galley>,
+    rect: Rect,
+    block: &Block,
+) -> Option<PreviewAction> {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), diff_code_bg());
+    let inner = rect.shrink(CODE_PAD);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    egui::ScrollArea::horizontal()
+        .id_salt(("markdown_code", index))
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(&mut child, |ui| {
+            ui.add(
+                egui::Label::new(galley.clone())
+                    .selectable(true)
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+        });
+    let hovered = ui.rect_contains_pointer(rect);
+    if !hovered {
+        return None;
+    }
+    let Kind::Code { text, .. } = &block.kind else {
+        return None;
+    };
+    let label = egui::RichText::new("Copy").font(font_small());
+    let size = vec2(
+        crate::fit::text_width(ui, "Copy", font_small()) + 14.0,
+        font_small().size + 8.0,
+    );
+    let button = Rect::from_min_size(pos2(rect.right() - size.x - 4.0, rect.top() + 4.0), size);
+    let response = ui.put(button, egui::Button::new(label));
+    let response = response.on_hover_text("Copy the code");
+    response
+        .clicked()
+        .then(|| PreviewAction::Copy(text.clone()))
+}
+
+/// An image of the repository: drawn once read, its alt text until then or if it can't be.
+fn image_block(
+    ui: &mut Ui,
+    images: &mut ImageCache,
+    source: &Source,
+    url: &str,
+    alt: &str,
+    link: Option<&str>,
+    rect: Rect,
+) -> Option<PreviewAction> {
+    let response = ui.allocate_rect(
+        rect,
+        if link.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    match images.request(ui.ctx(), source, url) {
+        ImageState::Ready { texture, .. } => {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        ImageState::Loading => {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(RADIUS), bg_tertiary());
+            ui.painter().text(
+                rect.left_center() + vec2(8.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("Loading {alt}…"),
+                FontId::proportional(body_size() * 0.9),
+                text_muted(),
+            );
+        }
+        ImageState::Failed(reason) => {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(RADIUS),
+                Stroke::new(1.0, border()),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.left_center() + vec2(8.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                if alt.is_empty() {
+                    url.to_string()
+                } else {
+                    alt.to_string()
+                },
+                FontId::proportional(body_size() * 0.9),
+                text_muted(),
+            );
+            let response = response.clone().on_hover_text(format!("{url}: {reason}"));
+            let _ = response;
+        }
+    }
+    let link = link?;
+    let target = classify(link, source.path);
+    let response = response.on_hover_text(link_tip(&target, link, source));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    response.clicked().then_some(PreviewAction::Open(target))
+}
