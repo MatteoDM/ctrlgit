@@ -23,6 +23,10 @@ process sui repository enormi) sono fatte con il piano
 [`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
 nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella sezione 2.
 
+Piano in corso: 15 punti di interfaccia segnalati da Matteo il 17/11/2026 (sidebar Repositories, edit mode, switch,
+strumenti esterni, PR e AI configurabili, posizione del grafo), in
+[`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md).
+
 ### Media priorità
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
@@ -73,7 +77,11 @@ Sicurezza e flusso:
   scrivere la descrizione di una PR, ma prima rivedere tutto l'AI di CtrlGit insieme: se i limiti
   di contesto (quanto diff si manda) hanno ancora senso con i modelli di oggi; il controllo dei
   segreti prima dell'invio, che è fondamentale; e la finestra dei conflitti risolti dall'AI, oggi
-  poco bella da usare. Nessuna funzione AI nuova finché non è deciso.
+  poco bella da usare. Nessuna funzione AI nuova finché non è deciso. Gli interruttori (AI accesa o
+  spenta, per funzione) e l'avviso prima di ogni invio sono nel piano UI del 17/11/2026, punto 15:
+  sono solo il controllo, la revisione resta qui.
+- [ ] **Diff esterno** (`git difftool`, anche `--dir-diff` di un commit): punto 12 del piano UI del
+  17/11/2026, fase 3. Si toglie da qui quando il piano lo chiude; se resta a metà, qui va quello che manca.
 
 Esclusi per scelta (15/11/2026, Matteo): **comandi personalizzati** (i task di VS Code
 vorrebbero l'ambiente di VS Code, un'altra dipendenza esterna per poco guadagno); **più
