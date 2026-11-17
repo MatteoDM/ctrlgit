@@ -23,10 +23,22 @@ process sui repository enormi) sono fatte con il piano
 [`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
 nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella sezione 2.
 
-Piano in corso: 22 punti di interfaccia segnalati da Matteo il 17/11/2026 (sidebar Repositories, edit mode, switch,
+Piano chiuso il 17/11/2026: 22 punti di interfaccia segnalati da Matteo (sidebar Repositories, edit mode, switch,
 strumenti esterni, PR e AI configurabili, posizione e selezione del grafo, copia in Compare, anteprima Markdown con
-Mermaid, icone dei file), in
-[`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md).
+Mermaid, icone dei file), tutti fatti in sette fasi, in
+[`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md). Quello che ha lasciato aperto:
+- [ ] **Prova dal vivo su Windows e macOS** delle sette fasi: lì sono passati solo clippy e i test di Linux (scala
+  dello schermo 125%/150% per l'edit mode e le icone; antivirus per il rilevamento degli strumenti esterni).
+- [ ] **Due test instabili sotto carico**, che da soli passano: `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`
+  (fase 2) ed `e2e_ci_statuses_survive_a_first_visit_to_another_repository` (fase 4, `remove_dir_all` della
+  cartella temporanea mentre un processo ci scrive).
+- [ ] **Anteprima Markdown**: un file di diversi MB compare dopo circa 430 ms (5 MB, letto in background): mostrare
+  subito l'inizio e colorare i blocchi di codice solo quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in
+  Compare; le immagini remote a richiesta (oggi mai scaricate). Solo se servono davvero.
+- [ ] **Mermaid**: i tipi oltre i 10 inclusi (mindmap, C4, sankey…) restano codice; merman pesa circa 25 MB nel
+  binario release.
+- [ ] **Icone dei file**: il salto a un file in Compare è passato da 4,2–4,6 a 4,7 ms nel benchmark, forse rumore:
+  da rimisurare.
 
 ### Media priorità
 
