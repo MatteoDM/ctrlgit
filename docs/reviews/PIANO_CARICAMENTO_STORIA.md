@@ -229,3 +229,30 @@ di 500, una lettura completa dove una pagina la chiede (come fa l'app), poi una 
 quante se ne sono caricate. Stessi hash, stessi genitori, stesso ordine, a 300 131 righe (591 pagine, 6 più
 lunghe di 500, 1 lettura completa) e a 700 054 righe (1 350 pagine, 15 più lunghe di 500, 2 letture complete).
 Il disegno del grafo dipende solo da questa sequenza di righe.
+
+## 11. Difetti trovati dopo il commit `cc6eb5a`, e un limite noto
+
+Matteo ha chiesto un test con una storia piena di date invertite. Un generatore casuale ripetibile
+(`skewed_history` in `tests/history_pages.rs`: rami lasciati aperti, merge, un terzo dei commit con la data
+prima del genitore, a distanze vicine, medie e lontane) ha trovato un difetto del commit già pushato:
+
+- **`has_more` falso con la coda nascosta.** Se la pagina si allunga fino a includere tutti i commit già letti,
+  non resta in attesa nessun commit che dica se la storia continua: `HistoryWalk::has_more` rispondeva no e il
+  grafo si fermava lì, con il resto della storia mai caricato. Con la finestra normale (2 000–10 000 commit)
+  serve una catena di coppie invertite lunga quanto la finestra; con finestra piccola (i test) capitava subito.
+  Ora `advance` legge ancora finché dopo la pagina resta almeno un commit non interno o la storia è finita
+  (`a_page_that_takes_in_everything_read_still_knows_there_are_more_commits`, che sul codice pushato fallisce).
+- Lo stesso vale se dopo la pagina restano solo gli snapshot degli stash.
+
+**Limite noto, non un difetto.** Se un figlio sta oltre la finestra rispetto al genitore già mostrato, la pagina
+che lo porta chiede una lettura completa (come prima). Nelle righe che la precedono, una lettura completa di
+tante righe quante ne ha il grafo vede già quel figlio nella sua finestra e riordina: il genitore scende sotto il
+figlio e le righe sono qualcuna di più. Quindi un refresh in quell'intervallo può spostare qualche riga in basso,
+come farebbe la rilettura quando lo scorrimento arriva al figlio. L'ordine mostrato è valido in ogni momento
+(nessun genitore sopra un figlio, controllato a ogni pagina). Nei test il confronto esatto con la lettura completa
+vale alla fine e ogni volta che la lettura completa non si allunga oltre le righe caricate; nella caccia lunga
+(`CTRLGIT_PAGES_SEEDS=25`) 2 784 confronti esatti e 510 saltati per questo motivo.
+
+Controlli dopo la correzione: `bench_history_pages` sul kernel (700 054 righe, 2 letture complete, righe uguali a
+una lettura completa), il test della UI `e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_read_draws_it`
+(1 500 commit, almeno una rilettura completa, linee uguali a quelle calcolate da zero).

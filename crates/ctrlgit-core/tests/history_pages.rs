@@ -445,6 +445,41 @@ fn a_commit_dated_before_its_parent_stays_in_the_page_of_the_parent() {
     inproc::set_enabled(true);
 }
 
+#[test]
+fn a_page_that_takes_in_everything_read_still_knows_there_are_more_commits() {
+    let _turn = turn();
+    ctrlgit_core::repo::set_history_lookahead(0);
+    let repo = TestRepo::new("swallowed");
+    repo.commit("a.txt", "root", 1_700_000_010);
+    repo.commit("a.txt", "base", 1_700_000_100);
+    repo.git(&["checkout", "-q", "-b", "skewed"]);
+    repo.commit("b.txt", "skewed child", 1_700_000_050);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("a.txt", "newest", 1_700_000_200);
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        // Git's order: newest, base, skewed child, root. The first read of two rows takes the
+        // child in with its parent, which is all it has read: the root is still to come.
+        let mut state = full_read(&repo, 2, None, None);
+        let subjects: Vec<&str> = state.rows.iter().map(|r| r.subject.as_str()).collect();
+        assert_eq!(subjects, ["newest", "skewed child", "base"]);
+        assert!(state.has_more, "the root is not shown yet");
+        let cursor = state
+            .history
+            .take()
+            .expect("a cursor while there are more rows");
+        match load_more_history(repo.root(), cursor, 5) {
+            HistoryPage::More { rows, has_more, .. } => {
+                let subjects: Vec<&str> = rows.iter().map(|r| r.subject.as_str()).collect();
+                assert_eq!(subjects, ["root"]);
+                assert!(!has_more);
+            }
+            HistoryPage::Reload => panic!("asked for a full read"),
+        }
+    }
+    inproc::set_enabled(true);
+}
+
 /// A root, a chain of three commits older than `base`, and a child of `base` dated before them:
 /// git's order has the child four commits after its parent.
 fn skew_across_commits(name: &str) -> TestRepo {
@@ -688,4 +723,298 @@ fn every_stash_is_in_the_graph_however_many_there_are() {
         }
     }
     inproc::set_enabled(true);
+}
+
+/// A small deterministic generator: the histories below must be the same on every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// `commits` commits with branches left open and merges, written with `git fast-import`. About a
+/// third of them are dated before they should be, so before their parent: by a few commits (most),
+/// by dozens, or by hundreds. Git's order lists such a commit after its parent.
+#[allow(clippy::needless_range_loop)] // `i` is the commit's number: its mark, date and message
+fn skewed_history(name: &str, seed: u64, commits: usize) -> TestRepo {
+    let repo = TestRepo::new(name);
+    let mut random = Lcg(seed);
+    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); commits + 1];
+    let mut stream = String::new();
+    for i in 1..=commits {
+        if i > 1 {
+            let first = if random_below(&mut random, 100) < 75 {
+                i - 1
+            } else {
+                i - 1 - random_below(&mut random, (i - 1).min(25))
+            };
+            parents[i].push(first);
+            if i > 2 && random_below(&mut random, 100) < 15 {
+                let second = i - 1 - random_below(&mut random, (i - 1).min(40));
+                if second != first {
+                    parents[i].push(second);
+                }
+            }
+        }
+        let skew = if random_below(&mut random, 100) < 30 {
+            let reach = match random_below(&mut random, 100) {
+                0..=69 => 5,
+                70..=94 => 60,
+                _ => 400,
+            };
+            (1 + random_below(&mut random, reach)) as i64 * 100
+                + random_below(&mut random, 100) as i64
+        } else {
+            0
+        };
+        let date = 1_700_000_000 + 100 * i as i64 - skew;
+        let message = format!("c{i}");
+        stream.push_str(&format!(
+            "commit refs/heads/scratch\nmark :{i}\ncommitter T <t@example.invalid> {date} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+        if let Some(first) = parents[i].first() {
+            stream.push_str(&format!("from :{first}\n"));
+        }
+        for merged in parents[i].iter().skip(1) {
+            stream.push_str(&format!("merge :{merged}\n"));
+        }
+        stream.push('\n');
+    }
+    // Every commit nothing builds on is a branch tip, the last one `main`.
+    let mut has_child = vec![false; commits + 1];
+    for parent in parents.iter().flatten() {
+        has_child[*parent] = true;
+    }
+    for i in (1..=commits).filter(|i| !has_child[*i]) {
+        let branch = if i == commits {
+            "main".to_string()
+        } else {
+            format!("tip{i}")
+        };
+        stream.push_str(&format!("reset refs/heads/{branch}\nfrom :{i}\n\n"));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(repo.root())
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    repo.git(&["update-ref", "-d", "refs/heads/scratch"]);
+    repo
+}
+
+fn random_below(random: &mut Lcg, n: usize) -> usize {
+    random.below(n.max(1) as u64) as usize
+}
+
+/// Parents that git's own order lists before a child of theirs.
+fn inverted_pairs(repo: &TestRepo) -> usize {
+    let listing = repo.git(&["log", "--format=%H %P", "--branches"]);
+    let lines: Vec<(&str, Vec<&str>)> = listing
+        .lines()
+        .map(|line| {
+            let mut words = line.split(' ');
+            (words.next().unwrap_or(""), words.collect())
+        })
+        .collect();
+    let position: std::collections::HashMap<&str, usize> = lines
+        .iter()
+        .enumerate()
+        .map(|(at, (hash, _))| (*hash, at))
+        .collect();
+    lines
+        .iter()
+        .enumerate()
+        .flat_map(|(at, (_, parents))| {
+            parents
+                .iter()
+                .filter_map(|p| position.get(p))
+                .filter(move |parent_at| **parent_at < at)
+        })
+        .count()
+}
+
+/// Every parent is below its children: what the graph's lanes need to be drawn.
+fn assert_parents_below_children(state: &RepoState, what: &str) {
+    let position: std::collections::HashMap<&str, usize> = state
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| (row.hash.as_str(), at))
+        .collect();
+    for (at, row) in state.rows.iter().enumerate() {
+        for parent in &row.parents {
+            if let Some(&parent_at) = position.get(parent.as_str()) {
+                assert!(
+                    parent_at > at,
+                    "{what}: {} (row {at}) is below its parent {} (row {parent_at})",
+                    row.subject,
+                    state.rows[parent_at].subject
+                );
+            }
+        }
+    }
+}
+
+/// What loading a history in pages came to.
+#[derive(Default)]
+struct Loaded {
+    /// Full reads the pages asked for.
+    reloads: usize,
+    /// Rows compared with a full read of as many.
+    compared: usize,
+    /// Comparisons left out: the full read brings up a child whose parent the pages showed long
+    /// before, further than the lookahead, and has more rows than were loaded. The page that
+    /// reaches the child asks for that full read itself.
+    full_read_ahead: usize,
+}
+
+/// The history in pages of `size` after a first read of `limit`, a full read where a page asks
+/// for one (as the app does), every row checked against a full read of as many rows now and then
+/// and at the end.
+fn load_in_pages_and_compare(
+    repo: &TestRepo,
+    limit: usize,
+    size: usize,
+    config: &CtrlGitConfig,
+    what: &str,
+) -> Loaded {
+    let mut state = full_read(repo, limit, None, None);
+    let mut loaded = Loaded::default();
+    let mut pages = 0;
+    assert_parents_below_children(&state, what);
+    while state.has_more {
+        let cursor = state
+            .history
+            .take()
+            .expect("a cursor while there are more rows");
+        match load_more_history(repo.root(), cursor, size) {
+            HistoryPage::More {
+                rows: page,
+                has_more,
+                cursor,
+            } => {
+                state.rows.extend(page);
+                state.has_more = has_more;
+                state.history = cursor;
+                pages += 1;
+                assert_parents_below_children(&state, what);
+                if pages % 4 == 0 || !state.has_more {
+                    let rows_now = state.rows.len();
+                    let paged = rows(&state);
+                    let whole = full_read_rows(repo, rows_now, None, None, config);
+                    if state.has_more && whole.0.len() != rows_now {
+                        loaded.full_read_ahead += 1;
+                        continue;
+                    }
+                    loaded.compared += 1;
+                    if paged != whole {
+                        let at = paged
+                            .0
+                            .iter()
+                            .zip(&whole.0)
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(paged.0.len().min(whole.0.len()));
+                        let subjects = |rows: &[(String, Vec<String>, String)]| {
+                            rows.iter()
+                                .skip(at.saturating_sub(3))
+                                .take(8)
+                                .map(|r| r.2.clone())
+                                .collect::<Vec<_>>()
+                        };
+                        panic!(
+                            "{what}: {rows_now} rows loaded in pages differ from a full read: {} against {} rows, has_more {} against {}, the first difference at row {at}\n  pages:     {:?}\n  full read: {:?}",
+                            paged.0.len(),
+                            whole.0.len(),
+                            paged.1,
+                            whole.1,
+                            subjects(&paged.0),
+                            subjects(&whole.0),
+                        );
+                    }
+                }
+            }
+            HistoryPage::Reload => {
+                loaded.reloads += 1;
+                state = full_read(repo, state.rows.len() + size, None, None);
+                assert_parents_below_children(&state, what);
+            }
+        }
+    }
+    loaded
+}
+
+#[test]
+fn pages_of_a_history_full_of_commits_dated_before_their_parents_are_those_of_a_full_read() {
+    let _turn = turn();
+    let config = CtrlGitConfig::default();
+    let mut asked_without_lookahead = 0;
+    let (mut compared, mut skipped) = (0, 0);
+    // `CTRLGIT_PAGES_SEEDS=<n>` runs seeds 1 to n, with more page sizes: a longer hunt.
+    let seeds: Vec<(u64, usize)> = match std::env::var("CTRLGIT_PAGES_SEEDS")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+    {
+        Some(n) => (1..=n)
+            .map(|seed| (seed, [1, 3, 7, 25, 100][seed as usize % 5]))
+            .collect(),
+        None => vec![(1, 7), (2, 25), (3, 100)],
+    };
+    for (seed, size) in seeds {
+        let repo = skewed_history(&format!("random{seed}"), seed, 400);
+        let inverted = inverted_pairs(&repo);
+        assert!(
+            inverted >= 10,
+            "seed {seed}: the history has {inverted} parents listed before a child"
+        );
+        for in_process in [true, false] {
+            inproc::set_enabled(in_process);
+            for lookahead in [0usize, 1, 8, 2_000] {
+                ctrlgit_core::repo::set_history_lookahead(lookahead);
+                let what = format!(
+                    "seed {seed}, pages of {size}, {} lookahead {lookahead}",
+                    if in_process { "in process," } else { "git," }
+                );
+                let loaded = load_in_pages_and_compare(&repo, 10, size, &config, &what);
+                compared += loaded.compared;
+                skipped += loaded.full_read_ahead;
+                if lookahead == 0 {
+                    asked_without_lookahead += loaded.reloads;
+                }
+                if lookahead == 2_000 {
+                    assert_eq!(
+                        (loaded.reloads, loaded.full_read_ahead),
+                        (0, 0),
+                        "{what}: a history read whole ahead has no child out of reach"
+                    );
+                }
+            }
+        }
+    }
+    inproc::set_enabled(true);
+    eprintln!("{compared} comparisons with a full read, {skipped} left out");
+    assert!(
+        compared > skipped,
+        "most comparisons are made: {compared} made, {skipped} left out"
+    );
+    assert!(
+        asked_without_lookahead > 0,
+        "without a lookahead the histories hold pairs that a page cannot take in"
+    );
 }

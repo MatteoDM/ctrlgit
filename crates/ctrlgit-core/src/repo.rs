@@ -785,30 +785,45 @@ impl HistoryWalk {
     fn advance(&mut self, root: &str, count: usize) -> Result<Vec<Commit>, String> {
         let shown_after = self.shown + count;
         let target = shown_after + self.internal.len() + 1;
-        let reach = target + lookahead(target);
-        if !self.exhausted && self.walked < reach {
-            let want = reach - self.walked;
-            let commits = match &mut self.source {
-                WalkSource::InProcess(walk) => walk.next(root, want)?,
-                WalkSource::Git { .. } => {
-                    let mut log_args = vec!["log".to_string(), "-z".to_string()];
-                    if self.walked > 0 {
-                        log_args.push(format!("--skip={}", self.walked));
+        let mut reach = target + lookahead(target);
+        let take = loop {
+            if !self.exhausted && self.walked < reach {
+                let want = reach - self.walked;
+                let commits = match &mut self.source {
+                    WalkSource::InProcess(walk) => walk.next(root, want)?,
+                    WalkSource::Git { .. } => {
+                        let mut log_args = vec!["log".to_string(), "-z".to_string()];
+                        if self.walked > 0 {
+                            log_args.push(format!("--skip={}", self.walked));
+                        }
+                        log_args.push(format!("--max-count={}", want));
+                        log_args.push(format!("--format={}", LOG_FORMAT));
+                        log_args.extend(self.git_args.iter().cloned());
+                        let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
+                        parse_log(
+                            &git_exec_stdin(root, &str_log_args, &self.git_stdin)
+                                .unwrap_or_default(),
+                        )
                     }
-                    log_args.push(format!("--max-count={}", want));
-                    log_args.push(format!("--format={}", LOG_FORMAT));
-                    log_args.extend(self.git_args.iter().cloned());
-                    let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
-                    parse_log(
-                        &git_exec_stdin(root, &str_log_args, &self.git_stdin).unwrap_or_default(),
-                    )
-                }
-            };
-            self.exhausted = commits.len() < want;
-            self.walked += commits.len();
-            self.pending.extend(commits);
-        }
-        let take = self.page_len(count);
+                };
+                self.exhausted = commits.len() < want;
+                self.walked += commits.len();
+                self.pending.extend(commits);
+            }
+            let take = self.page_len(count);
+            // A page that takes in everything read, or leaves only stash snapshots, leaves no
+            // commit waiting to tell whether there are more (`has_more`): read further, and look
+            // again, since a commit read now may have a parent in the page.
+            let more_waiting = self
+                .pending
+                .iter()
+                .skip(take)
+                .any(|c| !self.internal.contains(&c.hash));
+            if more_waiting || self.exhausted {
+                break take;
+            }
+            reach = self.walked + lookahead(target).max(1);
+        };
         let mut page = Vec::new();
         for commit in self.pending.drain(..take) {
             if !self.internal.contains(&commit.hash) {

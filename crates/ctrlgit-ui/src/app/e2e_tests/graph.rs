@@ -1649,6 +1649,167 @@ fn load_every_commit(d: &mut Driver, mut each: impl FnMut(&mut Driver)) {
     each(d);
 }
 
+/// `commits` commits with branches left open and merges, about a third of them dated before
+/// their parent (by a few commits, dozens or hundreds), the same history for the same `seed`.
+#[allow(clippy::needless_range_loop)] // `i` is the commit's number: its mark, date and message
+fn repo_with_many_commits_dated_before_their_parents(
+    area: &Path,
+    commits: usize,
+    seed: u64,
+) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut state = seed;
+    let mut below = |n: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as usize) % n.max(1)
+    };
+    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); commits + 1];
+    let mut stream = String::new();
+    for i in 1..=commits {
+        if i > 1 {
+            let first = if below(100) < 75 {
+                i - 1
+            } else {
+                i - 1 - below((i - 1).min(25))
+            };
+            parents[i].push(first);
+            if i > 2 && below(100) < 15 {
+                let second = i - 1 - below((i - 1).min(40));
+                if second != first {
+                    parents[i].push(second);
+                }
+            }
+        }
+        let skew = if below(100) < 30 {
+            let reach = match below(100) {
+                0..=69 => 5,
+                70..=94 => 60,
+                _ => 400,
+            };
+            (1 + below(reach)) as i64 * 100 + below(100) as i64
+        } else {
+            0
+        };
+        let date = 1_900_000_000 + 100 * i as i64 - skew;
+        let message = format!("c{i}");
+        stream.push_str(&format!(
+            "commit refs/heads/scratch\nmark :{i}\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+        if let Some(first) = parents[i].first() {
+            stream.push_str(&format!("from :{first}\n"));
+        }
+        for merged in parents[i].iter().skip(1) {
+            stream.push_str(&format!("merge :{merged}\n"));
+        }
+        stream.push('\n');
+    }
+    let mut has_child = vec![false; commits + 1];
+    for parent in parents.iter().flatten() {
+        has_child[*parent] = true;
+    }
+    for i in (1..=commits).filter(|i| !has_child[*i]) {
+        let branch = if i == commits {
+            "skew-main".to_string()
+        } else {
+            format!("tip{i}")
+        };
+        stream.push_str(&format!("reset refs/heads/{branch}\nfrom :{i}\n\n"));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["update-ref", "-d", "refs/heads/scratch"]);
+    repo
+}
+
+#[test]
+fn e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_read_draws_it() {
+    run_isolated!(
+        "e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_read_draws_it",
+        |area| {
+            // A short lookahead: the pages take in the near pairs and ask for the history again
+            // for the others, both of them on this history.
+            ctrlgit_core::repo::set_history_lookahead(8);
+            let repo = repo_with_many_commits_dated_before_their_parents(area, 1500, 5);
+            let config = CtrlGitConfig {
+                initial_load_commits: 20,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let refreshes = d.app.refresh_epoch;
+            load_every_commit(&mut d, |_| {});
+            // Both happened on this history: pages that took a child in with its parent (more
+            // rows than the commit limit asked for) and full reads for the children out of reach.
+            assert!(
+                d.app.refresh_epoch > refreshes,
+                "a child out of reach asked for the history again"
+            );
+
+            let state = d.app.repo_state.as_ref().unwrap();
+            let full = ctrlgit_core::repo::assemble_repo_state(
+                &d.app.repo_root,
+                10_000,
+                None,
+                None,
+                &CtrlGitConfig::default(),
+            )
+            .expect("read the whole history");
+            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            assert_eq!(hashes(&state.rows), hashes(&full.rows));
+            // Every parent is drawn below its children.
+            let at: std::collections::HashMap<&str, usize> = state
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.hash.as_str(), i))
+                .collect();
+            for (i, row) in state.rows.iter().enumerate() {
+                for parent in row.parents.iter().filter_map(|p| at.get(p.as_str())) {
+                    assert!(*parent > i, "{} is above its parent", row.subject);
+                }
+            }
+            let stashes = state.stashes.iter().map(|s| s.hash.clone()).collect();
+            let laid_out = crate::graph::lanes::compute_graph_lanes(
+                &state.rows,
+                state.head.as_deref(),
+                state.changes > 0,
+                &stashes,
+            );
+            assert_eq!(
+                d.app.graph_state.layouts.to_vec(),
+                laid_out,
+                "the lanes continue across the pages and the full reads"
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_a_commit_dated_before_its_parent_is_taken_in_with_the_parent_of_its_page() {
     run_isolated!(
