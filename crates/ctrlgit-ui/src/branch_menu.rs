@@ -215,42 +215,117 @@ pub fn is_ancestor(repo: &RepoState, ancestor: &str, descendant: &str) -> Option
     complete.then_some(false)
 }
 
-/// [`is_ancestor`] over `rows` looked up through `index` (each commit's row, as
-/// [`crate::graph::full_layout::FullLayout::index_of`] makes it): the same walk and answer,
-/// without a map of its own. The refresh's thread walks a history read again with the index it
-/// builds anyway, beside laying it out: 26 MB less at once on 285 000 kernel rows.
-pub fn is_ancestor_indexed(
-    rows: &[Row],
-    index: &HashMap<String, usize>,
-    ancestor: &str,
-    descendant: &str,
-) -> Option<bool> {
-    if ancestor == descendant {
-        return Some(true);
-    }
-    let mut seen = vec![false; rows.len()];
-    let mut stack = vec![descendant];
-    let mut complete = true;
-    while let Some(hash) = stack.pop() {
-        let Some(row) = index
-            .get(hash)
-            .and_then(|&i| rows.get(i).map(|row| (i, row)))
-        else {
-            complete = false;
-            continue;
+/// [`is_ancestor`]'s walk over rows looked up through an index (each commit's row, as
+/// [`crate::graph::full_layout::FullLayout::index_of`] makes it, or the graph's own), kept
+/// when it cannot answer yet so that it goes on over the rows appended later instead of
+/// walking them all again: the same answer as [`is_ancestor`] over all the rows, at each page.
+///
+/// It can go on because the rows are only appended to: a walk that left the rows at some
+/// commits explored everything else it reaches, and walking over more rows reaches those
+/// commits and what is past them, nothing more. The refresh's thread walks a history read
+/// again with the index it builds anyway, beside laying it out (26 MB less at once on 285 000
+/// kernel rows than a map of its own); the details panel goes on with the graph's index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AncestryWalk {
+    ancestor: String,
+    descendant: String,
+    /// The rows walked, by row: their number is how many rows the walk has seen.
+    seen: Vec<bool>,
+    /// The commits the walk reached that the rows walked do not hold: where it goes on.
+    missing: Vec<String>,
+    answer: Option<bool>,
+}
+
+impl AncestryWalk {
+    /// Whether `ancestor` is reachable from `descendant` through `rows`, `find` giving a
+    /// commit's row (checked against the row's hash).
+    pub fn new(
+        rows: &[Row],
+        ancestor: &str,
+        descendant: &str,
+        find: impl Fn(&str) -> Option<usize>,
+    ) -> Self {
+        let mut walk = Self {
+            ancestor: ancestor.to_string(),
+            descendant: descendant.to_string(),
+            seen: Vec::new(),
+            missing: vec![descendant.to_string()],
+            answer: None,
         };
-        let (i, row) = row;
-        if std::mem::replace(&mut seen[i], true) {
-            continue;
+        if ancestor == descendant {
+            walk.finish(true);
+        } else {
+            walk.go_on(rows, find);
         }
-        for parent in row.parents.iter() {
-            if parent == ancestor {
-                return Some(true);
+        walk
+    }
+
+    /// [`Self::new`] looking rows up through a map of them built for this walk.
+    pub fn over(rows: &[Row], ancestor: &str, descendant: &str) -> Self {
+        let index: HashMap<&str, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.hash.as_str(), i))
+            .collect();
+        Self::new(rows, ancestor, descendant, |hash| index.get(hash).copied())
+    }
+
+    /// `None` until the rows walked tell: some commits reached are past them.
+    pub fn answer(&self) -> Option<bool> {
+        self.answer
+    }
+
+    /// How many rows the walk has gone over.
+    pub fn rows_walked(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_for(&self, ancestor: &str, descendant: &str) -> bool {
+        self.ancestor == ancestor && self.descendant == descendant
+    }
+
+    /// Goes on over `rows`, the rows walked with others appended, from the commits it could
+    /// not find. Only the rows it had not reached are walked.
+    pub fn go_on(&mut self, rows: &[Row], find: impl Fn(&str) -> Option<usize>) {
+        if self.answer.is_some() {
+            return;
+        }
+        self.seen.resize(rows.len(), false);
+        let from = std::mem::take(&mut self.missing);
+        let mut stack: Vec<&str> = from.iter().map(String::as_str).collect();
+        let mut missing: Vec<&str> = Vec::new();
+        while let Some(hash) = stack.pop() {
+            let Some(i) = find(hash).filter(|&i| rows.get(i).is_some_and(|row| row.hash == hash))
+            else {
+                missing.push(hash);
+                continue;
+            };
+            if std::mem::replace(&mut self.seen[i], true) {
+                continue;
             }
-            stack.push(parent.as_str());
+            for parent in rows[i].parents.iter() {
+                if *parent == self.ancestor {
+                    self.finish(true);
+                    return;
+                }
+                stack.push(parent.as_str());
+            }
+        }
+        if missing.is_empty() {
+            self.finish(false);
+        } else {
+            missing.sort_unstable();
+            missing.dedup();
+            self.missing = missing.into_iter().map(str::to_string).collect();
         }
     }
-    complete.then_some(false)
+
+    /// The answer known: what was kept to go on is freed.
+    fn finish(&mut self, answer: bool) {
+        self.answer = Some(answer);
+        self.seen = Vec::new();
+        self.missing = Vec::new();
+    }
 }
 
 /// The local branch that tracks remote branch `remote_name` (`origin/feat`) and points elsewhere:
@@ -1452,11 +1527,101 @@ mod tests {
                 .collect();
             for ancestor in &hashes {
                 for descendant in &hashes {
+                    let walk = AncestryWalk::new(&repo.rows, ancestor, descendant, |hash| {
+                        index.get(hash).copied()
+                    });
+                    let walked = is_ancestor(&repo, ancestor, descendant);
+                    assert_eq!(walk.answer(), walked, "{ancestor} from {descendant}");
                     assert_eq!(
-                        is_ancestor_indexed(&repo.rows, &index, ancestor, descendant),
-                        is_ancestor(&repo, ancestor, descendant),
-                        "{ancestor} from {descendant}"
+                        AncestryWalk::over(&repo.rows, ancestor, descendant).answer(),
+                        walked,
+                        "{ancestor} from {descendant}, with a map of its own"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_ancestry_walk_going_on_over_each_page_appended_answers_as_walking_all_the_rows() {
+        // Histories of 120 commits loaded in pages of random sizes, with merges, parents
+        // listed before their children (clock skew), parents past every page and a commit
+        // listed again in a later page: after each page, a walk started on the first rows and
+        // gone on over each page gives what `is_ancestor` over the rows so far gives, and a
+        // walk that answered stays as it was.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..30 {
+            let count: usize = 120;
+            let mut rows: Vec<Row> = (0..count)
+                .map(|i| {
+                    let parents = (0..next(3))
+                        .map(|_| match next(20) {
+                            0 => format!("past{}", next(3)),
+                            1 => format!("c{}", i.saturating_sub(1 + next(5))),
+                            _ => format!("c{}", (i + 1 + next(30)).min(count + 2)),
+                        })
+                        .collect::<Vec<_>>();
+                    let mut row = repo().rows[0].clone();
+                    row.hash = format!("c{i}");
+                    row.parents = parents;
+                    row
+                })
+                .collect();
+            if next(2) == 0 {
+                let again = rows[next(count / 2)].clone();
+                rows.push(again);
+            }
+            let mut ends = vec![rows.len()];
+            for _ in 0..next(6) {
+                ends.push(1 + next(rows.len()));
+            }
+            ends.sort_unstable();
+            ends.dedup();
+            let hashes: Vec<String> = (0..count + 3)
+                .map(|i| format!("c{i}"))
+                .chain(["past1".to_string()])
+                .collect();
+            for _ in 0..40 {
+                let ancestor = &hashes[next(hashes.len())];
+                let descendant = &hashes[next(hashes.len())];
+                let mut walk: Option<AncestryWalk> = None;
+                for &end in &ends {
+                    let repo = RepoState {
+                        rows: rows[..end].to_vec(),
+                        ..RepoState::default()
+                    };
+                    let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+                    let find = |hash: &str| index.get(hash).copied();
+                    let before = walk.as_ref().and_then(AncestryWalk::answer);
+                    let walk = match walk.take() {
+                        Some(mut walk_on) => {
+                            walk_on.go_on(&repo.rows, find);
+                            walk.insert(walk_on)
+                        }
+                        None => {
+                            walk.insert(AncestryWalk::new(&repo.rows, ancestor, descendant, find))
+                        }
+                    };
+                    assert_eq!(
+                        walk.answer(),
+                        is_ancestor(&repo, ancestor, descendant),
+                        "{ancestor} from {descendant} over {end} rows of {ends:?}"
+                    );
+                    if before.is_some() {
+                        assert_eq!(walk.answer(), before, "an answer is kept");
+                    }
+                    assert!(walk.is_for(ancestor, descendant));
+                    if walk.answer().is_none() {
+                        assert_eq!(walk.rows_walked(), end);
+                    } else {
+                        assert_eq!(walk.rows_walked(), 0, "nothing kept once answered");
+                    }
                 }
             }
         }

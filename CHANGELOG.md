@@ -39,6 +39,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   commit is on the checked-out branch. Both now happen in the background, with the same
   result. With the graph search open, each page of commits loaded searched every loaded commit
   again (up to 100 ms a page); now only the new ones are searched, with the same matches.
+- **Loading a long history no longer stutters when the selected commit is off the checked-out
+  branch.** When it could not yet tell whether that commit is on the checked-out branch (a
+  graph search's first hit often is not), the details panel walked the whole loaded history
+  again for every page of 500 commits loaded: 85-155 ms a page past 190 000 Linux kernel
+  commits. It now goes on from where the previous page left it, over the new commits only,
+  with the same answer. Loading 300 000 kernel commits with the graph search open went from
+  174-190 frames of 100 ms or more (about 25 s in all) to none, and from 90 s to 45 s.
 
 ## [0.22.0] - 2026-11-16
 

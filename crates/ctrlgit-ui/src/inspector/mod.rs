@@ -22,9 +22,9 @@ use crate::inspector::file_tree::{
     render_working_tree_node,
 };
 use crate::theme::*;
-use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
+use ctrlgit_core::types::{CommitDetail, FileChange, RepoState, Row};
 use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub enum InspectorAction {
     SelectFile(FileChange),
@@ -224,11 +224,18 @@ pub struct InspectorState {
     pub rows_epoch: u64,
     /// Whether the commit shown is in the history of HEAD, for (commit, HEAD, `rows_epoch`), as
     /// [`crate::branch_menu::is_ancestor`] answers: finding it walks the loaded rows, 8 ms a
-    /// frame on 50 000 commits, 160 ms on 300 000. A known answer outlives a page of commits
-    /// appended ([`Self::rows_appended`]).
+    /// frame on 50 000 commits, 160 ms on 300 000. An answer outlives a page of commits
+    /// appended ([`Self::rows_appended`]): a known one stays, an unknown one goes on over the
+    /// page ([`Self::on_head_walk`]).
     pub cached_on_head: Option<(String, String, u64, Option<bool>)>,
-    /// How many times the panel walked the rows itself for [`Self::cached_on_head`] (a refresh
-    /// that reads the rows again walks them on its own thread): what the tests watch.
+    /// The walk behind an unknown [`Self::cached_on_head`], kept to go on over the rows
+    /// appended ([`Self::catch_up_on_head`]) instead of walking them all again: 85-155 ms a page
+    /// past 190 000 kernel rows, while the commit shown is not in HEAD's history (the first hit
+    /// of a graph search, say). A row's flag, 300 KB on 300 000 rows.
+    pub on_head_walk: Option<crate::branch_menu::AncestryWalk>,
+    /// How many times the panel walked the rows itself for [`Self::cached_on_head`], with a
+    /// map of the rows built for it (a refresh that reads the rows again walks them on its own
+    /// thread; a walk going on over a page uses the graph's map): what the tests watch.
     pub on_head_walks: usize,
     /// The commit message's summary or description had the keyboard last frame.
     pub message_focused: bool,
@@ -304,6 +311,7 @@ impl Default for InspectorState {
             commit_links: None,
             rows_epoch: 0,
             cached_on_head: None,
+            on_head_walk: None,
             on_head_walks: 0,
             message_focused: false,
             keys_free: true,
@@ -320,16 +328,64 @@ impl InspectorState {
     /// The rows of `rows_epoch` `from` got a page of commits appended, and are now `to`'s.
     /// Whether the commit shown is in HEAD's history, once known, stays the same: a path from
     /// HEAD through the loaded rows is still there, and a walk that ended inside them reaches
-    /// none of the rows appended. Only an answer the walk could not give (it left the loaded
-    /// rows) is found again. Otherwise each page loaded would walk the whole history again
-    /// while a commit is shown: frames of 100-160 ms past 120 000 rows of the Linux kernel.
+    /// none of the rows appended. An answer the walk could not give (it left the loaded rows)
+    /// stays unknown until its walk goes on over the page ([`Self::catch_up_on_head`]), once
+    /// the graph has the page's rows in its map. Otherwise each page loaded would walk the
+    /// whole history again while a commit is shown: frames of 100-160 ms past 120 000 rows of
+    /// the Linux kernel.
     pub fn rows_appended(&mut self, from: u64, to: u64) {
-        if let Some((_, _, epoch, answer)) = &mut self.cached_on_head
+        if let Some((hash, head, epoch, answer)) = &mut self.cached_on_head
             && *epoch == from
-            && answer.is_some()
+            && (answer.is_some()
+                || self
+                    .on_head_walk
+                    .as_ref()
+                    .is_some_and(|walk| walk.is_for(hash, head)))
         {
             *epoch = to;
         }
+    }
+
+    /// Goes on with the walk behind an unknown [`Self::cached_on_head`] over the rows of
+    /// `epoch` appended since it last walked, `index` being each of `rows`' row when the graph
+    /// has them all (otherwise a map of them is built, as a walk from the start would).
+    /// Whether the answer is now known, for the panel to be drawn again with it.
+    pub fn catch_up_on_head(
+        &mut self,
+        epoch: u64,
+        rows: &[Row],
+        index: Option<&HashMap<String, usize>>,
+    ) -> bool {
+        let Some((hash, head, cached_epoch, answer @ None)) = &mut self.cached_on_head else {
+            return false;
+        };
+        let Some(walk) = self
+            .on_head_walk
+            .as_mut()
+            .filter(|walk| walk.is_for(hash, head))
+        else {
+            return false;
+        };
+        if *cached_epoch != epoch || walk.rows_walked() >= rows.len() {
+            return false;
+        }
+        match index {
+            Some(index) => walk.go_on(rows, |hash| index.get(hash).copied()),
+            None => {
+                self.on_head_walks += 1;
+                let index: HashMap<&str, usize> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| (row.hash.as_str(), i))
+                    .collect();
+                walk.go_on(rows, |hash| index.get(hash).copied());
+            }
+        }
+        *answer = walk.answer();
+        if answer.is_some() {
+            self.on_head_walk = None;
+        }
+        answer.is_some()
     }
 
     /// Forgets the files selected in both sections of the working changes.
@@ -478,9 +534,12 @@ fn on_head(state: &mut InspectorState, repo: &RepoState, hash: &str, head: &str)
         }
         _ => {
             state.on_head_walks += 1;
-            let answer = crate::branch_menu::is_ancestor(repo, hash, head);
+            let walk = crate::branch_menu::AncestryWalk::over(&repo.rows, hash, head);
+            let answer = walk.answer();
             state.cached_on_head =
                 Some((hash.to_string(), head.to_string(), state.rows_epoch, answer));
+            // Kept to go on over the pages appended while the answer is unknown.
+            state.on_head_walk = answer.is_none().then_some(walk);
             answer != Some(false)
         }
     }
@@ -3241,7 +3300,7 @@ mod tests {
     }
 
     #[test]
-    fn whether_the_commit_is_on_head_is_kept_over_rows_appended_once_known() {
+    fn whether_the_commit_is_on_head_is_kept_or_walked_on_over_rows_appended() {
         use ctrlgit_core::types::{GraphRow, Row};
         let row = |hash: &str, parents: &[&str]| Row {
             hash: hash.into(),
@@ -3291,12 +3350,37 @@ mod tests {
         assert_eq!(on_head(&mut state, &repo, "b", "c"), walked(&repo, "b"));
 
         // Not known from the first page (the walk leaves it at `b`): shown as on HEAD until
-        // the rows tell, then found again.
+        // the rows tell. The walk goes on over the page, with the graph's map of the rows,
+        // instead of walking them all again.
+        let mut repo = first_page(&mut state);
+        assert!(on_head(&mut state, &repo, "d", "c"));
+        assert_eq!(state.on_head_walks, 1);
+        assert_eq!(
+            state.on_head_walk.as_ref().map(|walk| walk.rows_walked()),
+            Some(2),
+            "kept to go on"
+        );
+        append(&mut state, &mut repo);
+        assert!(on_head(&mut state, &repo, "d", "c"), "still unknown");
+        let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+        assert!(!state.catch_up_on_head(state.rows_epoch + 1, &repo.rows, Some(&index)));
+        assert!(state.catch_up_on_head(state.rows_epoch, &repo.rows, Some(&index)));
+        assert!(!on_head(&mut state, &repo, "d", "c"), "found by going on");
+        assert_eq!(state.cached_on_head.as_ref().unwrap().3, Some(false));
+        assert_eq!(state.on_head_walks, 1, "the rows were not walked again");
+        assert!(state.on_head_walk.is_none(), "freed once known");
+
+        // Without the graph's map (the graph was not drawn), a map of the rows is built.
         let mut repo = first_page(&mut state);
         assert!(on_head(&mut state, &repo, "d", "c"));
         append(&mut state, &mut repo);
-        assert!(!on_head(&mut state, &repo, "d", "c"), "found again");
-        assert_eq!(state.cached_on_head.as_ref().unwrap().3, Some(false));
+        assert!(state.catch_up_on_head(state.rows_epoch, &repo.rows, None));
+        assert_eq!(state.on_head_walks, 2);
+        assert!(!on_head(&mut state, &repo, "d", "c"));
+        assert!(
+            !state.catch_up_on_head(state.rows_epoch, &repo.rows, None),
+            "known"
+        );
 
         // Known not to be on HEAD once the rows hold all of HEAD's history: kept over the
         // next page.

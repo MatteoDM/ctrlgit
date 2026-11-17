@@ -12,6 +12,19 @@ impl CtrlGitApp {
         // Central View: Rebase Editor, Center-Stage Diff Viewer OR Graph Canvas
         self.render_graph_center(ui);
 
+        // Whether the commit shown is on HEAD's branch, when the rows did not tell: its walk
+        // goes on over a page appended this frame, with the map of rows the graph has just
+        // extended (the panel, drawn first, kept the answer unknown).
+        if let Some(repo) = &self.repo_state
+            && self.inspector_state.catch_up_on_head(
+                self.graph_rows_epoch,
+                &repo.rows,
+                self.graph_state.rows_index(repo),
+            )
+        {
+            ui.ctx().request_repaint();
+        }
+
         if let Some(hash) = self.blame_jump_commit.take() {
             self.editor_file_path = None;
             self.editor_file_content = None;

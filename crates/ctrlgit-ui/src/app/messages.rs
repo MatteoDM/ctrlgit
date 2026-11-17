@@ -594,9 +594,12 @@ impl CtrlGitApp {
                     self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
                     // Walked over these rows on the refresh's thread: the details panel's answer
                     // for the commit it showed, if it still shows it.
-                    if let Some((hash, head, answer)) = ahead.on_head {
+                    // Kept to go on over the pages appended while the answer is unknown.
+                    if let Some((hash, head, walk)) = ahead.on_head {
+                        let answer = walk.answer();
                         self.inspector_state.cached_on_head =
                             Some((hash, head, self.graph_rows_epoch, answer));
+                        self.inspector_state.on_head_walk = answer.is_none().then_some(walk);
                     }
                     // And the graph search's hits among them, for the query it searched.
                     self.graph_search_ahead = ahead

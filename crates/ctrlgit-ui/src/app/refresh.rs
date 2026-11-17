@@ -520,12 +520,13 @@ pub struct RefreshAhead {
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
     pub layout: Option<crate::graph::full_layout::FullLayout>,
-    /// (commit, HEAD, [`crate::branch_menu::is_ancestor`]'s answer) over the new rows, for
-    /// the commit whose details were shown when the refresh started: the details panel's
-    /// "on HEAD's branch" for those rows (`InspectorState::cached_on_head`). `None` when no
+    /// (commit, HEAD, the walk giving [`crate::branch_menu::is_ancestor`]'s answer) over the
+    /// new rows, for the commit whose details were shown when the refresh started: the details
+    /// panel's "on HEAD's branch" for those rows (`InspectorState::cached_on_head`), and the
+    /// walk to go on with over the pages appended to them while it is unknown. `None` when no
     /// commit was shown, the panel would not ask (no branch checked out, no HEAD), or the walk
     /// failed: the panel then walks itself, as for any other commit.
-    pub on_head: Option<(String, String, Option<bool>)>,
+    pub on_head: Option<(String, String, crate::branch_menu::AncestryWalk)>,
     /// (query, hits) of the graph search among the new rows, for the query searched (open,
     /// funnel off) when the refresh started: what `update_graph_search` finds for them, 80-160
     /// ms on the UI thread on 120 000-285 000 kernel rows.
@@ -557,10 +558,12 @@ pub(super) fn read_ahead(
                 .name("ctrlgit-bg-on-head".into())
                 .spawn_scoped(scope, move || {
                     repo_work::run_caught(|| {
-                        crate::branch_menu::is_ancestor_indexed(&state.rows, index, hash, head)
+                        crate::branch_menu::AncestryWalk::new(&state.rows, hash, head, |hash| {
+                            index.get(hash).copied()
+                        })
                     })
                     .ok()
-                    .map(|answer| (hash.to_string(), head.to_string(), answer))
+                    .map(|walk| (hash.to_string(), head.to_string(), walk))
                 })
                 .ok()
         });
@@ -640,11 +643,10 @@ mod tests {
         let res = full(state());
         for (shown, answer) in [("a", Some(true)), ("d", None), ("c", Some(true))] {
             let ahead = read_ahead(&res, Some(shown), None);
-            assert_eq!(
-                ahead.on_head,
-                Some((shown.to_string(), "c".to_string(), answer)),
-                "{shown}"
-            );
+            let (hash, head, walk) = ahead.on_head.as_ref().expect("walked");
+            assert_eq!((hash.as_str(), head.as_str()), (shown, "c"));
+            assert_eq!(walk.answer(), answer, "{shown}");
+            assert!(walk.is_for(shown, "c"));
             let Some((RefreshOutcome::Full(state), _)) = &res else {
                 unreachable!()
             };

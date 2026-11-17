@@ -1667,6 +1667,19 @@ impl GraphCanvasState {
         })
     }
 
+    /// Each of `repo`'s commits' row ([`Self::hash_to_idx`]), when the graph has laid out
+    /// `repo`'s rows, all of them, as [`Self::page_start`] tells. `None` from when rows are
+    /// appended or read again until the graph is next drawn.
+    pub fn rows_index(&self, repo: &RepoState) -> Option<&HashMap<String, usize>> {
+        let last = repo.rows.last()?;
+        (self.lanes.is_some()
+            && self.last_repo_root == repo.root
+            && self.last_rows_len == repo.rows.len()
+            && self.last_row_hash == last.hash
+            && self.hash_to_idx.len() == repo.rows.len())
+        .then_some(&self.hash_to_idx)
+    }
+
     pub fn update_cache(&mut self, repo: &RepoState) {
         let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
         let head_hash = repo.head.as_deref().unwrap_or("");

@@ -1755,6 +1755,90 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
     );
 }
 
+/// While a commit that is not in HEAD's history is shown and HEAD's history goes past the rows
+/// loaded, whether it is on HEAD's branch is unknown: each page appended goes on with the walk
+/// from where it left the rows, with the graph's map of the rows, instead of walking them all
+/// again. After each frame the answer is the one walking all the rows gives.
+#[test]
+fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walking_all_again() {
+    run_isolated!(
+        "e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walking_all_again",
+        |area| {
+            // Main's 1200 commits and `skewed`, off the 20th newest and dated after them all:
+            // the first row, then pages of 500 appended without reading the history again.
+            let repo = repo_with_a_commit_dated_before_its_parent(area, 1200, 1200);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.settle();
+            let shown = d
+                .app
+                .repo_state
+                .as_ref()
+                .and_then(|r| r.rows.first())
+                .filter(|row| row.subject == "skewed")
+                .map(|row| row.hash.clone())
+                .expect("skewed is the first row");
+            d.app.select_commit(shown.clone());
+            d.run_until("the commit's details", |app| {
+                app.commit_detail.as_ref().is_some_and(|c| c.hash == shown)
+            });
+            d.settle();
+            assert_eq!(
+                d.app.inspector_state.cached_on_head.as_ref().map(|c| c.3),
+                Some(None),
+                "unknown on the first rows"
+            );
+            let walks = d.app.inspector_state.on_head_walks;
+            assert!(walks > 0, "walked here for the first rows");
+
+            let refreshes = d.app.refresh_epoch;
+            let mut pages = 0;
+            let mut rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            load_every_commit(&mut d, |d| {
+                let state = d.app.repo_state.as_ref().unwrap();
+                pages += usize::from(state.rows.len() != rows);
+                rows = state.rows.len();
+                let head = state.head.clone().expect("HEAD");
+                let (hash, cached_head, epoch, answer) = d
+                    .app
+                    .inspector_state
+                    .cached_on_head
+                    .clone()
+                    .expect("an answer");
+                assert_eq!(
+                    (hash.as_str(), cached_head.as_str()),
+                    (shown.as_str(), head.as_str())
+                );
+                assert_eq!(epoch, d.app.graph_rows_epoch, "for these rows");
+                assert_eq!(
+                    answer,
+                    crate::branch_menu::is_ancestor(state, &shown, &head),
+                    "over {} rows",
+                    state.rows.len()
+                );
+            });
+            assert_eq!(d.app.refresh_epoch, refreshes, "only pages appended");
+            assert!(pages >= 2, "{pages} pages");
+            assert_eq!(
+                d.app.inspector_state.on_head_walks, walks,
+                "gone on over each page with the graph's map"
+            );
+            let state = d.app.repo_state.as_ref().unwrap();
+            assert_eq!(state.rows.len(), 1203);
+            assert_eq!(
+                d.app.inspector_state.cached_on_head.as_ref().map(|c| c.3),
+                Some(Some(false)),
+                "known once HEAD's history is all loaded"
+            );
+            assert!(d.app.inspector_state.on_head_walk.is_none());
+        }
+    );
+}
+
 /// With the graph search open, each page of commits appended is searched alone, and a history
 /// read again is searched on the refresh's thread; the hits, the commits highlighted and the
 /// one the search is on are those a search of every row gives.
