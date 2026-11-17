@@ -95,11 +95,21 @@ fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui
         vec2(18.0, 16.0),
     );
     paint_file_status(ui.painter(), badge_rect, badge);
+    let icon = crate::theme::icon_px();
+    super::file_tree::paint_file_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            pos2(row.left() + 26.0 + icon / 2.0, row.center().y),
+            crate::theme::icon_size(),
+        ),
+        &file.path,
+    );
+    let left = 26.0 + icon + 6.0;
     crate::fit::paint_path(
         ui.painter(),
-        row.left() + 26.0,
+        row.left() + left,
         row.center().y,
-        row.width() - 26.0,
+        row.width() - left,
         &file.path,
         font_small(),
         text_muted(),

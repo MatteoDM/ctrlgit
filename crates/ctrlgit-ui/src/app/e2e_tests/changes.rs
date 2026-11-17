@@ -2507,3 +2507,75 @@ fn e2e_file_menus_name_the_built_in_and_the_external_editor() {
         }
     );
 }
+
+/// Files and folders show the icon of their type (Material Icon Theme) in the Files tree and in
+/// the path lists, by exact name, extension and folder name, open and closed; the palette turns
+/// them back into the simple icons.
+#[test]
+fn e2e_files_and_folders_show_the_icon_of_their_type() {
+    run_isolated!(
+        "e2e_files_and_folders_show_the_icon_of_their_type",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::create_dir_all(repo.join("src")).expect("mkdir src");
+            fs::create_dir_all(repo.join("docs")).expect("mkdir docs");
+            fs::write(repo.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+            fs::write(repo.join("Cargo.toml"), "[package]\n").expect("write Cargo.toml");
+            fs::write(repo.join("README.md"), "# Demo\n").expect("write README.md");
+            fs::write(repo.join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
+            fs::write(repo.join("docs/guide.md"), "# Guide\n").expect("write guide.md");
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "typed files"]);
+            fs::write(repo.join("src/main.rs"), "fn main() { }\n").expect("edit main.rs");
+
+            let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
+            d.click_label("Files");
+            d.run_until("the repository files", |app| {
+                app.sidebar_state.expanded_folders.contains("src")
+            });
+            d.settle();
+            for (label, icon) in [
+                ("src", "folder-src-open"),
+                ("docs", "folder-docs-open"),
+                ("dir", "folder-open"),
+                ("main.rs", "rust"),
+                ("Cargo.toml", "toml"),
+                ("README.md", "readme"),
+                ("Dockerfile", "docker"),
+                ("guide.md", "markdown"),
+                ("a.txt", "document"),
+            ] {
+                assert_eq!(d.file_icon_of(label), Some(icon), "{label}");
+            }
+            d.app.sidebar_state.expanded_folders.remove("src");
+            d.settle();
+            assert_eq!(d.file_icon_of("src"), Some("folder-src"), "closed");
+
+            // The path list of the working changes: the icon between the badge and the path.
+            d.click_label("Changes");
+            d.run_until("the edit of src/main.rs", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "src/main.rs"))
+            });
+            d.settle();
+            assert_eq!(d.file_icon_of("main.rs"), Some("rust"));
+
+            // Back to the simple icons, saved in the settings.
+            d.app
+                .execute_palette_command(PaletteCommand::ToggleMaterialFileIcons);
+            d.settle();
+            assert!(!d.app.config.material_file_icons);
+            assert!(!ctrlgit_core::config::load_config().material_file_icons);
+            assert_eq!(d.file_icon_of("main.rs"), None);
+            assert!(
+                d.icons.iter().all(|icon| icon.file_icon.is_none()),
+                "no Material icon is drawn"
+            );
+            d.app
+                .execute_palette_command(PaletteCommand::ToggleMaterialFileIcons);
+            d.settle();
+            assert_eq!(d.file_icon_of("main.rs"), Some("rust"));
+        }
+    );
+}

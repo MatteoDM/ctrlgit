@@ -158,6 +158,7 @@ ctrlgit/
         │   ├── external.rs       # Opens folders, files and links with the system's program, on a thread
         │   ├── external_editor.rs # A file's menu: Edit in CtrlGit, Open in <the external editor>, Open in Diff Tool, the external merge tool
         │   ├── tool_probe.rs     # Which external tools are installed and what a command runs: looked up on a thread, cached
+        │   ├── file_icons/       # File and folder icons by type (Material Icon Theme subset), rasterized once per size into an atlas
         │   ├── fit.rs            # Text that fits: shortened names, chips, controls first
         │   ├── graph/
         │   │   ├── canvas.rs     # GPU painter, Branch / Tag column, column splitters
@@ -524,6 +525,17 @@ A comparison can change thousands of files, so the tab costs what is on screen:
   `install_icon_font` puts the font after the text font in the proportional family (it also maps
   a-z) and last in the monospace one. `paint_file_status` draws a file's git status (M, A, D, R,
   ?, C) as a tinted square with a symbol; use it for every file list.
+- **File and folder icons** (`file_icons/`): every tree and list of files draws its icons with
+  `inspector::file_tree::paint_file_icon` and `paint_folder_icon`, nothing else. With
+  `ctrlgit.ui.materialFileIcons` on they draw a subset of Material Icon Theme (MIT, the SVGs in
+  `assets/material-icons/`); `table.rs`, written by `scripts/material_icons.py` from the theme's
+  npm package, lists the SVGs and the theme's own mapping from exact file names, extensions and
+  folder names, sorted in lower case: a row costs a binary search per dot of its name, without
+  allocating. An icon is rasterized with `resvg` the first time it is drawn at a pixel size, into
+  a cell of that size's atlas (16×16 cells a page, at most 4 sizes kept; a scale change drops them
+  all), and drawn as one textured rectangle on whole pixels; a light theme takes the `_light`
+  variants. The cache is per thread and per `egui::Context`. Off, the Phosphor file glyph colored
+  by extension and one folder glyph.
 - **Icons in labels**: a menu item, button or status that starts with an icon writes the
   Phosphor glyph as an escape in its text (`"\u{E4A6} Delete Branch"`, the codes are those of
   `Codicon::glyph`, or any Phosphor icon's), never an emoji: emoji come from another font, with

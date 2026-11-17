@@ -9,6 +9,7 @@ pub mod console;
 pub mod dialog;
 pub mod external;
 pub mod external_editor;
+pub mod file_icons;
 pub mod fit;
 pub mod graph;
 pub mod icons;

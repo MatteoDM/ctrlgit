@@ -838,6 +838,7 @@ impl CtrlGitApp {
             pull_requests_auto: self.config.pull_requests_auto_load,
             ai_enabled: self.config.ai.enabled,
             ai_ask: self.config.ai.ask_before_sending,
+            material_file_icons: self.config.material_file_icons,
             ai_commit_off: self
                 .config
                 .ai
@@ -1319,6 +1320,15 @@ impl CtrlGitApp {
                     "CtrlGit asks before sending anything to the AI"
                 } else {
                     "CtrlGit sends to the AI without asking, unless a secret may be in it"
+                });
+            }
+            PaletteCommand::ToggleMaterialFileIcons => {
+                self.config.material_file_icons = !self.config.material_file_icons;
+                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.set_status(if self.config.material_file_icons {
+                    "Files and folders show icons by type"
+                } else {
+                    "Files and folders show the simple icons"
                 });
             }
             PaletteCommand::OpenShortcuts => {

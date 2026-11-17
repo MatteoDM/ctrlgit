@@ -13,6 +13,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **File and folder icons by type**, in the style of VS Code's Material Icon Theme: Rust,
+  Python, TypeScript, `Cargo.toml`, `package.json`, `Dockerfile`, `README.md`, `.gitignore`…
+  (195 file icons, picked by the file's exact name, then its longest extension) and folders by
+  name (`src`, `tests`, `docs`, `.github`, `node_modules`, `target`, `build`, `assets`… 92 kinds),
+  open and closed. They show in every tree and list of files: **Files**, the working changes,
+  a commit's or a stash's files, Compare, blame, the conflicts of a merge or a rebase, and the
+  palette's file search; the lists of paths now show the file's icon between its status and its
+  path. A light theme gets the light variants. *Settings → Appearance → Material file and folder
+  icons* (`ctrlgit.ui.materialFileIcons`, on by default) or *Preferences: Toggle Material File and
+  Folder Icons* goes back to the single file icon colored by extension and the single folder.
 - **Markdown preview.** A `.md` file opened from **Files**, from a commit's or the working
   changes' file menu (*Open Markdown Preview*), or from the eye in the header of its diff, reads
   as a page: the *Preview / Source* switch in its header, `Ctrl+Shift+V` and *View: Toggle

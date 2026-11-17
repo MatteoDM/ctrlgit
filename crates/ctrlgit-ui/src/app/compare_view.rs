@@ -2893,22 +2893,18 @@ fn paint_folder_row(
             text_muted()
         },
     );
-    paint_codicon(
+    crate::inspector::file_tree::paint_folder_icon(
         ui.painter(),
         Rect::from_center_size(
             pos2(left + 24.0, row_rect.center().y),
             crate::theme::icon_size(),
         ),
-        if open {
-            Codicon::FolderOpen
-        } else {
-            Codicon::Folder
-        },
-        adapt(egui::Color32::from_rgb(220, 180, 100)),
+        name,
+        open,
     );
     crate::fit::paint_name_and_suffix(
         ui.painter(),
-        left + 36.0,
+        crate::inspector::file_tree::after_icon(left + 24.0),
         row_rect.center().y,
         row_rect.right().min(ui.clip_rect().right()) - 6.0,
         name,
@@ -2950,18 +2946,16 @@ fn paint_file_row(
         ),
         status,
     );
+    let icon_center = left + 24.0 + crate::theme::icon_px() / 2.0;
     crate::inspector::file_tree::paint_file_icon(
         ui.painter(),
-        Rect::from_min_size(
-            pos2(
-                left + 24.0,
-                row_rect.center().y - crate::theme::icon_px() / 2.0,
-            ),
+        Rect::from_center_size(
+            pos2(icon_center, row_rect.center().y),
             crate::theme::icon_size(),
         ),
         name,
     );
-    let text_left = left + 42.0;
+    let text_left = crate::inspector::file_tree::after_icon(icon_center);
     let text_clip = ui
         .painter()
         .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(

@@ -119,6 +119,8 @@ pub struct PaletteContext {
     /// be asked for.
     pub ai_enabled: bool,
     pub ai_ask: bool,
+    /// `ctrlgit.ui.materialFileIcons`.
+    pub material_file_icons: bool,
     pub ai_commit_off: Option<&'static str>,
     /// A diff of a file whose two sides the diff tool can compare is on screen.
     pub diff_tool_file: bool,
@@ -262,6 +264,7 @@ pub enum PaletteCommand {
     OpenExternalToolsSettings,
     OpenDiffSettings,
     ToggleMermaidDiagrams,
+    ToggleMaterialFileIcons,
     OpenFileInDiffTool,
     OpenCommitInDiffTool,
     OpenConflictInMergeTool,
@@ -408,6 +411,7 @@ impl PaletteCommand {
         PaletteCommand::OpenAiSettings,
         PaletteCommand::ToggleAi,
         PaletteCommand::ToggleAiAskBeforeSending,
+        PaletteCommand::ToggleMaterialFileIcons,
         PaletteCommand::OpenExternalToolsSettings,
         PaletteCommand::OpenDiffSettings,
         PaletteCommand::TogglePullRequests,
@@ -602,6 +606,9 @@ impl PaletteCommand {
                 "Preferences: External Tools (Editor, Diff Tool, Merge Tool)"
             }
             PaletteCommand::OpenDiffSettings => "Preferences: Diff, Blame and Markdown Preview",
+            PaletteCommand::ToggleMaterialFileIcons => {
+                "Preferences: Toggle Material File and Folder Icons"
+            }
             PaletteCommand::ToggleMermaidDiagrams => {
                 "View: Toggle Mermaid Diagrams in the Markdown Preview"
             }
@@ -713,6 +720,7 @@ impl PaletteCommand {
                 | OpenAiSettings
                 | ToggleAi
                 | ToggleAiAskBeforeSending
+                | ToggleMaterialFileIcons
                 | OpenExternalToolsSettings
                 | OpenDiffSettings
                 | TogglePullRequests
@@ -911,6 +919,7 @@ impl PaletteCommand {
             PaletteCommand::TogglePullRequestsAutoLoad => Some(c.pull_requests_auto),
             PaletteCommand::ToggleAi => Some(c.ai_enabled),
             PaletteCommand::ToggleAiAskBeforeSending => Some(c.ai_ask),
+            PaletteCommand::ToggleMaterialFileIcons => Some(c.material_file_icons),
             PaletteCommand::ToggleFirstParent => Some(c.first_parent),
             PaletteCommand::ToggleRepositoriesView => Some(c.repositories_view),
             _ => None,
@@ -986,6 +995,7 @@ impl PaletteCommand {
             ToggleAi => Codicon::Edit,
             OpenExternalToolsSettings | OpenDiffSettings => Codicon::Settings,
             ToggleMermaidDiagrams => Codicon::ListTree,
+            ToggleMaterialFileIcons => Codicon::File,
             OpenFileInDiffTool | OpenCommitInDiffTool => Codicon::DiffSplit,
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
@@ -1509,7 +1519,11 @@ impl CommandPaletteModal {
                                 );
                             } else {
                                 let file_path = &self.matching_files[idx];
-                                paint_codicon(ui.painter(), icon_rect, Codicon::File, icon_color);
+                                crate::inspector::file_tree::paint_file_icon(
+                                    ui.painter(),
+                                    icon_rect,
+                                    file_path,
+                                );
                                 // Split into basename and directory
                                 let path_obj = Path::new(file_path);
                                 let basename = path_obj
@@ -1745,6 +1759,7 @@ mod tests {
             pull_requests_auto: true,
             ai_enabled: true,
             ai_ask: true,
+            material_file_icons: true,
             ai_commit_off: None,
             diff_tool_file: true,
             commit_shown: true,

@@ -70,6 +70,7 @@ impl CtrlGitApp {
             self.config.editor_tab_size,
         );
         crate::theme::set_pixels_per_point(ctx.pixels_per_point());
+        crate::file_icons::set_material(self.config.material_file_icons);
         crate::theme::set_ui_font_size(ctx, self.config.ui_font_size);
         let theme = resolve_config_theme(&self.config);
         if self.applied_theme != Some(theme) {

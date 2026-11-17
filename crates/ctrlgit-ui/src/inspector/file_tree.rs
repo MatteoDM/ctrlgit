@@ -454,10 +454,10 @@ pub fn render_repo_tree_node_actions(
                 pos2(row_rect.left() + indent + 24.0, row_rect.center().y),
                 crate::theme::icon_size(),
             );
-            paint_folder_icon(ui.painter(), folder_rect, is_open);
+            paint_folder_icon(ui.painter(), folder_rect, name, is_open);
 
             // Folder name
-            let name_left = row_rect.left() + indent + 36.0;
+            let name_left = after_icon(row_rect.left() + indent + 24.0);
             let text_color = if resp.hovered() {
                 text_bright()
             } else {
@@ -528,7 +528,7 @@ pub fn render_repo_tree_node_actions(
             } else {
                 text_primary()
             };
-            let text_left = row_rect.left() + indent + 36.0;
+            let text_left = after_icon(row_rect.left() + indent + 24.0);
             let text_clip =
                 ui.painter()
                     .with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
@@ -610,7 +610,24 @@ pub fn render_repo_tree_node_actions(
     selected
 }
 
-fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
+/// Where a row's name starts after an icon centred at `icon_center`: the icon grows with the
+/// interface's font, the gap stays.
+pub(crate) fn after_icon(icon_center: f32) -> f32 {
+    icon_center + crate::theme::icon_px() / 2.0 + 6.0
+}
+
+/// The icon of a folder row, open or closed, in every tree of files: by the folder's name with
+/// the Material icons (`file_icons`), otherwise one yellow folder.
+pub(crate) fn paint_folder_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    name: &str,
+    is_open: bool,
+) {
+    if crate::file_icons::material() {
+        crate::file_icons::paint(painter, rect, crate::file_icons::for_folder(name, is_open));
+        return;
+    }
     let folder_color = adapt(Color32::from_rgb(220, 180, 100));
     paint_codicon(
         painter,
@@ -624,7 +641,13 @@ fn paint_folder_icon(painter: &egui::Painter, rect: egui::Rect, is_open: bool) {
     );
 }
 
+/// The icon of a file row in every tree and list of files: by the file's name with the Material
+/// icons (`file_icons`), otherwise one file icon colored by extension. `filename` may be a path.
 pub(crate) fn paint_file_icon(painter: &egui::Painter, rect: egui::Rect, filename: &str) {
+    if crate::file_icons::material() {
+        crate::file_icons::paint(painter, rect, crate::file_icons::for_file(filename));
+        return;
+    }
     let ext = filename.rsplit('.').next().unwrap_or("");
     let icon_color = adapt(match ext {
         "rs" => Color32::from_rgb(222, 106, 54),
@@ -885,7 +908,7 @@ pub fn render_commit_tree_node(
                         pos2(row_rect.left(), row_rect.center().y - 7.0),
                         vec2(16.0, 14.0),
                     );
-                    paint_folder_icon(ui.painter(), icon_rect, is_open);
+                    paint_folder_icon(ui.painter(), icon_rect, name, is_open);
                     crate::fit::paint_name_and_suffix(
                         ui.painter(),
                         row_rect.left() + 20.0,
@@ -981,11 +1004,9 @@ pub fn render_commit_tree_node(
             paint_file_status(ui.painter(), s_rect, &file.status);
 
             // File icon
-            let f_rect = Rect::from_min_size(
-                pos2(
-                    row_rect.left() + 24.0,
-                    row_rect.center().y - crate::theme::icon_px() / 2.0,
-                ),
+            let icon_center = row_rect.left() + 24.0 + crate::theme::icon_px() / 2.0;
+            let f_rect = Rect::from_center_size(
+                pos2(icon_center, row_rect.center().y),
                 crate::theme::icon_size(),
             );
             paint_file_icon(ui.painter(), f_rect, name);
@@ -997,12 +1018,12 @@ pub fn render_commit_tree_node(
                 text_primary()
             };
             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                pos2(row_rect.left() + 42.0, row_rect.top()),
+                pos2(after_icon(icon_center), row_rect.top()),
                 row_rect.max,
             ));
             crate::fit::paint_elided_clipped(
                 &text_clip,
-                pos2(row_rect.left() + 42.0, row_rect.center().y),
+                pos2(after_icon(icon_center), row_rect.center().y),
                 name,
                 font_small(),
                 text_color,
@@ -1091,7 +1112,7 @@ pub fn render_working_tree_node(
                         pos2(row_rect.left(), row_rect.center().y - 7.0),
                         vec2(16.0, 14.0),
                     );
-                    paint_folder_icon(ui.painter(), icon_rect, is_open);
+                    paint_folder_icon(ui.painter(), icon_rect, name, is_open);
                     crate::fit::paint_name_and_suffix(
                         ui.painter(),
                         row_rect.left() + 20.0,
@@ -1460,11 +1481,9 @@ pub fn render_working_tree_node(
             paint_file_status(ui.painter(), s_rect, &file.status);
 
             // File icon
-            let f_rect = Rect::from_min_size(
-                pos2(
-                    row_rect.left() + 24.0,
-                    row_rect.center().y - crate::theme::icon_px() / 2.0,
-                ),
+            let icon_center = row_rect.left() + 24.0 + crate::theme::icon_px() / 2.0;
+            let f_rect = Rect::from_center_size(
+                pos2(icon_center, row_rect.center().y),
                 crate::theme::icon_size(),
             );
             paint_file_icon(ui.painter(), f_rect, name);
@@ -1472,12 +1491,12 @@ pub fn render_working_tree_node(
             // File name text
             let text_right_margin = if is_staged { 24.0 } else { 44.0 };
             let text_clip = ui.painter().with_clip_rect(Rect::from_min_max(
-                pos2(row_rect.left() + 42.0, row_rect.top()),
+                pos2(after_icon(icon_center), row_rect.top()),
                 pos2(row_rect.right() - text_right_margin, row_rect.bottom()),
             ));
             crate::fit::paint_elided_clipped(
                 &text_clip,
-                pos2(row_rect.left() + 42.0, row_rect.center().y),
+                pos2(after_icon(icon_center), row_rect.center().y),
                 name,
                 font_small(),
                 if is_selected {

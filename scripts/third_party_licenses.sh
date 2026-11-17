@@ -49,4 +49,23 @@ fi
     cat "$file"
   done
 } >> "$out"
+
+# The file and folder icons (crates/ctrlgit-ui/assets/material-icons) are SVGs of Material Icon
+# Theme, copied by scripts/material_icons.py: data, not a crate, so cargo-about does not see them.
+material_license=$root/crates/ctrlgit-ui/assets/material-icons/LICENSE
+material_version=$(sed -n 's/.*from material-icon-theme \([0-9.]*\) (MIT).*/\1/p' \
+  "$root/crates/ctrlgit-ui/src/file_icons/table.rs")
+if [ ! -f "$material_license" ] || [ -z "$material_version" ]; then
+  echo "the Material Icon Theme license or version is missing: run scripts/material_icons.py" >&2
+  exit 1
+fi
+{
+  printf '\n================================================================================\n'
+  printf 'Material Icon Theme %s: file and folder icons\n' "$material_version"
+  printf 'https://github.com/material-extensions/vscode-material-icon-theme\n'
+  printf '================================================================================\n'
+  cat "$material_license"
+  printf '\nThe logos among these icons are trademarks of their owners, shown only to tell what\n'
+  printf 'kind of file a file is.\n'
+} >> "$out"
 echo "wrote $out"

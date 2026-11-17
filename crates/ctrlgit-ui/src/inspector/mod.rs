@@ -3080,6 +3080,17 @@ fn paint_row_path(
     file: &FileChange,
     is_selected: bool,
 ) {
+    // The file's icon, then its path.
+    let icon = crate::theme::icon_px();
+    file_tree::paint_file_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            pos2(row_rect.left() + left + icon / 2.0, row_rect.center().y),
+            crate::theme::icon_size(),
+        ),
+        &file.path,
+    );
+    let left = left + icon + 6.0;
     let path = file.display_path();
     let shortened = crate::fit::paint_path(
         ui.painter(),

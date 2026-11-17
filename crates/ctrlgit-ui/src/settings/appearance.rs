@@ -64,7 +64,18 @@ pub(super) fn render_appearance_section(
     if matches_filter(
         filter,
         &[
-            "theme", "dark", "light", "palette", "colors", "custom", "preset", "lane",
+            "theme",
+            "dark",
+            "light",
+            "palette",
+            "colors",
+            "custom",
+            "preset",
+            "lane",
+            "icons",
+            "file icons",
+            "folder",
+            "material",
         ],
     ) {
         card_frame(
@@ -74,6 +85,13 @@ pub(super) fn render_appearance_section(
             |ui| {
                 changed |= crate::theme_picker::render_theme_picker(ui, config);
                 ui.add_space(8.0);
+                changed |= setting_toggle_row(
+                    ui,
+                    "Material file and folder icons",
+                    "Icons by file type and folder name (src, tests, docs…), in the style of VS Code's Material Icon Theme; off, one file icon colored by extension and one folder icon",
+                    &mut config.material_file_icons,
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("Graph lanes")

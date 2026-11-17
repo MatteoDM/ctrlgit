@@ -112,11 +112,13 @@ fn fixture_repo(area: &Path) -> PathBuf {
     canonical_path(&repo).expect("canonicalize fixture repository")
 }
 
-/// An icon drawn on the last frame: its glyph and where.
+/// An icon drawn on the last frame: its glyph and where. A Material file or folder icon
+/// (`file_icons`) is a picture, not a glyph: its glyph is `\0` and `file_icon` names it.
 #[derive(Clone, Debug)]
 struct IconHit {
     glyph: char,
     center: Pos2,
+    file_icon: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -149,6 +151,7 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
                 icons.extend(text.galley.job.text.chars().map(|glyph| IconHit {
                     glyph,
                     center: text.visual_bounding_rect().center(),
+                    file_icon: None,
                 }));
             }
         }
@@ -188,6 +191,24 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
         Shape::Vec(shapes) => {
             for shape in shapes {
                 collect_texts(shape, clip, out, icons);
+            }
+        }
+        Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
+            let bounds = mesh.calc_bounds();
+            let uv_min = mesh
+                .vertices
+                .iter()
+                .map(|vertex| vertex.uv)
+                .reduce(|a, b| a.min(b))
+                .unwrap_or_default();
+            if clip.intersects(bounds)
+                && let Some(name) = crate::file_icons::drawn_icon(mesh.texture_id, uv_min)
+            {
+                icons.push(IconHit {
+                    glyph: '\0',
+                    center: bounds.center(),
+                    file_icon: Some(name),
+                });
             }
         }
         _ => {}
@@ -729,6 +750,26 @@ impl Driver {
                 .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
         };
         text_problems(self.texts.iter().filter(is_new), &self.inputs)
+    }
+
+    /// The Material file or folder icon drawn on the last frame closest to the left of the
+    /// text `label` and on its row (the leftmost such text: the sidebar's before the inspector's).
+    /// A path list draws the folders apart from the name: `label` is the name.
+    fn file_icon_of(&self, label: &str) -> Option<&'static str> {
+        let text = self
+            .texts
+            .iter()
+            .filter(|hit| hit.text == label && hit.clip.contains(hit.center))
+            .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))?;
+        self.icons
+            .iter()
+            .filter(|icon| {
+                (icon.center.y - text.center.y).abs() < 6.0
+                    && icon.center.x < text.rect.left()
+                    && icon.center.x > text.rect.left() - 120.0
+            })
+            .max_by(|a, b| a.center.x.total_cmp(&b.center.x))
+            .and_then(|icon| icon.file_icon)
     }
 
     /// Whether the icon `glyph` is drawn inside `area` on the last frame.

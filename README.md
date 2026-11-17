@@ -54,6 +54,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
   - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and a *Collapse All* / *Expand All Folders* button in the header of a commit's, a comparison's and the working changes' files.
+- **File and Folder Icons by Type**: in the style of VS Code's Material Icon Theme, in every tree and list of files — files by name and extension (`Cargo.toml`, `package.json`, `Dockerfile`, `.rs`, `.ts`…), folders by name (`src`, `tests`, `docs`, `.github`…) open and closed, with light variants in light themes; one switch in *Settings → Appearance* brings back the simple icons.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch, as in GitKraken.
 - **Markdown Preview**: a `.md` file reads as a page (*Preview / Source* in its header, `Ctrl + Shift + V`), in the theme's colours: headings, lists and task lists, tables, quotes and GitHub's alerts, code in its syntax colours, the repository's images and Mermaid diagrams (drawn in Rust, no browser). Its links open files of the same revision, anchors go to their heading, web pages open in the browser; any other scheme (`file:`, `javascript:`…) and remote images are never opened.
 - **File Blame Tab**: Line-by-line blame viewer displaying author, date, commit SHA, and quick navigation to ancestral commits.
@@ -380,6 +381,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.graph.branchLabelColors": true,
   "ctrlgit.diff.style": "unified",
   "ctrlgit.files.treeView": true,
+  "ctrlgit.ui.materialFileIcons": true,
   "ctrlgit.diff.wordWrap": false,
   "ctrlgit.markdown.mermaidDiagrams": true,
   "ctrlgit.diff.ignoreTrimWhitespace": false,

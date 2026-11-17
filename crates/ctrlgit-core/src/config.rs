@@ -766,6 +766,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.files.treeView", default = "default_true")]
     pub files_tree_view: bool,
 
+    /// File and folder icons by type, in the style of VS Code's Material Icon Theme; off, one
+    /// file icon colored by extension and one folder icon.
+    #[serde(rename = "ctrlgit.ui.materialFileIcons", default = "default_true")]
+    pub material_file_icons: bool,
+
     /// Wrap long lines in the diff and file views instead of scrolling sideways.
     #[serde(rename = "ctrlgit.diff.wordWrap", default = "default_false")]
     pub diff_word_wrap: bool,
@@ -1545,6 +1550,7 @@ impl Default for AppConfig {
             flow_diff_collapse_unchanged: default_true(),
             diff_style: default_diff_style(),
             files_tree_view: default_true(),
+            material_file_icons: default_true(),
             diff_word_wrap: default_false(),
             markdown_mermaid_diagrams: default_true(),
             diff_ignore_trim_whitespace: default_false(),
@@ -2138,6 +2144,22 @@ mod tests {
             "{saved}"
         );
         assert!(saved.contains(r#""ctrlgit.diffTool.command":"meld $LOCAL $REMOTE""#));
+    }
+
+    #[test]
+    fn older_config_files_get_the_material_file_icons_and_keep_them_off_when_turned_off() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
+        assert!(config.material_file_icons);
+        assert!(AppConfig::default().material_file_icons);
+        let off: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.materialFileIcons":false}"#).unwrap();
+        assert!(!off.material_file_icons);
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            saved.contains(r#""ctrlgit.ui.materialFileIcons":false"#),
+            "{saved}"
+        );
     }
 
     #[test]
