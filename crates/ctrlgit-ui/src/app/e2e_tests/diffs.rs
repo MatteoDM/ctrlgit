@@ -2970,3 +2970,180 @@ fn e2e_ctrl_f_finds_in_the_file_edited_in_compare() {
         find_in_the_editor(&mut d, "a.txt");
     });
 }
+
+/// The edit mode opens where the view of the file was, and the view comes back where the
+/// editor left it: the same line at the top, as far into it, the same sideways scroll, and the
+/// text at the same place on the screen (the same gutter, margins and row height). The same
+/// from the diff (its pencil) and back.
+#[test]
+fn e2e_the_edit_mode_keeps_the_line_at_the_top_and_the_sideways_scroll() {
+    run_isolated!(
+        "e2e_the_edit_mode_keeps_the_line_at_the_top_and_the_sideways_scroll",
+        |area| {
+            use crate::inspector::code_view::ScrollSpot;
+            let repo = fixture_repo(area);
+            let text: String = (1..=300)
+                .map(|l| {
+                    if l % 10 == 0 {
+                        format!("line {l:04} {}\n", "wide text ".repeat(40))
+                    } else {
+                        format!("line {l:04}\n")
+                    }
+                })
+                .collect();
+            fs::write(repo.join("long.txt"), &text).expect("write long.txt");
+            git(&repo, &["add", "long.txt"]);
+            git(&repo, &["commit", "-qm", "long"]);
+            fs::write(
+                repo.join("long.txt"),
+                text.replace("line 0151\n", "line 0151 changed\n"),
+            )
+            .expect("edit long.txt");
+
+            let mut d = Driver::open(&repo);
+            let wheel = |d: &mut Driver, over: Pos2, delta: Vec2| {
+                d.step(vec![Event::PointerMoved(over)]);
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                d.settle_until_still();
+            };
+            let row_h = crate::theme::file_row_height();
+            // Where line `n` is drawn: the middle of its row, and where its text starts.
+            let in_view = |d: &Driver, n: usize| {
+                let start = format!("line {n:04}");
+                d.texts
+                    .iter()
+                    .find(|hit| hit.text.starts_with(&start) && !hit.text.contains('\n'))
+                    .map(|hit| (hit.center.y, hit.rect.left()))
+                    .unwrap_or_else(|| panic!("line {n} not drawn in the view"))
+            };
+            let in_editor = |d: &Driver, n: usize| {
+                let hit = d
+                    .texts
+                    .iter()
+                    .find(|hit| hit.text.starts_with("line 0001\nline 0002"))
+                    .expect("the editor's text");
+                (
+                    hit.rect.top() + (n - 1) as f32 * row_h + row_h * 0.5,
+                    hit.rect.left(),
+                )
+            };
+            let same = |a: (f32, f32), b: (f32, f32), what: &str| {
+                assert!(
+                    (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0,
+                    "{what}: {a:?} against {b:?}"
+                );
+            };
+            let close = |a: ScrollSpot, b: ScrollSpot, what: &str| {
+                assert!(
+                    a.line == b.line && (a.into - b.into).abs() < 1.0 && (a.x - b.x).abs() < 1.0,
+                    "{what}: {a:?} against {b:?}"
+                );
+            };
+
+            // The file's view, scrolled down and sideways.
+            d.app.open_editor_file("long.txt".into());
+            d.settle_until_still();
+            let over = in_view(&d, 3);
+            let over = pos2(over.1 + 200.0, over.0);
+            wheel(&mut d, over, vec2(0.0, -1500.0));
+            wheel(&mut d, over, vec2(-120.0, 0.0));
+            let viewed = d.app.editor_view.scrolled.expect("the view's scroll");
+            assert!(viewed.line > 30 && viewed.x > 50.0, "{viewed:?}");
+            let probe = viewed.line + 4;
+            let drawn = in_view(&d, probe);
+
+            // The editor: the same line at the top, the same text at the same place.
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(d.app.editor_edit_mode);
+            let editing = d.app.editors["long.txt"]
+                .spot()
+                .expect("the editor's scroll");
+            close(editing, viewed, "the editor opens where the view was");
+            same(
+                in_editor(&d, probe),
+                drawn,
+                "the line drawn where the view drew it",
+            );
+
+            // Scrolled in the editor, back to the view: where the editor left it.
+            wheel(&mut d, over, vec2(0.0, -700.0));
+            wheel(&mut d, over, vec2(-60.0, 0.0));
+            let left = d.app.editors["long.txt"]
+                .spot()
+                .expect("the editor's scroll");
+            assert!(left.line > viewed.line && left.x > viewed.x, "{left:?}");
+            let probe = left.line + 4;
+            let drawn = in_editor(&d, probe);
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(!d.app.editor_edit_mode);
+            let back = d.app.editor_view.scrolled.expect("the view's scroll");
+            close(
+                back,
+                left,
+                "the view comes back where the editor left the file",
+            );
+            same(
+                in_view(&d, probe),
+                drawn,
+                "the line drawn where the editor drew it",
+            );
+
+            // The diff's pencil: the editor opens at the diff's line, and back.
+            d.click_label("Close Editor (Esc)");
+            d.settle_until_still();
+            assert!(d.app.editor_file_path.is_none(), "{:?}", d.visible_labels());
+            d.app.config.flow_diff_collapse_unchanged = false;
+            d.click_label("long.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("changed"))
+            });
+            d.settle_until_still();
+            wheel(&mut d, over, vec2(0.0, -2400.0));
+            let at = d
+                .app
+                .inspector_state
+                .diff_selection
+                .file_spot()
+                .expect("the diff's line at the top");
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(d.app.diff_file_mode);
+            let editing = d.app.editors["long.txt"]
+                .spot()
+                .expect("the editor's scroll");
+            assert_eq!(
+                editing.line, at.line,
+                "{editing:?} against the diff's {at:?}"
+            );
+            wheel(&mut d, over, vec2(0.0, 900.0));
+            let left = d.app.editors["long.txt"]
+                .spot()
+                .expect("the editor's scroll");
+            assert!(left.line < at.line, "{left:?}");
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(!d.app.diff_file_mode);
+            let back = d
+                .app
+                .inspector_state
+                .diff_selection
+                .file_spot()
+                .expect("the diff's line at the top");
+            assert_eq!(
+                back.line, left.line,
+                "{back:?} against the editor's {left:?}"
+            );
+        }
+    );
+}

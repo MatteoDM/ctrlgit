@@ -1428,3 +1428,170 @@ fn e2e_compare_keeps_the_change_stepped_to_through_the_whole_file() {
         },
     );
 }
+
+/// The text of a Compare diff is selected and copied as in the diff view: a drag selects
+/// inside one file, Ctrl+C copies the code without line numbers or +/- signs, Ctrl+A takes the
+/// whole diff under the pointer, and a selection started in another file replaces the first.
+#[test]
+fn e2e_compare_selects_and_copies_the_text_of_a_diff() {
+    run_isolated!(
+        "e2e_compare_selects_and_copies_the_text_of_a_diff",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("code.txt"), "alpha one\nbeta two\ngamma three\n")
+                .expect("write code.txt");
+            git(&repo, &["add", "code.txt"]);
+            git(&repo, &["commit", "-qm", "code"]);
+            fs::write(repo.join("code.txt"), "alpha one\nbeta TWO\ngamma three\n")
+                .expect("edit code.txt");
+            fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("edit a.txt");
+            git(&repo, &["add", "code.txt", "a.txt"]);
+            git(&repo, &["commit", "-qm", "edits"]);
+
+            let mut d = Driver::open(&repo);
+            d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            open_compare(&mut d);
+            let rect_of = |d: &Driver, text: &str| {
+                d.texts
+                    .iter()
+                    .find(|hit| hit.text == text)
+                    .map(|hit| hit.rect)
+                    .unwrap_or_else(|| panic!("no `{text}` drawn: {:?}", d.visible_labels()))
+            };
+
+            // A drag from the start of a line to the end of another, then Ctrl+C.
+            let from = rect_of(&d, "alpha one");
+            let to = rect_of(&d, "beta TWO");
+            d.drag(
+                pos2(from.left() + 1.0, from.center().y),
+                pos2(to.right() + 2.0, to.center().y),
+            );
+            d.settle();
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some("alpha one\nbeta two\nbeta TWO"),
+                "the code of the lines, as the diff view copies it"
+            );
+
+            // Ctrl+A over the diff selects all of it, and only it.
+            d.step(vec![Event::PointerMoved(to.center())]);
+            d.key(Key::A, Modifiers::COMMAND);
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some("alpha one\nbeta two\nbeta TWO\ngamma three")
+            );
+
+            // A selection in another file's diff takes the place of the first.
+            let three = rect_of(&d, "three");
+            d.double_click(three.center());
+            d.settle();
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("three"));
+            let held = d
+                .app
+                .compare_stream
+                .selection
+                .as_ref()
+                .map(|(path, _)| path.as_str());
+            assert_eq!(held, Some("a.txt"));
+
+            // Esc drops it, as in the diff view.
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.compare_stream.selection.is_none());
+            assert_eq!(d.app.active_tab, AppTab::Compare);
+
+            // Side by side, on the new side.
+            d.app.config.diff_style = diff_style_of(DiffMode::SideBySide).into();
+            d.settle();
+            let added = rect_of(&d, "beta TWO");
+            d.double_click(pos2(added.right() - 4.0, added.center().y));
+            d.settle();
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("TWO"));
+        },
+    );
+}
+
+/// Compare's edit mode opens at the line of the diff at the top of the view, and the stream
+/// comes back with the line the editor had at its top there.
+#[test]
+fn e2e_compare_edit_mode_keeps_the_line_at_the_top() {
+    run_isolated!("e2e_compare_edit_mode_keeps_the_line_at_the_top", |area| {
+        let repo = fixture_repo(area);
+        let text: String = (1..=300).map(|l| format!("line {l:04}\n")).collect();
+        fs::write(repo.join("long.txt"), &text).expect("write long.txt");
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "long"]);
+        fs::write(
+            repo.join("long.txt"),
+            text.replace("line 0151\n", "line 0151 changed\n"),
+        )
+        .expect("edit long.txt");
+        // Only long.txt: the fixture's edit of dir/b.txt stays in the working tree.
+        git(&repo, &["add", "long.txt"]);
+        git(&repo, &["commit", "-qm", "change"]);
+
+        let mut d = Driver::open(&repo);
+        d.app.config.flow_diff_collapse_unchanged = false;
+        d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
+        d.app.compare_base = "HEAD~1".into();
+        d.app.compare_target = "HEAD".into();
+        open_compare(&mut d);
+        let wheel = |d: &mut Driver, delta: Vec2| {
+            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+            d.step(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            d.settle_until_still();
+        };
+        d.click_label("long.txt");
+        d.settle_until_still();
+        wheel(&mut d, vec2(0.0, -2000.0));
+        let seen = d
+            .app
+            .compare_spot_in_view("long.txt")
+            .expect("long.txt in view");
+        assert!(seen.line > 30, "{seen:?}");
+
+        d.click_label(&crate::toolbar::edit_file_label());
+        d.settle_until_still();
+        assert_eq!(d.app.compare_editing.as_deref(), Some("long.txt"));
+        let editing = d.app.editors["long.txt"]
+            .spot()
+            .expect("the editor's scroll");
+        assert_eq!(editing.line, seen.line, "{editing:?} against {seen:?}");
+        assert!(
+            (editing.into - seen.into).abs() < 1.0,
+            "{editing:?} against {seen:?}"
+        );
+
+        wheel(&mut d, vec2(0.0, -1000.0));
+        let left = d.app.editors["long.txt"]
+            .spot()
+            .expect("the editor's scroll");
+        assert!(left.line > editing.line, "{left:?}");
+        d.click_label("Back to the Comparison (Esc)");
+        d.settle_until_still();
+        assert_eq!(d.app.compare_editing, None);
+        let back = d
+            .app
+            .compare_spot_in_view("long.txt")
+            .expect("long.txt in view");
+        assert_eq!(
+            back.line, left.line,
+            "{back:?} against the editor's {left:?}"
+        );
+    },);
+}

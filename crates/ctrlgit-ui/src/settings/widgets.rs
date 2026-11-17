@@ -79,9 +79,10 @@ pub(super) fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &m
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let resp = ui.checkbox(value, "");
-            let resp = crate::icons::accessible(resp, egui::Role::CheckBox, Some(*value), title);
-            if resp.changed() {
+            if ui
+                .add(crate::toggles::Switch::named(value, title))
+                .changed()
+            {
                 changed = true;
             }
         });

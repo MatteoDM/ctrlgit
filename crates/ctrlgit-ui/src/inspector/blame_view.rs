@@ -387,10 +387,11 @@ pub fn render_clean_code(
         available.min,
         vec2(available.width().max(200.0), available.height().max(60.0)),
     );
-    let row_height = editor_row_height();
+    // As the editor's rows: switching to it leaves every line where it was.
+    let row_height = file_row_height();
     let char_w = char_width(ui);
-    let gutter_w = 54.0;
-    let pad = 14.0;
+    let gutter_w = FILE_GUTTER_W;
+    let pad = FILE_TEXT_PAD;
     let code_w = full.width() - RULER_W;
     let view_w = (code_w - gutter_w - pad - 6.0).max(10.0);
     let wrap = if word_wrap {
@@ -444,6 +445,11 @@ pub fn render_clean_code(
     let scroll_area = Rect::from_x_y_ranges(full.left()..=full.left() + code_w, full.y_range());
     let stored: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
     let mut scroll_x = stored - wheel_scroll_x(ui, scroll_area);
+    // Back from the editor: where it left the file.
+    let restore = state.scroll_to.take();
+    if let Some(spot) = restore.filter(|_| wrap == 0) {
+        scroll_x = spot.x;
+    }
     if wrap == 0
         && state.reveal
         && let Some(selection) = state.selection
@@ -511,7 +517,12 @@ pub fn render_clean_code(
     // word wrap, wrap toggled): (layout key, line, points into it, its height then).
     let anchor_id = ui.make_persistent_id(("file_top_line", file_path));
     let anchor: Option<FileAnchor> = ui.data(|d| d.get_temp(anchor_id));
-    if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
+    if let Some(spot) = restore
+        && let Some((top, bottom)) = layout.line_span(spot.line as u32)
+    {
+        ui.data_mut(|d| d.remove_temp::<f32>(offset_id));
+        area = area.vertical_scroll_offset(top + spot.into.clamp(0.0, (bottom - top).max(0.0)));
+    } else if let Some(offset) = ui.data_mut(|d| d.remove_temp::<f32>(offset_id)) {
         area = area.vertical_scroll_offset(offset);
     } else if let Some((_, line, into, height)) = anchor.filter(|(was, ..)| *was != key)
         && let Some((top, bottom)) = layout.line_span(line as u32)
@@ -719,7 +730,7 @@ pub fn render_clean_code(
                     );
                     fill_crisp(ui.painter(), gutter_rect, diff_gutter_bg());
                     ui.painter().text(
-                        pos2(rect.left() + 42.0, top + row_height * 0.5),
+                        pos2(rect.left() + FILE_NUMBER_RIGHT, top + row_height * 0.5),
                         Align2::RIGHT_CENTER,
                         (index + 1).to_string(),
                         font_editor(),
@@ -746,6 +757,8 @@ pub fn render_clean_code(
         let (top, bottom) = layout.line_span(line as u32).unwrap_or((0.0, row_height));
         ui.data_mut(|d| d.insert_temp(anchor_id, (key, line, offset - top, bottom - top)));
     }
+    let top_line = layout.line_at_y(offset);
+    let line_top = layout.tops.get(top_line).copied().unwrap_or(0.0);
     let view_h = output.inner_rect.height();
 
     let mut scroll_to = None;
@@ -822,6 +835,11 @@ pub fn render_clean_code(
         );
     }
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
+    state.scrolled = Some(ScrollSpot {
+        line: top_line,
+        into: offset - line_top,
+        x: scroll_x,
+    });
     ui.advance_cursor_after_rect(full);
 }
 

@@ -261,8 +261,11 @@ pub fn render_add_worktree(
         });
     if let Some(init) = form.init_submodules.as_mut() {
         ui.add_space(4.0);
-        ui.checkbox(init, "Initialize and update submodules (recursive)")
-            .on_hover_text("git submodule update --init --recursive in the new worktree");
+        ui.add(crate::toggles::CheckBox::new(
+            init,
+            "Initialize and update submodules (recursive)",
+        ))
+        .on_hover_text("git submodule update --init --recursive in the new worktree");
     }
     let listed = |list: &[String]| {
         list.iter()

@@ -215,8 +215,8 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::Copy, Shortcut::SelectAll]),
         action: "Copy / Select All",
-        context: "Diff / File",
-        description: "Copy the selected text, or select the whole side",
+        context: "Diff / File / Compare",
+        description: "Copy the selected text, or select the whole side (in Compare, the diff under the pointer)",
     },
     ShortcutDef {
         keys: Keys::Text("Ctrl + Click"),

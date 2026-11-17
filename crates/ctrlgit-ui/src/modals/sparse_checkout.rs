@@ -378,8 +378,10 @@ impl SparseCheckoutWindow {
                                         .rsplit_once('/')
                                         .map_or(folder.path.as_str(), |(_, name)| name)
                                 };
-                                let response =
-                                    ui.add_enabled(!held, egui::Checkbox::new(&mut ticked, name));
+                                let response = ui.add_enabled(
+                                    !held,
+                                    crate::toggles::CheckBox::new(&mut ticked, name),
+                                );
                                 if response.changed() {
                                     toggled_choice = Some((folder.path.clone(), ticked));
                                 }

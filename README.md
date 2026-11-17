@@ -217,7 +217,7 @@ ctrlgit-app/
 | **Back to Parent Repository** | `Alt + Left` | Submodule |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
-| **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view |
+| **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
 | **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X`, `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor |
 | **Bisect: Good / Bad / Skip** | `G` / `B` / `S` | Bisect view |
 | **Move Through Commits** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Commit Graph |

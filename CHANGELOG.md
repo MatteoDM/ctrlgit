@@ -24,8 +24,26 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the status bar.
 - **The Repositories view of the sidebar has its back arrow left of the title and no `+`**:
   *Add Repo*, under the title, adds a repository. The view of a repository keeps its `+`.
+- **Switches and check boxes in the theme's colours.** The options of *Settings* (and of the
+  *Preferences* window), which apply as soon as they are flipped, are now sliding switches.
+  The options of what a button does next keep a check box, redrawn in the theme's colours with
+  the keyboard focus shown: *Amend*, *Sign-off*, *Sign* and *Push* by the commit message, the
+  options of the dialogs (clone, new repository, tag, stash, patch, delete branches, pull
+  request, worktree), the columns of the graph, *First-Parent History* in *View* and the items
+  ticked in a list. Both are named for screen readers and toggle with `Space` or `Enter`.
+- **The edit mode looks like the file it replaces and keeps its place.** The editor of a file
+  (its pencil, *Edit in CtrlGit*, the pencil of a diff, Compare's edit mode) opens scrolled as
+  the view was (the same line at the top, as far sideways) and has the view's line numbers,
+  margins, row height, overview ruler and slide bar; going back, the view shows the line the
+  editor had at its top, and its caret. It opened at its own last place, or at the top of the
+  file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **The code of Compare's diffs can be selected and copied**, as in the diff view: drag, double
+  click (a word), triple click (a line), the line numbers (whole lines), `Shift` + click,
+  `Ctrl+A` (the whole diff under the pointer, else the one with the selection), `Ctrl+C` and
+  *Copy* in the right-click menu, without line numbers or `+`/`-` signs. A selection stays in
+  one file's diff, as in GitKraken and VS Code; `Esc` drops it.
 - **Ctrl+F finds in a file being edited.** In the edit mode (the pencil of a diff, a file opened
   from **Files**, Compare's edit mode) Ctrl+F did nothing visible. It now shows the find bar of
   the views (*Match Case*, *Match Whole Word*, *Use Regular Expression*, previous and next,

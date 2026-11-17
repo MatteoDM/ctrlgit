@@ -684,7 +684,7 @@ impl CreatePullRequestWindow {
                     }
                 });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.draft, "Draft")
+                ui.add(crate::toggles::CheckBox::new(&mut self.draft, "Draft"))
                     .on_hover_text(match self.provider() {
                         ForgeProvider::GitLab => {
                             "Starts the title with 'Draft:', as GitLab marks drafts"

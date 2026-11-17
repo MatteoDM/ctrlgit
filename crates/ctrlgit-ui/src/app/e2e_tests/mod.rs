@@ -263,6 +263,8 @@ struct Driver {
     /// after what came before it, so two `click`s on one spot are two clicks. Only
     /// `double_click` is a double click.
     clock: f64,
+    /// The text the app last put on the clipboard (Ctrl+C, a Copy menu entry).
+    copied: Option<String>,
 }
 
 impl Driver {
@@ -306,6 +308,7 @@ impl Driver {
             viewport: VIEWPORT,
             tessellate: false,
             clock: 0.0,
+            copied: None,
         };
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -351,6 +354,11 @@ impl Driver {
             eframe::App::ui(app, ui, frame);
         });
         output.textures_delta.clear();
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text.clone());
+            }
+        }
         if self.tessellate {
             // A benchmark times what the window does, not the test's own bookkeeping below.
             let shapes = std::mem::take(&mut output.shapes);
@@ -728,9 +736,9 @@ impl Driver {
     }
 
     /// Uses every control of the window titled `title` that changes a choice without running
-    /// anything (each combo box: opened and another entry picked; each checkbox: ticked and
-    /// unticked), and after each step checks the window is still there whole: its height and at
-    /// least half of its widgets. A call that closes the wrong container (`popup::close` and
+    /// anything (each combo box: opened and another entry picked; each checkbox and switch:
+    /// ticked and unticked), and after each step checks the window is still there whole: its
+    /// height and at least half of its widgets. A call that closes the wrong container (`popup::close` and
     /// `Ui::close`) folds a window down to its title bar; this finds it without knowing which
     /// control does it. `skip` names controls that would run something. Returns how many
     /// controls it used.
@@ -742,7 +750,12 @@ impl Driver {
         let (height, count) = (rect.height(), inside.len());
         let controls: Vec<Widget> = inside
             .into_iter()
-            .filter(|w| matches!(w.role, Role::ComboBox | Role::CheckBox | Role::RadioButton))
+            .filter(|w| {
+                matches!(
+                    w.role,
+                    Role::ComboBox | Role::CheckBox | Role::Switch | Role::RadioButton
+                )
+            })
             .filter(|w| !skip.contains(&w.label.as_str()))
             .collect();
         let used = controls.len();

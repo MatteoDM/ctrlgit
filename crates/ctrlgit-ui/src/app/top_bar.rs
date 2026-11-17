@@ -853,7 +853,10 @@ impl CtrlGitApp {
         if !self.repo_root.is_empty() {
             let mut first_parent = self.first_parent_history();
             if ui
-                .checkbox(&mut first_parent, "First-Parent History")
+                .add(crate::toggles::CheckBox::new(
+                    &mut first_parent,
+                    "First-Parent History",
+                ))
                 .on_hover_text("Only each branch's line and its merges (git log --first-parent)")
                 .clicked()
             {

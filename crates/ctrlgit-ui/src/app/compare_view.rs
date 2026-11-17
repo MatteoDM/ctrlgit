@@ -16,11 +16,15 @@
 
 use super::*;
 use crate::external_editor::EditorChoice;
+use crate::inspector::code_view::ScrollSpot;
 use crate::inspector::code_view::wheel_scroll_x;
 use crate::inspector::code_view::{
     RULER_W, RulerContent, RulerMark, RulerView, SLIDE_BAR_H, overview_ruler, push_mark, slide_bar,
 };
-use crate::inspector::diff_view::{DrawnChanges, SharedScrollX, diff_content_heights};
+use crate::inspector::diff_view::{
+    DiffSelectionState, DrawnChanges, EmbeddedSelection, SharedScrollX, diff_content_heights,
+    embedded_file_line_at, embedded_file_line_top,
+};
 use crate::inspector::image_diff::{ImagePreview, decode_preview};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
@@ -397,6 +401,18 @@ pub(super) struct Stream {
     /// brought into view while the whole files are shown (instead of the file's first line), or
     /// the one that was in view before the diffs changed (the whole files or the changes only).
     pending_first_change: Option<(usize, usize)>,
+    /// The text selected in one file's diff, and that file's path: one file at a time.
+    pub(super) selection: Option<(String, DiffSelectionState)>,
+    /// A file whose whole diff Ctrl+A selects when it is next drawn.
+    select_all: Option<String>,
+    /// The files drawn this frame and where their diffs are on screen (top, bottom).
+    drawn: Vec<(usize, f32, f32)>,
+    /// Each file drawn: how far below its header's top its diff starts (header, previews).
+    diff_starts: HashMap<usize, f32>,
+    /// How far the stream is scrolled sideways (unified; side by side it is `split_x`).
+    offset_x: f32,
+    /// The view's top on screen, last frame.
+    view_top: f32,
 }
 
 /// Where a step through the stream's changes lands.
@@ -980,6 +996,96 @@ impl CtrlGitApp {
 
     /// The file the bar's actions act on: the selected one while it is in view (or edited), else
     /// the one at the top of the view.
+    /// Where the diff of `path` is in the view, as its editor counts it: the line of the new
+    /// file at the view's top (its first line when the diff starts below it), how far into
+    /// it, and the sideways scroll. `None` when the diff was not drawn last.
+    pub(super) fn compare_spot_in_view(&self, path: &str) -> Option<ScrollSpot> {
+        let idx = *self.compare_index.get(path)?;
+        let (_, top, _) = *self.compare_stream.drawn.iter().find(|(i, ..)| *i == idx)?;
+        let diff = self.compare_diff_cache.get(path)?;
+        let split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+        let y = self.compare_stream.view_top - top;
+        let (line, into) = embedded_file_line_at(&self.repaint, diff, split, y)?;
+        let x = if split {
+            self.compare_stream.split_x.offset
+        } else {
+            self.compare_stream.offset_x
+        };
+        Some(ScrollSpot {
+            line,
+            into: if y > 0.0 { into } else { 0.0 },
+            x: if self.config.diff_word_wrap { 0.0 } else { x },
+        })
+    }
+
+    /// Back from the edit mode: the stream scrolled so the line at the editor's top is at the
+    /// view's top, and sideways as the editor was. Whether it could (the diff was drawn).
+    fn compare_show_spot(&mut self, path: &str, spot: ScrollSpot) -> bool {
+        let Some(&idx) = self.compare_index.get(path) else {
+            return false;
+        };
+        let split = self.inspector_state.diff_mode == DiffMode::SideBySide;
+        let stream = &self.compare_stream;
+        let (Some(diff), Some(start), Some(file_top)) = (
+            self.compare_diff_cache.get(path),
+            stream.diff_starts.get(&idx),
+            stream.tops.get(idx),
+        ) else {
+            return false;
+        };
+        let Some(y) = embedded_file_line_top(&self.repaint, diff, split, spot.line) else {
+            return false;
+        };
+        let offset = file_top + start + y + spot.into;
+        let stream = &mut self.compare_stream;
+        stream.jump = None;
+        stream.pending_first_change = None;
+        stream.scroll_to = Some(offset);
+        if !self.config.diff_word_wrap {
+            if split {
+                stream.split_x.offset = spot.x;
+            } else {
+                stream.scroll_x = Some(spot.x);
+            }
+        }
+        self.repaint.request_repaint();
+        true
+    }
+
+    /// Ctrl+A in the stream: the whole diff of the file under the pointer, else of the one
+    /// holding the selection, else of the current file, selected when it is next drawn.
+    fn compare_select_all(&mut self) {
+        let pointer = self.repaint.input(|i| i.pointer.hover_pos());
+        let hovered = pointer.and_then(|pos| {
+            let drawn = &self.compare_stream.drawn;
+            let stream = self.compare_stream.ruler_rect?;
+            (pos.x < stream.left())
+                .then(|| {
+                    drawn
+                        .iter()
+                        .find(|(_, top, bottom)| (*top..*bottom).contains(&pos.y))
+                })
+                .flatten()
+                .map(|(idx, ..)| *idx)
+        });
+        let path = hovered
+            .map(|idx| self.compare_files[idx].path.clone())
+            .or_else(|| {
+                self.compare_stream
+                    .selection
+                    .as_ref()
+                    .map(|(path, _)| path.clone())
+            })
+            .or_else(|| {
+                self.compare_current_file()
+                    .map(|idx| self.compare_files[idx].path.clone())
+            });
+        if let Some(path) = path {
+            self.compare_stream.select_all = Some(path);
+            self.repaint.request_repaint();
+        }
+    }
+
     fn compare_current_file(&self) -> Option<usize> {
         let count = self.compare_files.len();
         if count == 0 {
@@ -1141,16 +1247,25 @@ impl CtrlGitApp {
             .compare_diff_cache
             .get(&path)
             .and_then(|diff| first_new_line(diff));
+        // From the stream, the editor opens at the line of the diff at the view's top.
+        let spot = if self.compare_editing.is_none() {
+            self.compare_spot_in_view(&path)
+        } else {
+            None
+        };
+        let target = first_change
+            .map(EditTarget::line)
+            .filter(|_| spot.is_none());
         match self.editors.get_mut(&path) {
             Some(editor) => {
                 editor.reload_if_clean(&self.repo_root);
                 if self.compare_editing.as_deref() != Some(path.as_str()) {
-                    editor.go_to(first_change.map(EditTarget::line));
+                    editor.go_to_spot(target, spot);
                 }
             }
             None => {
                 if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
-                    editor.go_to(first_change.map(EditTarget::line));
+                    editor.go_to_spot(target, spot);
                     self.editors.insert(path.clone(), editor);
                 }
             }
@@ -1348,6 +1463,14 @@ impl CtrlGitApp {
                 self.compare_step_file(false);
             } else if let Some(forward) = change_step {
                 self.compare_step_change(forward);
+            }
+            // Ctrl+A selects the whole diff under the pointer, else the one with the selection,
+            // else the current file's: the diff of one file, as in the diff view.
+            let select_all = !typing
+                && !editing
+                && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A));
+            if select_all {
+                self.compare_select_all();
             }
         }
 
@@ -1713,6 +1836,7 @@ impl CtrlGitApp {
             let header_w = ui.available_width().max(640.0);
             ui.add_space(before);
             let mut pinned = None;
+            self.compare_stream.drawn.clear();
             for idx in files.clone() {
                 let start = ui.cursor().min.y;
                 self.render_compare_file(ui, idx, mode);
@@ -1757,6 +1881,8 @@ impl CtrlGitApp {
             files.clone(),
         );
         self.compare_stream.content_w = output.content_size.x;
+        self.compare_stream.offset_x = output.state.clamped_offset().x;
+        self.compare_stream.view_top = output.inner_rect.top();
 
         self.compare_stream.ruler_rect = Some(Rect::from_min_max(
             pos2(stream_rect.right(), full.top()),
@@ -1872,6 +1998,7 @@ impl CtrlGitApp {
         let file_path = file.path.as_str();
         let is_collapsed = self.compare_collapsed_files.contains(file_path);
         let mut clicked = None;
+        let file_top = ui.cursor().min.y;
         ui.push_id(file_path, |ui| {
             let (h_rect, _) = ui.allocate_exact_size(
                 vec2(ui.available_width().max(640.0), HEADER_H),
@@ -1902,8 +2029,42 @@ impl CtrlGitApp {
                         .map(|c| c.serial);
                     let shared = (mode == DiffMode::SideBySide && !options.word_wrap)
                         .then_some(&mut self.compare_stream.split_x);
-                    if let Some(drawn) =
-                        render_diff_content(ui, diff, file_path, mode, options, known, shared)
+                    // The stream's selection when this file holds it; else a blank one, taken
+                    // over once something is selected here.
+                    let mut blank = DiffSelectionState::default();
+                    let held = match &mut self.compare_stream.selection {
+                        Some((path, state)) if path == file_path => Some(state),
+                        _ => None,
+                    };
+                    let holds = held.is_some();
+                    let select_all = self.compare_stream.select_all.as_deref() == Some(file_path);
+                    let selection = EmbeddedSelection {
+                        state: held.unwrap_or(&mut blank),
+                        select_all,
+                        copy: holds,
+                    };
+                    let top = ui.cursor().min.y;
+                    self.compare_stream.diff_starts.insert(idx, top - file_top);
+                    let drawn = render_diff_content(
+                        ui,
+                        diff,
+                        file_path,
+                        mode,
+                        options,
+                        known,
+                        shared,
+                        Some(selection),
+                    );
+                    self.compare_stream
+                        .drawn
+                        .push((idx, top, ui.cursor().min.y));
+                    if select_all {
+                        self.compare_stream.select_all = None;
+                    }
+                    if !holds && blank.view.selection.is_some() {
+                        self.compare_stream.selection = Some((file_path.to_string(), blank));
+                    }
+                    if let Some(drawn) = drawn
                         && let Some(slot) = self.compare_stream.changes.get_mut(idx)
                     {
                         *slot = Some(drawn);
@@ -2474,9 +2635,14 @@ impl CtrlGitApp {
             self.compare_step_file(forward);
         }
         if close {
+            let spot = self.editors.get(path).and_then(|editor| editor.spot());
             self.compare_editing = None;
             if let Some(file) = file {
                 self.compare_jump_to(&file);
+                // Where the editor left the file, when its diff's layout is known.
+                if let Some(spot) = spot {
+                    self.compare_show_spot(path, spot);
+                }
             }
         }
     }

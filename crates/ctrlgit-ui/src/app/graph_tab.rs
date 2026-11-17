@@ -643,10 +643,16 @@ impl CtrlGitApp {
                                     self.diff_history_active = false;
                                     if self.diff_file_mode && is_working_tree {
                                         let target = self.diff_edit_target();
+                                        let spot = self.inspector_state.diff_selection.file_spot();
                                         if let Some(editor) = self.editors.get_mut(&file.path) {
                                             editor.reload_if_clean(&self.repo_root);
-                                            editor.go_to(target);
+                                            editor.go_to_spot(target, spot);
                                         }
+                                    } else if is_working_tree
+                                        && let Some(spot) = self.editors.get(&file.path).and_then(|e| e.spot())
+                                    {
+                                        // Back to the diff at the line the editor had at its top.
+                                        self.inspector_state.diff_selection.show_file_spot(spot);
                                     }
                                 }
                             }
@@ -1161,11 +1167,19 @@ impl CtrlGitApp {
                         self.editor_blame_active = false;
                         self.editor_history_active = false;
                         let target = EditTarget::of_view(&self.editor_view);
+                        let spot = self.editor_view.scrolled;
                         if let Some(editor) = self.editors.get_mut(file_path) {
                             editor.reload_if_clean(&self.repo_root);
-                            editor.go_to(target);
+                            editor.go_to_spot(target, spot);
                         }
                     } else {
+                        // Back to the view where the editor left the file, caret and all.
+                        if let Some(editor) = self.editors.get(file_path) {
+                            self.editor_view.scroll_to = editor.spot();
+                            if let Some(selection) = editor.selection() {
+                                self.editor_view.selection = Some(selection);
+                            }
+                        }
                         self.load_editor_file(file_path);
                     }
                 }

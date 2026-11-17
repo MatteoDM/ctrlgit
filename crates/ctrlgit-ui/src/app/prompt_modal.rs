@@ -1475,7 +1475,7 @@ pub(super) fn render_prompt_modal(
                         );
                         crate::icons::name_field(ui, &named_field, "Message (optional, creates an annotated tag)");
                         ui.add_space(6.0);
-                        ui.checkbox(sign, "Sign tag with GPG / SSH key (-s)")
+                        ui.add(crate::toggles::CheckBox::new(sign, "Sign tag with GPG / SSH key (-s)"))
                             .on_hover_text("Create a cryptographically signed tag using git's configured signing key.");
 
                         let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
@@ -1678,7 +1678,7 @@ pub(super) fn render_prompt_modal(
                             url_resp.request_focus();
                         }
                         ui.add_space(6.0);
-                        ui.checkbox(separate_push, "Use separate Push URL");
+                        ui.add(crate::toggles::CheckBox::new(separate_push, "Use separate Push URL"));
                         if *separate_push {
                             ui.add_space(4.0);
                             ui.label("Push URL:");
@@ -2120,7 +2120,7 @@ Commits on your local branches will not be affected."
                             ui.end_row();
                         });
                         ui.add_space(4.0);
-                        ui.checkbox(set_upstream, format!("Make it the upstream of '{branch}'"));
+                        ui.add(crate::toggles::CheckBox::new(set_upstream, format!("Make it the upstream of '{branch}'")));
                         ui.add_space(12.0);
                         let ready = !remote.trim().is_empty() && !target.trim().is_empty();
                         let enter = ready && enter_submits(ui);
@@ -2303,10 +2303,10 @@ Commits on your local branches will not be affected."
                         }
                         ui.add_space(6.0);
                         if paths.is_none() {
-                            ui.checkbox(staged_only, "Staged changes only (--staged)");
+                            ui.add(crate::toggles::CheckBox::new(staged_only, "Staged changes only (--staged)"));
                         }
                         if !*staged_only || paths.is_some() {
-                            ui.checkbox(include_untracked, "Include untracked files (--include-untracked)");
+                            ui.add(crate::toggles::CheckBox::new(include_untracked, "Include untracked files (--include-untracked)"));
                         }
                         if enter_submits(ui) {
                             *run = DialogRun::job(stash_save_job(message, *staged_only, *include_untracked, paths.clone()));
@@ -2614,7 +2614,7 @@ Commits on your local branches will not be affected."
                             ).wrap()
                         );
                         ui.add_space(8.0);
-                        ui.checkbox(force, "Force (--force - discard uncommitted changes in submodule)");
+                        ui.add(crate::toggles::CheckBox::new(force, "Force (--force - discard uncommitted changes in submodule)"));
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
@@ -2966,9 +2966,9 @@ Commits on your local branches will not be affected."
 
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Options:").strong());
-                        ui.checkbox(three_way, "3-Way Merge fallback (--3way)");
+                        ui.add(crate::toggles::CheckBox::new(three_way, "3-Way Merge fallback (--3way)"));
                         if !*as_commit {
-                            ui.checkbox(index, "Stage changes into index (--index)");
+                            ui.add(crate::toggles::CheckBox::new(index, "Stage changes into index (--index)"));
                         }
 
                         ui.add_space(8.0);
@@ -3390,7 +3390,7 @@ Commits on your local branches will not be affected."
                             }
                         });
                         ui.add_space(6.0);
-                        ui.checkbox(force, "Force delete (-D) unmerged branches");
+                        ui.add(crate::toggles::CheckBox::new(force, "Force delete (-D) unmerged branches"));
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {

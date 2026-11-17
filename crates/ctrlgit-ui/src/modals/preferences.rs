@@ -38,19 +38,19 @@ pub fn render_preferences_modal(
                     .strong(),
             );
             if ui
-                .checkbox(
+                .add(crate::toggles::Switch::new(
                     &mut config.submodules_update_after_checkout,
                     "Update submodules after checkout",
-                )
+                ))
                 .changed()
             {
                 changed = true;
             }
             if ui
-                .checkbox(
+                .add(crate::toggles::Switch::new(
                     &mut config.submodules_recurse,
                     "Recursive submodule updates (--recursive)",
-                )
+                ))
                 .changed()
             {
                 changed = true;
@@ -93,10 +93,10 @@ pub fn render_preferences_modal(
                 }
             });
             if ui
-                .checkbox(
+                .add(crate::toggles::Switch::new(
                     &mut config.pull_autostash,
                     "Pull with autostash (--autostash)",
-                )
+                ))
                 .changed()
             {
                 changed = true;

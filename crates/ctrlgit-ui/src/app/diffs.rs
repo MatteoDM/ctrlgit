@@ -14,7 +14,10 @@ impl CtrlGitApp {
         if !self.editors.contains_key(file_path) {
             match CodeEditor::open(&self.repo_root, file_path) {
                 Ok(mut editor) => {
-                    editor.go_to(EditTarget::of_view(&self.editor_view));
+                    editor.go_to_spot(
+                        EditTarget::of_view(&self.editor_view),
+                        self.editor_view.scrolled,
+                    );
                     self.editors.insert(file_path.to_string(), editor);
                 }
                 Err(error) => {
@@ -114,7 +117,10 @@ impl CtrlGitApp {
             if !self.editors.contains_key(&file.path) {
                 match CodeEditor::open(&self.repo_root, &file.path) {
                     Ok(mut editor) => {
-                        editor.go_to(self.diff_edit_target());
+                        editor.go_to_spot(
+                            self.diff_edit_target(),
+                            self.inspector_state.diff_selection.file_spot(),
+                        );
                         self.editors.insert(file.path.clone(), editor);
                     }
                     Err(_) if file.status.contains('D') => {

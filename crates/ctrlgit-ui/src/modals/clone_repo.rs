@@ -718,10 +718,10 @@ impl CloneRepoModal {
                 .on_hover_text(&text);
             });
 
-            ui.checkbox(
+            ui.add(crate::toggles::CheckBox::new(
                 &mut self.recurse_submodules,
                 "Clone submodules too (--recurse-submodules)",
-            )
+            ))
             .on_hover_text("Clone and check out the submodules the repository has, and theirs");
             self.render_large_repository_options(ui, label_w);
         });
@@ -876,15 +876,15 @@ impl CloneRepoModal {
                 }
             }
         });
-        ui.checkbox(
+        ui.add(crate::toggles::CheckBox::new(
             &mut self.sparse,
             "Sparse checkout: only the files at the top, then choose the folders (--sparse)",
-        )
+        ))
         .on_hover_text(
             "Cone mode: the folders to check out are chosen in the Sparse Checkout window, which              opens once the clone is done",
         );
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.shallow, "Shallow: only the last")
+            ui.add(crate::toggles::CheckBox::new(&mut self.shallow, "Shallow: only the last"))
                 .on_hover_text(
                     "--depth: the history stops there; Fetch Full History brings the rest later",
                 );
@@ -896,7 +896,7 @@ impl CloneRepoModal {
             ui.label(egui::RichText::new("commits").font(font_body()));
             ui.add_enabled(
                 self.shallow,
-                egui::Checkbox::new(&mut self.single_branch, "One branch (--single-branch)"),
+                crate::toggles::CheckBox::new(&mut self.single_branch, "One branch (--single-branch)"),
             )
             .on_hover_text(
                 "Only the branch checked out, as git clones with --depth; off, every branch                  with the same depth (--no-single-branch)",

@@ -3400,17 +3400,24 @@ impl CtrlGitApp {
     pub fn open_file_in_editor(&mut self, path: String) {
         // Where the caret was in the view on screen, if it shows this file: the diff (the line
         // and column clicked) or the file's own view. Another file's caret means nothing here.
-        let target = if self
+        // The editor opens scrolled as that view is.
+        let (target, spot) = if self
             .inspector_state
             .selected_file
             .as_ref()
             .is_some_and(|file| file.path == path)
         {
-            self.diff_edit_target()
+            (
+                self.diff_edit_target(),
+                self.inspector_state.diff_selection.file_spot(),
+            )
         } else if self.editor_file_path.as_deref() == Some(path.as_str()) {
-            EditTarget::of_view(&self.editor_view)
+            (
+                EditTarget::of_view(&self.editor_view),
+                self.editor_view.scrolled,
+            )
         } else {
-            None
+            (None, None)
         };
         self.open_editor_file(path.clone());
         if is_raster_image_path(&path) {
@@ -3421,9 +3428,9 @@ impl CtrlGitApp {
         self.editor_history_active = false;
         if let Some(editor) = self.editors.get_mut(&path) {
             editor.reload_if_clean(&self.repo_root);
-            editor.go_to(target);
+            editor.go_to_spot(target, spot);
         } else if let Ok(mut editor) = CodeEditor::open(&self.repo_root, &path) {
-            editor.go_to(target);
+            editor.go_to_spot(target, spot);
             self.editors.insert(path, editor);
         }
     }

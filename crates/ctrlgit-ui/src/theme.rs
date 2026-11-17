@@ -1153,6 +1153,16 @@ pub fn font_code() -> FontId {
 // `ctrlgit.editor.fontSize` / `ctrlgit.editor.tabSize` settings, applied every frame.
 static EDITOR_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4160_0000); // 14.0f32
 static EDITOR_TAB_SIZE: AtomicUsize = AtomicUsize::new(4);
+/// The window's physical pixels per point, as last drawn (1.0 until the app's first frame).
+static PIXELS_PER_POINT_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
+
+/// Records the window's pixels per point (its scale and the zoom), every frame: code rows are
+/// a whole number of pixels tall at it.
+pub fn set_pixels_per_point(pixels_per_point: f32) {
+    if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        PIXELS_PER_POINT_BITS.store(pixels_per_point.to_bits(), Ordering::Relaxed);
+    }
+}
 
 /// Applies the editor settings; values edited by hand in config.json are clamped.
 pub fn set_editor_settings(font_size: f32, tab_size: u32) {
@@ -1181,6 +1191,14 @@ pub fn font_editor() -> FontId {
 /// Height of one code row: 22 px at the default size, growing with larger fonts.
 pub fn editor_row_height() -> f32 {
     (editor_font_size() * 1.8).round().max(22.0)
+}
+
+/// [`editor_row_height`] made a whole number of the screen's pixels, for a file's view and its
+/// editor: egui puts each row of the editor's text on a whole pixel, so rows of any other
+/// height would drift from the view's, row after row, at a scale such as 110% or 125%.
+pub fn file_row_height() -> f32 {
+    let pixels_per_point = f32::from_bits(PIXELS_PER_POINT_BITS.load(Ordering::Relaxed));
+    (editor_row_height() * pixels_per_point).round().max(1.0) / pixels_per_point
 }
 
 /// Approximate advance of one monospace character, for scroll extents.

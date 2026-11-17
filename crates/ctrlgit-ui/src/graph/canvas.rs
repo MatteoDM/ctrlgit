@@ -2073,25 +2073,42 @@ pub fn render_graph_canvas(
     h_resp.context_menu(|ui| {
         ui.label(egui::RichText::new("Columns").strong());
         ui.separator();
-        if ui.checkbox(&mut state.show_refs, "Branch / Tag").changed()
+        if ui
+            .add(crate::toggles::CheckBox::new(
+                &mut state.show_refs,
+                "Branch / Tag",
+            ))
+            .changed()
             && state.show_refs
             && state.refs_width < MIN_REFS_COLUMN_WIDTH
         {
             state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
         }
-        if ui.checkbox(&mut state.show_author, "Author").changed()
+        if ui
+            .add(crate::toggles::CheckBox::new(
+                &mut state.show_author,
+                "Author",
+            ))
+            .changed()
             && state.show_author
             && state.author_width < 20.0
         {
             state.author_width = 130.0;
         }
-        if ui.checkbox(&mut state.show_date, "Date").changed()
+        if ui
+            .add(crate::toggles::CheckBox::new(&mut state.show_date, "Date"))
+            .changed()
             && state.show_date
             && state.date_width < 20.0
         {
             state.date_width = 85.0;
         }
-        if ui.checkbox(&mut state.show_sha, "Commit Hash").changed()
+        if ui
+            .add(crate::toggles::CheckBox::new(
+                &mut state.show_sha,
+                "Commit Hash",
+            ))
+            .changed()
             && state.show_sha
             && state.sha_width < 20.0
         {

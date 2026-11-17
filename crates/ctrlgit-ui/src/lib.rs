@@ -23,6 +23,7 @@ pub mod syntax;
 pub mod terminal;
 pub mod theme;
 pub mod theme_picker;
+pub mod toggles;
 pub mod toolbar;
 mod worker;
 

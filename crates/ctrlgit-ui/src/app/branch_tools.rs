@@ -213,7 +213,10 @@ pub(super) fn render_branch_cleanup(
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(usable, |ui| {
                         let mut ticked = form.ticked[index] && usable;
-                        if ui.checkbox(&mut ticked, &branch.name).changed() {
+                        if ui
+                            .add(crate::toggles::CheckBox::new(&mut ticked, &branch.name))
+                            .changed()
+                        {
                             form.ticked[index] = ticked;
                         }
                     });
@@ -238,11 +241,13 @@ pub(super) fn render_branch_cleanup(
         .count();
     if unmerged > 0 {
         ui.add_space(6.0);
-        let forced = ui.checkbox(
-            &mut form.force,
-            egui::RichText::new(format!(
-                "Also delete the {unmerged} not merged (git branch -D): their commits stay only in the reflog"
-            ))
+        let forced = ui.add(
+            crate::toggles::CheckBox::new(
+                &mut form.force,
+                format!(
+                    "Also delete the {unmerged} not merged (git branch -D): their commits stay only in the reflog"
+                ),
+            )
             .color(warning()),
         );
         // Asking for -D is asking for them: they get ticked, and can be unticked one by one.

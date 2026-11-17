@@ -216,6 +216,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffViewOptions::default(),
             None,
             None,
+            None,
         );
         let serial = drawn.as_ref().map(|drawn| drawn.serial);
         assert!(
@@ -231,6 +232,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 DiffViewOptions::default(),
                 serial,
                 None,
+                None,
             )
             .is_none(),
             "not again for the same layout"
@@ -245,6 +247,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             "src/file.rs",
             DiffMode::Unified,
             wrapped,
+            None,
             None,
             None,
         );
@@ -273,6 +276,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffViewOptions::default(),
             None,
             None,
+            None,
         );
         render_diff_content(
             ui,
@@ -280,6 +284,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             "src/file.rs",
             DiffMode::SideBySide,
             wrapped,
+            None,
             None,
             None,
         );
@@ -296,6 +301,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             DiffViewOptions::default(),
             None,
             Some(&mut shared),
+            None,
         );
         render_clean_code(
             ui,

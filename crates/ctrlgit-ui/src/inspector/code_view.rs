@@ -16,6 +16,21 @@ use std::sync::{Arc, Mutex};
 pub const RULER_W: f32 = 21.0;
 /// Height of the horizontal slide bar under a code view.
 pub const SLIDE_BAR_H: f32 = 14.0;
+/// A file's line numbers, in the view and in the editor alike: the gutter's width, where the
+/// numbers end in it, and the room from the gutter to the text.
+pub const FILE_GUTTER_W: f32 = 54.0;
+pub const FILE_NUMBER_RIGHT: f32 = 42.0;
+pub const FILE_TEXT_PAD: f32 = 14.0;
+
+/// Where a file is scrolled, the same way in the view and in the editor, so switching between
+/// them keeps the text where it was: the line at the top (from 0), the points from that
+/// line's top down to the view's top, and the points the text is scrolled sideways.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScrollSpot {
+    pub line: usize,
+    pub into: f32,
+    pub x: f32,
+}
 
 /// The advance of one character of the editor font, measured: wrapping counts columns, so it
 /// must match what is drawn.
@@ -865,6 +880,10 @@ pub struct CodeViewState {
     pub offer_line_history: bool,
     /// It was chosen: the app reads the history of the selection.
     pub line_history_asked: bool,
+    /// Where the view was scrolled on its last frame (the file view).
+    pub scrolled: Option<ScrollSpot>,
+    /// Where it scrolls on its next frame: where the editor left the file.
+    pub scroll_to: Option<ScrollSpot>,
 }
 
 impl CodeViewState {
@@ -1266,6 +1285,17 @@ impl CodeViewState {
             self.reveal = true;
         }
         copied
+    }
+
+    /// Ctrl+C alone, for a view whose other keys do something else (the Compare stream, where
+    /// the arrows step through the files): the selected text, while no text field has the
+    /// keyboard.
+    pub fn copy_keys(&self, ui: &Ui, doc: &dyn CodeDocument) -> Option<String> {
+        if self.selection.is_none() || ui.ctx().egui_wants_keyboard_input() {
+            return None;
+        }
+        let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        copy.then(|| self.selected(doc)).flatten()
     }
 
     /// Fills a search just opened with the selected text, when it is part of one line.

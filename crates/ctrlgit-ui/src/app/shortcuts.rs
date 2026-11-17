@@ -430,6 +430,9 @@ impl CtrlGitApp {
                 // The Graph's search, filter and diff are not on screen here: Esc leaves them be.
                 if self.compare_editing.is_some() && !ui.ctx().egui_wants_keyboard_input() {
                     self.compare_editing = None;
+                } else if self.compare_editing.is_none() && self.compare_image.is_none() {
+                    // In the stream, Esc drops the text selected in a diff, as in the diff view.
+                    self.compare_stream.selection = None;
                 }
                 self.compare_image = None;
             } else if self.graph_search_open {

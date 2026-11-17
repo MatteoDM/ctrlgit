@@ -787,10 +787,10 @@ impl InitForm {
                 }
             });
         }
-        ui.checkbox(
+        ui.add(crate::toggles::CheckBox::new(
             &mut self.readme,
             "README.md with the name and the description",
-        );
+        ));
         let gitignore_text = if self.gitignores.is_empty() {
             "No .gitignore: choose templates on the right".to_string()
         } else {
@@ -805,7 +805,10 @@ impl InitForm {
             .wrap(),
         );
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.commit, "First commit");
+            ui.add(crate::toggles::CheckBox::new(
+                &mut self.commit,
+                "First commit",
+            ));
             let field = ui
                 .add_enabled(
                     self.commit,
@@ -870,7 +873,10 @@ impl InitForm {
             });
             ui.add_enabled(
                 self.commit,
-                egui::Checkbox::new(&mut self.push, "Push the first commit (git push -u)"),
+                crate::toggles::CheckBox::new(
+                    &mut self.push,
+                    "Push the first commit (git push -u)",
+                ),
             )
             .on_disabled_hover_text("There is nothing to push without a first commit");
         }
@@ -1083,7 +1089,10 @@ impl InitForm {
                     let template = &all[index as usize];
                     let mut on = self.gitignores.contains(&template.name);
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut on, template.name).changed() {
+                        if ui
+                            .add(crate::toggles::CheckBox::new(&mut on, template.name))
+                            .changed()
+                        {
                             toggled = Some(template.name);
                         }
                         if template.global {

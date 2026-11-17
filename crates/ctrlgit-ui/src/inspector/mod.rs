@@ -2325,7 +2325,7 @@ pub fn render_inspector(
                         {
                             requested_action = Some(InspectorAction::GenerateAiCommitMessage);
                         }
-                        if ui.checkbox(&mut state.amend, "Amend").changed() {
+                        if ui.add(crate::toggles::CheckBox::new(&mut state.amend, "Amend")).changed() {
                             requested_action = Some(InspectorAction::AmendToggled(state.amend));
                         }
                         if let Some(action) = previous_messages_menu(ui, state, &repo.root) {
@@ -2383,9 +2383,9 @@ pub fn render_inspector(
                 // Commit options row: Sign-off, signing, and Push after the commit
                 commit_ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
-                    ui.checkbox(&mut state.signoff, "Sign-off")
+                    ui.add(crate::toggles::CheckBox::new(&mut state.signoff, "Sign-off"))
                         .on_hover_text("Append 'Signed-off-by: Author <email>' trailer to commit message (--signoff)");
-                    if ui.checkbox(&mut state.gpg_sign, "Sign")
+                    if ui.add(crate::toggles::CheckBox::new(&mut state.gpg_sign, "Sign"))
                         .on_hover_text(signing_hint(&repo.identity))
                         .changed()
                     {
@@ -2394,7 +2394,7 @@ pub fn render_inspector(
                     let push = ui
                         .add_enabled(
                             can_push_now(repo),
-                            egui::Checkbox::new(&mut state.push_after_commit, "Push"),
+                            crate::toggles::CheckBox::new(&mut state.push_after_commit, "Push"),
                         )
                         .on_hover_text("Push the branch after each commit, as Push does: a push the remote refuses offers Pull first")
                         .on_disabled_hover_text("Push needs a remote and a branch checked out");

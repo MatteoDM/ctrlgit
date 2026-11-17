@@ -1000,7 +1000,13 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut drafts = config.integrations.pr_include_drafts;
-                    if ui.checkbox(&mut drafts, "").changed() {
+                    if ui
+                        .add(crate::toggles::Switch::named(
+                            &mut drafts,
+                            "Include Draft Pull Requests",
+                        ))
+                        .changed()
+                    {
                         config.integrations.pr_include_drafts = drafts;
                         changed = true;
                     }

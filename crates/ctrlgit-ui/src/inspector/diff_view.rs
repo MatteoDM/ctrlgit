@@ -59,6 +59,10 @@ pub struct DiffSelectionState {
     /// Where the caret was placed on `active_file_line`, when that line is in the new file:
     /// the edit mode puts its caret on the same column.
     active_file_caret: Option<TextPos>,
+    /// How far the text is scrolled sideways (the new side's, side by side).
+    scroll_x: f32,
+    /// A sideways offset to show on the next frame: where the editor left the file.
+    restore_x: Option<f32>,
 }
 
 /// Side by side, where the ends of a selection are when the pointer left them on a row with no
@@ -155,6 +159,43 @@ impl DiffSelectionState {
             .filter(|at| self.view.selection.is_some_and(|s| s.caret == *at))
             .map(|at| at.col);
         Some(crate::inspector::code_editor::EditTarget { line, column })
+    }
+
+    /// Where the diff is scrolled, as the file editor counts it in the new file: the line at
+    /// the top (a removed line counts as the new line after it), how far into it, and
+    /// sideways. The edit mode opens there.
+    pub fn file_spot(&self) -> Option<ScrollSpot> {
+        let anchor = self.anchor?;
+        let (line, into) = match anchor.kind {
+            LineKind::Del => (anchor.new_num as usize, 0.0),
+            _ => (
+                anchor.new_num.saturating_sub(1) as usize,
+                anchor.into.max(0.0),
+            ),
+        };
+        Some(ScrollSpot {
+            line,
+            into,
+            x: self.scroll_x,
+        })
+    }
+
+    /// Scrolls the diff on its next frame to `spot`'s line of the new file (or the first one
+    /// after it the diff shows) and sideways as `spot`: where the edit mode left the file.
+    pub fn show_file_spot(&mut self, spot: ScrollSpot) {
+        self.anchor = Some(ScrollAnchor {
+            // No layout has this serial: the next one scrolls to the line.
+            serial: u64::MAX,
+            kind: LineKind::Context,
+            old_num: 0,
+            new_num: spot.line as u32 + 1,
+            into: spot.into,
+            row_h: editor_row_height(),
+            at_top: false,
+            lines: 0,
+            focus: None,
+        });
+        self.restore_x = Some(spot.x);
     }
 
     /// Steps to the next (`forward = true`) or previous (`forward = false`) change block,
@@ -302,10 +343,24 @@ pub struct SharedScrollX {
     pub max: f32,
 }
 
+/// The text selection of a diff drawn in the Compare stream, as the diff view has it (a drag,
+/// a double or triple click, Shift+click, the line numbers, the right-click menu), kept inside
+/// one diff at a time as GitKraken and VS Code do: `state` is the stream's selection when this
+/// diff holds it, else a blank one the stream takes over once something is selected here.
+pub struct EmbeddedSelection<'a> {
+    pub state: &'a mut DiffSelectionState,
+    /// Select all of this diff (Ctrl+A over it, or with its selection).
+    pub select_all: bool,
+    /// Ctrl+C copies the selection of this diff: it holds the stream's selection.
+    pub copy: bool,
+}
+
 /// A diff drawn into the surrounding layout (the Compare tab's stream), which scrolls it, with
 /// `options` as in the diff view. Returns its change marks when its layout is not `known`.
 /// Side by side and unwrapped, it scrolls sideways with `shared` when given one, else with a
-/// slide bar of its own under it.
+/// slide bar of its own under it. With `selection`, its text is selected and copied as in the
+/// diff view; only what is drawn costs anything.
+#[allow(clippy::too_many_arguments)]
 pub fn render_diff_content(
     ui: &mut Ui,
     diff_text: &Arc<str>,
@@ -314,6 +369,7 @@ pub fn render_diff_content(
     options: DiffViewOptions,
     known: Option<u64>,
     shared: Option<&mut SharedScrollX>,
+    selection: Option<EmbeddedSelection>,
 ) -> Option<DrawnChanges> {
     let header_only = header_only_message(diff_text);
     if diff_text.trim().is_empty() || header_only.is_some() {
@@ -332,9 +388,9 @@ pub fn render_diff_content(
         return None;
     }
     let layout = match mode {
-        DiffMode::Unified => render_unified_embedded(ui, diff_text, file_path, options),
+        DiffMode::Unified => render_unified_embedded(ui, diff_text, file_path, options, selection),
         DiffMode::SideBySide => {
-            render_side_by_side_embedded(ui, diff_text, file_path, options, shared)
+            render_side_by_side_embedded(ui, diff_text, file_path, options, shared, selection)
         }
     };
     (known != Some(layout.serial)).then(|| DrawnChanges {
@@ -1134,6 +1190,11 @@ impl DiffLayout {
         self.key == *key && std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
     }
 
+    /// Whether it is a layout of `text`, in whichever mode and width.
+    fn is_for_text(&self, text: &Arc<str>) -> bool {
+        std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(text))
+    }
+
     /// [`Self::is_for`], and not waiting for blocks the background comparison has lined up.
     fn current(&self, text: &Arc<str>, key: &LayoutKey) -> bool {
         self.is_for(text, key)
@@ -1767,6 +1828,9 @@ struct RowsView<'a> {
     interactive: bool,
     /// Lines can be staged, unstaged or discarded.
     selectable: bool,
+    /// The right-click menu offers the history of the selected lines (not in the Compare
+    /// stream, which has no place to show it).
+    line_history: bool,
     is_staged: bool,
     find: Option<&'a MatchList>,
     occurrences: Option<&'a MatchList>,
@@ -2632,19 +2696,21 @@ fn selection_menu(
             ui.separator();
         }
         let (old, new) = state.file_lines;
-        if ui
-            .add_enabled(
-                old.is_some() || new.is_some(),
-                egui::Button::new("Show History of Selected Lines"),
-            )
-            .on_hover_text("The commits that changed these lines (git log -L)")
-            .on_disabled_hover_text("Select lines first")
-            .clicked()
-        {
-            *requested_action = Some(DiffAction::ShowLineHistory);
-            crate::popup::close(ui);
+        if view.line_history {
+            if ui
+                .add_enabled(
+                    old.is_some() || new.is_some(),
+                    egui::Button::new("Show History of Selected Lines"),
+                )
+                .on_hover_text("The commits that changed these lines (git log -L)")
+                .on_disabled_hover_text("Select lines first")
+                .clicked()
+            {
+                *requested_action = Some(DiffAction::ShowLineHistory);
+                crate::popup::close(ui);
+            }
+            ui.separator();
         }
-        ui.separator();
         let selected = state.view.selected(view.doc);
         if ui
             .add_enabled(
@@ -2816,6 +2882,9 @@ fn render_scrolled_diff(
                 full.y_range(),
             );
             scroll_x -= wheel_scroll_x(ui, total_area);
+            if let Some(x) = state.restore_x.take() {
+                scroll_x = x;
+            }
             // Keep a caret moved by the keyboard or the search in view sideways too.
             if let Some((side, at)) = caret {
                 let text = doc.text(at.line);
@@ -2828,6 +2897,7 @@ fn render_scrolled_diff(
                 }
             }
             let clamped = scroll_x.clamp(0.0, max_scroll);
+            state.scroll_x = clamped;
             ui.data_mut(|d| d.insert_temp(shared_id, clamped));
             for (index, column) in columns.iter_mut().enumerate() {
                 column.scroll_x = clamped;
@@ -2836,6 +2906,7 @@ fn render_scrolled_diff(
             }
         } else {
             let lengths = [left_len.max(right_len); 2];
+            let restore_x = state.restore_x.take();
             for (index, column) in columns.iter_mut().enumerate() {
                 column.content_w = lengths[index.min(lengths.len() - 1)] as f32 * char_w + 20.0;
                 let max_scroll = (column.content_w - column.view_w).max(0.0);
@@ -2844,6 +2915,9 @@ fn render_scrolled_diff(
                     Rect::from_x_y_ranges(column.left..=column.left + column.width, full.y_range());
                 let mut scroll_x: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
                 scroll_x -= wheel_scroll_x(ui, area);
+                if let Some(x) = restore_x {
+                    scroll_x = x;
+                }
                 // Keep a caret moved by the keyboard or the search in view sideways too.
                 if let Some((_, at)) = caret.filter(|(side, _)| *side == index) {
                     let text = doc.text(at.line);
@@ -2856,6 +2930,7 @@ fn render_scrolled_diff(
                 }
                 column.scroll_x = scroll_x.clamp(0.0, max_scroll);
                 ui.data_mut(|d| d.insert_temp(id, column.scroll_x));
+                state.scroll_x = column.scroll_x;
             }
         }
     }
@@ -2960,6 +3035,7 @@ fn render_scrolled_diff(
                     columns: &columns,
                     interactive: true,
                     selectable: is_working_tree,
+                    line_history: true,
                     is_staged,
                     find: find.as_deref(),
                     occurrences: occurrences.as_deref(),
@@ -3194,6 +3270,7 @@ fn render_unified_embedded(
     text: &Arc<str>,
     file_path: &str,
     options: DiffViewOptions,
+    selection: Option<EmbeddedSelection>,
 ) -> Arc<DiffLayout> {
     let row_h = editor_row_height();
     let char_w = char_width(ui);
@@ -3254,15 +3331,113 @@ fn render_unified_embedded(
         left: columns[0].left,
         width: columns[0].width,
         columns: &columns,
-        interactive: false,
+        interactive: selection.is_some(),
         selectable: false,
+        line_history: false,
         is_staged: false,
         find: None,
         occurrences: None,
         syntax: syntax.as_deref(),
     };
-    let _ = paint_rows(ui, &rows, &mut DiffSelectionState::default());
+    paint_embedded_rows(ui, &rows, rect, selection);
     layout
+}
+
+/// Draws the rows of a diff of the Compare stream in view and, with `selection`, takes the
+/// keys and the pointer to select and copy its text.
+fn paint_embedded_rows(
+    ui: &mut Ui,
+    rows: &RowsView,
+    rect: Rect,
+    selection: Option<EmbeddedSelection>,
+) {
+    let Some(selection) = selection else {
+        let _ = paint_rows(ui, rows, &mut DiffSelectionState::default());
+        return;
+    };
+    let state = selection.state;
+    let doc = rows.doc;
+    state.view.fit_to(doc);
+    // Unified has one side: a selection made side by side on the right is dropped.
+    if rows.columns.len() < 2 && state.view.selection.is_some_and(|s| s.side == 1) {
+        state.view.selection = None;
+    }
+    if selection.select_all {
+        // On the side under the pointer, side by side, when nothing here is selected yet.
+        if state.view.selection.is_none() {
+            let side = match rows.columns {
+                [_, right] => ui
+                    .input(|i| i.pointer.hover_pos())
+                    .is_some_and(|pos| pos.x >= right.left - DIVIDER_W * 0.5),
+                _ => false,
+            };
+            let first = TextPos::new(0, 0);
+            state.view.selection = Some(TextSelection::caret(u8::from(side), first));
+        }
+        state.view.select_all(doc);
+    }
+    if selection.copy
+        && let Some(text) = state.view.copy_keys(ui, doc)
+    {
+        ui.ctx().copy_text(text);
+    }
+    if paint_rows(ui, rows, state) == Some(DiffAction::ClearSelection) {
+        state.clear_selection();
+    }
+    // Dragged past the diff's ends, the selection still follows the pointer.
+    if state.view.dragging.is_some()
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && !rect.contains(pos)
+    {
+        let pos = pos2(pos.x, pos.y.clamp(rect.top(), rect.bottom() - 1.0));
+        let side = state.view.selection.map(|s| s.side);
+        if let Some(hit) = hit_test(ui, rows, pos, side) {
+            state.view.drag_to(doc, hit.at);
+        }
+    }
+}
+
+/// The line of the new file a diff of the Compare stream shows `y` points below its top, and
+/// how far into that line: where its file's editor opens. `None` until it was drawn.
+pub fn embedded_file_line_at(
+    ctx: &egui::Context,
+    text: &Arc<str>,
+    split: bool,
+    y: f32,
+) -> Option<(usize, f32)> {
+    let layout = peek_cached::<DiffLayout>(ctx, EMBEDDED_SLOT, embedded_layout_id(text, split))
+        .filter(|layout| layout.is_for_text(text))?;
+    let anchor = layout.anchor_at(y.max(0.0), 0.0, None)?;
+    Some(match anchor.kind {
+        LineKind::Del => (anchor.new_num as usize, 0.0),
+        _ => (
+            anchor.new_num.saturating_sub(1) as usize,
+            anchor.into.max(0.0),
+        ),
+    })
+}
+
+/// Where line `line` (from 0) of the new file is in a diff of the Compare stream, from its
+/// top: the line itself, or the first one after it the diff shows. `None` until it was drawn.
+pub fn embedded_file_line_top(
+    ctx: &egui::Context,
+    text: &Arc<str>,
+    split: bool,
+    line: usize,
+) -> Option<f32> {
+    let layout = peek_cached::<DiffLayout>(ctx, EMBEDDED_SLOT, embedded_layout_id(text, split))
+        .filter(|layout| layout.is_for_text(text))?;
+    layout.offset_of(&ScrollAnchor {
+        serial: u64::MAX,
+        kind: LineKind::Context,
+        old_num: 0,
+        new_num: line as u32 + 1,
+        into: 0.0,
+        row_h: editor_row_height(),
+        at_top: false,
+        lines: 0,
+        focus: None,
+    })
 }
 
 /// The cache id of the Compare stream's layout of `text`, unified or side by side.
@@ -3283,6 +3458,7 @@ fn render_side_by_side_embedded(
     file_path: &str,
     options: DiffViewOptions,
     mut shared: Option<&mut SharedScrollX>,
+    selection: Option<EmbeddedSelection>,
 ) -> Arc<DiffLayout> {
     let avail_w = ui.available_width().max(300.0);
     let row_h = editor_row_height();
@@ -3370,7 +3546,6 @@ fn render_side_by_side_embedded(
     }
 
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, layout.height), Sense::hover());
-    let mut dummy_sel = DiffSelectionState::default();
     let doc = DiffDoc {
         text,
         layout: &layout,
@@ -3389,14 +3564,15 @@ fn render_side_by_side_embedded(
         left: rect.left(),
         width: avail_w,
         columns: &columns,
-        interactive: false,
+        interactive: selection.is_some(),
         selectable: false,
+        line_history: false,
         is_staged: false,
         find: None,
         occurrences: None,
         syntax: syntax.as_deref(),
     };
-    let _ = paint_rows(ui, &rows, &mut dummy_sel);
+    paint_embedded_rows(ui, &rows, rect, selection);
 
     if shared.is_none() && columns.iter().any(|c| c.content_w > c.view_w) {
         let (bar, _) = ui.allocate_exact_size(vec2(avail_w, SLIDE_BAR_H), Sense::hover());
@@ -3662,7 +3838,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                render_diff_content(ui, &diff, "f.rs", mode, options, None, None);
+                render_diff_content(ui, &diff, "f.rs", mode, options, None, None, None);
             });
             output.textures_delta.clear();
             filled_rects(&output.shapes)
@@ -4689,6 +4865,7 @@ index 1234567..89abcdef 100644
                 DiffViewOptions::default(),
                 None,
                 None,
+                None,
             );
         });
         output.textures_delta.clear();
@@ -4703,6 +4880,7 @@ index 1234567..89abcdef 100644
                 file_path,
                 DiffMode::SideBySide,
                 DiffViewOptions::default(),
+                None,
                 None,
                 None,
             );
