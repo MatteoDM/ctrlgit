@@ -577,6 +577,11 @@ impl CtrlGitApp {
 
         self.remember_hidden_refs();
 
+        // The commit at the top of the graph left, before its rows go to the cache.
+        let top = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| self.graph_state.top_row(repo));
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
@@ -615,6 +620,7 @@ impl CtrlGitApp {
                 None => state.operation_message_key = None,
             }
         }
+        let mut commit_limit = initial_limit;
         if path != self.repo_root {
             // A confirmation asked about the repository left would act on this one.
             if matches!(
@@ -625,7 +631,7 @@ impl CtrlGitApp {
             }
             // A dialog a read of the repository left was going to open is for that one.
             self.pending_modal = None;
-            self.swap_repo_view(&path);
+            commit_limit = self.swap_repo_view(&path, top);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.
             if !self.repo_root.is_empty() {
@@ -695,7 +701,8 @@ impl CtrlGitApp {
         self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();
         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
-        self.commit_limit = self.config.initial_load_commits as usize;
+        // As many commits as the graph had loaded when it was left: its position is in them.
+        self.commit_limit = commit_limit.max(initial_limit);
 
         // Invalidate previous in-flight refreshes
         self.refresh_epoch += 1;

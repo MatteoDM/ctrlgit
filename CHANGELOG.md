@@ -93,6 +93,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **Back on a repository, the graph shows the commit that was at its top**, however far it had
+  been scrolled: past the commits loaded at first it went back to the end of them. As many
+  commits as were loaded are read again in the background, and the same commit comes back at
+  the top even when new commits or the row of uncommitted changes arrived meanwhile.
+- **The graph no longer moves when the selected commit or stash goes away.** Dropping a stash
+  (or several), resetting a commit away or deleting the branch or tag that alone held it
+  selects the row that took its place, as a file manager does after a deletion, or nothing when
+  there is none; it jumped to the uncommitted changes or to `HEAD` at the top. A commit reworded,
+  amended or rebased stays selected in its new version. Applying or popping a stash, and
+  committing or stashing every change, still select the changes (or `HEAD`) but leave the graph
+  where it is. The row of uncommitted changes coming or going keeps the commits in place on
+  screen, unless the graph is at its top.
 - **The code of Compare's diffs can be selected and copied**, as in the diff view: drag, double
   click (a word), triple click (a line), the line numbers (whole lines), `Shift` + click,
   `Ctrl+A` (the whole diff under the pointer, else the one with the selection), `Ctrl+C` and

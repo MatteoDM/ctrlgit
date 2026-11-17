@@ -91,10 +91,11 @@ impl CtrlGitApp {
         }
     }
 
-    /// Keeps the selection on something `new_state` still shows. Committing or stashing every
-    /// change removes the working-tree row: `HEAD` is selected instead. A selected commit
-    /// rewritten (reword, amend, rebase), reset away or a stash dropped is no longer listed:
-    /// its details close and what is left of the selection, or the changes, show.
+    /// Keeps the selection on something `new_state` still shows, without moving the graph.
+    /// Committing or stashing every change removes the working-tree row: `HEAD` is selected
+    /// instead. A selected commit rewritten (reword, amend, rebase) is selected in its new
+    /// version; one reset away or a stash dropped gives the selection to the row that took its
+    /// place, as a file manager after a deletion, or to none ([`replacements`]).
     pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
         let Some(old_state) = self.repo_state.as_ref() else {
             return;
@@ -107,8 +108,7 @@ impl CtrlGitApp {
                 && new_state.operation.is_none()
                 && self.inspector_state.conflict_editor.is_none();
             if all_saved && let Some(head) = new_state.head.clone() {
-                self.select_commit_in_graph(head.clone());
-                self.graph_state.scroll_to_hash = Some(head);
+                self.select_commit_in_graph(head);
             }
             return;
         }
@@ -131,19 +131,27 @@ impl CtrlGitApp {
             return;
         }
         self.selected_hashes.retain(|hash| !gone.contains(hash));
-        if self.selected_hashes.is_empty() {
-            if new_state.changes > 0 {
-                self.show_working_changes();
-            } else if let Some(head) = new_state.head.clone() {
-                self.select_commit_in_graph(head.clone());
-                self.graph_state.scroll_to_hash = Some(head);
-            } else {
+        let left = self.selected_hashes.len();
+        let replaced = replacements(old_state, new_state, &gone, left > 0);
+        self.selected_hashes.extend(replaced);
+        match self.selected_hashes.len() {
+            0 => {
                 self.commit_detail = None;
                 self.multi_commit_detail = None;
+                self.graph_state.last_clicked_hash = None;
             }
-        } else {
+            1 => {
+                let hash = self
+                    .selected_hashes
+                    .iter()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
+                self.graph_state.last_clicked_hash = Some(hash.clone());
+                self.select_commit_in_graph(hash);
+            }
             // What is left of a multi-selection is shown on its own.
-            self.update_commit_selection_details();
+            _ => self.update_commit_selection_details(),
         }
     }
 
@@ -608,6 +616,66 @@ pub(super) fn read_ahead(
     }
 }
 
+/// What the selected commits `gone` from `old`'s rows leave selected in `new`: each one
+/// rewritten (reword, amend, rebase) in its new version, a commit `old` did not list with its
+/// author, email and author date, the nearest to where it was. When none was rewritten and
+/// nothing else stays selected (`others`), the row now where the first of them was, as a file
+/// manager after a deletion, or for a stash the graph does not show the stash now in its place
+/// in the list; nothing when there is none. Runs only when the selection vanished: the scans
+/// over the rows are no per-refresh cost.
+pub(super) fn replacements(
+    old: &RepoState,
+    new: &RepoState,
+    gone: &[String],
+    others: bool,
+) -> Vec<String> {
+    let position = |hash: &str| old.rows.iter().position(|row| row.hash == hash);
+    let mut found = Vec::new();
+    for hash in gone {
+        let Some(at) = position(hash) else {
+            continue;
+        };
+        let was = &old.rows[at];
+        if old.stashes.iter().any(|stash| stash.hash == *hash) {
+            continue;
+        }
+        let rewritten = new
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.date == was.date
+                    && row.author == was.author
+                    && row.email == was.email
+                    && !found.contains(&row.hash)
+                    && position(&row.hash).is_none()
+            })
+            .min_by_key(|(index, _)| index.abs_diff(at));
+        if let Some((_, row)) = rewritten {
+            found.push(row.hash.clone());
+        }
+    }
+    if !found.is_empty() || others {
+        return found;
+    }
+    if let Some(at) = gone.iter().filter_map(|hash| position(hash)).min() {
+        return new
+            .rows
+            .get(at)
+            .map(|row| row.hash.clone())
+            .into_iter()
+            .collect();
+    }
+    let in_list = |hash: &String| old.stashes.iter().position(|stash| stash.hash == *hash);
+    gone.iter()
+        .filter_map(in_list)
+        .min()
+        .and_then(|at| new.stashes.get(at))
+        .map(|stash| stash.hash.clone())
+        .into_iter()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +769,90 @@ mod tests {
         let unchanged = Some((RefreshOutcome::Unchanged, RefreshCursor::default()));
         let ahead = read_ahead(&unchanged, Some("a"), Some("a"));
         assert!(ahead.on_head.is_none() && ahead.layout.is_none() && ahead.search.is_none());
+    }
+
+    /// A selected commit gone from the rows: rewritten, its new version; otherwise the row now
+    /// in its place, or none past the last row; a stash the graph does not show, the stash now
+    /// in its place in the list (docs/reviews/PIANO_UI_2026-11-17.md, point 16).
+    #[test]
+    fn a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place() {
+        let dated = |hash: &str, date: i64| Row {
+            author: "Ada".into(),
+            email: "ada@example.invalid".into(),
+            date,
+            ..row(hash, &[])
+        };
+        let stash = |hash: &str| ctrlgit_core::types::Stash {
+            r#ref: String::new(),
+            hash: hash.into(),
+            parent_hash: None,
+            snapshot_parents: Vec::new(),
+            message: String::new(),
+            date: 0,
+        };
+        let state = |rows: Vec<Row>, stashes: Vec<&str>| RepoState {
+            rows,
+            stashes: stashes.into_iter().map(stash).collect(),
+            ..RepoState::default()
+        };
+        let gone = |hashes: &[&str]| hashes.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+        let old = state(
+            vec![
+                dated("d", 4),
+                dated("s", 9),
+                dated("c", 3),
+                dated("b", 2),
+                dated("a", 1),
+            ],
+            vec!["s", "t"],
+        );
+
+        // `c` reworded: `c2` and `d2` replace `c` and `d`, the new `c2` is found by its author
+        // and date wherever it went.
+        let reworded = state(
+            vec![
+                dated("d2", 4),
+                dated("s", 9),
+                dated("b", 2),
+                dated("c2", 3),
+                dated("a", 1),
+            ],
+            vec!["s", "t"],
+        );
+        assert_eq!(replacements(&old, &reworded, &gone(&["c"]), false), ["c2"]);
+        assert_eq!(
+            replacements(&old, &reworded, &gone(&["c", "d"]), true),
+            ["c2", "d2"]
+        );
+
+        // The stash `s` dropped: `c` took its row. Nothing rewritten while others stay
+        // selected: nothing added.
+        let dropped = state(
+            vec![dated("d", 4), dated("c", 3), dated("b", 2), dated("a", 1)],
+            vec!["t"],
+        );
+        assert_eq!(replacements(&old, &dropped, &gone(&["s"]), false), ["c"]);
+        assert!(replacements(&old, &dropped, &gone(&["s"]), true).is_empty());
+
+        // `d` and `c` reset away, together: the row where the first of them was.
+        let reset = state(
+            vec![dated("s", 9), dated("b", 2), dated("a", 1)],
+            vec!["s", "t"],
+        );
+        assert_eq!(replacements(&old, &reset, &gone(&["c", "d"]), false), ["s"]);
+
+        // The last row gone: none takes its place.
+        let shorter = state(
+            vec![dated("d", 4), dated("s", 9), dated("c", 3)],
+            vec!["s", "t"],
+        );
+        assert!(replacements(&old, &shorter, &gone(&["b", "a"]), false).is_empty());
+
+        // `t`, a stash the graph does not show, dropped: the stash after it in the list, none
+        // when it was the last.
+        let listed = state(old.rows.clone(), vec!["s", "u"]);
+        assert_eq!(replacements(&old, &listed, &gone(&["t"]), false), ["u"]);
+        let last = state(old.rows.clone(), vec!["s"]);
+        assert!(replacements(&old, &last, &gone(&["t"]), false).is_empty());
     }
 }

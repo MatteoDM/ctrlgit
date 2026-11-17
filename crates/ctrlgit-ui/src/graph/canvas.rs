@@ -1497,6 +1497,15 @@ pub struct GraphCanvasState {
     pub current_scroll_y: f32,
     /// The scroll position to put the graph at on the next frame (back on a repository).
     pub pending_scroll_y: Option<f32>,
+    /// The commit to put at the top of the graph and how far into its row, back on a
+    /// repository: its row moves when commits arrived meanwhile or the row of the changes came
+    /// or went, and may not be loaded yet. Kept until its row is drawn (more rows are loaded
+    /// meanwhile) or the user scrolls; `pending_scroll_y` is the fallback.
+    pub pending_top: Option<(String, f32)>,
+    /// The repository whose graph was drawn last and whether it had the row of the changes:
+    /// kept over the refreshes that drop the cache, to keep the commits in place when that row
+    /// comes or goes.
+    pub wip_drawn: (String, bool),
     pub target_scroll_y: Option<f32>,
     pub scroll_anim_start_y: f32,
     pub scroll_anim_start_time: Option<std::time::Instant>,
@@ -1588,6 +1597,8 @@ impl Default for GraphCanvasState {
             scroll_to_hash: None,
             current_scroll_y: 0.0,
             pending_scroll_y: None,
+            pending_top: None,
+            wip_drawn: (String::new(), false),
             target_scroll_y: None,
             scroll_anim_start_y: 0.0,
             scroll_anim_start_time: None,
@@ -1632,6 +1643,22 @@ impl GraphCanvasState {
         } else {
             LANE_OFFSET_X
         }
+    }
+
+    /// The commit at the top of the graph drawn last for `repo` and how far into its row the
+    /// view starts; `None` when the row of the changes is at the top or nothing is drawn.
+    pub fn top_row(&self, repo: &RepoState) -> Option<(String, f32)> {
+        if self.last_repo_root != repo.root {
+            return None;
+        }
+        let index = (self.current_scroll_y / ROW_HEIGHT).max(0.0) as usize;
+        let row = repo
+            .rows
+            .get(index.checked_sub(usize::from(self.last_has_wip))?)?;
+        Some((
+            row.hash.clone(),
+            self.current_scroll_y - index as f32 * ROW_HEIGHT,
+        ))
     }
 
     /// Drops the cached layout and ref lookups together with the keys `update_cache` compares,
@@ -2023,6 +2050,12 @@ pub fn render_graph_canvas(
 
     // Cache layouts & hash lookups (zero per-frame allocations)
     state.update_cache(repo);
+    // Whether the row of the changes was drawn last frame, for this repository.
+    let had_wip = (state.wip_drawn.0 == repo.root).then_some(state.wip_drawn.1);
+    if had_wip.is_none() {
+        state.wip_drawn.0.clone_from(&repo.root);
+    }
+    state.wip_drawn.1 = state.last_has_wip;
     state.signatures_wanted.clear();
     // A commit's signature only changes with the keys trusted: kept per repository, bounded.
     if state.signatures_root != repo.root || state.signatures.len() > 20_000 {
@@ -2365,6 +2398,35 @@ pub fn render_graph_canvas(
             state.scroll_to_hash = None;
         } else if !repo.has_more {
             state.scroll_to_hash = None;
+        }
+    }
+
+    // The row of the changes came or went: the commits stay where they were on screen, unless
+    // the view is at the top, where that row shows.
+    if let Some(had) = had_wip
+        && had != has_wip
+        && state.current_scroll_y > 0.0
+        && state.target_scroll_y.is_none()
+        && state.pending_scroll_y.is_none()
+    {
+        let shift = if has_wip { ROW_HEIGHT } else { -ROW_HEIGHT };
+        state.current_scroll_y = (state.current_scroll_y + shift).max(0.0);
+        state.pending_scroll_y = Some(state.current_scroll_y);
+    }
+
+    // Back on a repository: the commit that was at the top, wherever its row is now; until
+    // it is loaded, the position left (more rows are asked for).
+    if user_scrolled || state.target_scroll_y.is_some() {
+        state.pending_top = None;
+    }
+    if let Some((hash, within)) = &state.pending_top {
+        if let Some(&index) = state.hash_to_idx.get(hash) {
+            state.pending_scroll_y = Some((index + extra_wip_rows) as f32 * ROW_HEIGHT + within);
+            state.pending_top = None;
+        } else if repo.has_more {
+            requested_action = Some(GraphAction::LoadMore);
+        } else {
+            state.pending_top = None;
         }
     }
 

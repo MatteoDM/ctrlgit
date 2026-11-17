@@ -1914,3 +1914,511 @@ fn e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_search
         }
     );
 }
+
+/// The commit at the top of the graph and how far into it the view starts.
+fn graph_top(d: &Driver) -> (String, f32) {
+    let row_h = crate::graph::canvas::ROW_HEIGHT;
+    let y = d.app.graph_state.current_scroll_y;
+    let wip = usize::from(d.app.graph_state.last_has_wip);
+    let index = (y / row_h) as usize;
+    let rows = &d.app.repo_state.as_ref().expect("a repository").rows;
+    let hash = if index < wip {
+        "WORKTREE".to_string()
+    } else {
+        rows[index - wip].hash.clone()
+    };
+    (hash, y - index as f32 * row_h)
+}
+
+/// Back on a repository scrolled past the commits it loads at first, the graph shows the same
+/// commit at the top, even when commits arrived meanwhile: it went back to the end of the first
+/// page (docs/reviews/PIANO_UI_2026-11-17.md, point 1).
+#[test]
+fn e2e_back_on_a_repository_the_graph_shows_the_same_commit_at_the_top() {
+    run_isolated!(
+        "e2e_back_on_a_repository_the_graph_shows_the_same_commit_at_the_top",
+        |area| {
+            let first = long_history_repo(area);
+            let second_area = area.join("b");
+            fs::create_dir_all(&second_area).unwrap();
+            let second = fixture_repo(&second_area);
+            let canonical =
+                |path: &Path| canonical_path(path).unwrap().to_string_lossy().into_owned();
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&first, config);
+            d.settle();
+            let row_h = crate::graph::canvas::ROW_HEIGHT;
+
+            d.step(vec![Event::PointerMoved(pos2(
+                VIEWPORT.x / 2.0,
+                VIEWPORT.y / 2.0,
+            ))]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.graph_state.current_scroll_y < 300.0 * row_h + 10.0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the graph did not scroll that far"
+                );
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle_until_still();
+            let left = graph_top(&d);
+            let loaded = d.app.repo_state.as_ref().unwrap().rows.len();
+            assert!(loaded > 300, "{loaded} rows");
+
+            for arrived in [false, true] {
+                d.app.open_repository(canonical(&second));
+                d.run_until("the second repository", |app| {
+                    app.repo_root == canonical(&second) && app.repo_state.is_some()
+                });
+                d.settle_until_still();
+                if arrived {
+                    // Commits on top while away: the rows below them move down.
+                    fs::write(first.join("new.txt"), "new\n").unwrap();
+                    git(&first, &["add", "new.txt"]);
+                    git(&first, &["commit", "-qm", "while away"]);
+                    git(
+                        &first,
+                        &["commit", "-q", "--allow-empty", "-m", "and another"],
+                    );
+                }
+                d.app.open_repository(canonical(&first));
+                d.run_until("back to the first", |app| {
+                    app.repo_root == canonical(&first) && app.repo_state.is_some()
+                });
+                d.settle_until_still();
+                assert_eq!(
+                    graph_top(&d),
+                    left,
+                    "the same commit at the top (commits arrived meanwhile: {arrived}; \
+                     scrolled to {} px over {} rows)",
+                    d.app.graph_state.current_scroll_y,
+                    d.app.repo_state.as_ref().unwrap().rows.len()
+                );
+            }
+        }
+    );
+}
+
+/// The row of the working tree's changes coming or going does not move the commits on screen,
+/// unless the graph is at the top, where that row shows; nor on the return to a repository
+/// whose changes went meanwhile (point 1 of docs/reviews/PIANO_UI_2026-11-17.md).
+#[test]
+fn e2e_the_changes_row_coming_or_going_leaves_the_commits_in_place() {
+    run_isolated!(
+        "e2e_the_changes_row_coming_or_going_leaves_the_commits_in_place",
+        |area| {
+            let first = long_history_repo(area);
+            let second_area = area.join("b");
+            fs::create_dir_all(&second_area).unwrap();
+            let second = fixture_repo(&second_area);
+            let canonical =
+                |path: &Path| canonical_path(path).unwrap().to_string_lossy().into_owned();
+            let config = CtrlGitConfig {
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&first, config);
+            d.settle();
+            let row_h = crate::graph::canvas::ROW_HEIGHT;
+            let changes = |d: &mut Driver, on: bool| {
+                if on {
+                    fs::write(first.join("dir/b.txt"), "bee changed\n").unwrap();
+                } else {
+                    git(&first, &["checkout", "-q", "--", "dir/b.txt"]);
+                }
+                d.app.refresh_state();
+                d.run_until("the changes read", |app| {
+                    !app.is_refreshing
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| (r.changes > 0) == on)
+                });
+                d.settle_until_still();
+            };
+
+            d.app.graph_state.pending_scroll_y = Some(100.0 * row_h + 7.0);
+            d.settle_until_still();
+            let shown = graph_top(&d);
+            assert!(shown.0 != "WORKTREE");
+            changes(&mut d, false);
+            assert_eq!(graph_top(&d), shown, "the changes went");
+            changes(&mut d, true);
+            assert_eq!(graph_top(&d), shown, "the changes came");
+
+            // Left with changes, back once they went (the repository comes from the cache).
+            d.app.open_repository(canonical(&second));
+            d.run_until("the second repository", |app| {
+                app.repo_root == canonical(&second) && app.repo_state.is_some()
+            });
+            d.settle_until_still();
+            git(&first, &["checkout", "-q", "--", "dir/b.txt"]);
+            d.app.open_repository(canonical(&first));
+            d.run_until("back to the first, without changes", |app| {
+                app.repo_root == canonical(&first)
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+            });
+            d.settle_until_still();
+            assert_eq!(graph_top(&d), shown, "back after the changes went");
+
+            // At the top the row of the changes shows when they come.
+            d.app.graph_state.pending_scroll_y = Some(0.0);
+            d.settle_until_still();
+            changes(&mut d, true);
+            assert_eq!(d.app.graph_state.current_scroll_y, 0.0);
+            assert_eq!(graph_top(&d).0, "WORKTREE");
+        }
+    );
+}
+
+/// `long_history_repo` with three stashes made on `main~300`, dated just after it so their
+/// rows sit by it, deep in the graph. Returns the stashes' hashes, `stash@{0}` first.
+fn stashes_deep_in_history(repo: &Path) -> Vec<String> {
+    let base = git_stdout(repo, &["rev-parse", "main~300"])
+        .trim()
+        .to_string();
+    let date: i64 = git_stdout(repo, &["log", "-1", "--format=%ct", &base])
+        .trim()
+        .parse()
+        .unwrap();
+    git(repo, &["checkout", "-q", "--detach", &base]);
+    for i in 0..3 {
+        fs::write(repo.join("a.txt"), format!("stash {i}\n")).unwrap();
+        let at = format!("{} +0000", date + 10 + i);
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "stash",
+                "push",
+                "-q",
+                "-m",
+                &format!("stash {i}"),
+                "--",
+                "a.txt",
+            ])
+            .env("GIT_AUTHOR_DATE", &at)
+            .env("GIT_COMMITTER_DATE", &at)
+            .output()
+            .expect("run git stash");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    git(repo, &["checkout", "-q", "main"]);
+    (0..3)
+        .map(|i| {
+            git_stdout(repo, &["rev-parse", &format!("stash@{{{i}}}")])
+                .trim()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The row of `hash` in the graph's rows.
+fn row_of(d: &Driver, hash: &str) -> usize {
+    let rows = &d.app.repo_state.as_ref().unwrap().rows;
+    rows.iter()
+        .position(|row| row.hash == hash)
+        .unwrap_or_else(|| panic!("{hash} is not in the graph"))
+}
+
+/// A stash dropped while selected leaves the graph where it was and selects the row that took
+/// its place, as a file manager after a deletion, also for several stashes dropped together;
+/// it jumped to the changes at the top (docs/reviews/PIANO_UI_2026-11-17.md, point 16).
+#[test]
+fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving() {
+    run_isolated!(
+        "e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving",
+        |area| {
+            let repo = long_history_repo(area);
+            let stashes = stashes_deep_in_history(&repo);
+            let mut d = Driver::open(&repo);
+            d.run_until("the stashes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.stashes.len() == 3)
+            });
+            d.app.select_commit(stashes[1].clone());
+            d.settle_until_still();
+            let y = d.app.graph_state.current_scroll_y;
+            assert!(y > 100.0, "the stash is deep in the graph: {y}");
+            let index = row_of(&d, &stashes[1]);
+            let after = d.app.repo_state.as_ref().unwrap().rows[index + 1]
+                .hash
+                .clone();
+
+            d.app.request_destructive(DestructiveAction::DropStash {
+                stash_ref: "stash@{1}".into(),
+            });
+            d.settle();
+            d.click_label("Drop stash");
+            d.run_until("the stash dropped", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 2)
+            });
+            d.settle_until_still();
+            assert_eq!(d.app.graph_state.current_scroll_y, y, "the graph moved");
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([after.clone()]),
+                "the row that took its place"
+            );
+            assert_eq!(row_of(&d, &after), index);
+            assert_eq!(
+                d.app.commit_detail.as_ref().map(|c| c.hash.as_str()),
+                Some(after.as_str())
+            );
+
+            // Both stashes left, selected together and dropped together.
+            let (first, last) = (stashes[0].clone(), stashes[2].clone());
+            let top = row_of(&d, &first).min(row_of(&d, &last));
+            let rows = &d.app.repo_state.as_ref().unwrap().rows;
+            let after = rows
+                .iter()
+                .skip(top)
+                .find(|row| row.hash != first && row.hash != last)
+                .unwrap()
+                .hash
+                .clone();
+            d.app.selected_hashes = HashSet::from([first, last]);
+            d.app.request_destructive(DestructiveAction::DropStashes {
+                stash_refs: vec!["stash@{0}".into(), "stash@{1}".into()],
+            });
+            d.settle();
+            d.click_label("Drop stashes");
+            d.run_until("the stashes dropped", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.is_empty())
+            });
+            d.settle_until_still();
+            assert_eq!(d.app.graph_state.current_scroll_y, y, "the graph moved");
+            assert_eq!(d.app.selected_hashes, HashSet::from([after.clone()]));
+            assert_eq!(row_of(&d, &after), top);
+        }
+    );
+}
+
+/// A commit reworded while selected stays selected in its new version, deep in the graph or at
+/// its top, and the graph does not move (point 16 of docs/reviews/PIANO_UI_2026-11-17.md).
+#[test]
+fn e2e_a_reworded_commit_stays_selected_in_its_new_version() {
+    run_isolated!(
+        "e2e_a_reworded_commit_stays_selected_in_its_new_version",
+        |area| {
+            let repo = long_history_repo(area);
+            let mut d = Driver::open(&repo);
+            // An older commit through a rebase, the last one through an amend.
+            for (rev, subject, button) in [
+                ("main~300", "main 399", "Rewrite Commit"),
+                ("main", "merge", "Save Message"),
+            ] {
+                let old = git_stdout(&repo, &["rev-parse", rev]).trim().to_string();
+                d.app.select_commit(old.clone());
+                d.settle_until_still();
+                let y = d.app.graph_state.current_scroll_y;
+                let index = row_of(&d, &old);
+
+                d.context_click_label(subject);
+                d.click_label("\u{E3B4} Edit commit message...");
+                d.run_until("what the rewrite involves", |app| {
+                    !matches!(
+                        app.prompt_modal,
+                        Some(PromptModal::RewordCommit {
+                            impact: RewordScope::Reading,
+                            ..
+                        })
+                    )
+                });
+                match d.app.prompt_modal.as_mut() {
+                    Some(PromptModal::RewordCommit { message, .. }) => {
+                        *message = format!("{subject}, reworded");
+                    }
+                    other => panic!("expected the reword dialog, got {}", other.is_some()),
+                }
+                d.settle();
+                d.click_label(button);
+                d.run_until("the history rewritten", |app| {
+                    app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
+                });
+                d.settle_until_still();
+                let new = git_stdout(&repo, &["rev-parse", rev]).trim().to_string();
+                assert_ne!(new, old);
+                assert_eq!(
+                    d.app.selected_hashes,
+                    HashSet::from([new.clone()]),
+                    "{subject}: the new version selected"
+                );
+                // Rewritten commits get a new committer date: the order around them may
+                // change by a row or so (here the side branch, dated later, is passed).
+                assert!(row_of(&d, &new).abs_diff(index) <= 1);
+                assert_eq!(
+                    d.app.graph_state.current_scroll_y, y,
+                    "{subject}: the graph moved"
+                );
+            }
+        }
+    );
+}
+
+/// A stash applied or popped while selected shows the changes it brought back, without moving
+/// the graph: the commits stay where they were on screen, also when the row of the changes
+/// comes with them (point 16 of docs/reviews/PIANO_UI_2026-11-17.md).
+#[test]
+fn e2e_a_stash_applied_or_popped_shows_the_changes_without_moving_the_graph() {
+    run_isolated!(
+        "e2e_a_stash_applied_or_popped_shows_the_changes_without_moving_the_graph",
+        |area| {
+            let repo = long_history_repo(area);
+            let stashes = stashes_deep_in_history(&repo);
+            // Opened on a change (the driver waits for one), then none: the row of the changes
+            // comes with the first stash applied.
+            let mut d = Driver::open(&repo);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            d.app.refresh_state();
+            d.run_until("the stashes and no changes", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.stashes.len() == 3 && r.changes == 0)
+                    && !app.is_refreshing
+            });
+            for (label, stash) in [("Apply stash", &stashes[2]), ("Pop stash", &stashes[0])] {
+                d.app.select_commit(stash.clone());
+                d.settle_until_still();
+                let shown = graph_top(&d);
+                assert!(d.app.graph_state.current_scroll_y > 100.0);
+                let stash_ref = if label == "Apply stash" {
+                    "stash@{2}"
+                } else {
+                    "stash@{0}"
+                };
+                d.app.run_git_action_async(label, move |root| {
+                    if label == "Apply stash" {
+                        stash_apply(&root, stash_ref)
+                    } else {
+                        stash_pop(&root, stash_ref)
+                    }
+                    .map_err(|e| e.to_string())
+                });
+                d.run_until("the stash brought back", |app| {
+                    app.git_actions.is_empty()
+                        && !app.is_refreshing
+                        && app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
+                });
+                d.settle_until_still();
+                assert_eq!(
+                    d.app.selected_hashes,
+                    HashSet::from(["WORKTREE".to_string()]),
+                    "{label}: the changes shown"
+                );
+                assert_eq!(graph_top(&d), shown, "{label}: the graph moved");
+                git(&repo, &["checkout", "-q", "--", "a.txt"]);
+                d.app.refresh_state();
+                d.run_until("the changes gone", |app| {
+                    !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
+                });
+                d.settle_until_still();
+            }
+        }
+    );
+}
+
+/// A commit deep in the graph that only a deleted branch, then only a deleted tag, kept: the
+/// row that took its place is selected and the graph does not move (point 16 of
+/// docs/reviews/PIANO_UI_2026-11-17.md).
+#[test]
+fn e2e_a_commit_gone_with_its_branch_or_tag_gives_the_selection_to_the_row_in_its_place() {
+    run_isolated!(
+        "e2e_a_commit_gone_with_its_branch_or_tag_gives_the_selection_to_the_row_in_its_place",
+        |area| {
+            let repo = long_history_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "main~300"])
+                .trim()
+                .to_string();
+            let date: i64 = git_stdout(&repo, &["log", "-1", "--format=%ct", &base])
+                .trim()
+                .parse()
+                .unwrap();
+            let commit_on_base = |message: &str, offset: i64| {
+                let at = format!("{} +0000", date + offset);
+                let output = Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args([
+                        "commit-tree",
+                        &format!("{base}^{{tree}}"),
+                        "-p",
+                        &base,
+                        "-m",
+                        message,
+                    ])
+                    .env("GIT_AUTHOR_DATE", &at)
+                    .env("GIT_COMMITTER_DATE", &at)
+                    .output()
+                    .expect("run git commit-tree");
+                assert!(output.status.success());
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            };
+            let on_branch = commit_on_base("on a branch", 10);
+            let on_tag = commit_on_base("on a tag", 20);
+            git(&repo, &["branch", "topic", &on_branch]);
+            git(&repo, &["tag", "only-tag", &on_tag]);
+            let mut d = Driver::open(&repo);
+
+            for (hash, delete) in [
+                (&on_branch, ["branch", "-D", "topic"]),
+                (&on_tag, ["tag", "-d", "only-tag"]),
+            ] {
+                d.app.select_commit(hash.clone());
+                d.settle_until_still();
+                let y = d.app.graph_state.current_scroll_y;
+                assert!(y > 100.0, "deep in the graph: {y}");
+                let index = row_of(&d, hash);
+                let after = d.app.repo_state.as_ref().unwrap().rows[index + 1]
+                    .hash
+                    .clone();
+                git(&repo, &delete);
+                d.app.refresh_state();
+                d.run_until("the commit gone", |app| {
+                    !app.is_refreshing
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.rows.iter().all(|row| row.hash != *hash))
+                });
+                d.settle_until_still();
+                assert_eq!(
+                    d.app.selected_hashes,
+                    HashSet::from([after.clone()]),
+                    "{delete:?}"
+                );
+                assert_eq!(row_of(&d, &after), index);
+                assert_eq!(
+                    d.app.graph_state.current_scroll_y, y,
+                    "{delete:?}: the graph moved"
+                );
+            }
+        }
+    );
+}

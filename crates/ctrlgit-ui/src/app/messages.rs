@@ -751,11 +751,13 @@ impl CtrlGitApp {
             }
             // What a stash brought back is a working-tree change: show the changes, not the
             // stash details still selected (its untracked files would otherwise seem missing).
-            // Conflicts make git fail, and they are working-tree changes to resolve too.
+            // Conflicts make git fail, and they are working-tree changes to resolve too. The
+            // graph stays where it is (docs/reviews/PIANO_UI_2026-11-17.md, point 16).
             if matches!(label.as_str(), "Apply stash" | "Pop stash")
                 && (result.is_ok() || conflicts.as_ref().is_some_and(|paths| !paths.is_empty()))
             {
                 self.show_working_changes();
+                self.graph_state.scroll_to_hash = None;
             }
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.

@@ -20,6 +20,10 @@ pub(super) struct RepoView {
     graph_path_filter: Option<String>,
     solo_ref: Option<String>,
     graph_scroll_y: f32,
+    /// The commit at the top of the graph and how far into its row (`GraphCanvasState::top_row`).
+    graph_top: Option<(String, f32)>,
+    /// The commits the graph had loaded: as many are read again on the return.
+    commit_limit: usize,
     commit_message: String,
     commit_description: String,
     amend: bool,
@@ -52,6 +56,8 @@ impl Default for RepoView {
             graph_path_filter: None,
             solo_ref: None,
             graph_scroll_y: 0.0,
+            graph_top: None,
+            commit_limit: 0,
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
@@ -79,14 +85,18 @@ pub(super) const DEFAULT_COMPARE_BASE: &str = "HEAD~1";
 pub(super) const DEFAULT_COMPARE_TARGET: &str = "HEAD";
 
 impl CtrlGitApp {
-    /// Keeps how the open repository looks for the return to it, then shows `next` as it was
-    /// left. Runs while switching, before the new repository is read: the read depends on
-    /// the filters restored here.
-    pub(super) fn swap_repo_view(&mut self, next: &str) {
-        let left = self.take_repo_view();
+    /// Keeps how the open repository looks for the return to it, with `top`, the commit at the
+    /// top of its graph, then shows `next` as it was left. Runs while switching, before the
+    /// new repository is read: the read depends on the filters restored here, and on the
+    /// commits to read, which it returns (0 for a repository not seen yet).
+    pub(super) fn swap_repo_view(&mut self, next: &str, top: Option<(String, f32)>) -> usize {
+        let mut left = self.take_repo_view();
+        left.graph_top = top;
         self.repo_views.insert(self.repo_root.clone(), left);
         let view = self.repo_views.remove(next).unwrap_or_default();
+        let commit_limit = view.commit_limit;
         self.put_repo_view(view);
+        commit_limit
     }
 
     fn take_repo_view(&mut self) -> RepoView {
@@ -105,6 +115,8 @@ impl CtrlGitApp {
             graph_path_filter: self.graph_path_filter.take(),
             solo_ref: self.solo_ref.take(),
             graph_scroll_y: self.graph_state.current_scroll_y,
+            graph_top: None,
+            commit_limit: self.commit_limit,
             commit_message: std::mem::take(&mut inspector.commit_message),
             commit_description: std::mem::take(&mut inspector.commit_description),
             amend: inspector.amend,
@@ -151,6 +163,7 @@ impl CtrlGitApp {
         self.solo_ref = view.solo_ref;
         self.graph_state.current_scroll_y = view.graph_scroll_y;
         self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);
+        self.graph_state.pending_top = view.graph_top;
         self.graph_state.target_scroll_y = None;
         self.graph_state.scroll_to_hash = None;
 
