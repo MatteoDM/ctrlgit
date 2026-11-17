@@ -2247,30 +2247,34 @@ pub fn render_inspector(
                         ui.separator();
                         ui.add_space(4.0);
 
-                        ui.horizontal(|ui| {
-                            let avail_w = ui.available_width();
-                            let title = format!("▼ Locally Ignored Files ({})", ignored_count);
-                            ui.label(
-                                egui::RichText::new(title)
-                                    .font(font_body())
-                                    .color(purple())
-                                    .strong(),
-                            );
-
-                            ui.allocate_ui_with_layout(
-                                vec2(avail_w.max(60.0), crate::theme::list_row_h()),
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("Restore all")
-                                        .on_hover_text("Restore normal tracking for all locally ignored files")
-                                        .clicked()
-                                    {
-                                        requested_action = Some(InspectorAction::ClearAllLocallyIgnored);
-                                    }
-                                },
-                            );
-                        });
+                        // The button on the right, the title in what is left of the row: a row
+                        // wider than the panel makes egui move the panel's left edge, and the
+                        // graph is then drawn over the inspector.
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), crate::theme::list_row_h()),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .small_button("Restore all")
+                                    .on_hover_text("Restore normal tracking for all locally ignored files")
+                                    .clicked()
+                                {
+                                    requested_action = Some(InspectorAction::ClearAllLocallyIgnored);
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    let title = format!("▼ Locally Ignored Files ({})", ignored_count);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(title)
+                                                .font(font_body())
+                                                .color(purple())
+                                                .strong(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            },
+                        );
 
                         ui.add_space(2.0);
 
@@ -2284,15 +2288,20 @@ pub fn render_inspector(
                             ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35));
                             ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "assumed", font_small(), purple());
 
-                            ui.painter().text(
+                            // A long path stops before the button, its whole text on hover.
+                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
+                            let text_clip = Rect::from_min_max(row_rect.min, pos2(x_rect.left() - 4.0, row_rect.max.y));
+                            let path_rect = ui.painter().with_clip_rect(text_clip.intersect(ui.clip_rect())).text(
                                 pos2(row_rect.left() + 68.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 path,
                                 font_small(),
                                 text_primary(),
                             );
+                            if path_rect.right() > text_clip.right() {
+                                resp.on_hover_text(path);
+                            }
 
-                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
                             let x_resp = ui.allocate_rect(x_rect, Sense::click());
                             if x_resp.hovered() {
                                 ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
@@ -2314,15 +2323,20 @@ pub fn render_inspector(
                             ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35));
                             ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "skipped", font_small(), warning());
 
-                            ui.painter().text(
+                            // A long path stops before the button, its whole text on hover.
+                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
+                            let text_clip = Rect::from_min_max(row_rect.min, pos2(x_rect.left() - 4.0, row_rect.max.y));
+                            let path_rect = ui.painter().with_clip_rect(text_clip.intersect(ui.clip_rect())).text(
                                 pos2(row_rect.left() + 68.0, row_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 path,
                                 font_small(),
                                 text_primary(),
                             );
+                            if path_rect.right() > text_clip.right() {
+                                resp.on_hover_text(path);
+                            }
 
-                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
                             let x_resp = ui.allocate_rect(x_rect, Sense::click());
                             if x_resp.hovered() {
                                 ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
