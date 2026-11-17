@@ -23,8 +23,8 @@ process sui repository enormi) sono fatte con il piano
 [`reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md`](reviews/PIANO_BITBUCKET_PR_REPO_ENORMI.md) e stanno
 nel `CHANGELOG.md`. Quello che il piano ha lasciato aperto è qui sotto e nella sezione 2.
 
-Piano in corso: 16 punti di interfaccia segnalati da Matteo il 17/11/2026 (sidebar Repositories, edit mode, switch,
-strumenti esterni, PR e AI configurabili, posizione e selezione del grafo), in
+Piano in corso: 17 punti di interfaccia segnalati da Matteo il 17/11/2026 (sidebar Repositories, edit mode, switch,
+strumenti esterni, PR e AI configurabili, posizione e selezione del grafo, copia in Compare), in
 [`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md).
 
 ### Media priorità
