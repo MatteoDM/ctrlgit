@@ -108,6 +108,13 @@ fn e2e_markdown_preview_switches_and_follows_links_at_the_same_revision() {
                 d.has(&format!("at {}", &first[..7])),
                 "the revision is named"
             );
+            // The document is read on a thread: under load ("Reading the Markdown…") its link
+            // was not drawn yet (review 2026-11-18, W8).
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !d.has("the guide") && std::time::Instant::now() < deadline {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(5));
+            }
             d.click_label("the guide");
             d.run_until("the guide at the first commit", |app| {
                 app.editor_file_path.as_deref() == Some("docs/GUIDE.md")
@@ -641,7 +648,15 @@ fn e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view() {
         "e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view",
         |area| {
             let repo = md_repo(area, &[("TABLE.md", wide_table(24, 3))]);
-            let mut d = Driver::open(&repo);
+            // The toolbar of a machine without the editor, as on CI: with VS Code installed its
+            // Editor button wraps the bar at 800 px, and the text below the table is out of
+            // view (review 2026-11-18, W8).
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.editor_command = "no-such-editor-for-ctrlgit-tests".into();
+            });
+            d.run_until("the editor looked up", |_| {
+                !ctrlgit_core::is_editor_available("no-such-editor-for-ctrlgit-tests")
+            });
             open_preview(&mut d, "TABLE.md");
             for size in [vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
                 d.viewport = size;

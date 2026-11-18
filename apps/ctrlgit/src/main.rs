@@ -24,6 +24,12 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    // Started by `git difftool` to start a `.cmd` or `.bat` diff tool with arguments quoted for
+    // cmd.exe (ctrlgit_core::difftool). Checked before the askpass client: that git has the
+    // askpass variables, emptied.
+    if let Some(code) = ctrlgit_core::difftool::run_as_tool_launcher() {
+        std::process::exit(code);
+    }
     // Started by git as its credential helper (ctrlgit_core::askpass): read or store the
     // credentials of the CtrlGit window that started git. Checked first: that git also has the
     // askpass socket.

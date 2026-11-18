@@ -5,6 +5,65 @@
 
 use crate::error::{AppError, AppResult};
 use crate::mergetool::{merge_tool_program, split_command};
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+/// The argument that makes the `ctrlgit` executable start a diff tool for `git difftool`
+/// ([`run_as_tool_launcher`]) instead of opening a window.
+pub const TOOL_LAUNCHER_ARG: &str = "--launch-diff-tool";
+
+/// The program that starts a `.cmd` or `.bat` diff tool for git's shell: this executable, set
+/// by the window ([`set_tool_launcher`]).
+static TOOL_LAUNCHER: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Makes `git difftool` start a `.cmd` or `.bat` diff tool (VS Code's `code.cmd`) through
+/// `program`, this executable run with [`TOOL_LAUNCHER_ARG`]. Without one such a tool is
+/// refused on Windows: git's shell would start it unsafely.
+pub fn set_tool_launcher(program: Option<PathBuf>) {
+    *TOOL_LAUNCHER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = program;
+}
+
+fn tool_launcher() -> Option<PathBuf> {
+    TOOL_LAUNCHER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Runs as the launcher of a `.cmd` or `.bat` diff tool when `git difftool` started this
+/// executable with [`TOOL_LAUNCHER_ARG`], the tool and its arguments: starts the tool, waits
+/// for it and returns its exit code. `None` when it was started otherwise.
+///
+/// git's shell (the MSYS bash of Git for Windows) starts a batch file through `cmd.exe` without
+/// quoting its arguments for `cmd.exe`, so a file of the repository named `x&evil&.txt` ran the
+/// repository's `evil.bat` when it was opened in VS Code (review 2026-11-18, W1). Rust's
+/// `Command` quotes them as `cmd.exe` reads them, as for the merge tool and the editor.
+pub fn run_as_tool_launcher() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != TOOL_LAUNCHER_ARG {
+        return None;
+    }
+    let Some(program) = args.next() else {
+        return Some(2);
+    };
+    let mut cmd = std::process::Command::new(&program);
+    cmd.args(args);
+    crate::git::exec::hide_console_window(&mut cmd);
+    Some(match cmd.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "CtrlGit could not start {}: {error}",
+                Path::new(&program).display()
+            );
+            1
+        }
+    })
+}
 
 /// A known diff tool and the command that compares two files (or folders) in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,8 +301,9 @@ pub enum DiffToolRange {
 /// in, as git gives a `difftool.<name>.cmd`. The program is `program`, the path it was found at.
 /// The tool reads nothing from git's input and writes nothing to its output: a tool that left a
 /// process of its own running (a launcher) kept git's pipes open, and CtrlGit waited for it
-/// after git was done (review 2026-11-18, B1).
-fn shell_command(command: &str, program: &str) -> String {
+/// after git was done (review 2026-11-18, B1). With `launcher` the line starts the program
+/// through it ([`run_as_tool_launcher`]).
+fn shell_command(command: &str, program: &str, launcher: Option<&str>) -> String {
     let quote = |word: &str| {
         let mut quoted = String::from("\"");
         let mut rest = word;
@@ -274,12 +334,23 @@ fn shell_command(command: &str, program: &str) -> String {
         quoted
     };
     let words = split_command(command);
-    let program = if cfg!(windows) {
-        program.replace('\\', "/")
-    } else {
-        program.to_string()
+    let slashes = |path: &str| {
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_string()
+        }
     };
-    let line = std::iter::once(quote(&program))
+    let head = match launcher {
+        Some(launcher) => vec![
+            quote(&slashes(launcher)),
+            quote(TOOL_LAUNCHER_ARG),
+            quote(&slashes(program)),
+        ],
+        None => vec![quote(&slashes(program))],
+    };
+    let line = head
+        .into_iter()
         .chain(words.iter().skip(1).map(|word| quote(word)))
         .collect::<Vec<_>>()
         .join(" ");
@@ -303,10 +374,26 @@ pub fn diff_tool_arguments(
                     diff_tool_name(command)
                 ))
             })?;
+            // A batch file goes through CtrlGit (`run_as_tool_launcher`), never straight from
+            // git's shell to `cmd.exe` (review 2026-11-18, W1).
+            let launcher = if cfg!(windows) && crate::git::exec::runs_through_cmd(&program) {
+                Some(tool_launcher().ok_or_else(|| {
+                    AppError::General(format!(
+                        "The diff tool '{}' is a batch file, which git cannot start safely here: choose an .exe in Settings → External Tools",
+                        diff_tool_name(command)
+                    ))
+                })?)
+            } else {
+                None
+            };
             args.push("-c".into());
             args.push(format!(
                 "difftool.ctrlgit.cmd={}",
-                shell_command(command, &program.to_string_lossy())
+                shell_command(
+                    command,
+                    &program.to_string_lossy(),
+                    launcher.as_deref().map(Path::to_string_lossy).as_deref()
+                )
             ));
             args.extend(["difftool".into(), "--tool=ctrlgit".into()]);
         }
@@ -375,20 +462,34 @@ mod tests {
     #[test]
     fn a_command_goes_to_git_quoted_with_the_files_left_to_the_shell() {
         assert_eq!(
-            shell_command("meld $LOCAL $REMOTE", "/usr/bin/meld"),
+            shell_command("meld $LOCAL $REMOTE", "/usr/bin/meld", None),
             r#""/usr/bin/meld" "$LOCAL" "$REMOTE" </dev/null >/dev/null 2>&1"#
         );
         assert_eq!(
-            shell_command(r#"tool -o "a $b" --left=$LOCAL x`y`"#, "/opt/my tool/tool"),
+            shell_command(
+                r#"tool -o "a $b" --left=$LOCAL x`y`"#,
+                "/opt/my tool/tool",
+                None
+            ),
             r#""/opt/my tool/tool" "-o" "a \$b" "--left=$LOCAL" "x\`y\`" </dev/null >/dev/null 2>&1"#
         );
         // Review 2026-11-18, B3: git gives a tool's command `$MERGED` and `$BASE` too.
         assert_eq!(
             shell_command(
                 "bcompare $LOCAL $REMOTE -title1=$MERGED",
-                "/usr/bin/bcompare"
+                "/usr/bin/bcompare",
+                None
             ),
             r#""/usr/bin/bcompare" "$LOCAL" "$REMOTE" "-title1=$MERGED" </dev/null >/dev/null 2>&1"#
+        );
+        // Review 2026-11-18, W1: a batch file is started by CtrlGit, which quotes for cmd.exe.
+        assert_eq!(
+            shell_command(
+                "code --wait --diff $LOCAL $REMOTE",
+                "/opt/vs code/code.cmd",
+                Some("/opt/ctrl git/ctrlgit")
+            ),
+            r#""/opt/ctrl git/ctrlgit" "--launch-diff-tool" "/opt/vs code/code.cmd" "--wait" "--diff" "$LOCAL" "$REMOTE" </dev/null >/dev/null 2>&1"#
         );
     }
 

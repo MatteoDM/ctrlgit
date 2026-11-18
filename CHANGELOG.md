@@ -215,6 +215,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **On Windows, a file's name can no longer run a command through the diff tool.** git's shell
+  passes the files to a `.cmd` or `.bat` tool (VS Code's `code.cmd`) without quoting them for
+  `cmd.exe`, so a file named `x&evil&.txt` ran the repository's `evil.bat` when it was opened in
+  VS Code. CtrlGit now starts such a tool itself, with the arguments quoted for `cmd.exe`.
 - ***Open in <editor>* in a file's menu opens the file.** The editor was started in the file as
   if it were a folder, and never ran ("Not a directory").
 - ***Open in Diff Tool* in Compare works with the working tree and with renamed files**: a

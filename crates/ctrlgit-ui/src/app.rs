@@ -1032,6 +1032,8 @@ impl CtrlGitApp {
         if let Some(server) = app.askpass.as_ref() {
             server.set_program(std::env::current_exe().ok());
         }
+        // A `.cmd` or `.bat` diff tool is started by this executable too (review 2026-11-18, W1).
+        ctrlgit_core::difftool::set_tool_launcher(std::env::current_exe().ok());
         // Only the window looks for new versions by itself: tests never reach GitHub.
         app.update_check.automatic = true;
         app
@@ -5452,7 +5454,17 @@ mod tests {
         );
 
         drop(app);
-        let _ = fs::remove_dir_all(&repo_path);
+        // A read the app started may still run git in the repository: on Windows its folder
+        // can't be removed until that git is done, and an empty folder was left in the temporary
+        // directory after every suite (review 2026-11-18, W17).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Err(error) = fs::remove_dir_all(&repo_path) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "remove the test repository: {error}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[test]
