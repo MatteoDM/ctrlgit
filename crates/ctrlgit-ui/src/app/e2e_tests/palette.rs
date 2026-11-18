@@ -719,7 +719,10 @@ fn e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category(
             d.type_text("third");
             d.settle();
             d.key(Key::Enter, Modifiers::NONE);
-            d.run_until("third opened", |app| app.repo_root == third);
+            // Loaded, not only chosen: the Repositories view needs a repository on screen.
+            d.run_until("third opened", |app| {
+                app.repo_root == third && app.repo_state.as_ref().is_some_and(|r| r.root == third)
+            });
             assert_eq!(d.app.open_repo_tabs, [third.clone(), other]);
 
             palette_with(&mut d, "toggle repositories view");
