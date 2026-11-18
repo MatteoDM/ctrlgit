@@ -5,7 +5,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 [`docs/reviews/`](reviews/README.md).
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
-nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-15 (dopo il piano Bitbucket, PR e repository enormi).
+nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifiche della review
+2026-11-16 mai fatte, rimaste solo nella sua sezione 13).
 
 ## 1. Funzionalità
 
@@ -156,7 +157,20 @@ sistemi che mancavano. I passi dettagliati sono in
   `.desktop`; da provare su omarchy e su un GNOME che CtrlGit compaia e che i file manager restino
   i predefiniti per le cartelle.
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
-  (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11).
+  (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
+  l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase
+  ricordata (review 2026-11-16, W4, M2).
+- [ ] **Windows, trascinare una cartella da Explorer con un dialogo aperto** (review 2026-11-16,
+  W7): niente cambio di repository, un messaggio nella barra di stato. Il computer-use ha
+  Explorer senza trascinamento: va provato a mano.
+- [ ] **Windows, aggiornamento dell'installer** (review 2026-11-16, W10 e W18, B8): togliendo il
+  task *explorermenu* (*Open in CtrlGit*) in un aggiornamento le voci di Explorer spariscono. Su
+  una macchina o una VM di prova, non sull'installazione vera di Matteo.
+- [ ] **Windows, *Stop for This Repository*** della manutenzione in background (review
+  2026-11-16, W15): con l'Utilità di pianificazione, `maintenance.auto` tolto e l'attività di
+  quel repository non più eseguita. Registra attività di sistema: chiedere a Matteo prima.
+- [ ] **macOS, *Discard* nel Cestino** (review 2026-11-16, W19, M16): nessun dialogo
+  Automazione, anche con migliaia di file.
 
 ## 3. Limiti noti
 

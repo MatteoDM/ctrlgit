@@ -18,6 +18,11 @@ verification states.
   Matteo asks for it (it was used for the UX review); Sonnet for the docs pass.
 - Write the review file first, in Italian: `docs/reviews/CODE_REVIEW_<date>.md` with the commit, the scope, why now,
   and the method below.
+- **What earlier reviews left open.** Read the previous review's plan and its Windows section: every point that is
+  not "fatta" (deferred, "Non provato", "Parziale") must be in `docs/ROADMAP.md` or in an open plan; add what is
+  missing (on 2026-11-18 five Windows checks of the third review were found only in its section 13). Then read the
+  roadmap entries that name a review: close the ones fixed since, and give the ones in this review's scope to the
+  reviewers of that area, so they are checked again on the new code.
 
 ## 1. Baseline
 
@@ -71,6 +76,8 @@ time it happens, with the review that missed it.
 - Findings by severity (as in the earlier reviews), each with file and line, what goes wrong, and how it was
   verified.
 - A fix plan in phases (one commit each), as a table with a *Stato* column, like `PIANO_CLONE_SSH_INIT.md`, so that
-  the `prossima-fase` skill can take it from there.
+  the `prossima-fase` skill can take it from there. Its last phase is always the **closing**: every point not done,
+  deferred or not tried goes to the right section of `docs/ROADMAP.md` (or to the open plan for that area) with
+  the review's reference, and the review's row in `docs/reviews/README.md` says what moved and that it is closed.
 - What could not be checked (macOS at run time, the corporate antivirus machine, real accounts).
 - Ask Matteo which phases to do; fix nothing before his answer. Work outside the review goes to `docs/ROADMAP.md`.
