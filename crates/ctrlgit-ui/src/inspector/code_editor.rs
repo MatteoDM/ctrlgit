@@ -34,6 +34,21 @@ pub struct CodeEditor {
     saved: String,
     /// The file uses `\r\n`: lines are edited with `\n` and written back with `\r\n`.
     crlf: bool,
+    /// For a file whose lines end some with `\r\n` and some with `\n`: each line's (`true`
+    /// for `\r\n`) as last read or saved. A save keeps them for the lines the edit didn't
+    /// touch, instead of writing every line with the same one (review 2026-11-18, M24).
+    endings: Option<Vec<bool>>,
+    /// The file starts with a byte order mark, kept out of the text and written back.
+    bom: bool,
+    /// The bytes on disk as last read or saved (a hash, and their length): a save over a file
+    /// another program changed since asks first (review 2026-11-18, A5).
+    on_disk: (u64, usize),
+    /// When and how large the file was as last read or saved: a refresh reads it again only
+    /// when these changed, one probe per open editor.
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// Opened since its last frame: egui's state of the text box (its undo history, caret) left
+    /// from another opening of that path is dropped before the first frame.
+    fresh: bool,
     /// What Tab inserts: a tab, or the tab size in spaces, as the file is indented.
     indent: String,
     completion: Option<Completion>,
@@ -258,16 +273,29 @@ impl CodeEditor {
                 bytes.len() / 1024
             ));
         }
+        let on_disk = disk_hash(&bytes);
         let text = String::from_utf8(bytes)
             .map_err(|_| format!("'{path}' is not UTF-8 text: edit it in another editor."))?;
         if text.contains('\0') {
             return Err(format!("'{path}' is a binary file."));
         }
-        Ok(Self::from_text(path, &text))
+        let mut editor = Self::from_text(path, &text);
+        // One per repository and path: the text box's state of a file of another repository
+        // at the same path (its undo history) is never this one's (review 2026-11-18, A6).
+        editor.id = Id::unique(("code_editor", root.to_string(), path.to_string()));
+        editor.on_disk = on_disk;
+        editor.stamp = file_stamp(&full);
+        Ok(editor)
     }
 
     pub fn from_text(path: &str, text: &str) -> Self {
+        let bom = text.starts_with('\u{feff}');
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let crlf = text.contains("\r\n");
+        let endings = crlf.then(|| line_endings(text)).filter(|endings| {
+            // Mixed: some lines end with a bare `\n`.
+            endings.iter().any(|crlf| !crlf)
+        });
         let text = if crlf {
             text.replace("\r\n", "\n")
         } else {
@@ -286,6 +314,11 @@ impl CodeEditor {
             syntax: SyntaxColours::with_view_rows(&text),
             text,
             crlf,
+            endings,
+            bom,
+            on_disk: (0, 0),
+            stamp: None,
+            fresh: true,
             indent,
             completion: None,
             id: Id::unique(("code_editor", path.to_string())),
@@ -347,21 +380,40 @@ impl CodeEditor {
         self.text != self.saved
     }
 
-    /// The text as it goes to disk, with the file's line endings.
+    /// The text as it goes to disk, with the file's line endings and byte order mark.
     pub fn contents(&self) -> String {
-        if self.crlf {
-            self.text.replace('\n', "\r\n")
+        let body = match &self.endings {
+            Some(endings) => with_endings(&self.saved, endings, &self.text),
+            None if self.crlf => self.text.replace('\n', "\r\n"),
+            None => self.text.clone(),
+        };
+        if self.bom {
+            format!("\u{feff}{body}")
         } else {
-            self.text.clone()
+            body
         }
+    }
+
+    /// Whether the file on disk is no longer what was last read or saved here: another
+    /// program wrote it. A file gone from disk is not: a save writes it back.
+    pub fn changed_on_disk(&self, root: &str) -> bool {
+        std::fs::read(Path::new(root).join(&self.path))
+            .is_ok_and(|bytes| disk_hash(&bytes) != self.on_disk)
     }
 
     /// Writes the text to the file and makes it the saved one.
     pub fn save(&mut self, root: &str) -> Result<(), String> {
         let full = Path::new(root).join(&self.path);
-        std::fs::write(&full, self.contents())
+        let contents = self.contents();
+        std::fs::write(&full, &contents)
             .map_err(|e| format!("Could not save '{}': {e}", self.path))?;
+        if self.endings.is_some() {
+            let body = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+            self.endings = Some(line_endings(body));
+        }
         self.saved = self.text.clone();
+        self.on_disk = disk_hash(contents.as_bytes());
+        self.stamp = file_stamp(&full);
         Ok(())
     }
 
@@ -371,14 +423,39 @@ impl CodeEditor {
             return;
         }
         if let Ok(fresh) = Self::open(root, &self.path)
-            && fresh.saved != self.saved
+            && fresh.on_disk != self.on_disk
         {
-            let id = self.id;
-            let find = std::mem::take(&mut self.find);
-            *self = fresh;
-            self.id = id;
-            self.find = find;
+            self.replace_with(fresh);
         }
+    }
+
+    /// After a refresh: reads the file again when its time or size on disk changed and there is
+    /// no unsaved edit here (one probe of the file; the read only when it changed). An edited
+    /// one is left as it is, and its Save asks.
+    pub fn reload_if_changed(&mut self, root: &str) {
+        if self.is_dirty() {
+            return;
+        }
+        let stamp = file_stamp(&Path::new(root).join(&self.path));
+        if stamp.is_some() && stamp != self.stamp {
+            self.reload_if_clean(root);
+            self.stamp = stamp;
+        }
+    }
+
+    /// Reads the file again, edits here thrown away: *Reload* when the file changed on disk.
+    pub fn reload(&mut self, root: &str) -> Result<(), String> {
+        let fresh = Self::open(root, &self.path)?;
+        self.replace_with(fresh);
+        Ok(())
+    }
+
+    /// Takes `fresh`'s text and state, keeping the find bar; the text box starts again (its
+    /// undo history was of the text replaced).
+    fn replace_with(&mut self, fresh: Self) {
+        let find = std::mem::take(&mut self.find);
+        *self = fresh;
+        self.find = find;
     }
 }
 
@@ -698,6 +775,63 @@ pub fn shown_editor(ctx: &egui::Context) -> Option<String> {
     (frame + 1 >= ctx.cumulative_frame_nr()).then(|| path.to_string())
 }
 
+/// A hash of a file's bytes and their length: [`CodeEditor::on_disk`].
+fn disk_hash(bytes: &[u8]) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    (hasher.finish(), bytes.len())
+}
+
+/// When a file was last written and its size; `None` when it can't be read.
+fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// For each line of `text` that ends with a line break, whether it is `\r\n`.
+fn line_endings(text: &str) -> Vec<bool> {
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| line.ends_with("\r\n"))
+        .collect()
+}
+
+/// `text` (lines ending in `\n`) written with line endings that change only where the edit
+/// did: a line found unchanged in `saved`, the text whose lines ended as `endings` say, keeps its
+/// own (lines matched in order, each to the first unused equal one after the last match: linear
+/// in the lines, unlike a full diff); a line the edit wrote takes the ending most of the file has.
+fn with_endings(saved: &str, endings: &[bool], text: &str) -> String {
+    let old: Vec<&str> = saved.split_inclusive('\n').collect();
+    let most = endings.iter().filter(|crlf| **crlf).count() * 2 >= endings.len();
+    let mut at: std::collections::HashMap<&str, std::collections::VecDeque<usize>> =
+        std::collections::HashMap::new();
+    for (index, line) in old.iter().enumerate() {
+        at.entry(line).or_default().push_back(index);
+    }
+    let mut next = 0;
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    for line in text.split_inclusive('\n') {
+        let Some(body) = line.strip_suffix('\n') else {
+            out.push_str(line);
+            continue;
+        };
+        let mut crlf = most;
+        if let Some(indices) = at.get_mut(line) {
+            while indices.front().is_some_and(|index| *index < next) {
+                indices.pop_front();
+            }
+            if let Some(index) = indices.pop_front() {
+                crlf = endings.get(index).copied().unwrap_or(most);
+                next = index + 1;
+            }
+        }
+        out.push_str(body);
+        out.push_str(if crlf { "\r\n" } else { "\n" });
+    }
+    out
+}
+
 /// Draws the editor filling the available space; `wrap` breaks long lines at the view's
 /// width. Returns Save when Ctrl+S is pressed in it.
 pub fn render_code_editor(
@@ -707,6 +841,10 @@ pub fn render_code_editor(
 ) -> Option<EditorAction> {
     let mut action = None;
     let edit_id = editor.id.with("text");
+    if std::mem::take(&mut editor.fresh) {
+        // Another opening of this path left its caret and undo history here.
+        ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(edit_id));
+    }
     let focused = ui.memory(|m| m.has_focus(edit_id));
     let frame = ui.ctx().cumulative_frame_nr();
     let path: Arc<str> = Arc::from(editor.path.as_str());
@@ -1217,6 +1355,132 @@ pub fn render_code_editor(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, vec2};
+
+    /// Review 2026-11-18, M24 and B9: a file whose lines end some with `\r\n` and some with
+    /// `\n`, and one with a byte order mark, are written back with what they had: an edit
+    /// changes only its own lines, and typing at the very start goes after the mark.
+    #[test]
+    fn a_save_keeps_mixed_line_endings_and_the_byte_order_mark() {
+        let mut mixed = CodeEditor::from_text("m.txt", "one\r\ntwo\nthree\r\nfour\n");
+        mixed.text = format!("X{}", mixed.text);
+        assert_eq!(mixed.contents(), "Xone\r\ntwo\nthree\r\nfour\n");
+        mixed.text = mixed.text.replace("three\n", "three\nadded\n");
+        assert_eq!(mixed.contents(), "Xone\r\ntwo\nthree\r\nadded\r\nfour\n");
+
+        let mut bom = CodeEditor::from_text("b.txt", "\u{feff}one\r\ntwo\r\n");
+        assert!(
+            !bom.text.starts_with('\u{feff}'),
+            "the mark is not in the text"
+        );
+        bom.text = format!("X{}", bom.text);
+        assert_eq!(bom.contents(), "\u{feff}Xone\r\ntwo\r\n");
+
+        // Files with one kind of ending, and none at the end, as before.
+        let lf = CodeEditor::from_text("l.txt", "a\nb");
+        assert_eq!(lf.contents(), "a\nb");
+        let crlf = CodeEditor::from_text("c.txt", "a\r\nb\r\n");
+        assert_eq!(crlf.contents(), "a\r\nb\r\n");
+    }
+
+    /// Review 2026-11-18, A5: a file changed on disk since the editor read it is known before a
+    /// save writes over it, a clean editor reads it again after a refresh, and an edited one keeps
+    /// its text.
+    #[test]
+    fn a_file_changed_on_disk_is_known_and_a_clean_editor_reads_it_again() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_editor_disk_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap();
+        std::fs::write(dir.join("a.txt"), "first\n").unwrap();
+        let mut editor = CodeEditor::open(root, "a.txt").unwrap();
+        assert!(!editor.changed_on_disk(root));
+
+        std::fs::write(dir.join("a.txt"), "from another program\n").unwrap();
+        assert!(editor.changed_on_disk(root));
+        editor.reload_if_changed(root);
+        assert_eq!(
+            editor.text, "from another program\n",
+            "a clean editor follows"
+        );
+        assert!(!editor.changed_on_disk(root));
+
+        editor.text.push_str("mine\n");
+        std::fs::write(dir.join("a.txt"), "again, longer than before\n").unwrap();
+        editor.reload_if_changed(root);
+        assert_eq!(
+            editor.text, "from another program\nmine\n",
+            "an edit is kept"
+        );
+        assert!(editor.changed_on_disk(root), "and its save asks first");
+        editor.save(root).unwrap();
+        assert!(!editor.changed_on_disk(root));
+
+        // A file gone from disk is written back, without a question.
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        assert!(!editor.changed_on_disk(root));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One frame of `editor` alone in `ctx`, at `time`.
+    fn editor_frame(ctx: &egui::Context, editor: &mut CodeEditor, time: f64, events: Vec<Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+            focused: true,
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = render_code_editor(ui, editor, false);
+        });
+        output.textures_delta.clear();
+    }
+
+    /// Review 2026-11-18, A6: an editor opened on a path another editor had (another repository,
+    /// or the same file opened again) starts its undo history: Ctrl+Z brought back the other
+    /// editor's text, which Ctrl+S then wrote.
+    #[test]
+    fn an_editor_opened_again_on_a_path_undoes_nothing_of_the_one_before() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut first = CodeEditor::from_text("README.md", "repository A\n");
+        first.go_to(Some(EditTarget::line(1)));
+        for _ in 0..4 {
+            editor_frame(&ctx, &mut first, time, Vec::new());
+            time += 0.1;
+        }
+        assert!(first.has_focus(&ctx), "the editor takes the keyboard");
+        editor_frame(
+            &ctx,
+            &mut first,
+            time,
+            vec![Event::Text("typed in A ".into())],
+        );
+        for _ in 0..30 {
+            time += 0.1;
+            editor_frame(&ctx, &mut first, time, Vec::new());
+        }
+        assert_eq!(first.text, "typed in A repository A\n");
+        drop(first);
+
+        let mut second = CodeEditor::from_text("README.md", "repository B\n");
+        second.go_to(Some(EditTarget::line(1)));
+        for _ in 0..4 {
+            time += 0.1;
+            editor_frame(&ctx, &mut second, time, Vec::new());
+        }
+        time += 0.1;
+        let undo = Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        editor_frame(&ctx, &mut second, time, vec![undo]);
+        assert_eq!(second.text, "repository B\n");
+    }
 
     #[test]
     fn a_file_too_large_to_edit_is_not_read() {
@@ -1234,7 +1498,6 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
         let _ = std::fs::remove_dir_all(&dir);
     }
-    use super::*;
 
     fn at(text: &str, caret: usize, event: Event) -> Option<(String, usize)> {
         edit_for(text, CCursorRange::one(CCursor::new(caret)), &event, "    ")

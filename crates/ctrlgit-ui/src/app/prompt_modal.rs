@@ -259,6 +259,10 @@ pub enum PromptModal {
         show_text: bool,
     },
     /// Save a file with answers of low confidence nobody reviewed?
+    /// Save asked for a file another program changed since the editor read it.
+    SaveOverChangedFile {
+        path: String,
+    },
     SaveLowConfidence {
         path: String,
         answers: usize,
@@ -353,6 +357,12 @@ pub(super) enum DialogRun {
     },
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
+    /// Write the editor's text over the file changed on disk, or (`overwrite` false) read the
+    /// file again and drop the edits.
+    SaveOverChangedFile {
+        path: String,
+        overwrite: bool,
+    },
     /// Run this action of a branch's menu (Merge or Rebase from the conflict preview).
     Branch(crate::branch_menu::BranchAction),
     /// Trust the repository at `path` (under `key`) and open it.
@@ -948,6 +958,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::ResolveWithAi { .. } => "Resolve with AI",
             PromptModal::SendCommitToAi { .. } => "AI Commit Message",
             PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
+            PromptModal::SaveOverChangedFile { .. } => "File Changed on Disk",
             PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
             PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
             PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
@@ -1379,6 +1390,30 @@ pub(super) fn render_prompt_modal(
                                 let tone = if doubtful { Tone::Warning } else { Tone::Accent };
                                 if ui.add(solid_button("Send to AI", tone)).clicked() {
                                     *run = Some(DialogRun::SendCommitToAi { root: root.clone(), send: send.clone() });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::SaveOverChangedFile { path } => {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "'{path}' was changed by another program since you opened it. Saving writes your text over that change; reloading reads the file again and drops your edits."
+                            ))
+                            .color(text_secondary()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Keep editing", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Overwrite", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::SaveOverChangedFile { path: path.clone(), overwrite: true });
+                                    close = true;
+                                }
+                                if ui.button("Reload from Disk").clicked() {
+                                    *run = Some(DialogRun::SaveOverChangedFile { path: path.clone(), overwrite: false });
                                     close = true;
                                 }
                             });

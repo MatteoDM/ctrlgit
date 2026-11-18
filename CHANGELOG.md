@@ -138,6 +138,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **Saving in the editor no longer undoes what another program wrote.** The editor and the file's
+  view never read the file again: a formatter's or a pull's change was shown old and written over
+  by the next save. A clean editor and the view now follow the file at each refresh, and a save
+  over a file changed since it was read asks first (*Overwrite*, *Reload from Disk*).
+- **Ctrl+Z no longer brings back the text of another repository's file or commit message.** The
+  editor of a path, and the commit message box, kept their undo history across repositories.
+- **A file with mixed line endings keeps them when saved**, line by line, instead of becoming all
+  `\r\n`, and a byte order mark stays at the start of the file when typing there.
 - **A right-click menu no longer acts on another branch, commit or file when the list moves.** A
   menu open on a branch of the sidebar, a commit of the graph, a changed file or any other row
   stayed with the row's place: when a refresh or a fetch added a row above, *Checkout*, *Merge*,

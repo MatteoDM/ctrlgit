@@ -355,3 +355,35 @@ fn e2e_a_selection_in_the_preview_stays_on_its_text_when_it_scrolls() {
         }
     );
 }
+
+/// Review 2026-11-18, M18: the file view reads its file again after a refresh when another
+/// program changed it; it kept the old text until the file was opened again.
+#[test]
+fn e2e_the_file_view_follows_the_file_changed_on_disk_after_a_refresh() {
+    run_isolated!(
+        "e2e_the_file_view_follows_the_file_changed_on_disk_after_a_refresh",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("NOTES.md"), "# Old Title\n\nOld body.\n").unwrap();
+            git(&repo, &["add", "NOTES.md"]);
+            git(&repo, &["commit", "-qm", "notes"]);
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("NOTES.md".into(), None);
+            d.run_until("the preview", |app| app.markdown.kept_docs() == 1);
+            d.settle_until_still();
+            assert!(d.has("Old Title"), "{:?}", d.visible_labels());
+            fs::write(
+                repo.join("NOTES.md"),
+                "# Changed Title\n\nNew body, longer.\n",
+            )
+            .unwrap();
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            for _ in 0..30 {
+                d.settle();
+            }
+            d.settle_until_still();
+            assert!(d.has("Changed Title"), "{:?}", d.visible_labels());
+        }
+    );
+}

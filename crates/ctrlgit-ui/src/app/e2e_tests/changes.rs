@@ -2630,3 +2630,131 @@ fn e2e_a_changed_file_menu_acts_on_its_file_when_the_list_changes_under_it() {
         }
     );
 }
+
+/// Review 2026-11-18, M36: the commit message box keeps its undo history per repository: Ctrl+Z
+/// in repository B's message brought back what was typed in repository A's.
+#[test]
+fn e2e_undo_in_the_commit_message_stays_in_its_repository() {
+    run_isolated!(
+        "e2e_undo_in_the_commit_message_stays_in_its_repository",
+        |area| {
+            let command = Modifiers {
+                ctrl: true,
+                command: true,
+                ..Modifiers::NONE
+            };
+            let repo = fixture_repo(area);
+            let other_area = area.join("b");
+            fs::create_dir_all(&other_area).unwrap();
+            let other = fixture_repo(&other_area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.settle();
+            d.app.inspector_state.focus_message = true;
+            d.settle();
+            d.type_text("Secret message of repository A");
+            for _ in 0..150 {
+                d.step(Vec::new());
+            }
+            assert_eq!(
+                d.app.inspector_state.commit_message,
+                "Secret message of repository A"
+            );
+            d.app.open_repository(other.display().to_string());
+            let wanted = other.display().to_string();
+            d.run_until("the other repository", move |app| {
+                app.repo_root == wanted && app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
+            });
+            d.settle_until_still();
+            if !d.app.selected_hashes.contains("WORKTREE") {
+                d.click_label("Changes");
+                d.settle();
+            }
+            d.app.inspector_state.focus_message = true;
+            d.settle();
+            d.type_text("B");
+            d.settle();
+            assert_eq!(d.app.inspector_state.commit_message, "B");
+            for _ in 0..2 {
+                d.key(Key::Z, command);
+                d.settle();
+                assert!(
+                    !d.app
+                        .inspector_state
+                        .commit_message
+                        .contains("repository A"),
+                    "Ctrl+Z brought back repository A's message: {:?}",
+                    d.app.inspector_state.commit_message
+                );
+            }
+        }
+    );
+}
+
+/// Review 2026-11-18, A5: unsaved text in the editor, and another program writes the file: Save
+/// asks before writing over that change (it wrote over it without a word), and *Overwrite* writes
+/// the text.
+#[test]
+fn e2e_save_asks_before_writing_over_a_change_made_outside() {
+    run_isolated!(
+        "e2e_save_asks_before_writing_over_a_change_made_outside",
+        |area| {
+            let command = Modifiers {
+                ctrl: true,
+                command: true,
+                ..Modifiers::NONE
+            };
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("b.txt");
+            d.run_until("the file's diff", |app| {
+                app.inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "dir/b.txt")
+                    && app.inspector_state.diff_content.is_some()
+            });
+            d.settle();
+            if !d.app.diff_file_mode {
+                d.click_label(&crate::toolbar::edit_file_label());
+            }
+            d.settle_until_still();
+            assert!(
+                d.app.editors.contains_key("dir/b.txt"),
+                "the editor is open"
+            );
+            d.key(Key::End, command);
+            d.type_text("mine\n");
+            fs::write(repo.join("dir/b.txt"), "written by another program\n").unwrap();
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            d.settle_until_still();
+            assert!(
+                d.app.editors["dir/b.txt"].text.ends_with("mine\n"),
+                "the edit stays"
+            );
+            d.key(Key::S, command);
+            d.settle();
+            assert!(
+                matches!(
+                    d.app.prompt_modal,
+                    Some(PromptModal::SaveOverChangedFile { .. })
+                ),
+                "Save asks"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).unwrap(),
+                "written by another program\n",
+                "nothing written yet"
+            );
+            d.click_label("Overwrite");
+            d.settle();
+            assert!(
+                fs::read_to_string(repo.join("dir/b.txt"))
+                    .unwrap()
+                    .ends_with("mine\n"),
+                "Overwrite writes the text"
+            );
+        }
+    );
+}

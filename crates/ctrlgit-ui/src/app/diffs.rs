@@ -7,6 +7,12 @@ use super::*;
 /// What the file view of a commit says while `git show` reads the file.
 const READING: &str = "Reading the file…";
 
+/// When the file `path` of the working tree at `root` was last written, and its size.
+fn file_stamp(root: &str, path: &str) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(std::path::Path::new(root).join(path)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 impl CtrlGitApp {
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
     /// commit (or comparison) shown has it, read-only.
@@ -56,7 +62,23 @@ impl CtrlGitApp {
             })
     }
 
+    /// Saves the editor of `file_path`, after asking when another program changed the file
+    /// since the editor read it (review 2026-11-18, A5: the save wrote over it without a word).
     pub fn save_editor_file(&mut self, file_path: &str) {
+        let Some(editor) = self.editors.get(file_path) else {
+            return;
+        };
+        if editor.changed_on_disk(&self.repo_root) {
+            self.prompt_modal = Some(PromptModal::SaveOverChangedFile {
+                path: file_path.to_string(),
+            });
+            return;
+        }
+        self.write_editor_file(file_path);
+    }
+
+    /// Writes the editor of `file_path` to its file, and reads what changed with it.
+    pub(super) fn write_editor_file(&mut self, file_path: &str) {
         let Some(editor) = self.editors.get_mut(file_path) else {
             return;
         };
@@ -135,14 +157,7 @@ impl CtrlGitApp {
             if render_code_editor(ui, editor, self.config.diff_word_wrap)
                 == Some(EditorAction::Save)
             {
-                match editor.save(&self.repo_root) {
-                    Ok(()) => {
-                        self.set_status(format!("Saved '{}'", file.path));
-                        self.refresh_state();
-                        self.reload_open_diff();
-                    }
-                    Err(error) => self.set_status(error),
-                }
+                self.save_editor_file(&file.path);
             }
             return;
         }
@@ -655,6 +670,7 @@ impl CtrlGitApp {
             self.editor_file_content = Some("".into());
             return;
         }
+        self.editor_file_stamp = file_stamp(&self.repo_root, path);
         match ctrlgit_core::ops::get_file_bytes(&self.repo_root, path) {
             Ok(bytes) => {
                 let choice = self
@@ -671,6 +687,22 @@ impl CtrlGitApp {
                 self.editor_encoding = encoding::UTF8;
                 self.editor_file_content = Some(format!("Error reading file: {}", e).into());
             }
+        }
+    }
+
+    /// After a refresh: the open editors without unsaved edits, and the file view of a
+    /// working-tree file, read their file again when another program changed it (a formatter,
+    /// a pull, a checkout). One probe of each file; the read only when it changed.
+    pub(super) fn follow_files_changed_on_disk(&mut self) {
+        for editor in self.editors.values_mut() {
+            editor.reload_if_changed(&self.repo_root);
+        }
+        if self.editor_revision.is_none()
+            && let Some(path) = self.editor_file_path.clone()
+            && !is_raster_image_path(&path)
+            && file_stamp(&self.repo_root, &path) != self.editor_file_stamp
+        {
+            self.load_editor_file(&path);
         }
     }
 

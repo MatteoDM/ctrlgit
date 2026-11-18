@@ -661,6 +661,9 @@ pub struct CtrlGitApp {
     pub editor_file_path: Option<String>,
     /// The open file's text, shared so the view takes it each frame without copying it.
     pub editor_file_content: Option<std::sync::Arc<str>>,
+    /// When and how large the working-tree file of the file view was when it was read: a
+    /// refresh reads it again when these changed (review 2026-11-18, M18).
+    editor_file_stamp: Option<(std::time::SystemTime, u64)>,
     pub editor_blame_result: Option<FileBlameResult>,
     pub editor_blame_active: bool,
     pub editor_edit_mode: bool,
@@ -1257,6 +1260,7 @@ impl CtrlGitApp {
 
             editor_file_path: None,
             editor_file_content: None,
+            editor_file_stamp: None,
             editor_blame_result: None,
             editor_blame_active: false,
             editor_edit_mode: false,
@@ -4557,6 +4561,16 @@ impl eframe::App for CtrlGitApp {
                     let _ = ctrlgit_core::config::save_config(&self.config);
                 }
                 self.open_repository_now(path);
+            }
+            Some(DialogRun::SaveOverChangedFile { path, overwrite }) => {
+                if overwrite {
+                    self.write_editor_file(&path);
+                } else if let Some(editor) = self.editors.get_mut(&path) {
+                    match editor.reload(&self.repo_root) {
+                        Ok(()) => self.set_status(format!("Read '{path}' again from disk")),
+                        Err(error) => self.set_status(error),
+                    }
+                }
             }
             Some(DialogRun::SaveLowConfidence(path)) => {
                 if let Some(editor) = self

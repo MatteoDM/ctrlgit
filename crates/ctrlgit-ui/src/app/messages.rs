@@ -585,6 +585,7 @@ impl CtrlGitApp {
             }
             // The files on disk may have changed: found again when next drawn.
             self.compare_edit_error = None;
+            self.follow_files_changed_on_disk();
             self.is_refreshing = false;
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))

@@ -104,6 +104,12 @@ pub fn message_editor(
     // A summary getting long shows its length beside the field, which makes room for it:
     // nothing is ever drawn over the text.
     let note = summary_length_note(summary.chars().count());
+    // The fields' state (caret, undo history) is the repository's: the same box of another
+    // repository undid into this one's message (review 2026-11-18, M36).
+    let root: String = ui
+        .ctx()
+        .data(|d| d.get_temp(egui::Id::unique("ctrlgit_active_repo_root")))
+        .unwrap_or_default();
     // The row is named: the field's own id hangs from it, and must not move when a line
     // appears above the editor (the warning under Amend), or the caret would be lost.
     let summary = ui
@@ -115,7 +121,7 @@ pub fn message_editor(
             let field = ui.add_sized(
                 vec2((ui.available_width() - note_w).max(40.0), 30.0),
                 egui::TextEdit::singleline(summary)
-                    .id_salt((id, "summary"))
+                    .id_salt((id, "summary", &root))
                     .hint_text(summary_hint),
             );
             if focus {
@@ -138,7 +144,7 @@ pub fn message_editor(
     ui.add_space(3.0);
     let description = ui.add(
         egui::TextEdit::multiline(description)
-            .id_salt((id, "description"))
+            .id_salt((id, "description", &root))
             .desired_rows(4)
             .desired_width(f32::INFINITY)
             .hint_text("Description"),
