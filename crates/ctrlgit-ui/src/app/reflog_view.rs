@@ -849,7 +849,9 @@ impl CtrlGitApp {
                         let lost_stash = lost && entry.action == "stash";
                         let message = entry.message.clone();
 
-                        resp.context_menu(|ui| {
+                        // Kept by the entry: a new one arrives at the top and moves the rows.
+                        let key = ("reflog", &entry.full_hash, entry.timestamp, &entry.message);
+                        crate::popup::context_menu(&resp, key, |ui| {
                             ui.set_min_width(220.0);
                             if lost_stash
                                 && ui

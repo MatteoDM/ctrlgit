@@ -769,7 +769,18 @@ pub fn show(
         ui.set_min_size(vec2(rect.width() - 12.0, total));
         let range = blocks_in(&state.tops, viewport.top(), viewport.bottom());
         shown = range.clone();
+        let preview_id = ui.scope_id();
         for index in range {
+            // Each block's widgets under an id of their own: egui gives a label the frame's
+            // next number, so when the first block in view changed, a selection in a paragraph
+            // went to the one now at that number, and Ctrl+C copied its text (review
+            // 2026-11-18, M14).
+            let mut block_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .scope_id(preview_id.with(("markdown-block", index)))
+                    .max_rect(ui.max_rect()),
+            );
+            let ui = &mut block_ui;
             let top = origin.y + state.tops[index];
             let block = &doc.blocks[index];
             let previous = index.checked_sub(1).map(|i| &doc.blocks[i]);

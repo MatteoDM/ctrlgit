@@ -400,7 +400,7 @@ pub fn render_repo_tree_node_actions(
 
             // Context menu on folder
             let p_clone = path.clone();
-            resp.context_menu(|ui| {
+            crate::popup::context_menu(&resp, ("repository-folder", path), |ui| {
                 if is_open {
                     if ui.button("Collapse Folder").clicked() {
                         expanded_folders.remove(&p_clone);
@@ -548,7 +548,7 @@ pub fn render_repo_tree_node_actions(
             }
 
             let f_path = file.path.clone();
-            resp.context_menu(|ui| {
+            crate::popup::context_menu(&resp, ("repository-file", &file.path), |ui| {
                 if ui.button("Open in CtrlGit").clicked() {
                     selected = Some(RepoTreeAction::OpenFile(f_path.clone()));
                     crate::popup::close(ui);
@@ -925,7 +925,7 @@ pub fn render_commit_tree_node(
                         clicked = true;
                     }
                     let p = path.clone();
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("commit-folder", path), |ui| {
                         if ui.button("Open in Folder").clicked() {
                             selected = Some(FileRowAction::RevealInFolder(p.clone()));
                             crate::popup::close(ui);
@@ -1036,7 +1036,9 @@ pub fn render_commit_tree_node(
             if resp.clicked() {
                 selected = Some(FileRowAction::Open(file.clone()));
             }
-            resp.context_menu(|ui| commit_file_menu(ui, file, of, &mut selected));
+            crate::popup::context_menu(&resp, ("commit-file", &file.path), |ui| {
+                commit_file_menu(ui, file, of, &mut selected)
+            });
         }
     }
 
@@ -1129,7 +1131,7 @@ pub fn render_working_tree_node(
                         clicked = true;
                     }
                     let p = path.clone();
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("working-folder", is_staged, path), |ui| {
                         // The changes under the folder, at any depth: made only while the menu
                         // shows, a pass over the section's files.
                         let under: Vec<String> = all_files
@@ -1315,9 +1317,9 @@ pub fn render_working_tree_node(
                 });
             }
 
-            // Context menu
+            // Context menu: kept by the file, which a refresh may move to another row.
             let f_path = file.path.clone();
-            resp.context_menu(|ui| {
+            crate::popup::context_menu(&resp, ("working-file", is_staged, &file.path), |ui| {
                 // Made only while the menu shows: every row drawn made it, a pass over all the
                 // files per row.
                 let relevant_selected: Vec<String> = all_files

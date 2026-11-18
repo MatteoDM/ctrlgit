@@ -2664,7 +2664,7 @@ fn selection_menu(
     state: &mut DiffSelectionState,
     requested_action: &mut Option<DiffAction>,
 ) {
-    response.context_menu(|ui| {
+    crate::popup::context_menu(response, response.id, |ui| {
         if view.selectable {
             let changes = state.selected_changes;
             let label = |action: &str, dots: &str| {

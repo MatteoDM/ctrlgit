@@ -798,48 +798,55 @@ pub fn render_inspector(
                                 paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
 
                                 let f_path = file.path.clone();
-                                resp.context_menu(|ui| {
-                                    if ui.button("Open in CtrlGit").clicked() {
-                                        requested_action =
-                                            Some(InspectorAction::SelectFile(file.clone()));
-                                        crate::popup::close(ui);
-                                    }
-                                    match crate::external_editor::file_menu_entries(ui) {
-                                        Some(EditorChoice::BuiltIn) => {
+                                crate::popup::context_menu(
+                                    &resp,
+                                    ("range-file", &file.path),
+                                    |ui| {
+                                        if ui.button("Open in CtrlGit").clicked() {
                                             requested_action =
-                                                Some(InspectorAction::OpenInEditor(f_path.clone()));
+                                                Some(InspectorAction::SelectFile(file.clone()));
+                                            crate::popup::close(ui);
                                         }
-                                        Some(EditorChoice::External) => {
+                                        match crate::external_editor::file_menu_entries(ui) {
+                                            Some(EditorChoice::BuiltIn) => {
+                                                requested_action = Some(
+                                                    InspectorAction::OpenInEditor(f_path.clone()),
+                                                );
+                                            }
+                                            Some(EditorChoice::External) => {
+                                                requested_action =
+                                                    Some(InspectorAction::OpenInExternalEditor(
+                                                        f_path.clone(),
+                                                    ));
+                                            }
+                                            None => {}
+                                        }
+                                        if crate::markdown::preview_entry(ui, &f_path) {
                                             requested_action =
-                                                Some(InspectorAction::OpenInExternalEditor(
-                                                    f_path.clone(),
-                                                ));
+                                                Some(InspectorAction::PreviewMarkdown {
+                                                    file: file.clone(),
+                                                    working_tree: false,
+                                                });
                                         }
-                                        None => {}
-                                    }
-                                    if crate::markdown::preview_entry(ui, &f_path) {
-                                        requested_action = Some(InspectorAction::PreviewMarkdown {
-                                            file: file.clone(),
-                                            working_tree: false,
-                                        });
-                                    }
-                                    if crate::external_editor::diff_tool_entry(
-                                        ui,
-                                        crate::external_editor::OPEN_IN_DIFF_TOOL,
-                                        None,
-                                    ) {
-                                        requested_action = Some(InspectorAction::OpenInDiffTool {
-                                            file: file.clone(),
-                                            staged: None,
-                                        });
-                                    }
-                                    if ui.button("Open in Folder").clicked() {
-                                        requested_action =
-                                            Some(InspectorAction::RevealInFolder(f_path.clone()));
-                                        crate::popup::close(ui);
-                                    }
-                                    ui.separator();
-                                    if ui
+                                        if crate::external_editor::diff_tool_entry(
+                                            ui,
+                                            crate::external_editor::OPEN_IN_DIFF_TOOL,
+                                            None,
+                                        ) {
+                                            requested_action =
+                                                Some(InspectorAction::OpenInDiffTool {
+                                                    file: file.clone(),
+                                                    staged: None,
+                                                });
+                                        }
+                                        if ui.button("Open in Folder").clicked() {
+                                            requested_action = Some(
+                                                InspectorAction::RevealInFolder(f_path.clone()),
+                                            );
+                                            crate::popup::close(ui);
+                                        }
+                                        ui.separator();
+                                        if ui
                                     .button(format!("Filter Graph by '{}'", f_path))
                                     .on_hover_text(
                                         "Show only commits modifying this file in the commit graph",
@@ -850,12 +857,13 @@ pub fn render_inspector(
                                         Some(InspectorAction::FilterGraphByPath(f_path.clone()));
                                     crate::popup::close(ui);
                                 }
-                                    ui.separator();
-                                    if ui.button("Copy File Path").clicked() {
-                                        ui.ctx().copy_text(f_path.clone());
-                                        crate::popup::close(ui);
-                                    }
-                                });
+                                        ui.separator();
+                                        if ui.button("Copy File Path").clicked() {
+                                            ui.ctx().copy_text(f_path.clone());
+                                            crate::popup::close(ui);
+                                        }
+                                    },
+                                );
                             },
                         );
                     }
@@ -1330,7 +1338,7 @@ pub fn render_inspector(
                                 requested_action =
                                     Some(InspectorAction::SelectConflictFile(file.clone()));
                             }
-                            response.context_menu(|ui| {
+                            crate::popup::context_menu(&response, ("conflict-file", &file.path), |ui| {
                                 if ui
                                     .button("Open in Merge Editor")
                                     .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
@@ -1669,7 +1677,7 @@ pub fn render_inspector(
                             }
 
                             let f_path = file.path.clone();
-                            resp.context_menu(|ui| {
+                            crate::popup::context_menu(&resp, ("working-file", false, &file.path), |ui| {
                                 // Made only while the menu shows: every row drawn made it, a pass
                                 // over the whole list per row.
                                 let unstaged_selected: Vec<String> = repo
@@ -2097,7 +2105,7 @@ pub fn render_inspector(
                             }
 
                             let f_path = file.path.clone();
-                            resp.context_menu(|ui| {
+                            crate::popup::context_menu(&resp, ("working-file", true, &file.path), |ui| {
                                 // Made only while the menu shows: every row drawn made it, a pass
                                 // over the whole list per row.
                                 let staged_selected: Vec<String> = repo
@@ -3167,7 +3175,9 @@ fn commit_file_row(
 
     paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected);
     let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
-    resp.context_menu(|ui| file_tree::commit_file_menu(ui, file, of, &mut action));
+    crate::popup::context_menu(&resp, ("commit-file", &file.path), |ui| {
+        file_tree::commit_file_menu(ui, file, of, &mut action)
+    });
     action
 }
 

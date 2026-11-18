@@ -1528,10 +1528,14 @@ pub fn render_sidebar(
                             .show(|ui| {
                                 category_menu(ui, state, &group.name, &mut group_to_delete);
                             });
-                        options.context_menu(|ui| {
-                            category_menu(ui, state, &group.name, &mut group_to_delete);
-                        });
-                        row.inner.context_menu(|ui| {
+                        crate::popup::context_menu(
+                            &options,
+                            ("category-button", &group.name),
+                            |ui| {
+                                category_menu(ui, state, &group.name, &mut group_to_delete);
+                            },
+                        );
+                        crate::popup::context_menu(&row.inner, ("category", &group.name), |ui| {
                             category_menu(ui, state, &group.name, &mut group_to_delete);
                         });
                     }
@@ -1668,15 +1672,18 @@ pub fn render_sidebar(
                     egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
                         choice = repo_menu(ui, repo_path, &others());
                     });
-                    menu_btn.context_menu(|ui| {
+                    crate::popup::context_menu(&menu_btn, ("repository-button", repo_path), |ui| {
                         choice = repo_menu(ui, repo_path, &others());
                     });
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("repository", repo_path), |ui| {
                         choice = repo_menu(ui, repo_path, &others());
                     });
                     let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
-                        || menu_btn.context_menu_opened()
-                        || resp.context_menu_opened();
+                        || crate::popup::context_menu_open(
+                            ui.ctx(),
+                            ("repository-button", repo_path),
+                        )
+                        || crate::popup::context_menu_open(ui.ctx(), ("repository", repo_path));
                     let show_buttons = menu_open
                         || (ui.rect_contains_pointer(row_rect)
                             && !egui::DragAndDrop::has_payload_of_type::<RepoDragPayload>(
@@ -2231,7 +2238,7 @@ pub fn render_sidebar(
                 }));
             }
             if let Some(title) = header.title_response {
-                title.context_menu(|ui| {
+                crate::popup::context_menu(&title, "local-branches-header", |ui| {
                     let clean_up = ui.button(CLEAN_UP_BRANCHES).on_hover_text(
                         "Delete together the branches merged into the one checked out, or whose remote branch is gone: listed first, to tick",
                     );
@@ -2426,7 +2433,7 @@ pub fn render_sidebar(
                     );
                 }
                 // Context Menu on ENTIRE row
-                branch_row.context_menu(|ui| {
+                crate::popup::context_menu(&branch_row, ("local-branch", &b.name), |ui| {
                     if let Some(action) = state.picks.menu(ui, PickKind::Local, &b.name, repo.branch.as_deref()) {
                         if action.is_some() {
                             requested_action = action;
@@ -2655,7 +2662,8 @@ Push:  {push}"));
                                 label_rect.width(),
                             );
 
-                            resp.on_hover_text(tooltip).context_menu(|ui| {
+                            let resp = resp.on_hover_text(tooltip);
+                            crate::popup::context_menu(&resp, ("remote", &r_name_clone), |ui| {
                                 ui.set_min_width(200.0);
                                 ui.label(egui::RichText::new(format!("Remote: {r_name_clone}")).font(font_small()).color(text_dim()));
                                 ui.separator();
@@ -2802,7 +2810,8 @@ Push:  {push}"));
                                         paint_codicon(painter, icon_rect, eye_icon, if eye_resp.hovered() { warning() } else { eye_color });
                                         eye_resp.on_hover_text(eye_tooltip);
                                     }
-                                    resp.on_hover_text(&rb_name).context_menu(|ui| {
+                                    let resp = resp.on_hover_text(&rb_name);
+                                    crate::popup::context_menu(&resp, ("remote-branch", &rb_name),|ui| {
                                         ui.set_min_width(220.0);
                                         if let Some(action) = state.picks.menu(ui, PickKind::Remote, &rb_name, None) {
                                             if action.is_some() {
@@ -3191,7 +3200,7 @@ Right-click for options",
                             let pr_url = pr.url.clone();
                             let pr_head = pr.head_ref.clone();
                             let pr_title = pr.title.clone();
-                            resp.context_menu(|ui| {
+                            crate::popup::context_menu(&resp, ("pull-request", pr_num), |ui| {
                                 ui.set_min_width(220.0);
                                 if ui.button(format!("\u{E182} Checkout {request_term} ({number_sign}{pr_num})")).clicked() {
                                     requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone(), pr.head_repo.clone()));
@@ -3385,7 +3394,7 @@ Right-click for options",
                     );
 
                     let sub_path = sub.path.clone();
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("submodule", &sub.path), |ui| {
                         ui.set_min_width(220.0);
                         if ui.button("Open Submodule in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
@@ -3571,7 +3580,7 @@ Right-click for options",
 
                     let tag_name = t.name.clone();
                     let tag_hash = t.hash.clone();
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("tag", &t.name), |ui| {
                         if let Some(action) = state.picks.menu(ui, PickKind::Tag, &tag_name, None) {
                             if action.is_some() {
                                 requested_action = action;
@@ -3720,7 +3729,7 @@ Right-click for options",
 
                     let tag_name = t.name.clone();
                     let on_origin = t.remotes.iter().any(|remote| remote == "origin");
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("remote-only-tag", &t.name), |ui| {
                         if is_muted {
                             if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
                                 requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
@@ -3861,7 +3870,7 @@ Right-click for options",
                     let wt_hash = wt.hash.clone();
                     let is_main = wt.main;
                     let is_locked = wt.locked.is_some();
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("worktree", &wt.path), |ui| {
                         ui.set_min_width(200.0);
                         if ui.button("\u{E256} Open Worktree in CtrlGit").clicked() {
                             requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
@@ -4053,7 +4062,7 @@ Right-click for options",
                         "{}: {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
                         s.r#ref, s.message
                     ));
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, ("stash", &s.hash), |ui| {
                         if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.r#ref, None) {
                             if action.is_some() {
                                 requested_action = action;

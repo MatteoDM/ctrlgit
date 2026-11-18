@@ -138,6 +138,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **A right-click menu no longer acts on another branch, commit or file when the list moves.** A
+  menu open on a branch of the sidebar, a commit of the graph, a changed file or any other row
+  stayed with the row's place: when a refresh or a fetch added a row above, *Checkout*, *Merge*,
+  *Create Branch Here…*, *Stage File* or *Discard Changes…* acted on the row now there. Every
+  menu now stays with what it was opened on, and closes when that is gone.
+- **End, Page Down and ↓ near the end of the commits loaded select the commit they go to**, as
+  elsewhere in the graph: they scrolled and left the selection where it was.
+- **A selection in the Markdown preview stays on its text when the view scrolls**: it moved to
+  another paragraph, and Ctrl+C copied that one.
 - **A restore no longer deletes work without asking.** *Restore This Version* of a file where
   the working tree has a folder of that name, with files in it, now asks and puts them in the
   bin first (they were deleted for good), and a file ignored through its folder (`secrets/`) is

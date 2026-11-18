@@ -2626,3 +2626,125 @@ fn e2e_a_commit_gone_with_its_branch_or_tag_gives_the_selection_to_the_row_in_it
         }
     );
 }
+
+/// A repository whose `main` is a line of `count` empty commits, `c 0` to `c <count-1>`, a
+/// minute apart in 2023 (a commit made now comes on top of them), and an untracked file, which
+/// `Driver::open` waits for.
+fn line_of_commits(area: &Path, count: usize) -> PathBuf {
+    let repo = area.join("line");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    let mut stream = String::new();
+    for i in 0..count {
+        let message = format!("c {i}");
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n\n",
+            1_700_000_000 + 60 * i,
+            message.len()
+        ));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    fs::write(repo.join("notes.txt"), "draft\n").unwrap();
+    canonical_path(&repo).unwrap()
+}
+
+/// Review 2026-11-18, A8: a commit's menu open, a commit arrives on top (made in a terminal, read
+/// by the watcher) and every row moves down one: the menu still acts on the commit right-clicked.
+/// It belonged to the row's place, and *Create Branch Here...* put the branch on the commit now
+/// there.
+#[test]
+fn e2e_a_commit_menu_acts_on_its_commit_when_commits_arrive_on_top() {
+    run_isolated!(
+        "e2e_a_commit_menu_acts_on_its_commit_when_commits_arrive_on_top",
+        |area| {
+            let repo = line_of_commits(area, 40);
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            let target = git_stdout(&repo, &["rev-parse", "main~9"])
+                .trim()
+                .to_string();
+            let at = d.commit_row(&target[..7], "c 30").expect("the row of c 30");
+            d.click_with(at, PointerButton::Secondary);
+            d.settle();
+            assert!(
+                d.has("\u{E3D4} Create Branch Here..."),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "outside"]);
+            d.app.refresh_incremental();
+            d.run_until("the new commit on top", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.rows.first().is_some_and(|row| row.subject == "outside"))
+            });
+            d.settle_until_still();
+            assert!(
+                d.has("\u{E3D4} Create Branch Here..."),
+                "the menu stays open"
+            );
+            d.click_label("\u{E3D4} Create Branch Here...");
+            d.settle();
+            match &d.app.prompt_modal {
+                Some(PromptModal::CreateBranch { at, .. }) => {
+                    assert_eq!(at, &target, "the branch goes on the commit right-clicked")
+                }
+                other => panic!("no Create Branch prompt: {}", other.is_some()),
+            }
+        }
+    );
+}
+
+/// Review 2026-11-18, M10: End (and Page Down) near the end of the rows loaded selects the row it
+/// goes to; the infinite scroll asked for the next page in the same frame and replaced the key's
+/// selection, so End scrolled to the end and left the selection where it was.
+#[test]
+fn e2e_end_selects_the_last_row_loaded() {
+    run_isolated!("e2e_end_selects_the_last_row_loaded", |area| {
+        let repo = line_of_commits(area, 2500);
+        let mut d = Driver::open(&repo);
+        d.run_until("the first page", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.has_more && !r.rows.is_empty())
+        });
+        d.settle_until_still();
+        let top = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+        let at = d.commit_row(&top[..7], "c 2499").expect("the top row");
+        d.click(at);
+        d.settle();
+        let last = d
+            .app
+            .repo_state
+            .as_ref()
+            .unwrap()
+            .rows
+            .last()
+            .unwrap()
+            .hash
+            .clone();
+        d.key(Key::End, Modifiers::NONE);
+        assert_eq!(
+            d.app.selected_hashes.iter().collect::<Vec<_>>(),
+            [&last],
+            "End selects the last row loaded"
+        );
+    });
+}

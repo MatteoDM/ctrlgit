@@ -6,8 +6,15 @@
 //! list, it folded the Create Pull Request window down to its title bar for the rest of the
 //! session. `Ui::close` is therefore disallowed (`clippy.toml`), and the code says what it closes:
 //! [`close`] for the menu or popup it is in, `Ui::close_kind` for anything else.
+//!
+//! A context menu is kept open under an id, and egui's `Response::context_menu` takes the
+//! widget's: for a row of a list made with `allocate_exact_size`, a counter of the frame, so the
+//! open menu belongs to a place in the list, not to what was right-clicked. When a refresh or a
+//! fetch added a row above, the same menu showed the branch, commit or file now in that place
+//! and acted on it (review 2026-11-18, A7, A8, A13). `Response::context_menu` is disallowed
+//! (`clippy.toml`): [`context_menu`] keeps the menu under a key naming what it is for.
 
-use egui::{Ui, UiKind};
+use egui::{InnerResponse, Response, Ui, UiKind};
 
 /// Closes the menu or popup `ui` is in (a menu, a context menu, a combo box's list): the nearest
 /// one above it, and never a window, a panel or a collapsing section. Called anywhere else it
@@ -29,4 +36,30 @@ pub fn close(ui: &Ui) {
             log::warn!("popup::close outside a menu or popup");
         }
     }
+}
+
+/// The id a context menu is kept open under: what it is for, never where it is drawn.
+fn menu_id(key: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    egui::Id::unique(("ctrlgit-context-menu", key))
+}
+
+/// The context menu of `response`, opened by a secondary click, kept open under `key`: what
+/// the menu acts on and the list it is in (`("local-branch", name)`, `("unstaged-file",
+/// path)`), unique among the menus of a frame. When the list changes while the menu is open,
+/// the menu stays with the row of that key, wherever it is drawn now, or closes when the row is
+/// gone. A widget whose id is already its own (`ui.interact` with a persistent id) passes its
+/// `response.id`.
+pub fn context_menu<R>(
+    response: &Response,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<InnerResponse<R>> {
+    egui::Popup::context_menu(response)
+        .id(menu_id(key))
+        .show(add_contents)
+}
+
+/// Whether the context menu kept under `key` ([`context_menu`]) is open.
+pub fn context_menu_open(ctx: &egui::Context, key: impl std::hash::Hash + std::fmt::Debug) -> bool {
+    egui::Popup::is_id_open(ctx, menu_id(key))
 }

@@ -2342,7 +2342,7 @@ impl CtrlGitApp {
                         push(&root, None).map_err(|error| error.to_string())
                     });
                 }
-                push_button.context_menu(|ui| {
+                crate::popup::context_menu(&push_button, "toolbar-push", |ui| {
                     if ui.button("Push To…").clicked() {
                         self.open_push_to(false);
                         crate::popup::close(ui);
@@ -2387,7 +2387,7 @@ impl CtrlGitApp {
                                 .map_err(|error| error.to_string())
                         });
                     }
-                    stash_button.context_menu(|ui| {
+                    crate::popup::context_menu(&stash_button, "toolbar-stash", |ui| {
                         if ui.button("Quick stash all changes").clicked() {
                             self.run_git_action_async("Stash", |root| {
                                 stash_push(&root, None, false, Some("CtrlGit quick stash"))
@@ -2423,7 +2423,7 @@ impl CtrlGitApp {
                         } else {
                             "No stashes saved"
                         });
-                    pop_button.context_menu(|ui| {
+                    crate::popup::context_menu(&pop_button, "toolbar-pop", |ui| {
                         ui.label(
                             egui::RichText::new("Pop specific stash:")
                                 .font(font_small())

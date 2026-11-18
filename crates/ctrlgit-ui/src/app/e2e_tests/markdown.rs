@@ -300,3 +300,58 @@ fn e2e_markdown_preview_from_the_palette_and_a_commits_file_menu() {
         }
     );
 }
+
+/// Review 2026-11-18, M14: a word selected in the preview stays selected when the view scrolls a
+/// paragraph or two, and Ctrl+C copies it. Each label took the frame's next id, so the selection
+/// moved to the paragraph now at that number.
+#[test]
+fn e2e_a_selection_in_the_preview_stays_on_its_text_when_it_scrolls() {
+    run_isolated!(
+        "e2e_a_selection_in_the_preview_stays_on_its_text_when_it_scrolls",
+        |area| {
+            let repo = area.join("sel-repo");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            let text: String = (0..150).map(|i| format!("Word{i:03}\n\n")).collect();
+            fs::write(repo.join("README.md"), text).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "readme"]);
+            // `Driver::open` waits for a change of the working tree.
+            fs::write(repo.join("notes.txt"), "draft\n").unwrap();
+            let repo = canonical_path(&repo).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.open_markdown_preview("README.md".into(), None);
+            d.run_until("the preview", |app| app.markdown.kept_docs() == 1);
+            d.settle();
+            let at = d
+                .text_center("Word010")
+                .unwrap_or_else(|| panic!("{:?}", d.visible_labels()));
+            d.double_click(at);
+            d.copied = None;
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("Word010"), "the word selected");
+            d.step(vec![Event::PointerMoved(at)]);
+            d.step(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -70.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            d.settle();
+            assert!(d.text_center("Word010").is_some(), "still on screen");
+            d.copied = None;
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some("Word010"),
+                "the same word after scrolling"
+            );
+        }
+    );
+}

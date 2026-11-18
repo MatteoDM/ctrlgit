@@ -517,7 +517,7 @@ pub fn render_file_history(
                 if response.double_clicked() {
                     action = Some(HistoryAction::ShowCommit(entry.hash.clone()));
                 }
-                response.context_menu(|ui| {
+                crate::popup::context_menu(&response, ("file-history", &entry.hash), |ui| {
                     if let Some(chosen) = history_row_menu(ui, entry, &state.path) {
                         action = Some(chosen);
                     }

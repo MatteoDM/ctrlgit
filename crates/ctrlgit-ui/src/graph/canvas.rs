@@ -495,13 +495,15 @@ fn ref_label_chip(
 
     match label {
         RefLabel::Head { .. } => {
-            resp.context_menu(|ui| action = action.take().or(head_menu(ui, row)));
+            crate::popup::context_menu(&resp, resp.id, |ui| {
+                action = action.take().or(head_menu(ui, row))
+            });
             if resp.clicked() {
                 action = Some(GraphAction::SelectCommit(row.hash.clone()));
             }
         }
         RefLabel::Local { branch, .. } => {
-            resp.context_menu(|ui| {
+            crate::popup::context_menu(&resp, resp.id, |ui| {
                 let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);
                 if let Some(branch_action) = local_branch_menu(ui, repo, &ancestry, branch) {
                     action = Some(GraphAction::Branch(branch_action));
@@ -527,7 +529,7 @@ fn ref_label_chip(
                     target: rb.name.clone(),
                 }));
             }
-            resp.context_menu(|ui| {
+            crate::popup::context_menu(&resp, resp.id, |ui| {
                 action = action
                     .take()
                     .or(remote_branch_menu(ui, repo, rb, row, state))
@@ -539,7 +541,9 @@ fn ref_label_chip(
             }
         }
         RefLabel::Tag(t) => {
-            resp.context_menu(|ui| action = action.take().or(tag_menu(ui, t, row, state)));
+            crate::popup::context_menu(&resp, resp.id, |ui| {
+                action = action.take().or(tag_menu(ui, t, row, state))
+            });
             if resp.double_clicked() {
                 action = Some(GraphAction::CheckoutTag(t.name.clone()));
             } else if resp.clicked() {
@@ -547,7 +551,9 @@ fn ref_label_chip(
             }
         }
         RefLabel::RemoteTag(t) => {
-            resp.context_menu(|ui| action = action.take().or(remote_tag_menu(ui, t)));
+            crate::popup::context_menu(&resp, resp.id, |ui| {
+                action = action.take().or(remote_tag_menu(ui, t))
+            });
             if resp.clicked() {
                 let remote = t
                     .remotes
@@ -2047,6 +2053,11 @@ pub fn render_graph_canvas(
     wip_message: (&str, &str),
 ) -> Option<GraphAction> {
     let mut requested_action = None;
+    // More rows asked for without a click (the end of the rows in view, a commit to find): only
+    // when nothing else was asked this frame. A key that moves the selection near the end used
+    // to be replaced by it, and End or Page Down scrolled without selecting (review
+    // 2026-11-18, M10); the next frame asks again.
+    let mut wants_more = false;
 
     // Cache layouts & hash lookups (zero per-frame allocations)
     state.update_cache(repo);
@@ -2111,7 +2122,7 @@ pub fn render_graph_canvas(
     let h_painter = ui.painter().with_clip_rect(h_rect);
 
     // Right-click context menu to toggle columns and reset widths
-    h_resp.context_menu(|ui| {
+    crate::popup::context_menu(&h_resp, "graph-columns", |ui| {
         ui.label(egui::RichText::new("Columns").strong());
         ui.separator();
         if ui
@@ -2424,7 +2435,7 @@ pub fn render_graph_canvas(
             state.pending_scroll_y = Some((index + extra_wip_rows) as f32 * ROW_HEIGHT + within);
             state.pending_top = None;
         } else if repo.has_more {
-            requested_action = Some(GraphAction::LoadMore);
+            wants_more = true;
         } else {
             state.pending_top = None;
         }
@@ -2575,7 +2586,7 @@ pub fn render_graph_canvas(
 
             // Infinite scroll: auto-load more commits when nearing the end
             if repo.has_more && row_range.end >= num_rows.saturating_sub(12) {
-                requested_action = Some(GraphAction::LoadMore);
+                wants_more = true;
             }
 
             // The lane layouts of the rows drawn, rebuilt from the compact ones when they change.
@@ -2606,7 +2617,7 @@ pub fn render_graph_canvas(
                     }
 
                     // WIP Row Context Menu
-                    resp.context_menu(|ui| {
+                    crate::popup::context_menu(&resp, "graph-uncommitted-changes", |ui| {
                         ui.set_min_width(230.0);
                         if repo.changes > 0 {
                             if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
@@ -2875,8 +2886,9 @@ pub fn render_graph_canvas(
                     }
                 }
 
-                // Full Context Menu on ENTIRE row
-                resp.context_menu(|ui| {
+                // Full Context Menu on ENTIRE row: kept by the commit, not by the row's place,
+                // which a refresh moves when commits arrive on top.
+                crate::popup::context_menu(&resp, ("graph-commit", &row.hash), |ui| {
                     ui.set_min_width(260.0);
 
                     // If this commit is a stash, show dedicated Stash actions at the very top!
@@ -4041,7 +4053,7 @@ pub fn render_graph_canvas(
         state.current_scroll_y = scroll_out.state.clamped_offset().y;
     }
 
-    requested_action
+    requested_action.or(wants_more.then_some(GraphAction::LoadMore))
 }
 
 #[cfg(test)]

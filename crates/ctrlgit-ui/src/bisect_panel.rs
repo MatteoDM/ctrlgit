@@ -400,21 +400,25 @@ fn commit_list(
                         *action = Some(BisectAction::Select(commit.hash.clone()));
                     }
                     if *mark != BisectMark::Pickable {
-                        response.context_menu(|ui| {
-                            for (label, verdict) in [
-                                ("Mark as Good", BisectVerdict::Good),
-                                ("Mark as Bad", BisectVerdict::Bad),
-                                ("Skip", BisectVerdict::Skip),
-                            ] {
-                                if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
-                                    *action = Some(BisectAction::Mark(
-                                        verdict,
-                                        Some(commit.hash.clone()),
-                                    ));
-                                    crate::popup::close(ui);
+                        crate::popup::context_menu(
+                            &response,
+                            ("bisect-commit", &commit.hash),
+                            |ui| {
+                                for (label, verdict) in [
+                                    ("Mark as Good", BisectVerdict::Good),
+                                    ("Mark as Bad", BisectVerdict::Bad),
+                                    ("Skip", BisectVerdict::Skip),
+                                ] {
+                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                                        *action = Some(BisectAction::Mark(
+                                            verdict,
+                                            Some(commit.hash.clone()),
+                                        ));
+                                        crate::popup::close(ui);
+                                    }
                                 }
-                            }
-                        });
+                            },
+                        );
                     }
                 }
             },

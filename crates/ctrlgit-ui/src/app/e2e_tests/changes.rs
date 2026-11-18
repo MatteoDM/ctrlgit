@@ -2579,3 +2579,54 @@ fn e2e_files_and_folders_show_the_icon_of_their_type() {
         }
     );
 }
+
+/// Review 2026-11-18, A13: the menu of a changed file, opened in the unstaged list, then another
+/// program edits a file that sorts above it and the app reads the status: the menu still acts on
+/// the file it was opened on. It used to belong to the row's place, and *Stage File* staged the
+/// file now there.
+#[test]
+fn e2e_a_changed_file_menu_acts_on_its_file_when_the_list_changes_under_it() {
+    run_isolated!(
+        "e2e_a_changed_file_menu_acts_on_its_file_when_the_list_changes_under_it",
+        |area| {
+            let unstaged = |app: &CtrlGitApp| -> Vec<String> {
+                app.repo_state
+                    .as_ref()
+                    .map(|r| r.working.unstaged.iter().map(|f| f.path.clone()).collect())
+                    .unwrap_or_default()
+            };
+            let staged = |app: &CtrlGitApp| -> Vec<String> {
+                app.repo_state
+                    .as_ref()
+                    .map(|r| r.working.staged.iter().map(|f| f.path.clone()).collect())
+                    .unwrap_or_default()
+            };
+            let repo = fixture_repo(area);
+            fs::write(repo.join("m.txt"), "m\n").unwrap();
+            fs::write(repo.join("z.txt"), "z\n").unwrap();
+            git(&repo, &["add", "m.txt", "z.txt"]);
+            git(&repo, &["commit", "-qm", "m and z"]);
+            fs::write(repo.join("m.txt"), "m edited\n").unwrap();
+            fs::write(repo.join("z.txt"), "z edited\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("three unstaged files", |app| unstaged(app).len() == 3);
+            d.settle_until_still();
+            d.context_click_label("z.txt");
+            assert!(d.has("Stage File"), "{:?}", d.visible_labels());
+
+            fs::write(repo.join("a.txt"), "edited by another program\n").unwrap();
+            d.app.refresh_state();
+            d.run_until("a.txt listed", |app| unstaged(app).len() == 4);
+            d.settle_until_still();
+            assert!(d.has("Stage File"), "the menu stays open");
+            d.click_label("Stage File");
+            d.run_until("a staged file", |app| !staged(app).is_empty());
+            assert_eq!(
+                staged(&d.app),
+                ["z.txt"],
+                "the menu opened on z.txt staged another file"
+            );
+        }
+    );
+}

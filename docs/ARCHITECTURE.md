@@ -193,7 +193,7 @@ ctrlgit/
         │   ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
         │   ├── settings/         # Settings page: mod.rs (categories, state, sidebar), widgets.rs, and
         │   │                     # general, appearance, git, large_repos, lfs, shortcuts, ai, integrations, ssh sections
-        │   ├── popup.rs          # Closing the menu or popup the code is in (Ui::close is disallowed)
+        │   ├── popup.rs          # Closing the menu or popup the code is in (Ui::close is disallowed); context menus kept by what they act on (Response::context_menu is disallowed)
         │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders; keys.rs: its arrow keys
         │   ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
         │   ├── terminal.rs       # Integrated terminal: shells in pseudo-terminals, in a drawer

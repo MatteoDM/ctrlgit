@@ -2702,3 +2702,50 @@ fn e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version() {
         }
     );
 }
+
+/// Review 2026-11-18, A7: a branch's menu opened in the sidebar, then the list changes under it
+/// (another tool creates a branch that sorts above it, a refresh reads it): the menu still acts
+/// on the branch it was opened on. It used to belong to the row's place in the list, and
+/// *Checkout Branch* checked out the branch now there.
+#[test]
+fn e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it() {
+    run_isolated!(
+        "e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "b-one"]);
+            git(&repo, &["branch", "c-two"]);
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            d.context_click_label("Local branch c-two");
+            assert!(
+                d.has("\u{E182} Checkout Branch"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            git(&repo, &["branch", "a-new"]);
+            d.app.refresh_state();
+            d.run_until("a-new listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.branches.iter().any(|b| b.name == "a-new"))
+            });
+            d.settle_until_still();
+            assert!(d.has("\u{E182} Checkout Branch"), "the menu stays open");
+            d.click_label("\u{E182} Checkout Branch");
+            d.run_until("a checkout", |app| {
+                app.repo_state
+                    .as_ref()
+                    .and_then(|r| r.branch.as_deref())
+                    .is_some_and(|b| b != "main")
+                    || app.prompt_modal.is_some()
+            });
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+                "c-two",
+                "the menu opened on c-two checked out another branch"
+            );
+        }
+    );
+}

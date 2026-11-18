@@ -1,6 +1,10 @@
 # `Ui::close` closes the first closable container above the `Ui`, whatever it is: outside a
 # menu's own closure that is a window's body, folded down to its title bar. Say what is closed:
 # `crate::popup::close` for the menu or popup the code is in, `Ui::close_kind` for anything else.
+# A context menu kept under the widget's id belongs to a place in a list, not to the branch,
+# commit or file right-clicked: when the list changes under it, it acts on another row.
 disallowed-methods = [
     { path = "egui::Ui::close", reason = "use crate::popup::close (the menu or popup the code is in) or Ui::close_kind" },
+    { path = "egui::Response::context_menu", reason = "use crate::popup::context_menu with a key naming what the menu acts on" },
+    { path = "egui::Response::context_menu_opened", reason = "use crate::popup::context_menu_open with the menu's key" },
 ]

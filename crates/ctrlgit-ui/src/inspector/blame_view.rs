@@ -656,7 +656,7 @@ pub fn render_clean_code(
                 if !down {
                     state.dragging = None;
                 }
-                response.context_menu(|ui| {
+                crate::popup::context_menu(&response, response.id, |ui| {
                     if state.offer_line_history {
                         if ui
                             .add_enabled(
@@ -988,7 +988,7 @@ pub fn render_interactive_blame(
 
                 let (row_rect, row_response) =
                     ui.allocate_exact_size(vec2(content_w, row_height), Sense::click());
-                row_response.context_menu(|ui| {
+                crate::popup::context_menu(&row_response, ("blame-line", line_num), |ui| {
                     let button = ui
                         .add_enabled(
                             line_history.is_ok(),
