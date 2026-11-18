@@ -467,3 +467,55 @@ fn an_ignored_file_is_work_a_restore_asks_about_and_bins() {
     ctrlgit_core::trash::set_discard_to_trash(false);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Review 2026-11-18, A1: an old commit has a file `x`, the working tree an untracked folder
+/// `x/` with work in it. Restoring `x` replaces the folder with the file: the files in it count
+/// as work no commit holds, so the restore asks, and with the bin on they go there first.
+#[test]
+fn a_restore_over_an_untracked_folder_asks_and_bins_its_files() {
+    let _bin_flag = bin_flag();
+    let repo = Repo::new("over_folder");
+    repo.write("x", "old\n");
+    let first = repo.commit("one");
+    repo.git(&["rm", "-q", "x"]);
+    repo.commit("two");
+    repo.write("x/work-f1.txt", "precious\n");
+
+    assert_eq!(
+        ctrlgit_core::ops::uncommitted_paths(repo.root(), &["x".to_string()]).unwrap(),
+        ["x/work-f1.txt"]
+    );
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    restore_file_from(repo.root(), &first, "x", false).expect("restore");
+    assert_eq!(repo.read("x"), "old\n");
+    let binned: Vec<String> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
+        .unwrap()
+        .flatten()
+        .flat_map(|op| fs::read_dir(op.path()).into_iter().flatten().flatten())
+        .filter(|item| {
+            item.file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with("work-f1.txt"))
+        })
+        .filter_map(|item| fs::read_to_string(item.path()).ok())
+        .collect();
+    assert_eq!(binned, ["precious\n"], "the folder's file went to the bin");
+}
+
+/// Review 2026-11-18, A2: a file ignored by its folder (`secrets/`, which `git status
+/// --ignored=matching` names alone) is work a restore asks about, as one ignored by its name.
+#[test]
+fn a_file_in_an_ignored_folder_is_work_a_restore_asks_about() {
+    let repo = Repo::new("ignored_folder");
+    repo.write("secrets/key.pem", "old\n");
+    repo.commit("one");
+    repo.git(&["rm", "-q", "-r", "--cached", "secrets"]);
+    repo.write(".gitignore", "secrets/\n");
+    repo.commit("two");
+    repo.write("secrets/key.pem", "LOCAL ONLY\n");
+    assert_eq!(
+        ctrlgit_core::ops::uncommitted_paths(repo.root(), &["secrets/key.pem".to_string()])
+            .unwrap(),
+        ["secrets/key.pem"]
+    );
+}

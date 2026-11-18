@@ -1472,7 +1472,7 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::DiscardAll => {
-                            self.request_destructive(DestructiveAction::DiscardAll);
+                            self.request_destructive(self.discard_all_action());
                         }
                         GraphAction::ExportCommitPatch(hash) => {
                             let subject = self.repo_state.as_ref().and_then(|repo| repo.rows.iter().find(|r| r.hash == hash)).map(|r| r.subject.clone()).unwrap_or_else(|| "commit".to_string());

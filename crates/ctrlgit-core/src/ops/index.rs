@@ -85,12 +85,20 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
 }
 
 /// Lists all files marked as `--assume-unchanged` or `--skip-worktree` in the repository index.
+/// In a sparse checkout git sets and clears `skip-worktree` itself, for the files left out (and
+/// clears it from any file present, so none can be kept there by hand): those are not listed,
+/// and *Restore all* can't bring a sparse checkout's files back as deleted ones.
 pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>> {
     if crate::git::inproc::enabled()
         && let Ok(files) = crate::git::inproc::locally_ignored_files(root)
     {
         return Ok(files);
     }
+    let sparse = git_exec(
+        root,
+        &["config", "--type=bool", "--get", "core.sparseCheckout"],
+    )
+    .is_ok_and(|value| value.trim() == "true");
     let out = git_exec_bytes(root, &["ls-files", "-v", "-z"])?;
     let mut files = Vec::new();
     for entry in out.split(|&b| b == 0) {
@@ -102,7 +110,7 @@ pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>
                     path,
                     kind: LocalIgnoreKind::AssumeUnchanged,
                 }),
-                b'S' => files.push(LocalIgnoredFile {
+                b'S' if !sparse => files.push(LocalIgnoredFile {
                     path,
                     kind: LocalIgnoreKind::SkipWorktree,
                 }),
@@ -111,10 +119,12 @@ pub fn list_locally_ignored_files(root: &str) -> AppResult<Vec<LocalIgnoredFile>
                         path: path.clone(),
                         kind: LocalIgnoreKind::AssumeUnchanged,
                     });
-                    files.push(LocalIgnoredFile {
-                        path,
-                        kind: LocalIgnoreKind::SkipWorktree,
-                    });
+                    if !sparse {
+                        files.push(LocalIgnoredFile {
+                            path,
+                            kind: LocalIgnoreKind::SkipWorktree,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -401,7 +411,8 @@ fn index_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
 /// The untracked files and folders under `pathspecs` that `git clean -fd` deletes: not the
 /// ignored ones, nor a repository nested in a folder (`clean -fd` keeps both). A folder that is
 /// untracked as a whole is one entry (`dir/`), so a build folder of 50 000 files goes to the bin
-/// as one item, not 50 000; one that holds a nested repository is listed file by file instead.
+/// as one item, not 50 000; one that holds a nested repository or an ignored file (a `.env`, a
+/// `node_modules/`) is listed file by file instead, so the bin gets only what git deletes.
 fn untracked_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
     let mut files = Vec::new();
     for batch in command_line_batches(pathspecs) {
@@ -414,13 +425,35 @@ fn untracked_files(root: &str, pathspecs: &[String]) -> AppResult<Vec<String>> {
             "--",
         ];
         args.extend(batch.iter().map(String::as_str));
-        for path in nul_separated(&git_exec(root, &args)?) {
+        let untracked = nul_separated(&git_exec(root, &args)?);
+        // The ignored files and folders of the same paths, which `git clean -fd` keeps: a folder
+        // holding one goes file by file. One process for the batch, and only when a folder is
+        // listed.
+        let ignored = if untracked.iter().any(|path| path.ends_with('/')) {
+            let mut ignored_args = vec![
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "--",
+            ];
+            ignored_args.extend(batch.iter().map(String::as_str));
+            nul_separated(&git_exec(root, &ignored_args)?)
+        } else {
+            Vec::new()
+        };
+        for path in untracked {
             if !path.ends_with('/') {
                 files.push(path);
-            } else if !holds_a_repository(&std::path::Path::new(root).join(&path)) {
+            } else if !holds_a_repository(&std::path::Path::new(root).join(&path))
+                && !ignored.iter().any(|kept| kept.starts_with(&path))
+            {
                 files.push(path.trim_end_matches('/').to_string());
             } else {
-                // Its files one by one, without the nested repositories (listed as `sub/`).
+                // Its files one by one, without the nested repositories (listed as `sub/`) and
+                // the ignored files.
                 let inside = format!(":(literal){path}");
                 files.extend(
                     nul_separated(&git_exec(

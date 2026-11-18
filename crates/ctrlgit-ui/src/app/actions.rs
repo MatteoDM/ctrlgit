@@ -1127,7 +1127,7 @@ impl CtrlGitApp {
                 self.set_status("Amend: edit the last commit's message, then commit");
             }
             PaletteCommand::DiscardAll => {
-                self.request_destructive(DestructiveAction::DiscardAll);
+                self.request_destructive(self.discard_all_action());
             }
             PaletteCommand::StashStaged => {
                 self.run_git_action_async("Stash staged changes", |root| {

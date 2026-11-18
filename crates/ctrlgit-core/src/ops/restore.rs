@@ -33,8 +33,9 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
 
 /// The `paths` whose content in the working tree or the index is not in `HEAD`: changed,
 /// staged, untracked or ignored (`git status --ignored`, one process per command line, read
-/// when it is asked, not from a snapshot). A restore of one of them replaces work no commit
-/// holds.
+/// when it is asked, not from a snapshot), and the files under a path that is a folder of the
+/// working tree (a restore of the file `x` over an untracked folder `x/` deletes what is in
+/// it). A restore of one of them replaces work no commit holds.
 pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
     let pathspecs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
     let mut found = Vec::new();
@@ -43,7 +44,8 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             "status",
             "--porcelain=v1",
             "-z",
-            "--ignored=matching",
+            // Each ignored file, not only the folder a pattern ignores whole (`secrets/`).
+            "--ignored=traditional",
             "--untracked-files=all",
             "--",
         ];
@@ -62,7 +64,15 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             found.push(path.to_string());
         }
     }
-    found.retain(|path| paths.contains(path));
+    // A path asked for, or a file under one that is a folder now.
+    found.retain(|path| {
+        paths.iter().any(|asked| {
+            path == asked
+                || path
+                    .strip_prefix(asked.trim_end_matches('/'))
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    });
     found.sort();
     found.dedup();
     Ok(found)

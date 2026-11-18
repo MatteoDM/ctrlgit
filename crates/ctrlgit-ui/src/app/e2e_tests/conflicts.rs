@@ -1750,3 +1750,51 @@ fn e2e_a_merge_refused_for_files_in_conflict_is_not_a_new_stop() {
         }
     );
 }
+
+/// Review 2026-11-18, A4: *Discard All Changes* during a merge ends the merge too (`git reset`
+/// removes MERGE_HEAD). The question says so, its button too, and it is asked even with the
+/// discard questions turned off in Settings.
+#[test]
+fn e2e_discard_all_during_a_merge_says_it_ends_the_merge() {
+    run_isolated!(
+        "e2e_discard_all_during_a_merge_says_it_ends_the_merge",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.app.config.confirm_discard_all = false;
+
+            d.app.execute_palette_command(PaletteCommand::DiscardAll);
+            d.settle();
+            let Some(PromptModal::DestructiveConfirm { action }) = &d.app.prompt_modal else {
+                panic!("asked although the discard questions are off");
+            };
+            let (question, button) = crate::app::prompt_modal::destructive_question(action);
+            assert!(question.contains("end the merge in progress"), "{question}");
+            assert_eq!(button, "Discard all and end the merge");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(
+                git_output_ok(&repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
+                "Esc changed nothing"
+            );
+
+            d.app.execute_palette_command(PaletteCommand::DiscardAll);
+            d.settle();
+            d.click_label("Discard all and end the merge");
+            d.run_until("the discard", |app| {
+                app.prompt_modal.is_none()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            assert!(!git_output_ok(
+                &repo,
+                &["rev-parse", "-q", "--verify", "MERGE_HEAD"]
+            ));
+        },
+    );
+}

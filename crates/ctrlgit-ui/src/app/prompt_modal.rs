@@ -11,8 +11,12 @@ pub enum DestructiveAction {
     /// *Discard all* of the list of unstaged files: the list as it was on the click, what is
     /// staged kept (`ops::discard_unstaged_changes`).
     DiscardUnstaged(Vec<FileChange>),
-    /// Every uncommitted change, staged ones included (the graph's working-tree row).
-    DiscardAll,
+    /// Every uncommitted change, staged ones included (the graph's working-tree row), and the
+    /// merge, rebase, cherry-pick or revert in progress when it was asked (`RepoState::operation`),
+    /// which the question names: the reset that discards ends a merge, a cherry-pick or a revert.
+    DiscardAll {
+        operation: Option<String>,
+    },
     DiscardSelectedPatch {
         file: FileChange,
         patch: String,
@@ -401,13 +405,35 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             ),
             "Discard unstaged changes",
         ),
-        DestructiveAction::DiscardAll => (
-            format!(
-                "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. {}",
-                undo_note()
+        DestructiveAction::DiscardAll { operation } => match operation.as_deref() {
+            // `git reset` removes MERGE_HEAD, CHERRY_PICK_HEAD and REVERT_HEAD: git forgets the
+            // operation, as its `--abort` would, with the files resolved so far.
+            Some(op @ ("merge" | "cherry-pick" | "revert")) => (
+                format!(
+                    "Discard all uncommitted changes and end the {op} in progress? Staged and unstaged edits, the files you resolved included, will be reverted, untracked files will be deleted, and git forgets the {op}. {}",
+                    undo_note()
+                ),
+                match op {
+                    "merge" => "Discard all and end the merge",
+                    "cherry-pick" => "Discard all and end the cherry-pick",
+                    _ => "Discard all and end the revert",
+                },
             ),
-            "Discard all changes",
-        ),
+            Some("rebase") => (
+                format!(
+                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files will be deleted. The rebase stays in progress at the commit it stopped on. {}",
+                    undo_note()
+                ),
+                "Discard all changes",
+            ),
+            _ => (
+                format!(
+                    "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. {}",
+                    undo_note()
+                ),
+                "Discard all changes",
+            ),
+        },
         DestructiveAction::HardReset { hash } => (
             format!(
                 "Hard reset the current branch to {}? Uncommitted changes will be discarded, and commits after it will be removed from the branch. This cannot be undone easily.",
@@ -605,7 +631,7 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
                 Err(e) => format!("Discard failed: {}", e),
             }
         }
-        DestructiveAction::DiscardAll => match discard_all(repo_root) {
+        DestructiveAction::DiscardAll { .. } => match discard_all(repo_root) {
             Ok(()) => format!("Discarded all working tree changes{}", in_the_bin()),
             Err(e) => format!("Discard all failed: {}", e),
         },
@@ -849,7 +875,7 @@ pub(super) fn render_prompt_modal(
             PromptModal::DestructiveConfirm { action } => match action {
                 DestructiveAction::DiscardFiles(_) => "Discard Changes",
                 DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
-                DestructiveAction::DiscardAll => "Discard All Changes",
+                DestructiveAction::DiscardAll { .. } => "Discard All Changes",
                 DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
                 DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
                 DestructiveAction::HardReset { .. } => "Hard Reset",

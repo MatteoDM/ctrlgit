@@ -138,6 +138,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **A restore no longer deletes work without asking.** *Restore This Version* of a file where
+  the working tree has a folder of that name, with files in it, now asks and puts them in the
+  bin first (they were deleted for good), and a file ignored through its folder (`secrets/`) is
+  asked about like one ignored by its name.
+- **Discard all with the bin on leaves the ignored files of a new folder**, as `git clean -fd`
+  does: a `.env` or a `node_modules/` inside an untracked folder went to the bin with it.
+- ***Discard All Changes* during a merge, a cherry-pick or a revert says that it ends it**, on
+  its button too, and always asks: git forgets the operation with the reset.
+- **A sparse checkout's files are no longer listed under *Locally Ignored Files***, where
+  *Restore all* turned them into deleted files: git marks them `skip-worktree` itself.
 - **A Markdown link or image can no longer name a Windows drive** (`/C:/…`, `C%3A/…`) or a
   file's hidden stream: it is refused like a path outside the repository.
 - **The graph no longer covers the inspector when files are locally ignored.** The heading of

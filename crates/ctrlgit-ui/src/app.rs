@@ -2116,12 +2116,24 @@ impl CtrlGitApp {
         paths
     }
 
+    /// *Discard All Changes*, with the operation in progress it would end.
+    fn discard_all_action(&self) -> DestructiveAction {
+        DestructiveAction::DiscardAll {
+            operation: self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.operation.clone()),
+        }
+    }
+
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
     fn request_destructive(&mut self, action: DestructiveAction) {
         let confirm = match &action {
-            DestructiveAction::DiscardAll | DestructiveAction::DiscardUnstaged(_) => {
-                self.config.confirm_discard_all
-            }
+            // Ending a merge, a cherry-pick or a revert is asked whatever the setting: turning
+            // off the question of a discard doesn't say yes to that.
+            DestructiveAction::DiscardAll { operation: Some(_) } => true,
+            DestructiveAction::DiscardAll { operation: None }
+            | DestructiveAction::DiscardUnstaged(_) => self.config.confirm_discard_all,
             DestructiveAction::DiscardFiles(_) | DestructiveAction::RestoreFile { .. } => {
                 self.config.confirm_discard_files
             }

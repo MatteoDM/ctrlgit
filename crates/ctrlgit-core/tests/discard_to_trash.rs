@@ -361,3 +361,42 @@ fn an_untracked_folder_goes_to_the_bin_whole_and_a_nested_repository_stays() {
         "the nested repository stays"
     );
 }
+
+/// Review 2026-11-18, A3: a new folder goes to the bin whole only when it holds no ignored file:
+/// `git clean -fd` keeps a `.env` and a `node_modules/` inside it, and so do both *Discard all*.
+#[test]
+fn the_ignored_files_of_a_new_folder_stay_as_git_clean_leaves_them() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = TestRepo::new();
+    repo.write(".gitignore", ".env\nnode_modules/\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-qm", "base"]);
+    let fill = |name: &str| {
+        repo.write(&format!("{name}/index-d3.js"), "new\n");
+        repo.write(&format!("{name}/.env"), "TOKEN=local\n");
+        repo.write(&format!("{name}/node_modules/dep/i.js"), "dep\n");
+    };
+
+    fill("newpkg-d3");
+    let unstaged = vec![ctrlgit_core::types::FileChange {
+        status: "?".into(),
+        path: "newpkg-d3/".into(),
+        old_path: None,
+    }];
+    ctrlgit_core::ops::discard_unstaged_changes(repo.root(), &unstaged).expect("discard");
+    assert_eq!(repo.read("newpkg-d3/index-d3.js"), None);
+    assert!(
+        repo.read("newpkg-d3/.env").is_some(),
+        "the ignored file stays"
+    );
+    assert!(repo.read("newpkg-d3/node_modules/dep/i.js").is_some());
+    assert_eq!(in_the_bin("index-d3.js"), ["new\n"]);
+
+    fill("other-d3");
+    discard_all(repo.root()).expect("discard all");
+    assert!(
+        repo.read("other-d3/.env").is_some(),
+        "the ignored file stays"
+    );
+    assert!(repo.read("other-d3/node_modules/dep/i.js").is_some());
+}

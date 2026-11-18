@@ -1921,9 +1921,14 @@ pub fn signed_commits(root: &str, hashes: &[String]) -> InprocResult<Vec<bool>> 
         .collect()
 }
 
-/// Reads assume-unchanged and skip-worktree entries from the index in process.
+/// Reads assume-unchanged and skip-worktree entries from the index in process; in a sparse
+/// checkout the skip-worktree ones are git's ([`crate::ops::list_locally_ignored_files`]).
 pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::LocalIgnoredFile>> {
     let repo = open(root)?;
+    let sparse = repo
+        .config_snapshot()
+        .boolean("core.sparseCheckout")
+        .unwrap_or(false);
     let index = repo.index_or_empty().map_err(err)?;
     use gix::index::entry::Flags;
     let mut result = Vec::new();
@@ -1934,7 +1939,7 @@ pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::Local
                 kind: crate::types::LocalIgnoreKind::AssumeUnchanged,
             });
         }
-        if entry.flags.contains(Flags::SKIP_WORKTREE) {
+        if entry.flags.contains(Flags::SKIP_WORKTREE) && !sparse {
             result.push(crate::types::LocalIgnoredFile {
                 path: lossy(entry.path(&index)),
                 kind: crate::types::LocalIgnoreKind::SkipWorktree,
