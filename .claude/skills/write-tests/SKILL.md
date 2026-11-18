@@ -89,13 +89,17 @@ fn e2e_<area>_<behaviour>() {
 - `run_isolated!` re-runs the test in a child process with `XDG_CONFIG_HOME` and `HOME` set to a
   temp area, because the app saves config on many clicks. The macro adds the test's module
   (`module_path!()`); the string must match the test function name exactly, and a child that ran
-  no test fails the parent ("ran no test").
+  no test fails the parent ("ran no test"). The child looks for `gh`, `glab` and the AI CLIs only
+  in `cli_folder(area)` (`CTRLGIT_CLI_PATH`): a real CLI is never started, and a stand-in goes
+  there. Nothing the test starts may outlive it: a process still writing in the area makes the
+  cleanup fail ("Directory not empty", with what was left), as the real `gh` did.
 - `Driver` feeds `RawInput` through the same `logic` + `ui` path eframe uses on a 1440×900
   viewport, and finds widgets through AccessKit and painted text. Helpers: `click_label`,
   `click_label_below_toolbar` (when the label also exists in the toolbar), `context_click_label`
   (right-click), `click`/`click_with(pos, button)`, `key(Key, Modifiers)`, `type_text`, `settle`,
   `run_until(what, predicate)`, `has`, `count_text`, `toggled`, `visible_labels` (print it when a
-  label is not found).
+  label is not found). A new dialog goes through `exercise_window` (its controls used one by one,
+  the window still whole and inside the screen after each, `assert_window_on_screen`).
 - Git actions started with `run_git_action_async` and refreshes run on threads: after a click that
   runs git, always `run_until` the resulting `app.repo_state`, never assert immediately.
 - Use `Driver::open_with(&repo, |app| ...)` to change initial state (e.g. expand a collapsed panel).

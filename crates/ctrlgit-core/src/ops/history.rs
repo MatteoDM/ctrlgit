@@ -300,6 +300,13 @@ pub fn read_file_history(
     git_exec_stream(
         root,
         &[
+            // The paths listed are not quoted ("café.txt" would come out as
+            // "caf\303\251.txt", a file that doesn't exist): on the command line, not in
+            // `GIT_CONFIG_*`, which would replace the credential helper CtrlGit gives git there
+            // (following renames reads contents, which a partial clone fetches) and the user's
+            // own `GIT_CONFIG_*` entries.
+            "-c",
+            "core.quotePath=false",
             "log",
             "--follow",
             "-M",
@@ -310,14 +317,8 @@ pub fn read_file_history(
             "--",
             path,
         ],
-        // A path is a path, not a pattern; the paths listed are not quoted ("café.txt" would
-        // come out as "caf\303\251.txt", a file that doesn't exist).
-        &[
-            ("GIT_LITERAL_PATHSPECS", "1"),
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.quotePath"),
-            ("GIT_CONFIG_VALUE_0", "false"),
-        ],
+        // A path is a path, not a pattern.
+        &[("GIT_LITERAL_PATHSPECS", "1")],
         cancel,
         &mut |bytes| {
             let entries = parser.feed(bytes);

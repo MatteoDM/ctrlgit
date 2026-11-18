@@ -48,12 +48,20 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     // The path libtest knows the test by: the module without the crate's name.
     let module = module.split_once("::").map_or("", |(_, rest)| rest);
     let test_path = format!("{module}::{test_name}");
+    // The hosting and AI CLIs are looked for only here, where a test puts its stand-ins
+    // (`cli_folder`): the ones installed on the machine are never started. The real `gh` kept
+    // writing in the area's `.local/state/gh` after the test had ended, and the cleanup below
+    // failed with "Directory not empty" (review 2026-11-18, B20).
+    fs::create_dir_all(cli_folder(&area)).expect("create the CLI folder");
     let output = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", &test_path, "--nocapture"])
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)
         .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
         .env(ctrlgit_core::ssh::SSH_DIR_ENV, area.join(".ssh"))
+        .env(ctrlgit_core::forge::CLI_PATH_ENV, cli_folder(&area))
+        // The tests' stand-in for the system's bin, removed with the area (B21).
+        .env(ctrlgit_core::trash::STAND_IN_DIR_ENV, area.join("trash"))
         .env(CHILD_AREA_ENV, &area)
         .env(CHILD_TEST_ENV, test_name)
         .output()
@@ -72,7 +80,46 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
         "isolated test `{test_path}` ran no test (is the name in `run_isolated!` the test's?):
 {stdout}"
     );
-    cleanup.expect("remove isolated test area");
+    if let Err(error) = cleanup {
+        panic!(
+            "remove isolated test area: {error}; a process the test started may still be writing \
+             there: {:?}",
+            files_left(&area)
+        );
+    }
+}
+
+/// Up to 20 paths under `dir`, relative to it: what a failed cleanup left behind.
+fn files_left(dir: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            left.push(
+                path.strip_prefix(dir)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+            );
+            if left.len() == 20 {
+                return left;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(path);
+            }
+        }
+    }
+    left
+}
+
+/// The only folder an isolated test's app looks in for `gh`, `glab`, `claude` and the other CLIs
+/// (`CTRLGIT_CLI_PATH`): empty unless the test puts a stand-in there.
+fn cli_folder(area: &Path) -> PathBuf {
+    area.join("cli")
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -811,18 +858,48 @@ impl Driver {
         Some((rect, inside))
     }
 
+    /// Panics when the window titled `title` reaches past an edge of the screen: what is past
+    /// it can't be seen or clicked, and a dialog taller than a small window or a high zoom
+    /// (review 2026-11-18, M28) hid its buttons there.
+    fn assert_window_on_screen(&self, title: &str, step: &str) {
+        let Some((rect, _)) = self.window(title) else {
+            panic!(
+                "no window `{title}` {step}; visible: {:?}",
+                self.visible_labels()
+            );
+        };
+        let screen = self.ctx.content_rect();
+        // Half a point for rounding: a window egui keeps inside the screen ends on its edge.
+        let past = [
+            ("left", screen.left() - rect.left()),
+            ("top", screen.top() - rect.top()),
+            ("right", rect.right() - screen.right()),
+            ("bottom", rect.bottom() - screen.bottom()),
+        ]
+        .into_iter()
+        .filter(|(_, by)| *by > 0.5)
+        .map(|(edge, by)| format!("{by:.0} pt past the {edge} edge"))
+        .collect::<Vec<_>>();
+        assert!(
+            past.is_empty(),
+            "`{title}` leaves the screen {step}: {} (window {rect:?}, screen {screen:?})",
+            past.join(", ")
+        );
+    }
+
     /// Uses every control of the window titled `title` that changes a choice without running
     /// anything (each combo box: opened and another entry picked; each checkbox and switch:
     /// ticked and unticked), and after each step checks the window is still there whole: its
-    /// height and at least half of its widgets. A call that closes the wrong container (`popup::close` and
-    /// `Ui::close`) folds a window down to its title bar; this finds it without knowing which
-    /// control does it. `skip` names controls that would run something. Returns how many
-    /// controls it used.
+    /// height and at least half of its widgets, and inside the screen. A call that closes the
+    /// wrong container (`popup::close` and `Ui::close`) folds a window down to its title bar;
+    /// this finds it without knowing which control does it. `skip` names controls that would
+    /// run something. Returns how many controls it used.
     fn exercise_window(&mut self, title: &str, skip: &[&str]) -> usize {
         self.settle_until_still();
         let (rect, inside) = self
             .window(title)
             .unwrap_or_else(|| panic!("no window `{title}`; visible: {:?}", self.visible_labels()));
+        self.assert_window_on_screen(title, "when it opens");
         let (height, count) = (rect.height(), inside.len());
         let controls: Vec<Widget> = inside
             .into_iter()
@@ -851,6 +928,7 @@ impl Driver {
                 widgets.len(),
                 d.visible_labels()
             );
+            d.assert_window_on_screen(title, &format!("after {step}"));
         };
         for control in controls {
             let step = format!("using `{}`", control.label);
@@ -1377,13 +1455,32 @@ fn last_git_command_id() -> u64 {
         .map_or(0, |entry| entry.id)
 }
 
-/// The benchmarks read the repositories with no user or system git configuration, so their
-/// numbers compare between machines: a `diff.algorithm=histogram` in the developer's config
-/// alone makes the 100k-line diff take 8 s to read instead of 60 ms. Set
-/// `CTRLGIT_BENCH_USER_CONFIG=1` to measure with the developer's configuration.
+/// The settings the benchmarks start the app with: the defaults, with nothing that goes on the
+/// network. A benchmark on a clone of a real repository fetched its remotes in the background
+/// three seconds after it opened, and asked the hosting service for CI statuses, pull requests
+/// and avatars, while it measured frames (review 2026-11-18, B22).
+fn bench_config() -> CtrlGitConfig {
+    CtrlGitConfig {
+        auto_fetch_interval_minutes: 0,
+        forge_ci_status: false,
+        pull_requests_auto_load: false,
+        avatars_download: false,
+        update_check: false,
+        ..CtrlGitConfig::default()
+    }
+}
+
+/// The benchmarks start no hosting CLI (`gh`, `glab`: an empty `CTRLGIT_CLI_PATH`), and read
+/// the repositories with no user or system git configuration, so their numbers compare between
+/// machines: a `diff.algorithm=histogram` in the developer's config alone makes the 100k-line
+/// diff take 8 s to read instead of 60 ms. Set `CTRLGIT_BENCH_USER_CONFIG=1` to measure with
+/// the developer's git configuration.
 fn isolate_bench_config() {
     #[cfg(not(feature = "heap-count"))]
     eprintln!("heap use is not counted (NaN): add `--features heap-count`");
+    // SAFETY: the first thing a benchmark does, before it starts the app and its threads; the
+    // benchmarks are run one at a time (`--ignored` with a filter).
+    unsafe { std::env::set_var(ctrlgit_core::forge::CLI_PATH_ENV, "") };
     if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_some() {
         return;
     }

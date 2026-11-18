@@ -171,6 +171,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Show a Markdown file as it reads, with its links and images, or its source",
     },
     ShortcutDef {
+        keys: Keys::Of(&[Shortcut::ReturnToParent]),
+        action: "Back Along the Preview's Links",
+        context: "Markdown preview",
+        description: "Go back to the page shown before the last link followed in the preview (the mouse's back button works too)",
+    },
+    ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),
         action: "Scroll the Preview",
         context: "Markdown preview",

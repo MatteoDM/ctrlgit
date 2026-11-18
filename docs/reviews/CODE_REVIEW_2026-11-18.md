@@ -777,6 +777,73 @@ Punti aperti dalla fase 10, non fatti:
   interruttore letto da `find_cli_binary`). **B21**: cartelle temporanee che si cancellano da
   sole. **B22**: `autoFetch` spento in `isolate_bench_config`.
 
+Fatto nella fase 11 (18/11/2026):
+
+- **B2**: `core.quotePath=false` va sulla riga di comando (`-c`), come per B5; nessun'altra
+  chiamata mette impostazioni in `GIT_CONFIG_*` (un test scorre i sorgenti di core e UI). Test
+  `git_config_environment.rs` (falliscono entrambi sul codice di prima).
+- **B20**: `find_cli_binary` cerca le CLI solo nelle cartelle di `CTRLGIT_CLI_PATH` quando c'è
+  (vuota: da nessuna parte); `curl` resta trovato come prima. `run_isolated!` la punta a
+  `<area>/cli`, dove un test mette i suoi sostituti (quello di Antigravity ci è stato spostato).
+  **La causa comune c'è**: le 207 cartelle `cg_e2e_*` rimaste in `/tmp` dalle suite precedenti
+  contenevano tutte e sole `.local/state/gh/device-id`, scritto dal `gh` vero dopo la fine del
+  test; anche `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name` ha un remote
+  GitHub Enterprise, quindi la lettura dello stato CI chiedeva il token a `gh`. Se la pulizia
+  fallisce ancora, il messaggio elenca cosa è rimasto nell'area. Test
+  `e2e_an_isolated_test_never_finds_the_installed_gh_or_glab` (`gh` e `glab` finti sul `PATH` e
+  in `~/.local/bin`: non trovati né lanciati; uno nella cartella del test sì; fallisce senza
+  l'interruttore).
+- **B21**: le 12 cartelle erano di `ops/tests.rs` (5 test più `ctrlgit_stash_options` e
+  `autocrlf`), `repo_trust.rs` (3) e `option_like_names.rs` (4): ora sono guardie che si
+  cancellano nel `Drop`, anche quando il test fallisce. In più il Cestino finto dei test
+  (`trash::stand_in_folder`, uno per processo) restava a ogni suite: 14 cartelle
+  `ctrlgit-trash-*` (790 accumulate in `/tmp`), dai binari `discard_to_trash` e `restore_file` e
+  dai processi figli della UI. Nei due binari l'ultimo test che ha un repository lo cancella
+  (`BinInUse`); i figli lo mettono nell'area (`CTRLGIT_TRASH_DIR`).
+- **B22**: `bench_config` (nessun fetch automatico, stato CI, lista delle pull request, avatar
+  né controllo aggiornamenti) per tutti i benchmark, e `CTRLGIT_CLI_PATH` vuota in
+  `isolate_bench_config`. Test `e2e_a_benchmark_starts_nothing_that_goes_on_the_network`:
+  repository con il remote su un server finto con un account, prima del fetch automatico
+  scaduto; il server non riceve niente e git non parte verso il remote (sul codice di prima:
+  `git fetch` e `GET /acme/app.git/info/refs`).
+- **`Driver::exercise_window`** controlla anche i bordi dello schermo all'apertura e dopo ogni
+  controllo (`assert_window_on_screen`, sul rettangolo dello schermo di egui, quindi anche con lo
+  zoom); il test di M28 usa lo stesso controllo. Test
+  `e2e_a_dialog_past_an_edge_of_the_screen_fails_the_window_check` (un dialogo finto oltre
+  ognuno dei quattro bordi fa fallire il controllo, uno dentro no).
+
+Punti aperti dalla fase 11, non fatti:
+
+- `exercise_window` su tutti i dialoghi alla finestra minima (800×500): `Driver::window` conta
+  come "dentro" un dialogo anche i controlli della finestra principale che il dialogo copre (li
+  sceglie dal centro), e a quella misura ne usa uno (*Sign-off* della casella di commit) e il
+  dialogo *Export Archive* scrive uno zip. Il controllo dei bordi gira quindi a 1440×900 su tutti
+  i dialoghi e alle tre misure di M28 su *Create Pull Request*; per la misura minima su tutti
+  serve prima scegliere i controlli dall'albero di AccessKit (figli della finestra), non dal
+  rettangolo.
+- Le verifiche con `gh` e `glab` veri, autenticati e no, e con la rete vanno alla fase 12, sulla
+  macchina Windows (Matteo, 18/11/2026), insieme a quelle delle fasi precedenti che le
+  richiedono (M29: "serve una macchina con `gh` installato e non autenticato").
+- `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back`
+  (`apps/ctrlgit/tests/askpass.rs`) fallisce sempre quando la cartella temporanea ha un
+  percorso lungo (visto con `TMPDIR=/home/headless/.cache/ctrlgit-phase11-tmp`): il percorso
+  della chiave del test passa i 100 byte, ssh lo taglia nella domanda (`'%.100s'`) e
+  `passphrase::key_file` riconosce allora solo la chiave di CtrlGit. Su Windows `%TEMP%`
+  (`C:\Users\<nome>\AppData\Local\Temp\`) ci arriva vicino: da guardare nella fase 12; la
+  correzione è una cartella dal nome più corto nel test. In più la sua cartella resta quando
+  fallisce (`temp_dir` senza guardia).
+- `e2e_every_background_answer_waits_for_the_dialog_on_screen` (fase 10, B24) è fallito una
+  volta su cinque suite intere, sotto carico, dopo 30 s (un'attesa scaduta; il messaggio è
+  andato perso con la quota di `/tmp` piena); da solo passa in 0,3 s e nelle due suite dopo è
+  passato. Da guardare se si ripete.
+- Durante la fase `/tmp` (tmpfs con `usrquota`) è arrivato alla quota dell'utente: circa 12 GB
+  sono nelle cartelle temporanee di altre due sessioni di Claude Code. Due suite sono fallite per
+  "Disk quota exceeded" in `reword_long_history` e `e2e_thousands_of_changed_files_draw_only_the_rows_in_view`;
+  le due suite contate sopra sono girate con `TMPDIR` su disco (`/home/headless/t11`, vuota).
+- Gli avatar nei test e2e: `Driver::open` usa `CtrlGitConfig::default()`, che scarica gli avatar;
+  non verificato se una suite fa partire `curl` verso Gravatar con gli indirizzi
+  `@example.invalid` dei fixture.
+
 ## 5. Percorsi dell'utente
 
 Cinque subagenti hanno usato le funzioni nuove con test e2e headless che guidano tutta l'app
@@ -1050,6 +1117,15 @@ i punti 1–5 e 17 (i numeri di riga sono quelli di `a7e6012`).
 | D17 | `DEVELOPMENT.md:107` | il task *Test everything (as CI)* è descritto con `--no-fail-fast`; `.vscode/tasks.json:77` lo lancia senza, la CI con (ricontrollato) | Basso |
 | D18 | `.claude/skills/verify/SKILL.md:29` | "about 1,060" test: sono 1644 e 18 ignorati | Basso |
 
+Fase 11: corretti tutti e 18, ricontrollati sul codice di `323e1d1` (D14–D16: aggiunte le righe
+di `app/external_tools.rs`, `app/markdown_view.rs`, `settings/tools.rs` e `test_http.rs`; D17:
+è il task di `.vscode/tasks.json` a prendere `--no-fail-fast`, come la CI e come diceva il
+documento; D18: "about 1,700"). Il controllo generale sulle fasi 1–10: le scorciatoie di
+`keys.rs` sono tutte nel cheat sheet e nella tabella del README (con D5 e D6); i tre comandi
+nuovi della palette (*Open Comparison in Diff Tool*, *Edit File Shown in CtrlGit*, *Open File
+Shown in External Editor*) sono nella guida e nel CHANGELOG; nessuna impostazione nuova; nessun
+file sorgente nuovo oltre ai test.
+
 Tornano con il codice: tutte le scorciatoie nelle tre fonti (`app/shortcuts.rs`, cheat sheet,
 tabella del README) a parte D5 e D6, tutte le chiavi `ctrlgit.*` citate e i loro default, i
 titoli della palette, i numeri (195 icone di file e 92 di cartelle, limiti di immagini e
@@ -1094,7 +1170,7 @@ Nessuna correzione prima della risposta di Matteo.
 | 8 | M31, M32, M35 | **Prestazioni**: lookahead senza decodifica (o righe riusate), icone in una sola mesh, *Locally Ignored Files* virtualizzata; numeri prima e dopo nel commit | fatta: la decodifica non era il costo (3 001 commit letti solo con hash e genitori costano quanto letti interi: è la lettura degli oggetti), quindi un refresh completo con la stessa impronta della storia, gli stessi argomenti del cammino e lo stesso limite riprende la prima pagina e il cursore dell'ultimo (`first_page_kept`, solo in process, una pagina per repository fino a 8 MB, liberata da `forget_repository`): refresh completo 36,1 / 41,8 / 36,8 ms contro 52,8 / 56,4 / 53,7 di `733c3f8`; le icone sono glifi dell'atlante dei font (un `GlyphRasterizer` di egui di riserva, solo per i caratteri che nessun font ha), nella mesh del testo: pannello dei conflitti idle 1,25–1,28 contro 1,34–1,37 ms, conflitto da 20 000 righe idle 2,80–2,86 contro 2,92–3,01 e scroll 2,83–2,88 contro 2,91–2,95, Compare invariato (scroll 0,68–0,70 / tutti i file 1,28–1,31 contro 0,69–0,70 / 1,31–1,32), nessuna misura peggiorata, memoria uguale; *Locally Ignored Files* con `rows_in_view` (100 000 file: disegnate meno di 100 righe, prima tutte); 3 test di regressione (M31 e M35 falliscono sul codice di prima); suite 1688 passati, 0 falliti |
 | 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | fatta: la lettura di un file di un commit sa il suo repository e il cambio di repository la lascia cadere; *Preview* (pulsante, palette, `Ctrl+Shift+V`) mostra l'anteprima al primo click da editor, blame e storia, e la palette dice lo stato visibile; la chiave del layout ha la generazione del tema e `pixels_per_point` (anche le stime), e i layout cadono quando l'atlante dei font si svuota; colonne delle tabelle mai sotto una dozzina di caratteri, tabella più larga della colonna in una `ScrollArea` orizzontale per riga che segue un solo spostamento per tabella, barra sotto l'ultima riga; frecce, Page Up/Down, Home/End con il puntatore sopra o dopo un click nell'anteprima (le frecce non passano più al file successivo), riga nella pagina *Shortcuts* e nel README; *Copy* largo quanto il pulsante stesso; 7 test di regressione (falliscono tutti su `98a0e03`); finestra vera su Xvfb; suite 1695 passati, 0 falliti |
 | 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, M39, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, template di Azure DevOps in *Create Pull Request*, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | fatta: `Esc` chiude prima il dialogo aperto sopra Settings (M37); Azure DevOps offre il `pull_request_template.md` subito dopo il template del branch di destinazione, il tooltip del campo dice da dove viene (M39); ogni risposta di `read_then` passa da `apply_answer` e le risposte dei canali da `offer_modal`, i dialoghi in attesa sono una coda, guardrail con un test sulle risposte e uno sul sorgente di `messages.rs` (B24); nome di categoria già usato rifiutato senza maiuscole né spazi, la riga lo dice e resta aperta (M26); `shrink_clip_rect` per le intestazioni di categoria e le quattro dell'inspector (M27); stato, blocco ed errore di *Create Pull Request* in una fascia che scorre, *Add Account…* nella riga dei pulsanti (M28); `gh auth login` solo senza token e con un 401/403, un pezzo per riga (M29); `Ctrl+C` di Compare una volta a frame dal layout in cache (M22); ricerca dell'editor nelle righe come scritte (M23); spazio sopra la prima riga dell'editor con la barra aperta e margine della barra nel reveal di editor, diff, blame e merge tool (M25); conteggio ricalcolato dal cursore dopo una modifica (B7); filtro sul file nei due punti del merge tool esterno (B8); `create_pull_request_web` tolta (B13); la ✕ chiude anche la scheda (B14, Matteo); *Sign every commit* scrive `commit.gpgSign` al cambio (B15, Matteo); AI spenta ferma la risoluzione in corso e i due invii ricontrollano (M8); 20 test di regressione (i 17 della UI falliscono tutti su `45d3bdd`, quelli del core per M39 anche; M26, M29 e M23 hanno anche test del core o unitari su API nuove); finestra vera su Xvfb per M27, M28 (125%, 800×500) e M29; suite 1715 passati, 0 falliti |
-| 11 | B2, B20, B21, B22, D1–D18 | **Test, benchmark e documentazione**: test senza CLI vere e senza residui in `/tmp`, benchmark senza rete, `Driver::exercise_window` che controlla i bordi dello schermo, i 18 punti della sezione 10 | da fare |
+| 11 | B2, B20, B21, B22, D1–D18 | **Test, benchmark e documentazione**: test senza CLI vere e senza residui in `/tmp`, benchmark senza rete, `Driver::exercise_window` che controlla i bordi dello schermo, i 18 punti della sezione 10 | fatta: la storia di un file passa `core.quotePath` con `-c` e nessuna chiamata scrive `GIT_CONFIG_*` (B2); le CLI di hosting e AI cercate solo in `CTRLGIT_CLI_PATH` quando c'è, che `run_isolated!` punta all'area del test: era il `gh` vero la causa comune delle pulizie fallite con "Directory not empty" (le 207 `cg_e2e_*` rimaste avevano solo `.local/state/gh/device-id`) (B20); cartelle dei test del core e Cestino finto che si cancellano da soli: prima ogni suite lasciava 12 cartelle del core e 14 `ctrlgit-trash-*` (790 accumulate), ora 0 in due suite di fila (B21); `bench_config` senza fetch automatico, CI, pull request, avatar né aggiornamenti e nessuna CLI nei benchmark (B22); `assert_window_on_screen` in `exercise_window` e nel test di M28; D1–D18 e il controllo generale della sezione 10; 5 test di regressione (falliscono sul codice di prima); suite 1720 passati, 0 falliti, 18 ignorati, due volte; punti aperti nella sezione 4 |
 | 12 | sezione 13 | **Verifiche su Windows**, alla fine, come nella terza review | da fare |
 | 13 | tutto ciò che non è "fatto" | **Chiusura**: ogni punto non fatto, rimandato o non provato (le righe "Non provato" e "Parziale" della sezione 13, il *Find* della palette rimasto in B6, i punti aperti segnati dalle fasi) va nella sezione giusta di `docs/ROADMAP.md`, con il riferimento alla review, oppure nel piano già aperto che tocca la stessa area; la riga di `docs/reviews/README.md` dice cosa è stato spostato e la review diventa chiusa. Deciso da Matteo il 18/11/2026, dopo aver visto che cinque verifiche della terza review erano rimaste solo nella sua sezione 13 (recuperate nella roadmap lo stesso giorno) | da fare |
 

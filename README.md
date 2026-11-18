@@ -40,7 +40,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
   - If a local branch already exists: checks out `XXX` and runs `git merge --ff-only origin/XXX` to cleanly align local and remote branches without merge commit clutter.
 - **Stash Rows**: A stash has no label: its row has a purple node, a dashed line and its message, what was typed first and what Git added after it.
   - **Left-Click**: Shows the stash in the inspector.
-  - **Right-Click**: Opens dedicated stash actions (*Apply*, *Pop*, *Branch from Stash*, *Drop*, *Hide in Graph*, *View Diff*).
+  - **Right-Click**: Opens dedicated stash actions (*Hide Stash in Graph (Mute)*, *Apply*, *Pop*, *Branch from…*, *Drop*), above the entries of its commit.
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Remote Tags**: Tags that exist on a remote but not locally (e.g. deleted only locally) appear as dashed badges with a cloud icon in the graph and the sidebar, ready to restore or delete from the remote.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
@@ -119,7 +119,7 @@ Inspired by the polished visual organization of modern tools like VS Code, CtrlG
     - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
-  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS, Diff & Blame, Editor & Line Endings, Confirmations, AI Assistant, Shortcuts).
+  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS, Diff & Blame, Editor & Line Endings, External Tools, Confirmations, AI Assistant, Shortcuts).
   - Persisted to standard OS configuration paths (`~/.config/ctrlgit/config.json`).
 
 ---
@@ -204,6 +204,7 @@ ctrlgit-app/
 | **Cross-Branch Operations** | Drag Branch onto Another Branch / Remote | Sidebar / Graph |
 | **Find / Search Commits** | `Ctrl + F` | Diff, file view and merge tool: find bar; elsewhere: commit search |
 | **Commit Staged Changes** | `Ctrl + Enter` | Commit message box |
+| **Save the File** | `Ctrl + S` | File being edited / Compare / Merge tool's Output |
 | **Previous Commit Messages** | `↑` / `↓` | Commit summary: the messages written before in the repository |
 | **Refresh Repository** | `F5` | Global |
 | **Undo Last Git Action** | `Ctrl + Z` | Global |
@@ -273,7 +274,7 @@ Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/
 > [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ### Prerequisites
-- **Rust Toolchain**: Rust 2024 edition (version 1.85 or newer recommended).
+- **Rust Toolchain**: Rust 1.95 or newer, edition 2024 (`rust-version` in `Cargo.toml`: egui 0.37 needs it).
 - **Git CLI**: Git 2.35+ installed and accessible in `$PATH` (older versions run, but *Stash staged* needs 2.35 and remembering a password for the session needs 2.31).
 - **Linux GPU / Windowing Dependencies** (Ubuntu / Debian):
   ```bash
@@ -416,7 +417,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.ssh.passphraseStorage": "ask",
   "ctrlgit.security.trustedRepositories": [],
   "ctrlgit.repo.speedupNoteDismissed": [],
-  "ctrlgit.mergeTool.command": "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
+  "ctrlgit.mergeTool.command": "",
   "ctrlgit.diffTool.command": "",
   "ctrlgit.confirm.hardReset": true,
   "ctrlgit.confirm.discardAll": true,
@@ -472,7 +473,12 @@ The repository ships project skills in [`.claude/skills/`](.claude/skills/) that
 | [`write-tests`](.claude/skills/write-tests/SKILL.md) | Write core integration tests and headless egui end-to-end tests on throwaway repositories |
 | [`run-app`](.claude/skills/run-app/SKILL.md) | Launch and debug the desktop app safely on a scratch repository |
 | [`verify`](.claude/skills/verify/SKILL.md) | Check a change the way CI does before committing |
-| [`release`](.claude/skills/release/SKILL.md) | Bump the version, tag and publish a release |
+| [`release`](.claude/skills/release/SKILL.md) | Bump the version, tag and publish a release (only when asked with `/release`) |
+| [`git-semantics`](.claude/skills/git-semantics/SKILL.md) | Check that an action runs git the way git and the GUIs professionals use would |
+| [`feature-completeness`](.claude/skills/feature-completeness/SKILL.md) | Hold a user-facing feature to the bar: command palette, setup inside the app, prerequisites said before it fails |
+| [`performance`](.claude/skills/performance/SKILL.md) | Keep frames, git processes and memory in budget on very large repositories, and measure it with the benchmarks |
+| [`prossima-fase`](.claude/skills/prossima-fase/SKILL.md) | Carry on a phased plan: close the phase just done and hand the next one to a new session |
+| [`revisione-completa`](.claude/skills/revisione-completa/SKILL.md) | A full review of the project with all its checks, written up in `docs/reviews/` (only when asked with `/revisione-completa`) |
 
 Invoke one explicitly with `/<skill-name>`, or just describe the task and Claude picks the matching skill.
 
@@ -488,3 +494,8 @@ Icons are from [Phosphor Icons](https://phosphoricons.com/) (MIT), bundled as
 The Init tab's `.gitignore` templates are from [github/gitignore](https://github.com/github/gitignore)
 (CC0-1.0) and its licenses from [choosealicense.com](https://github.com/github/choosealicense.com)
 (MIT), bundled in [`crates/ctrlgit-core/templates/`](crates/ctrlgit-core/templates/).
+The file and folder icons are SVGs of [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)
+(MIT), bundled in [`crates/ctrlgit-ui/assets/material-icons/`](crates/ctrlgit-ui/assets/material-icons/LICENSE).
+The Markdown preview's Mermaid diagrams are drawn by [`merman`](https://crates.io/crates/merman-render),
+which carries code translated from Mermaid and other projects; their notices, with those of every
+crate in the binary, are in the `THIRD_PARTY_LICENSES.txt` each package ships.

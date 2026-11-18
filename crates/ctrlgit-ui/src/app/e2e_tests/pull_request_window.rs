@@ -806,14 +806,10 @@ fn flowb_pull_request_window_at_three_sizes_with_a_refusal() {
                     "{viewport:?}: the server's message is said: {error:?}"
                 );
                 d.settle_until_still();
-                let screen = Rect::from_min_size(Pos2::ZERO, viewport);
+                d.assert_window_on_screen(title, &format!("at {viewport:?}"));
                 let (rect, inside) = d
                     .window(title)
                     .unwrap_or_else(|| panic!("{viewport:?}: no window: {:?}", d.visible_labels()));
-                assert!(
-                    screen.expand(1.0).contains_rect(rect),
-                    "{viewport:?}: the window {rect:?} is outside the screen"
-                );
                 for label in [
                     "Cancel (Esc)",
                     "Create Pull Request",
@@ -884,6 +880,96 @@ fn flowb_pull_request_header_refresh_against_a_server() {
                     .collect();
                 assert!(problems.is_empty(), "{width}: {problems:#?}");
             }
+        }
+    );
+}
+
+/// Review 2026-11-18, B22: the benchmarks isolated git's configuration but not the network. On
+/// a clone of a real repository the app fetched its remotes in the background three seconds
+/// after it opened, and asked the hosting service for CI statuses and pull requests, while the
+/// benchmark measured frames. With the benchmarks' settings (`bench_config`) and environment
+/// (`isolate_bench_config`), the app opened on a repository whose remote is a hosting service it
+/// has an account for sends it nothing, and runs no git command that reaches a remote.
+#[test]
+fn e2e_a_benchmark_starts_nothing_that_goes_on_the_network() {
+    run_isolated!(
+        "e2e_a_benchmark_starts_nothing_that_goes_on_the_network",
+        |area| {
+            // SAFETY: the child test process, before the app and its threads start. The
+            // benchmarks' empty git configuration is written in the temporary folder: here.
+            unsafe {
+                for variable in ["TMPDIR", "TMP", "TEMP"] {
+                    std::env::set_var(variable, area);
+                }
+            }
+            isolate_bench_config();
+            let server = FakeForge::start(|_, _| (200, "[]".to_string(), 0));
+            let (origin, me) = origin_and_clone(area, "me");
+            git(
+                &me,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    &format!("{}/acme/app.git", server.base),
+                ],
+            );
+            git(
+                &me,
+                &[
+                    "remote",
+                    "set-url",
+                    "--push",
+                    "origin",
+                    origin.to_str().expect("UTF-8"),
+                ],
+            );
+            fs::write(me.join("a.txt"), "changed\n").expect("edit a.txt");
+            // An account for the server, as on a developer's machine: a request would have a
+            // token to go with.
+            let mut config = bench_config();
+            config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: server.base.clone(),
+                    username: "ada".to_string(),
+                    token: "srv-token".to_string(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
+                    ..Default::default()
+                });
+            let before = last_git_command_id();
+            let mut d = Driver::open_with_config(&me, config);
+            // A benchmark runs for minutes: past the first background fetch's delay.
+            d.app.next_auto_fetch = std::time::Instant::now();
+            for _ in 0..75 {
+                std::thread::sleep(Duration::from_millis(20));
+                d.step(Vec::new());
+            }
+            d.settle_until_still();
+
+            let asked: Vec<String> = server
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|asked| asked.line.clone())
+                .collect();
+            assert!(
+                asked.is_empty(),
+                "the hosting service was asked: {asked:#?}"
+            );
+            let network: Vec<String> = git_commands_since(&me, before)
+                .into_iter()
+                .filter(|command| {
+                    ["fetch", "pull", "push", "ls-remote", "remote update"]
+                        .iter()
+                        .any(|verb| command.contains(verb))
+                })
+                .collect();
+            assert!(network.is_empty(), "git reached a remote: {network:#?}");
+            assert!(!d.app.config.avatars_download, "the avatars are downloaded");
+            assert!(!d.app.update_check.automatic);
         }
     );
 }

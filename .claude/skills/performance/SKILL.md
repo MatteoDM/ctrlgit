@@ -245,9 +245,10 @@ python scripts/bench_repos.py compare <scratch>/big-compare     # 5 000 files ch
 python scripts/bench_repos.py history <scratch>/big-history     # 30 000 commits, 5 000 changes, a 100k-line diff
 ```
 
-Then, in release mode (debug is 10–50× slower and misleading). The benchmarks run git and gix
-with no user or system configuration (`isolate_bench_config`), so the numbers compare between
-machines; `CTRLGIT_BENCH_USER_CONFIG=1` measures with yours (a `diff.algorithm=histogram` there
+Then, in release mode (debug is 10–50× slower and misleading). The benchmarks start the app with
+nothing that goes on the network (`bench_config`: no background fetch, CI statuses, pull request
+list, avatars or update check; no `gh` or `glab`), and run git and gix with no user or system
+configuration (`isolate_bench_config`), so the numbers compare between machines; `CTRLGIT_BENCH_USER_CONFIG=1` measures with yours (a `diff.algorithm=histogram` there
 alone makes the 100k-line diff take seconds to read). `--features heap-count` turns on the
 allocator that counts the heap (`CountingAlloc`); without it the heap figures print as NaN, and
 the normal test run never pays for it:

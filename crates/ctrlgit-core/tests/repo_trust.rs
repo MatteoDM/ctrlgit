@@ -14,7 +14,27 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn repo(name: &str) -> PathBuf {
+/// A repository in a folder of its own under the temporary directory, removed with the folder
+/// when the test ends, passed or not.
+struct TestRepo {
+    base: PathBuf,
+    repo: PathBuf,
+}
+
+impl std::ops::Deref for TestRepo {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.repo
+    }
+}
+
+impl Drop for TestRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn repo(name: &str) -> TestRepo {
     let base = std::env::temp_dir().join(format!("ctrlgit_trust_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let repo = base.join("repo");
@@ -23,7 +43,7 @@ fn repo(name: &str) -> PathBuf {
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     git(&repo, &["add", "a.txt"]);
     git(&repo, &["commit", "-q", "-m", "one"]);
-    repo
+    TestRepo { base, repo }
 }
 
 fn sources(root: &Path) -> Vec<String> {

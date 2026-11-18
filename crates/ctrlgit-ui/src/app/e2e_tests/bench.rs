@@ -13,7 +13,7 @@ fn bench_graph_navigation() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let mut app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let mut app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     // `CTRLGIT_BENCH_FIRST_PARENT=1`: the graph follows only first parents (`--first-parent`).
     if std::env::var_os("CTRLGIT_BENCH_FIRST_PARENT").is_some() {
         let root = app.repo_root.clone();
@@ -465,7 +465,7 @@ fn bench_compare_navigation() {
     let base = std::env::var("CTRLGIT_BENCH_BASE").unwrap_or_else(|_| "HEAD~1".into());
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),
@@ -603,7 +603,7 @@ fn bench_workflows() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let root = repo.to_string_lossy().to_string();
-    let config = CtrlGitConfig::default();
+    let config = bench_config();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     let median = |what: &str, mut times: Vec<Duration>| {
         times.sort();
@@ -834,7 +834,7 @@ fn bench_code_diff() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),
@@ -1015,7 +1015,7 @@ fn bench_conflicts() {
         .expect("start the merge");
     assert!(!merge.status.success(), "the merge stops at conflicts");
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),
@@ -1246,7 +1246,7 @@ fn bench_sidebar() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),
@@ -1331,7 +1331,7 @@ fn bench_markdown() {
     isolate_bench_config();
     let repo = std::path::PathBuf::from(repo);
     let ctx = egui::Context::default();
-    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), CtrlGitConfig::default());
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
     let mut d = Driver {
         ctx,
         frame: eframe::Frame::_new_kittest(),

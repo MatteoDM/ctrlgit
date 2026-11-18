@@ -126,13 +126,8 @@ fn e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes() {
     run_isolated!(
         "e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes",
         |area| {
-            // A stand-in, in the temporary home: nothing in this test may reach the real one.
-            let bin = area.join("home/.local/bin");
-            let home_bin = std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .map_or(bin, |home| home.join(".local/bin"));
-            fs::create_dir_all(&home_bin).expect("create the folder");
-            let agy = home_bin.join("agy");
+            // A stand-in, where the isolated app looks for the CLIs: never the real one.
+            let agy = cli_folder(area).join("agy");
             fs::write(&agy, "#!/bin/sh\nexit 1\n").expect("write the stand-in");
             fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).expect("make it run");
 

@@ -368,6 +368,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   kernel commits went from 261-267 s to 54-55 s, with the same memory and no frame of 100 ms or
   more; opening the first 1 000 rows takes 263-282 ms (198-310 ms before). A commit further from
   its parent than that still reads the history again, 3 times in 800 000 commits.
+- **A file's history in a partial clone keeps CtrlGit's credentials.** *File History* follows
+  renames, which reads the files' contents, and a partial clone fetches them from the remote:
+  the history passed one of its git settings in a way that replaced the credential helper
+  CtrlGit gives git (and any `GIT_CONFIG_*` entries of your environment), so a remote that asks
+  for a password got none. As *Search Code* and *Line History* already did, the setting now goes
+  on git's command line.
 
 ## [0.22.0] - 2026-11-16
 

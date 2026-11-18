@@ -15,11 +15,27 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn scratch(name: &str) -> PathBuf {
+/// A folder under the temporary directory, removed when the test ends, passed or not.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("ctrlgit_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch folder");
-    dir
+    Scratch(dir)
 }
 
 /// A clone of a repository whose remote has a tag `--output=<marker>` and a branch `-f`. The
@@ -241,5 +257,4 @@ fn a_push_remote_named_like_an_option_runs_nothing_and_is_listed_by_the_trust_ch
         !repo.join("PWNED").exists(),
         "git ran the repository's command"
     );
-    let _ = std::fs::remove_dir_all(&base);
 }

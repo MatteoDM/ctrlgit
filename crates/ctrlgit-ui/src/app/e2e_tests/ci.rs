@@ -455,3 +455,79 @@ fn e2e_ci_statuses_survive_a_first_visit_to_another_repository() {
         }
     );
 }
+
+/// Review 2026-11-18, B20: the CI statuses ask the GitHub CLI for a token when nothing else
+/// answers, and an isolated test started the `gh` installed on the machine, which went on
+/// writing in the test's home after the test had ended (its cleanup failed 1 time in 20, and
+/// every run left a folder in the temporary directory). The isolated app looks for the CLIs
+/// only in the test's own folder: a `gh` and a `glab` on PATH and in the usual installation
+/// folders are not found, and not started; a stand-in in that folder is.
+#[cfg(unix)]
+#[test]
+fn e2e_an_isolated_test_never_finds_the_installed_gh_or_glab() {
+    use std::os::unix::fs::PermissionsExt;
+    run_isolated!(
+        "e2e_an_isolated_test_never_finds_the_installed_gh_or_glab",
+        |area| {
+            let started = area.join("started.txt");
+            let install = |dir: &Path, name: &str| {
+                fs::create_dir_all(dir).unwrap();
+                let program = dir.join(name);
+                fs::write(
+                    &program,
+                    format!(
+                        "#!/bin/sh\necho \"$0\" >> '{}'\necho installed-token\n",
+                        started.display()
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+                program
+            };
+            // Installed as on a developer's machine: on PATH and in `~/.local/bin`.
+            let on_path = area.join("usr-bin");
+            let home_bin = area.join(".local/bin");
+            for name in ["gh", "glab"] {
+                install(&on_path, name);
+                install(&home_bin, name);
+            }
+            let path = format!(
+                "{}:{}",
+                on_path.display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            // SAFETY: the child test process, before any thread starts.
+            unsafe {
+                std::env::set_var("PATH", &path);
+                for token in [
+                    "GH_TOKEN",
+                    "GITHUB_TOKEN",
+                    "GH_ENTERPRISE_TOKEN",
+                    "GITHUB_ENTERPRISE_TOKEN",
+                ] {
+                    std::env::remove_var(token);
+                }
+            }
+            assert!(which::which("gh").is_ok_and(|gh| gh.starts_with(&on_path)));
+
+            assert_eq!(ctrlgit_core::forge::find_cli_binary("gh"), None);
+            assert_eq!(ctrlgit_core::forge::find_cli_binary("glab"), None);
+            let info = ctrlgit_core::forge::ForgeRemoteInfo {
+                provider: ctrlgit_core::forge::ForgeProvider::GitHub,
+                host: "github.example.invalid".to_string(),
+                project_path: "acme/widgets".to_string(),
+                remote_name: "origin".to_string(),
+            };
+            assert_eq!(ctrlgit_core::ci_status::ci_token(&info), None);
+            assert!(
+                !started.exists(),
+                "a CLI was started: {:?}",
+                fs::read_to_string(&started)
+            );
+
+            // A test's stand-in is found where the isolated app looks.
+            let stand_in = install(&cli_folder(area), "gh");
+            assert_eq!(ctrlgit_core::forge::find_cli_binary("gh"), Some(stand_in));
+        }
+    );
+}

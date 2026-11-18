@@ -26,7 +26,7 @@ cargo test --workspace --locked --no-fail-fast
 It takes ~1–2 minutes after a build; run it in the background. Keep `--no-fail-fast`: without
 it cargo stops at the first test binary with a failure, and the binaries after it (the UI e2e
 tests come last) never run, so one flaky core test hides every UI regression. Every test should pass
-(about 1,060, a few `#[ignore]`d benchmarks and network tests excepted). A
+(about 1,700, and some 20 `#[ignore]`d benchmarks and network tests that only run when asked). A
 failure is real: report it with the output — don't retry until green or weaken an assertion.
 `--locked` fails if `Cargo.lock` is stale: if you changed dependencies, run `cargo build` once to
 update the lockfile and commit it.

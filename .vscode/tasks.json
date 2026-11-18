@@ -74,10 +74,10 @@
     // ── Test ─────────────────────────────────────────────────────────────────────────────────
     {
       "label": "CtrlGit: Test everything (as CI)",
-      "detail": "cargo test --workspace --locked: the exact suite CI runs on Linux, Windows and macOS before any release.",
+      "detail": "cargo test --workspace --locked --no-fail-fast: the exact suite CI runs on Linux, Windows and macOS before any release.",
       "type": "shell",
       "command": "cargo",
-      "args": ["test", "--workspace", "--locked"],
+      "args": ["test", "--workspace", "--locked", "--no-fail-fast"],
       "group": { "kind": "test", "isDefault": true },
       "problemMatcher": ["$rustc"]
     },

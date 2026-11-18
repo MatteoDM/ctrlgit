@@ -97,6 +97,7 @@ ctrlgit/
     │   │   ├── secrets.rs        # Forge tokens and AI keys of Settings, in memory and in the system keychain
     │   │   ├── ssh/              # SSH mode of every git (GIT_SSH_COMMAND), key pairs made and read in process, known_hosts
     │   │   ├── templates/        # The Init tab's .gitignore and license templates, built in (index.rs written by scripts/update_templates.py)
+    │   │   ├── test_http.rs      # Tests only: a web server on 127.0.0.1 that answers the REST clients (forge, hosting) from a list
     │   │   ├── text_diff.rs      # Line diffs between two texts in memory
     │   │   ├── trash.rs          # The system's Recycle Bin / Trash for discards (a folder of their own for tests)
     │   │   ├── trust.rs          # Which repositories may run their own commands (config, hooks)
@@ -123,12 +124,14 @@ ctrlgit/
         │   │   ├── conflicts.rs  # Operations stopped on conflicts: banner, mark resolved, restart, merge tool, AI
         │   │   ├── diffs.rs      # A file's diff, contents, blame and history: read, settings, patches, drawn
         │   │   ├── e2e_tests/    # Headless end-to-end tests, one file per topic, harness in mod.rs
+        │   │   ├── external_tools.rs # The external diff tool on a file, a commit, a stash, a range or Compare, and the external merge tool, on a thread of their own
         │   │   ├── git_check.rs  # Which git is installed, read once
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
         │   │   ├── large_repo.rs # Large repositories: health read on a thread, the note, the Sparse Checkout window
         │   │   ├── latest.rs     # A reader thread that reads only the latest request
         │   │   ├── line_history.rs # History of the selected lines
+        │   │   ├── markdown_view.rs # The file view's Markdown preview: opened, a file read at a commit, its links followed at the same revision and back
         │   │   ├── message_history.rs # Previous commit messages, ↑ / ↓ in the summary
         │   │   ├── messages.rs   # What `logic()` does each frame: settings, timers, background threads' answers
         │   │   ├── prompt_modal.rs # Prompt and confirmation dialogs (PromptModal, DestructiveAction)
@@ -192,7 +195,7 @@ ctrlgit/
         │   │                     # (prompt/confirmation dialogs live in app/prompt_modal.rs)
         │   ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
         │   ├── settings/         # Settings page: mod.rs (categories, state, sidebar), widgets.rs, and
-        │   │                     # general, appearance, git, large_repos, lfs, shortcuts, ai, integrations, ssh sections
+        │   │                     # general, appearance, git, large_repos, lfs, shortcuts, ai, integrations, ssh, tools (External Tools) sections
         │   ├── popup.rs          # Closing the menu or popup the code is in (Ui::close is disallowed); context menus kept by what they act on (Response::context_menu is disallowed)
         │   ├── sidebar/          # Sidebar (Git refs & file explorer); branch_tree.rs: branches as folders; keys.rs: its arrow keys
         │   ├── syntax.rs         # Syntax colours: grammars, token kinds, the highlighting worker
@@ -600,7 +603,7 @@ The exception is Settings' *Git Line Ending Conversion* card, which runs `git co
 
 All tests use the real `git` binary on temporary repositories and never touch the user's repositories or configuration:
 - `crates/ctrlgit-core/tests/`: integration tests for operations, parsers, conflicts, push/stash workflows, configuration and the watcher.
-- `crates/ctrlgit-ui/src/app/e2e_tests/`: headless end-to-end tests, one file per topic (`branches.rs`, `diffs.rs`, `stash.rs`, ...) and the harness in `mod.rs`. A `Driver` feeds synthetic pointer and keyboard events through the same `logic` + `ui` path eframe uses and locates widgets through AccessKit labels. Each test runs in a child process with `XDG_CONFIG_HOME`/`HOME` pointing to a temporary folder.
+- `crates/ctrlgit-ui/src/app/e2e_tests/`: headless end-to-end tests, one file per topic (`branches.rs`, `diffs.rs`, `stash.rs`, ...) and the harness in `mod.rs`. A `Driver` feeds synthetic pointer and keyboard events through the same `logic` + `ui` path eframe uses and locates widgets through AccessKit labels. Each test runs in a child process with `XDG_CONFIG_HOME`/`HOME` pointing to a temporary folder, and looks for the hosting and AI CLIs only in a folder of that area (`forge::CLI_PATH_ENV`, `CTRLGIT_CLI_PATH`), so the ones installed on the machine never run, and keeps the bin's stand-in there too (`trash::STAND_IN_DIR_ENV`, `CTRLGIT_TRASH_DIR`): the area is removed whole. The benchmarks start the app with `bench_config` (no background fetch, CI statuses, pull requests, avatars or update check) and no CLI.
 - `crates/ctrlgit-ui/tests/`: component-level UI tests such as the conflict editor.
 
 CI runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS before any release build.

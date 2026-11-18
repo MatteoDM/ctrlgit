@@ -171,7 +171,9 @@ platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
   the license notices of every crate in the binary, shipped next to `LICENSE` in every package
   ([`scripts/third_party_licenses.sh`](../scripts/third_party_licenses.sh), configured in
   `packaging/about.toml`), and at its end the notices of the Init tab's templates
-  (`packaging/about.hbs`).
+  (`packaging/about.hbs`), of the components `merman-render` carries (the Mermaid diagrams of the
+  Markdown preview, from its sources in Cargo's registry) and of Material Icon Theme (the file and
+  folder icons, `crates/ctrlgit-ui/assets/material-icons/LICENSE`).
 - **Linux**: [nFPM](https://nfpm.goreleaser.com) and
   [appimagetool](https://github.com/AppImage/appimagetool) on `PATH`. CI pins the versions it uses
   in `.github/workflows/release.yml`; download the same ones.

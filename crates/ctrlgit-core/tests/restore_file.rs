@@ -21,7 +21,36 @@ fn bin_flag() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-struct Repo(PathBuf);
+/// While a test of this binary has a repository, the bin's stand-in folder (one per process,
+/// [`ctrlgit_core::trash::stand_in_folder`]) may be in use; the last one to end removes it, so
+/// the suite leaves nothing in the temporary directory (review 2026-11-18, B21). The lock is
+/// held across the count and the removal: a test starting meanwhile waits, then bins anew.
+static USING_THE_BIN: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+struct BinInUse;
+
+impl BinInUse {
+    fn new() -> Self {
+        *USING_THE_BIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+        Self
+    }
+}
+
+impl Drop for BinInUse {
+    fn drop(&mut self) {
+        let mut using = USING_THE_BIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *using -= 1;
+        if *using == 0 {
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        }
+    }
+}
+
+struct Repo(PathBuf, BinInUse);
 
 impl Repo {
     fn new(name: &str) -> Self {
@@ -34,8 +63,9 @@ impl Repo {
             "ctrlgit_restore_{name}_{}_{nanos}_{id}",
             std::process::id()
         ));
+        let bin = BinInUse::new();
         fs::create_dir_all(&path).unwrap();
-        let repo = Self(path);
+        let repo = Self(path, bin);
         repo.git(&["init", "-q", "-b", "main"]);
         repo.git(&["config", "user.name", "CtrlGit"]);
         repo.git(&["config", "user.email", "ctrlgit@example.invalid"]);

@@ -11,7 +11,36 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
-struct TestRepo(PathBuf);
+/// While a test of this binary has a repository, the bin's stand-in folder (one per process,
+/// [`ctrlgit_core::trash::stand_in_folder`]) may be in use; the last one to end removes it, so
+/// the suite leaves nothing in the temporary directory (review 2026-11-18, B21). The lock is
+/// held across the count and the removal: a test starting meanwhile waits, then bins anew.
+static USING_THE_BIN: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+struct BinInUse;
+
+impl BinInUse {
+    fn new() -> Self {
+        *USING_THE_BIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+        Self
+    }
+}
+
+impl Drop for BinInUse {
+    fn drop(&mut self) {
+        let mut using = USING_THE_BIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *using -= 1;
+        if *using == 0 {
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        }
+    }
+}
+
+struct TestRepo(PathBuf, BinInUse);
 
 impl TestRepo {
     fn new() -> Self {
@@ -19,6 +48,7 @@ impl TestRepo {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
+        let bin = BinInUse::new();
         let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
         let root = std::env::temp_dir().join(format!(
             "ctrlgit_discard_trash_{}_{}",
@@ -31,7 +61,7 @@ impl TestRepo {
         git(&root, &["config", "user.name", "CtrlGit Tests"]);
         git(&root, &["config", "user.email", "tests@example.invalid"]);
         git(&root, &["config", "core.autocrlf", "false"]);
-        Self(root)
+        Self(root, bin)
     }
 
     fn path(&self) -> &Path {

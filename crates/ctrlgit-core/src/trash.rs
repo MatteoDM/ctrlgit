@@ -119,13 +119,20 @@ fn describe(error: &trash::Error) -> String {
     format!("the {} refused them ({error})", bin_name())
 }
 
-/// The folder the tests' bin keeps what is moved to it in: one per process. Named by the
-/// process id and its start: Windows reuses ids, and a folder left by an earlier process with
-/// the same id would hold its files.
+/// Where the tests' bin keeps what is moved to it instead of [`stand_in_folder`]'s default: the
+/// app's end-to-end tests point it inside their own temporary area, removed with it.
+pub const STAND_IN_DIR_ENV: &str = "CTRLGIT_TRASH_DIR";
+
+/// The folder the tests' bin keeps what is moved to it in: one per process, [`STAND_IN_DIR_ENV`]
+/// when it is set. Named by the process id and its start: Windows reuses ids, and a folder left
+/// by an earlier process with the same id would hold its files.
 pub fn stand_in_folder() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
+            if let Some(folder) = std::env::var_os(STAND_IN_DIR_ENV) {
+                return PathBuf::from(folder);
+            }
             let started = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_nanos());

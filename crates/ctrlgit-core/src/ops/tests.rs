@@ -1,5 +1,31 @@
 use super::*;
 
+/// A folder under the temporary directory, made empty for the test and removed when it ends,
+/// passed or not (review 2026-11-18, B21: these tests left their folders behind).
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for ScratchDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// `git log --follow --name-status`'s output for three commits, the middle one a merge.
 fn file_history_output() -> Vec<u8> {
     let commit = |hash: &str, subject: &str| format!("\u{1e}{hash}\0p\0Ann\0a@b\x001\0{subject}\n");
@@ -121,9 +147,7 @@ fn paths_git_would_quote_are_quoted_in_patch_headers() {
 
 #[test]
 fn autocrlf_is_set_and_removed_in_the_repository_config() {
-    let tmp = std::env::temp_dir().join(format!("ctrlgit_autocrlf_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp = ScratchDir::new("ctrlgit_autocrlf");
     let root = tmp.to_str().unwrap();
     git_exec(root, &["init", "-q"]).expect("git init");
 
@@ -134,7 +158,6 @@ fn autocrlf_is_set_and_removed_in_the_repository_config() {
     assert_eq!(get_autocrlf(root, false), None);
     set_autocrlf(root, false, None).expect("unsetting twice is fine");
     assert!(set_autocrlf(root, false, Some("yes")).is_err());
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -283,9 +306,7 @@ fn test_gitignore_options_for_various_paths() {
 
 #[test]
 fn test_add_to_gitignore_creates_and_appends() {
-    let temp = std::env::temp_dir().join(format!("ctrlgit_gitignore_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp);
-    std::fs::create_dir_all(&temp).expect("create temp dir");
+    let temp = ScratchDir::new("ctrlgit_gitignore_test");
     let root = temp.to_str().unwrap();
 
     // 1. Creates new .gitignore
@@ -507,14 +528,7 @@ fn test_build_selected_patch_new_file() {
 
 #[test]
 fn test_live_selected_patch_operations() {
-    let tmp = std::env::temp_dir().join(format!(
-        "ctrlgit_selected_patch_test_{}",
-        std::process::id()
-    ));
-    if tmp.exists() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp = ScratchDir::new("ctrlgit_selected_patch_test");
     let root = tmp.to_str().unwrap();
 
     git_exec(root, &["init"]).expect("git init");
@@ -589,14 +603,7 @@ fn test_live_selected_patch_operations() {
 
 #[test]
 fn test_live_selected_patch_operations_crlf() {
-    let tmp = std::env::temp_dir().join(format!(
-        "ctrlgit_selected_patch_crlf_test_{}",
-        std::process::id()
-    ));
-    if tmp.exists() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp = ScratchDir::new("ctrlgit_selected_patch_crlf_test");
     let root = tmp.to_str().unwrap();
 
     git_exec(root, &["init"]).expect("git init");
@@ -682,11 +689,7 @@ fn test_live_selected_patch_operations_crlf() {
 
 #[test]
 fn test_live_checkout_and_fast_forward() {
-    let tmp = std::env::temp_dir().join(format!("ctrlgit_ff_test_{}", std::process::id()));
-    if tmp.exists() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp = ScratchDir::new("ctrlgit_ff_test");
     let root = tmp.to_str().unwrap();
 
     git_exec(root, &["init"]).expect("git init");
@@ -744,11 +747,7 @@ fn test_live_checkout_and_fast_forward() {
 
 #[test]
 fn test_live_stash_operations() {
-    let tmp = std::env::temp_dir().join(format!("ctrlgit_stash_test_{}", std::process::id()));
-    if tmp.exists() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp = ScratchDir::new("ctrlgit_stash_test");
     let root = tmp.to_str().unwrap();
 
     git_exec(root, &["init"]).expect("git init");
@@ -805,11 +804,7 @@ fn test_live_stash_operations() {
 
 #[test]
 fn test_stash_push_options_include_untracked_flag() {
-    let tmp = std::env::temp_dir().join(format!("ctrlgit_stash_options_{}", std::process::id()));
-    if tmp.exists() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-    std::fs::create_dir_all(&tmp).expect("create repo");
+    let tmp = ScratchDir::new("ctrlgit_stash_options");
     let root = tmp.to_str().unwrap();
 
     git_exec(root, &["init"]).expect("git init");
@@ -842,8 +837,6 @@ fn test_stash_push_options_include_untracked_flag() {
         !tmp.join("untracked.txt").exists(),
         "untracked file should be stashed when enabled"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

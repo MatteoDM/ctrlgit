@@ -143,11 +143,33 @@ pub struct ForgeRemoteInfo {
     pub remote_name: String,
 }
 
+/// Where CtrlGit looks for the hosting and AI command-line tools (`gh`, `glab`, `az`, `claude`,
+/// …) instead of PATH and their usual installation folders, when set: a list of folders written
+/// like PATH, or empty for none. The tests that drive the app set it to a folder of their own, so they never start
+/// the CLIs installed on the machine (review 2026-11-18, B20: the real `gh` kept writing in the
+/// test's home after the test ended).
+pub const CLI_PATH_ENV: &str = "CTRLGIT_CLI_PATH";
+
 /// Resolves a CLI binary across PATH and common user installation directories, which a program
 /// started from the desktop may not have in its PATH: `~/.local/bin` and mise's shims (also
 /// missing from an AppImage's PATH), and on Windows the folders of Claude Code's and Antigravity's
-/// installers, npm, Cargo, Scoop and WinGet.
+/// installers, npm, Cargo, Scoop and WinGet. Only in the folders of [`CLI_PATH_ENV`] when it is
+/// set.
 pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    if let Some(folders) = std::env::var_os(CLI_PATH_ENV) {
+        // Empty: nowhere (`which` would read an empty entry as the current folder).
+        if folders.is_empty() {
+            return None;
+        }
+        let cwd = std::env::current_dir().ok()?;
+        return which::which_in(name, Some(folders), cwd).ok();
+    }
+    find_installed_binary(name)
+}
+
+/// [`find_cli_binary`] without [`CLI_PATH_ENV`]: for the tools CtrlGit itself needs (`curl`),
+/// which the tests run as the app does.
+fn find_installed_binary(name: &str) -> Option<PathBuf> {
     if let Ok(p) = which::which(name) {
         return Some(p);
     }
@@ -1285,7 +1307,7 @@ pub fn curl_request_stoppable(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(Vec<u8>, u16, String), String> {
     use crate::git::exec::{RunStop, run_stoppable};
-    let curl_bin = find_cli_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
+    let curl_bin = find_installed_binary("curl").unwrap_or_else(|| PathBuf::from("curl"));
     let mut cmd = Command::new(&curl_bin);
     crate::git::exec::hide_console_window(&mut cmd);
     // `-q` first: not `~/.curlrc`, whose `insecure` would turn off the certificate check.
