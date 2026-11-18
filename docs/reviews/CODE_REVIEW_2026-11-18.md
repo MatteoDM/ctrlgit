@@ -207,6 +207,7 @@ perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, 
 | M35 | Le righe di *Locally Ignored Files* non sono virtualizzate | `inspector/mod.rs:2280-2340` | Riprodotto |
 | M36 | `Ctrl+Z` nel messaggio di commit del repository B riporta il messaggio scritto in A (passata avversaria) | `inspector/panel_kit.rs:118`, `:141`, `app/repo_view.rs:108-196` | Riprodotto, ricontrollato |
 | M37 | `Esc` in un dialogo aperto sopra Settings chiude Settings e lascia il dialogo (passata avversaria) | `app/shortcuts.rs:425-430` | Riprodotto, ricontrollato |
+| M38 | *Show History of Selected Lines* nella diff della *File History* è offerta e non fa nulla; dalla palette dice "Select lines…" con le righe selezionate (segnalato da Matteo dopo la review) | `inspector/history_view.rs:563`, `app/line_history.rs:37` | Riprodotto |
 
 ### Bassi
 
@@ -238,7 +239,7 @@ perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, 
 | B24 | La correzione di M38 (terza review) non copre le altre risposte in background che aprono un dialogo: *Reword Commit* sostituisce il dialogo aperto nel frattempo (passata avversaria) | `app.rs:2562-2599`, `:2641`, `app/restore_file.rs:67` | Riprodotto |
 
 Più i 18 punti della documentazione (sezione 10: 1 medio, 17 bassi). In tutto: 2 critici, 13
-alti, 37 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
+alti, 38 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
 
 ## 3. Critici e alti, nel dettaglio
 
@@ -653,6 +654,30 @@ Per ognuno: la correzione e il test che lo riproduce (file in `docs/reviews/CODE
   promette "what was typed in one never shows in another"; è il vicino di A6, e la sua
   correzione, limitata a `code_editor.rs`, non lo chiuderebbe.
 
+**Storia di un file**
+
+- **M38** (segnalato da Matteo il 2026-11-18, dopo la review): nella *File History* si
+  selezionano righe della diff di un commit e il tasto destro offre *Show History of Selected
+  Lines*; il click non fa nulla, senza un messaggio. Due cause:
+  - `history_view.rs:563` disegna la diff con `render_diff_viewer` e ne butta il risultato:
+    l'azione `DiffAction::ShowLineHistory` che il menu restituisce non arriva a nessuno. La
+    voce è offerta perché il renderer la mette sempre (`diff_view.rs:3038`, `line_history: true`).
+  - `line_history_target` (`app/line_history.rs:37`) risponde `SELECT_LINES` ("Select lines in a
+    file's diff or in the file first") ogni volta che la storia è aperta
+    (`diff_history_active`), e legge solo la selezione della diff dell'inspector, non quella
+    della storia (`FileHistoryState::diff_selection`): anche *File: Show History of Selected
+    Lines* dalla palette fallisce, con un messaggio che dice il contrario di quello che si vede.
+
+  Vale anche per la diff della storia di righe stesse (*N commits of lines …*), che passa dallo
+  stesso codice. Nessuno dei 14 revisori l'ha visto: la classe è *un'azione restituita da una
+  vista e ignorata dal chiamante*, la stessa di M3 e A12 (voce offerta, click che non arriva).
+  Correzione: `history_view` restituisce un `HistoryAction::ShowLineHistory`; con la storia
+  aperta `line_history_target` prende commit e percorso dalla voce selezionata
+  (`selected_entry()`: `hash`, `path`) e le righe da `diff_selection.file_lines` della storia
+  (lato nuovo, il vecchio per un file cancellato in quel commit); oppure, se non si vuole,
+  la voce non va offerta lì. Test `e2e_the_history_of_lines_selected_in_a_file_history_s_diff`
+  (`flows_history.rs`): `left: None, right: Some((2, 2))`, stato "Repository refreshed".
+
 **Sidebar, dialoghi, impostazioni**
 
 - **M26**: rifiutare un nome già usato da un'altra categoria (senza spazi ai bordi e senza
@@ -795,6 +820,7 @@ test del suo punto come test di regressione.
 | `flows_sidebar.rs` | sidebar, dialoghi, impostazioni | 2 | 2 |
 | `flows_flowa.rs` … `flows_flowe.rs` | percorsi dell'utente A–E | 79 | 34 |
 | `flows_adv.rs` | passata avversaria | 7 | 6 |
+| `flows_history.rs` | M38, segnalato da Matteo dopo la review | 1 | 1 |
 
 I file del core avevano lo stesso nome di quelli della UI (`flows_<nome>.rs` in
 `crates/ctrlgit-core/tests/`): spostandoli hanno preso il suffisso `_core`. Per rilanciarne uno:
@@ -987,8 +1013,8 @@ Nessuna correzione prima della risposta di Matteo.
 | 3 | A7, A8, A13, M14, M10 | **Menu e selezioni legati alla posizione**: Id stabili per le righe di sidebar, grafo, liste di file (inspector, file dei commit, Compare) e anteprima, in tutte le liste con un menu (tag, stash, pull request, submodule, worktree, *Repositories*); un'azione a frame che non ne sovrascrive un'altra. Guardrail: un helper per le righe con menu e `Response::context_menu` vietato in `clippy.toml` fuori da quello; un test che apre il menu di ogni lista, cambia la lista e controlla il bersaglio | fatta: ogni menu contestuale passa da `popup::context_menu` con una chiave di ciò su cui agisce (45 punti: sidebar, grafo, liste di file, Compare, reflog, blame, history, bisect, barra), `Response::context_menu` e `context_menu_opened` vietati in `clippy.toml`; i blocchi dell'anteprima hanno un id loro; `LoadMore` non sostituisce più l'azione del frame; 5 test di regressione (falliscono sul codice di prima); suite 1661 passati, 0 falliti |
 | 4 | A5, A6, M36, M18, M24, B9 | **Editor e file su disco**: rilettura al refresh, domanda al *Save* se il file è cambiato, storia di undo per apertura e per repository (editor e messaggio di commit), fine riga misti, BOM | fatta: l'editor conosce i byte su disco (hash) e il *Save* chiede se un altro programma li ha cambiati (*Overwrite*, *Reload from Disk*), editor puliti e vista del file riletti al refresh (un probe per file), stato del testo per repository e per apertura (editor e messaggio di commit), fine riga misti tenuti riga per riga e BOM; 6 test di regressione; suite 1667 passati, 0 falliti |
 | 5 | A10, M19, M20, M21, B10, B11, B12 | **Limiti dell'anteprima Markdown**: lato massimo delle texture, cache che non si svuota da sola, blocchi lunghi, budget di memoria, input costruiti apposta | fatta: SVG disegnati entro 2048 px (anteprima) e 4096 (diff delle immagini) da `rasterize_svg`, diagrammi entro 8192 e il lato massimo della GPU; le due cache non tolgono mai una voce chiesta nel frame, prendono ogni risposta pronta una volta a frame, limitano decodifiche (3) e disegni (2) e la memoria (128 MB ciascuna); bitmap con limiti di `image` (16 384 px, 256 MB); 64 KB di testo per blocco; celle fuori vista non disegnate; annidamento con contatori; una larghezza per tabella e stato dei blocchi per documento; 7 test di regressione; suite 1674 passati, 0 falliti |
-| 6 | A12, M3, M4, M5, M6, M30, M34, B1, B3, B4, B5, B6 | **Strumenti esterni**: *Open in \<editor\>* su un file; diff tool in Compare (working tree, rename), `guitool`, pathspec letterali; sonde dimenticate a ogni apertura di Settings; ricerca nel PATH fuori dal frame | da fare |
-| 7 | M9, M11, M33, B16, B18 (B17 se Matteo lo vuole) | **Grafo**: `pending_top` che si ferma, selezione profonda, corsie fuori dalla colonna, voci di riscrittura, costi all'arrivo di un dettaglio | da fare |
+| 6 | A12, M3, M4, M5, M6, M30, M34, B1, B3, B4, B5, B6 | **Strumenti esterni**: *Open in \<editor\>* su un file; diff tool in Compare (working tree, rename), `guitool`, pathspec letterali; sonde dimenticate a ogni apertura di Settings; ricerca nel PATH fuori dal frame | fatta: *Open in \<editor\>* di un file dalla sua cartella senza `-n`; Compare nel diff tool con il working tree (`WithWorkingTree`, `-R`) e i due nomi di un rename; `diff.guitool`/`merge.guitool` prima e `--gui`; pathspec `:(literal)`; `$MERGED` e `$BASE`; lo strumento senza le pipe di git; sonde dimenticate a ogni apertura di Settings; ricerca dell'editor sempre su un thread; voci per cartelle grigie con il motivo per lo strumento trovato; tre comandi di palette (il *Find* della palette non fatto: resta in B6); 6 test di regressione; suite 1678 passati, 0 falliti |
+| 7 | M9, M11, M33, M38, B16, B18 (B17 se Matteo lo vuole) | **Grafo e storia dei file**: `pending_top` che si ferma, selezione profonda, corsie fuori dalla colonna, voci di riscrittura, costi all'arrivo di un dettaglio; *Show History of Selected Lines* nella *File History* | da fare |
 | 8 | M31, M32, M35 | **Prestazioni**: lookahead senza decodifica (o righe riusate), icone in una sola mesh, *Locally Ignored Files* virtualizzata; numeri prima e dopo nel commit | da fare |
 | 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | da fare |
 | 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | da fare |

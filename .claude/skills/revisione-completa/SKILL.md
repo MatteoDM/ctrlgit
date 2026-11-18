@@ -64,6 +64,7 @@ time it happens, with the review that missed it.
 | Found | Missed by | Bug | Class to look for |
 | --- | --- | --- | --- |
 | 2026-11-16 | `CODE_REVIEW_2026-11-16.md` | Create Pull Request: choosing another *Into* branch left only the title bar and the X, until a restart | a call whose effect depends on where it runs in the UI tree: `ui.close()` outside the popup's closure closes the window's body (egui 0.37). Since then `Ui::close` is disallowed in `clippy.toml`; check the same for any egui call that acts on "the nearest parent" |
+| 2026-11-18 | `CODE_REVIEW_2026-11-18.md` | File History: *Show History of Selected Lines* in the menu of a commit's diff does nothing, and the palette says "Select lines" with lines selected (M38) | an entry a shared view offers everywhere (`render_diff_viewer` puts *Show History of Selected Lines* in every diff) and a caller that drops the action the view returns, or a target function that refuses the view it is called from: for each menu entry of a shared widget, check every place that draws it handles its action, and click it there |
 
 ## 3. The write-up
 
