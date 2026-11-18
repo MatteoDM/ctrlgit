@@ -785,6 +785,13 @@ fn skewed_history(name: &str, seed: u64, commits: usize) -> TestRepo {
         for merged in parents[i].iter().skip(1) {
             stream.push_str(&format!("merge :{merged}\n"));
         }
+        // Each commit changes one of three files, so a history of a path has its own commits.
+        let content = format!("{message}\n");
+        stream.push_str(&format!(
+            "M 100644 inline f{}.txt\ndata {}\n{content}",
+            i % 3,
+            content.len()
+        ));
         stream.push('\n');
     }
     // Every commit nothing builds on is a branch tip, the last one `main`.
@@ -816,6 +823,26 @@ fn skewed_history(name: &str, seed: u64, commits: usize) -> TestRepo {
         .expect("write the history");
     assert!(import.wait().expect("git fast-import").success());
     repo.git(&["update-ref", "-d", "refs/heads/scratch"]);
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    // Two stashes on old commits, the second with an untracked file (three parents): their
+    // snapshot commits are never shown, and each stash is a tip of the graph.
+    let late = 1_700_000_000 + 100 * commits as i64;
+    let line = repo.git(&["rev-list", "--first-parent", "main"]);
+    let line: Vec<&str> = line.lines().collect();
+    for (n, base) in [line[line.len() / 5], line[line.len() * 3 / 5]]
+        .into_iter()
+        .enumerate()
+    {
+        repo.git(&["checkout", "-q", "--detach", base]);
+        std::fs::write(repo.0.join("f0.txt"), format!("edited {n}\n")).expect("edit");
+        let mut args = vec!["stash", "push", "-q"];
+        if n == 1 {
+            std::fs::write(repo.0.join("u.txt"), "untracked\n").expect("untracked");
+            args.push("--include-untracked");
+        }
+        git(&repo.0, &args, Some(late + n as i64));
+    }
+    repo.git(&["checkout", "-q", "main"]);
     repo
 }
 
@@ -872,6 +899,73 @@ fn assert_parents_below_children(state: &RepoState, what: &str) {
     }
 }
 
+/// How the graph reads the history: what it filters, which refs it walks, how it follows parents.
+struct Reading {
+    name: &'static str,
+    filter: Option<Filter>,
+    scope: Option<Scope>,
+    config: CtrlGitConfig,
+}
+
+fn readings(repo: &TestRepo) -> Vec<Reading> {
+    let tips: Vec<String> = repo
+        .git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+        .lines()
+        .filter(|branch| branch.starts_with("tip"))
+        .map(str::to_string)
+        .collect();
+    vec![
+        Reading {
+            name: "every ref",
+            filter: None,
+            scope: None,
+            config: CtrlGitConfig::default(),
+        },
+        Reading {
+            name: "first parents",
+            filter: None,
+            scope: None,
+            config: first_parent_config(repo),
+        },
+        Reading {
+            name: "first parents of HEAD",
+            filter: None,
+            scope: Some(Scope::Current),
+            config: first_parent_config(repo),
+        },
+        Reading {
+            name: "the history of a path",
+            filter: Some(Filter::Path {
+                path: "f0.txt".to_string(),
+                renamed_from: Vec::new(),
+            }),
+            scope: None,
+            config: CtrlGitConfig::default(),
+        },
+        Reading {
+            name: "solo on main",
+            filter: None,
+            scope: Some(Scope::Refs {
+                refs: vec!["refs/heads/main".to_string()],
+            }),
+            config: CtrlGitConfig::default(),
+        },
+        Reading {
+            name: "branches muted",
+            filter: None,
+            scope: Some(Scope::Muted {
+                visible_refs: Vec::new(),
+                muted_branches: tips.iter().take(2).cloned().collect(),
+                muted_tags: Vec::new(),
+                muted_stashes: Vec::new(),
+                hide_tags: false,
+                hide_stashes: false,
+            }),
+            config: CtrlGitConfig::default(),
+        },
+    ]
+}
+
 /// What loading a history in pages came to.
 #[derive(Default)]
 struct Loaded {
@@ -890,12 +984,22 @@ struct Loaded {
 /// and at the end.
 fn load_in_pages_and_compare(
     repo: &TestRepo,
+    reading: &Reading,
     limit: usize,
     size: usize,
-    config: &CtrlGitConfig,
     what: &str,
 ) -> Loaded {
-    let mut state = full_read(repo, limit, None, None);
+    let read = |limit: usize| {
+        full_read_with(
+            repo,
+            limit,
+            reading.filter.as_ref(),
+            reading.scope.as_ref(),
+            &reading.config,
+        )
+    };
+    let solo = matches!(reading.scope, Some(Scope::Refs { .. }));
+    let mut state = read(limit);
     let mut loaded = Loaded::default();
     let mut pages = 0;
     assert_parents_below_children(&state, what);
@@ -915,44 +1019,65 @@ fn load_in_pages_and_compare(
                 state.history = cursor;
                 pages += 1;
                 assert_parents_below_children(&state, what);
-                if pages % 4 == 0 || !state.has_more {
-                    let rows_now = state.rows.len();
-                    let paged = rows(&state);
-                    let whole = full_read_rows(repo, rows_now, None, None, config);
-                    if state.has_more && whole.0.len() != rows_now {
-                        loaded.full_read_ahead += 1;
-                        continue;
-                    }
-                    loaded.compared += 1;
-                    if paged != whole {
-                        let at = paged
-                            .0
-                            .iter()
-                            .zip(&whole.0)
-                            .position(|(a, b)| a != b)
-                            .unwrap_or(paged.0.len().min(whole.0.len()));
-                        let subjects = |rows: &[(String, Vec<String>, String)]| {
-                            rows.iter()
-                                .skip(at.saturating_sub(3))
-                                .take(8)
-                                .map(|r| r.2.clone())
-                                .collect::<Vec<_>>()
-                        };
-                        panic!(
-                            "{what}: {rows_now} rows loaded in pages differ from a full read: {} against {} rows, has_more {} against {}, the first difference at row {at}\n  pages:     {:?}\n  full read: {:?}",
-                            paged.0.len(),
-                            whole.0.len(),
-                            paged.1,
-                            whole.1,
-                            subjects(&paged.0),
-                            subjects(&whole.0),
-                        );
-                    }
+                if pages % 4 != 0 && state.has_more {
+                    continue;
+                }
+                let rows_now = state.rows.len();
+                let paged = rows(&state);
+                let whole = full_read_rows(
+                    repo,
+                    rows_now,
+                    reading.filter.as_ref(),
+                    reading.scope.as_ref(),
+                    &reading.config,
+                );
+                if state.has_more && whole.0.len() != rows_now {
+                    loaded.full_read_ahead += 1;
+                    continue;
+                }
+                // Solo walks the refs chosen, then again with the stashes based on the commits it
+                // walked as tips, counting rows with the stashes in them: a full read of as many
+                // rows can show a stash whose commit is the first one not shown, which the pages
+                // show when they reach it. Already so before the lookahead (checked on 3c70521,
+                // comparing at every page).
+                let stash_ahead = solo
+                    && state.has_more
+                    && whole.0.iter().any(|row| {
+                        row.2.starts_with("WIP on") && paged.0.iter().all(|p| p.0 != row.0)
+                    });
+                if stash_ahead {
+                    loaded.full_read_ahead += 1;
+                    continue;
+                }
+                loaded.compared += 1;
+                if paged != whole {
+                    let at = paged
+                        .0
+                        .iter()
+                        .zip(&whole.0)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(paged.0.len().min(whole.0.len()));
+                    let subjects = |rows: &[(String, Vec<String>, String)]| {
+                        rows.iter()
+                            .skip(at.saturating_sub(3))
+                            .take(8)
+                            .map(|r| r.2.clone())
+                            .collect::<Vec<_>>()
+                    };
+                    panic!(
+                        "{what}: {rows_now} rows loaded in pages differ from a full read: {} against {} rows, has_more {} against {}, the first difference at row {at}\n  pages:     {:?}\n  full read: {:?}",
+                        paged.0.len(),
+                        whole.0.len(),
+                        paged.1,
+                        whole.1,
+                        subjects(&paged.0),
+                        subjects(&whole.0),
+                    );
                 }
             }
             HistoryPage::Reload => {
                 loaded.reloads += 1;
-                state = full_read(repo, state.rows.len() + size, None, None);
+                state = read(state.rows.len() + size);
                 assert_parents_below_children(&state, what);
             }
         }
@@ -963,19 +1088,25 @@ fn load_in_pages_and_compare(
 #[test]
 fn pages_of_a_history_full_of_commits_dated_before_their_parents_are_those_of_a_full_read() {
     let _turn = turn();
-    let config = CtrlGitConfig::default();
-    let mut asked_without_lookahead = 0;
-    let (mut compared, mut skipped) = (0, 0);
-    // `CTRLGIT_PAGES_SEEDS=<n>` runs seeds 1 to n, with more page sizes: a longer hunt.
-    let seeds: Vec<(u64, usize)> = match std::env::var("CTRLGIT_PAGES_SEEDS")
+    // `CTRLGIT_PAGES_SEEDS=<n>` runs seeds 1 to n, with more page sizes and lookaheads: a longer
+    // hunt.
+    let hunt = std::env::var("CTRLGIT_PAGES_SEEDS")
         .ok()
-        .and_then(|n| n.parse::<u64>().ok())
-    {
+        .and_then(|n| n.parse::<u64>().ok());
+    let seeds: Vec<(u64, usize)> = match hunt {
         Some(n) => (1..=n)
             .map(|seed| (seed, [1, 3, 7, 25, 100][seed as usize % 5]))
             .collect(),
         None => vec![(1, 7), (2, 25), (3, 100)],
     };
+    let lookaheads: &[usize] = if hunt.is_some() {
+        &[0, 1, 3, 8, 50, 2_000]
+    } else {
+        &[0, 8, 2_000]
+    };
+    let mut asked_without_lookahead = 0;
+    let mut per_reading: std::collections::BTreeMap<&'static str, (usize, usize)> =
+        Default::default();
     for (seed, size) in seeds {
         let repo = skewed_history(&format!("random{seed}"), seed, 400);
         let inverted = inverted_pairs(&repo);
@@ -983,36 +1114,52 @@ fn pages_of_a_history_full_of_commits_dated_before_their_parents_are_those_of_a_
             inverted >= 10,
             "seed {seed}: the history has {inverted} parents listed before a child"
         );
-        for in_process in [true, false] {
-            inproc::set_enabled(in_process);
-            for lookahead in [0usize, 1, 8, 2_000] {
-                ctrlgit_core::repo::set_history_lookahead(lookahead);
-                let what = format!(
-                    "seed {seed}, pages of {size}, {} lookahead {lookahead}",
-                    if in_process { "in process," } else { "git," }
-                );
-                let loaded = load_in_pages_and_compare(&repo, 10, size, &config, &what);
-                compared += loaded.compared;
-                skipped += loaded.full_read_ahead;
-                if lookahead == 0 {
-                    asked_without_lookahead += loaded.reloads;
-                }
-                if lookahead == 2_000 {
-                    assert_eq!(
-                        (loaded.reloads, loaded.full_read_ahead),
-                        (0, 0),
-                        "{what}: a history read whole ahead has no child out of reach"
+        for reading in readings(&repo) {
+            for in_process in [true, false] {
+                inproc::set_enabled(in_process);
+                for &lookahead in lookaheads {
+                    ctrlgit_core::repo::set_history_lookahead(lookahead);
+                    // The full reads made under another lookahead are other reads.
+                    FULL_READS.with(|reads| reads.borrow_mut().clear());
+                    let what = format!(
+                        "{}: seed {seed}, pages of {size}, {} lookahead {lookahead}",
+                        reading.name,
+                        if in_process { "in process," } else { "git," }
                     );
+                    let loaded = load_in_pages_and_compare(&repo, &reading, 10, size, &what);
+                    let totals = per_reading.entry(reading.name).or_default();
+                    totals.0 += loaded.compared;
+                    totals.1 += loaded.full_read_ahead;
+                    if lookahead == 0 && reading.name == "every ref" {
+                        asked_without_lookahead += loaded.reloads;
+                    }
+                    if lookahead == 2_000 && reading.name == "solo on main" {
+                        // Solo walks only main: a stash on a commit of a page is a tip of the
+                        // full read, which the page cannot append (one read for each of the two).
+                        assert!(
+                            loaded.reloads <= 2,
+                            "{what}: {} full reads for two stashes",
+                            loaded.reloads
+                        );
+                    } else if lookahead == 2_000 {
+                        assert_eq!(
+                            (loaded.reloads, loaded.full_read_ahead),
+                            (0, 0),
+                            "{what}: a history read whole ahead has no child out of reach"
+                        );
+                    }
                 }
             }
         }
     }
     inproc::set_enabled(true);
-    eprintln!("{compared} comparisons with a full read, {skipped} left out");
-    assert!(
-        compared > skipped,
-        "most comparisons are made: {compared} made, {skipped} left out"
-    );
+    for (name, (compared, skipped)) in &per_reading {
+        eprintln!("{name}: {compared} comparisons with a full read, {skipped} left out");
+        assert!(
+            compared > skipped,
+            "{name}: most comparisons are made: {compared} made, {skipped} left out"
+        );
+    }
     assert!(
         asked_without_lookahead > 0,
         "without a lookahead the histories hold pairs that a page cannot take in"

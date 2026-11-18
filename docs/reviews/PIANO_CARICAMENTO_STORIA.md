@@ -256,3 +256,31 @@ vale alla fine e ogni volta che la lettura completa non si allunga oltre le righ
 Controlli dopo la correzione: `bench_history_pages` sul kernel (700 054 righe, 2 letture complete, righe uguali a
 una lettura completa), il test della UI `e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_read_draws_it`
 (1 500 commit, almeno una rilettura completa, linee uguali a quelle calcolate da zero).
+
+## 12. Il test casuale esteso a tutti i modi di leggere la storia
+
+Il generatore (`skewed_history`) ora scrive un file in ogni commit e due stash su commit vecchi (uno con file
+non tracciati, tre genitori) e il test prova sei letture: tutti i rami, solo primi genitori, primi genitori di
+HEAD, la storia di un file, solo su `main`, rami nascosti; in process e con git; con la lettura anticipata a
+0, 8 e 2 000 (nella caccia lunga anche 1, 3 e 50). Controlli a ogni passo: nessun genitore sopra un figlio e,
+dove la lettura completa non guarda più avanti delle pagine, le stesse righe di una lettura completa.
+
+Caccia lunga (`CTRLGIT_PAGES_SEEDS=30`, 566 s): 30 semi, pagine da 1 a 100 righe, nessuna differenza. Confronti
+esatti con una lettura completa, per lettura: rami nascosti 4 252, tutti i rami 4 282, primi genitori 3 718,
+primi genitori di HEAD 2 190, solo 2 474, storia di un file 1 642. Saltati per i due motivi sotto: 1 394, 1 444,
+1 776, 158, 546 e 382. Con la lettura anticipata di 2 000 e storie di 400 commit nessuna delle letture ha
+bisogno di una rilettura completa, tranne solo con stash (al massimo una per stash).
+
+Cosa ha trovato questo giro:
+
+- **Un difetto del test.** Il cache di `full_read_rows` non aveva la lettura anticipata nella chiave: i confronti
+  della caccia precedente (2 784) potevano usare una lettura completa fatta con un altro valore. Ora il cache si
+  svuota a ogni configurazione e la caccia è stata rifatta (sopra).
+- **Un limite che c'era già, solo con stash.** Alla modalità solo la lettura completa fa due passate: la prima
+  senza stash, dalla quale vede una base di stash nel commit «in attesa» (il primo non mostrato); la seconda con
+  lo stash come cima, in cui le righe contano anche lo stash. Le pagine, che contano già lo stash di prima, vedono
+  quella base una riga dopo: un confronto a quella lunghezza mostra uno stash in più nella lettura completa.
+  Verificato sul codice di prima della regola A (`3c70521`) con lo stesso test confrontando a ogni pagina: stessa
+  differenza, stesse righe. Non è una regressione. Il test la tollera solo per la modalità solo.
+- **Ritardo massimo della lettura completa.** Gli altri saltati sono i confronti in cui la lettura completa vede
+  un figlio lontano più avanti delle pagine (sezione 11).
