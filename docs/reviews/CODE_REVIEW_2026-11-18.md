@@ -207,7 +207,7 @@ perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, 
 | M35 | Le righe di *Locally Ignored Files* non sono virtualizzate | `inspector/mod.rs:2280-2340` | Riprodotto |
 | M36 | `Ctrl+Z` nel messaggio di commit del repository B riporta il messaggio scritto in A (passata avversaria) | `inspector/panel_kit.rs:118`, `:141`, `app/repo_view.rs:108-196` | Riprodotto, ricontrollato |
 | M37 | `Esc` in un dialogo aperto sopra Settings chiude Settings e lascia il dialogo (passata avversaria) | `app/shortcuts.rs:425-430` | Riprodotto, ricontrollato |
-| M39 | Azure DevOps: con un template per il branch di destinazione (`pull_request_template/branches/<base>.md`) il `pull_request_template.md` di `.azuredevops/` sparisce dai template di *Create Pull Request* (segnalato da Matteo dopo la review) | `forge/proposal.rs:500-510` | Riprodotto |
+| M39 | Azure DevOps: con un template per il branch di destinazione (`pull_request_template/branches/<base>.md`) il `pull_request_template.md` di `.azuredevops/` sparisce dai template di *Create Pull Request* (segnalato da Matteo dopo la review) | `forge/proposal.rs:500-510` | Riprodotto, confermato sul repository di Matteo |
 | M38 | *Show History of Selected Lines* nella diff della *File History* è offerta e non fa nulla; dalla palette dice "Select lines…" con le righe selezionate (segnalato da Matteo dopo la review) | `inspector/history_view.rs:563`, `app/line_history.rs:37` | Riprodotto |
 
 ### Bassi
@@ -694,11 +694,8 @@ Per ognuno: la correzione e il test che lo riproduce (file in `docs/reviews/CODE
   non si possa più scegliere no, anche se nemmeno il menu *Add a template* di Azure DevOps lo
   elenca (mostra solo la cartella `pull_request_template/`): il punto è lato CtrlGit, ma in un
   repository così anche Azure DevOps userebbe il template del branch.
-  Da controllare sul repository di Matteo, se non ha un `branches/<base>.md`: CtrlGit legge i
-  template dal branch di destinazione com'è in locale (`origin/<base>` o `<base>`), Azure DevOps
-  dal branch di default sul server; un template aggiunto solo sul branch della pull request, o
-  arrivato sul server dopo l'ultimo fetch, non si vede (`git ls-tree -r --name-only
-  <base> .azuredevops` dice cosa legge CtrlGit).
+  Confermato da Matteo: il suo repository ha un `pull_request_template/branches/<base>.md`, che
+  CtrlGit vede e usa. Il repository è a posto: è il caso riprodotto, lato CtrlGit.
   Correzione: tenere il default tra i template offerti dopo quello del branch; e nella finestra
   dire da dove vengono i template (il tooltip del campo: "from `<base>`"). Test
   `azure_devops_lists_its_default_template_beside_the_target_branch_s`.
