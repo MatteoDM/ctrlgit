@@ -7,6 +7,9 @@ use crate::markdown::{LinkTarget, PreviewAction, Source, is_markdown_path};
 
 /// A file of a commit being read for the file view, and how to show it once read.
 pub(super) struct RevisionRead {
+    /// The repository it is read from: an answer that arrives after another one was opened is
+    /// not shown there (review 2026-11-18, M12).
+    pub root: String,
     pub path: String,
     pub rev: String,
     pub preview: bool,
@@ -95,6 +98,7 @@ impl CtrlGitApp {
                         }
                     });
                 self.editor_revision_read = Some(RevisionRead {
+                    root: self.repo_root.clone(),
                     path,
                     rev,
                     preview,
@@ -128,6 +132,9 @@ impl CtrlGitApp {
             return;
         };
         let read = self.editor_revision_read.take().expect("checked above");
+        if read.root != self.repo_root {
+            return;
+        }
         let bytes = match answer {
             Ok(bytes) => bytes,
             Err(reason) => {
@@ -169,16 +176,34 @@ impl CtrlGitApp {
         }
     }
 
-    /// The preview on, or off, in the file view; or, over the diff of a Markdown file, its
-    /// preview at the same revision. The toolbar's switch, the palette and Ctrl+Shift+V.
+    /// Whether the file view shows a Markdown file's preview now: not its editor, blame or
+    /// history, which take its place while they are on.
+    pub(super) fn markdown_preview_visible(&self) -> bool {
+        self.editor_preview
+            && self.editor_shows_markdown()
+            && self.inspector_state.selected_file.is_none()
+            && !self.editor_edit_mode
+            && !self.editor_blame_active
+            && !self.editor_history_active
+    }
+
+    /// The file view's preview shown (`on`), in place of the editor, blame or history, or its
+    /// source shown. From the editor *Preview* turned only the hidden switch off, and took a
+    /// second click (review 2026-11-18, M13).
+    pub(super) fn set_markdown_preview(&mut self, on: bool) {
+        self.editor_preview = on;
+        if on {
+            self.editor_edit_mode = false;
+            self.editor_blame_active = false;
+            self.editor_history_active = false;
+        }
+    }
+
+    /// The preview shown, or hidden, in the file view, as it is on screen; or, over the diff of
+    /// a Markdown file, its preview at the same revision. The palette and Ctrl+Shift+V.
     pub fn toggle_markdown_preview(&mut self) {
         if self.editor_shows_markdown() && self.inspector_state.selected_file.is_none() {
-            self.editor_preview = !self.editor_preview;
-            if self.editor_preview {
-                self.editor_edit_mode = false;
-                self.editor_blame_active = false;
-                self.editor_history_active = false;
-            }
+            self.set_markdown_preview(!self.markdown_preview_visible());
             return;
         }
         if let Some(file) = self.inspector_state.selected_file.clone()

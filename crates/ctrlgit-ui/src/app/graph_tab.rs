@@ -1257,7 +1257,7 @@ impl CtrlGitApp {
                 if let Some(preview) = text_requests.preview
                     && preview != previewing
                 {
-                    self.toggle_markdown_preview();
+                    self.set_markdown_preview(preview);
                 }
                 if text_requests.toggle_wrap {
                     self.toggle_word_wrap();

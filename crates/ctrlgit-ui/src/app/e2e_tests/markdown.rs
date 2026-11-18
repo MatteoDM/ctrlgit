@@ -387,3 +387,512 @@ fn e2e_the_file_view_follows_the_file_changed_on_disk_after_a_refresh() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 2026-11-18, phase 9: the preview in use.
+// ---------------------------------------------------------------------------------------------
+
+/// A repository with `files` committed, and a change in the working tree the driver waits for.
+fn md_repo(area: &Path, files: &[(&str, String)]) -> PathBuf {
+    let repo = area.join("md-repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    for (path, text) in files {
+        fs::write(repo.join(path), text).expect("write file");
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "docs"]);
+    fs::write(repo.join("notes.txt"), "draft\n").expect("write notes.txt");
+    canonical_path(&repo).expect("canonicalize")
+}
+
+fn open_preview(d: &mut Driver, path: &str) {
+    d.app.open_markdown_preview(path.into(), None);
+    d.run_until("the preview", |app| app.markdown.kept_docs() >= 1);
+    d.settle_until_still();
+}
+
+fn preview_label() -> String {
+    crate::keys::Shortcut::MarkdownPreview.hint("Preview")
+}
+
+/// The preview on screen as drawn: the heading without its `#`, the switch saying so.
+fn shows_preview(d: &Driver, heading: &str) -> bool {
+    d.has(heading)
+        && !d.has_text_starting_with(&format!("# {heading}"))
+        && d.toggled(&preview_label()) == Some(true)
+}
+
+fn wheel(delta: Vec2, modifiers: Modifiers) -> Event {
+    Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        modifiers,
+        source: egui::MouseWheelSource::Wheel,
+    }
+}
+
+/// Review 2026-11-18, M12: a file of a commit read for the preview, whose answer comes after
+/// another repository was opened (a slow read: an antivirus scanning the object, a large blob),
+/// was shown in that other repository's file view. The read is held here until the switch.
+#[test]
+fn e2e_a_commits_file_read_for_the_preview_stays_in_its_repository() {
+    run_isolated!(
+        "e2e_a_commits_file_read_for_the_preview_stays_in_its_repository",
+        |area| {
+            let repo = md_repo(area, &[("README.md", "# Readme A\n\nIn A.\n".into())]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let other = area.join("other");
+            fs::create_dir_all(&other).unwrap();
+            git(&other, &["init", "-q", "-b", "main"]);
+            git(&other, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&other, &["config", "user.email", "ui-e2e@example.invalid"]);
+            fs::write(other.join("B.md"), "# B\n").unwrap();
+            git(&other, &["add", "-A"]);
+            git(&other, &["commit", "-qm", "b"]);
+            fs::write(other.join("notes.txt"), "draft\n").unwrap();
+            let other = canonical_path(&other).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app
+                .open_markdown_preview("README.md".into(), Some(head.clone()));
+            // The read's answer, held: it arrives once the other repository is open.
+            let (answer, held) = crossbeam_channel::bounded(1);
+            d.app
+                .editor_revision_read
+                .as_mut()
+                .expect("the commit's file is being read")
+                .answer = held;
+            d.app.open_repository(other.display().to_string());
+            d.run_until("the other repository", |app| {
+                app.repo_root == other.display().to_string()
+                    && app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
+            });
+            let _ = answer.send(Ok(b"# Readme A\n\nIn A.\n".to_vec()));
+            d.settle_until_still();
+            assert_eq!(
+                d.app.editor_file_path,
+                None,
+                "the other repository shows A's README at {} ({:?})",
+                &head[..7],
+                d.app.editor_revision
+            );
+            assert!(!d.has("Readme A"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// Review 2026-11-18, M13: from the editor, blame or history, *Preview* (the button, the
+/// palette, Ctrl+Shift+V) turned only the hidden switch off and took a second click; the
+/// palette said the preview was on while the source showed.
+#[test]
+fn e2e_preview_from_the_editor_or_blame_shows_the_preview_at_the_first_click() {
+    run_isolated!(
+        "e2e_preview_from_the_editor_or_blame_shows_the_preview_at_the_first_click",
+        |area| {
+            let repo = md_repo(
+                area,
+                &[("README.md", "# Flow Readme\n\nThe text.\n".into())],
+            );
+            let mut d = Driver::open(&repo);
+            open_preview(&mut d, "README.md");
+            assert!(shows_preview(&d, "Flow Readme"), "{:?}", d.visible_labels());
+
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle_until_still();
+            assert!(d.app.editor_edit_mode, "editing");
+            assert_eq!(d.toggled(&preview_label()), Some(false));
+            let context = d.app.palette_context();
+            assert_eq!(
+                PaletteCommand::ToggleMarkdownPreview.state(&context),
+                Some(false),
+                "the palette says what the view shows"
+            );
+            d.click_label(&preview_label());
+            d.settle_until_still();
+            assert!(
+                shows_preview(&d, "Flow Readme"),
+                "one click on Preview from the editor (editing {}, switch {})",
+                d.app.editor_edit_mode,
+                d.app.editor_preview
+            );
+
+            // From blame, by the palette and by the shortcut.
+            for by_palette in [true, false] {
+                d.app.editor_blame_active = true;
+                d.settle_until_still();
+                assert!(!d.app.markdown_preview_visible());
+                if by_palette {
+                    d.app
+                        .execute_palette_command(PaletteCommand::ToggleMarkdownPreview);
+                } else {
+                    d.key(Key::V, Modifiers::CTRL | Modifiers::SHIFT);
+                }
+                d.settle_until_still();
+                assert!(
+                    d.app.markdown_preview_visible() && !d.app.editor_blame_active,
+                    "from blame by the {}",
+                    if by_palette { "palette" } else { "shortcut" }
+                );
+            }
+        }
+    );
+}
+
+/// The colours of the text shapes of one frame of the preview whose text is `wanted`.
+fn preview_colors(
+    ctx: &egui::Context,
+    md: &mut crate::markdown::Markdown,
+    text: &std::sync::Arc<str>,
+    wanted: &str,
+) -> Vec<egui::Color32> {
+    let root = std::env::temp_dir().to_str().unwrap().to_string();
+    let source = crate::markdown::Source {
+        root: &root,
+        rev: None,
+        path: "README.md",
+    };
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        let _ = md.show(ui, text, &source);
+    });
+    output.textures_delta.clear();
+    let mut colors = Vec::new();
+    for clipped in &output.shapes {
+        if let Shape::Text(shape) = &clipped.shape
+            && shape.galley.job.text == wanted
+        {
+            colors.extend(shape.galley.job.sections.iter().map(|s| s.format.color));
+        }
+    }
+    colors
+}
+
+/// Review 2026-11-18, M15: the preview kept its laid-out blocks by width, text size and image
+/// state, not by theme: after a theme change its text kept the old theme's colours (dark text
+/// on a dark background going from a light theme to a dark one) until the width changed.
+#[test]
+fn e2e_the_preview_takes_the_new_theme_colours_at_once() {
+    // In a process of its own: the theme's colours are the whole process's.
+    run_isolated!(
+        "e2e_the_preview_takes_the_new_theme_colours_at_once",
+        |_| {
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, &crate::theme::DARK_PLUS);
+            let mut md = crate::markdown::Markdown::default();
+            let text: std::sync::Arc<str> = "Hello theme world\n".into();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while md.kept_docs() == 0 && std::time::Instant::now() < deadline {
+                let _ = preview_colors(&ctx, &mut md, &text, "Hello theme world");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let dark = preview_colors(&ctx, &mut md, &text, "Hello theme world");
+            let dark_text = crate::theme::text_primary();
+            let light = crate::theme::resolve_theme("github-light", &Default::default());
+            crate::theme::apply_theme(&ctx, &light);
+            let after = preview_colors(&ctx, &mut md, &text, "Hello theme world");
+            let light_text = crate::theme::text_primary();
+            assert_eq!(
+                dark,
+                vec![dark_text],
+                "drawn in the dark theme's colour first"
+            );
+            assert_ne!(dark_text, light_text);
+            assert_eq!(
+                after,
+                vec![light_text],
+                "and in the light theme's on the next frame"
+            );
+        }
+    );
+}
+
+/// A table of `columns` columns, `rows` rows, with a heading above and a paragraph below.
+fn wide_table(columns: usize, rows: usize) -> String {
+    let mut text = String::from("# Wide Table\n\nAbove the table.\n\n|");
+    for c in 0..columns {
+        text.push_str(&format!(" Column{c:02} |"));
+    }
+    text.push_str("\n|");
+    text.push_str(&"---|".repeat(columns));
+    for r in 0..rows {
+        text.push_str("\n|");
+        for c in 0..columns {
+            text.push_str(&format!(" r{r}cell{c:02}value |"));
+        }
+    }
+    text.push_str("\n\nBelow the table.\n");
+    text
+}
+
+/// Review 2026-11-18, M16: a table wider than the text column was squeezed until its cells
+/// held a few letters a row, and at a small window its last columns were past the edge, out
+/// of reach. Its columns now keep a readable width and the table scrolls sideways (the wheel
+/// with Shift, a trackpad, the bar of its last row), all its rows together.
+#[test]
+fn e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view() {
+    run_isolated!(
+        "e2e_a_wide_tables_columns_stay_readable_and_scroll_into_view",
+        |area| {
+            let repo = md_repo(area, &[("TABLE.md", wide_table(24, 3))]);
+            let mut d = Driver::open(&repo);
+            open_preview(&mut d, "TABLE.md");
+            for size in [vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
+                d.viewport = size;
+                d.settle_until_still();
+                let viewport = Rect::from_min_size(Pos2::ZERO, d.viewport);
+                let first = d
+                    .texts
+                    .iter()
+                    .find(|t| t.text == "r0cell00value")
+                    .unwrap_or_else(|| panic!("{size:?}: {:?}", d.visible_labels()))
+                    .clone();
+                assert_eq!(
+                    first.rows.len(),
+                    1,
+                    "{size:?}: a cell's text on one row, not squeezed: {:?}",
+                    first.rows
+                );
+                let fully_shown = |d: &Driver, label: &str| {
+                    d.texts.iter().any(|t| {
+                        t.text == label
+                            && t.rect.intersect(t.clip).intersect(viewport).width()
+                                >= t.rect.width() - 1.0
+                    })
+                };
+                assert!(
+                    !fully_shown(&d, "r0cell23value"),
+                    "{size:?}: wider than the view"
+                );
+                // Shift and the wheel over the first row, until the last column shows.
+                d.step(vec![Event::PointerMoved(first.center)]);
+                for _ in 0..80 {
+                    if fully_shown(&d, "r0cell23value") {
+                        break;
+                    }
+                    d.step(vec![wheel(vec2(0.0, -100.0), Modifiers::SHIFT)]);
+                    d.settle();
+                }
+                assert!(
+                    fully_shown(&d, "r0cell23value"),
+                    "{size:?}: the last column reached; visible: {:?}",
+                    d.visible_labels()
+                );
+                // The table's other rows went with it; the text around it did not move.
+                assert!(
+                    fully_shown(&d, "r2cell23value"),
+                    "{size:?}: the last row too"
+                );
+                assert!(fully_shown(&d, "Column23"), "{size:?}: the header too");
+                assert!(fully_shown(&d, "Below the table."), "{size:?}");
+                // And back to the first column.
+                for _ in 0..80 {
+                    if fully_shown(&d, "r0cell00value") {
+                        break;
+                    }
+                    d.step(vec![wheel(vec2(0.0, 100.0), Modifiers::SHIFT)]);
+                    d.settle();
+                }
+                assert!(
+                    fully_shown(&d, "r2cell00value"),
+                    "{size:?}: back to the start"
+                );
+            }
+        }
+    );
+}
+
+/// Review 2026-11-18, M17: the preview did not scroll with the keyboard (Page Down, the
+/// arrows, End): egui's scroll area has no keys and the preview added none. They are the
+/// preview's while the pointer is over it or it was clicked last; the arrows no longer step
+/// to another changed file there.
+#[test]
+fn e2e_the_preview_scrolls_with_page_keys_arrows_home_and_end() {
+    run_isolated!(
+        "e2e_the_preview_scrolls_with_page_keys_arrows_home_and_end",
+        |area| {
+            let mut text = String::from("# Long Page\n\nIntro paragraph to click on.\n\n");
+            for i in 0..120 {
+                text.push_str(&format!("Paragraph number {i} of the page.\n\n"));
+            }
+            text.push_str("THE LAST LINE\n");
+            let repo = md_repo(area, &[("LONG.md", text)]);
+            let mut d = Driver::open(&repo);
+            open_preview(&mut d, "LONG.md");
+            let intro = d
+                .texts
+                .iter()
+                .find(|t| t.text.starts_with("Intro paragraph"))
+                .map(|t| t.rect.right_center() + vec2(20.0, 0.0))
+                .expect("intro");
+            d.click(intro);
+            d.settle_until_still();
+            let offset = |d: &Driver| d.app.markdown.view.scroll_offset();
+            assert_eq!(offset(&d), 0.0);
+            let mut moved = Vec::new();
+            let mut last = 0.0;
+            for key in [Key::PageDown, Key::ArrowDown, Key::PageDown, Key::ArrowUp] {
+                d.key(key, Modifiers::NONE);
+                d.settle_until_still();
+                moved.push((key, offset(&d) - last));
+                last = offset(&d);
+            }
+            assert!(
+                moved[0].1 > 100.0 && moved[1].1 > 5.0 && moved[2].1 > 100.0 && moved[3].1 < -5.0,
+                "how far each key scrolled: {moved:?}"
+            );
+            assert_eq!(
+                d.app.editor_file_path.as_deref(),
+                Some("LONG.md"),
+                "the arrows scrolled the preview, they did not step to a changed file"
+            );
+            d.key(Key::End, Modifiers::NONE);
+            d.settle_until_still();
+            assert!(d.has("THE LAST LINE"), "End: {:?}", d.visible_labels());
+            d.key(Key::Home, Modifiers::NONE);
+            d.settle_until_still();
+            assert_eq!(offset(&d), 0.0, "Home");
+            assert!(d.has("Long Page"));
+            // The pointer elsewhere and a click outside: the keys are not the preview's.
+            d.click(pos2(5.0, d.viewport.y - 5.0));
+            d.step(vec![Event::PointerMoved(pos2(5.0, d.viewport.y - 5.0))]);
+            d.settle_until_still();
+            d.key(Key::PageDown, Modifiers::NONE);
+            d.settle_until_still();
+            assert_eq!(
+                offset(&d),
+                0.0,
+                "Page Down with the preview neither hovered nor clicked"
+            );
+        }
+    );
+}
+
+/// Review 2026-11-18, B19: the *Copy* of a code block and of a diagram was narrower than its
+/// text and the button's padding, and the label broke in two: "Cop / y".
+#[test]
+fn e2e_the_copy_button_of_a_code_block_and_a_diagram_holds_its_label() {
+    run_isolated!(
+        "e2e_the_copy_button_of_a_code_block_and_a_diagram_holds_its_label",
+        |area| {
+            let repo = md_repo(
+                area,
+                &[(
+                    "README.md",
+                    "# Copy Buttons\n\n```rust\nfn main() {}\n```\n\nBetween.\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\nAfter.\n"
+                        .into(),
+                )],
+            );
+            let mut d = Driver::open_with(&repo, |app| app.markdown.diagrams = true);
+            d.app.config.markdown_mermaid_diagrams = true;
+            open_preview(&mut d, "README.md");
+            d.run_until("the diagram", |app| !app.markdown_diagram_pending());
+            d.settle_until_still();
+            let code = d.text_center("fn main() {}").expect("the code block");
+            let diagram = d.text_center("Between.").expect("between") + vec2(0.0, 60.0);
+            for (what, at) in [("code block", code), ("diagram", diagram)] {
+                d.step(vec![Event::PointerMoved(at)]);
+                d.settle();
+                let label = d
+                    .texts
+                    .iter()
+                    .find(|t| t.text == "Copy")
+                    .unwrap_or_else(|| panic!("{what}: no Copy; {:?}", d.visible_labels()))
+                    .clone();
+                assert_eq!(
+                    label.rows.len(),
+                    1,
+                    "{what}: `Copy` on one row: {:?}",
+                    label.rows
+                );
+                let button = d.widget_matches("Copy");
+                assert_eq!(button.len(), 1, "{what}");
+                assert!(
+                    button[0].rect.contains_rect(label.rect),
+                    "{what}: the label {:?} inside its button {:?}",
+                    label.rect,
+                    button[0].rect
+                );
+            }
+        }
+    );
+}
+
+/// One more frame, and of each text drawn in it that contains `needle`: the zoom its galley
+/// was laid out at. With them, the zoom the frame was drawn at.
+fn galley_zooms(d: &mut Driver, needle: &str) -> (Vec<f32>, f32) {
+    fn walk(shape: &Shape, needle: &str, out: &mut Vec<f32>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, needle, out)),
+            Shape::Text(text) if text.galley.text().contains(needle) => {
+                out.push(text.galley.pixels_per_point);
+            }
+            _ => {}
+        }
+    }
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, d.viewport)),
+        focused: true,
+        time: Some(d.clock),
+        ..Default::default()
+    };
+    d.clock += 1.0 / 60.0;
+    let app = &mut d.app;
+    let frame = &mut d.frame;
+    let mut output = d.ctx.run_ui(input, |ui| {
+        eframe::App::logic(app, ui.ctx(), frame);
+        eframe::App::ui(app, ui, frame);
+    });
+    output.textures_delta.clear();
+    let mut zooms = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, needle, &mut zooms);
+    }
+    (zooms, output.pixels_per_point)
+}
+
+/// Review 2026-11-18, B23: with the text column at its widest (a wide window) a zoom step
+/// changed nothing the preview's layouts were kept by, and its text stayed laid out at the old
+/// zoom: drawn from the old zoom's glyphs, blurred.
+#[test]
+fn e2e_the_preview_lays_its_text_out_again_at_the_new_zoom() {
+    run_isolated!(
+        "e2e_the_preview_lays_its_text_out_again_at_the_new_zoom",
+        |area| {
+            let text: String = (0..12)
+                .map(|i| format!("Paragraph number {i} of the document.\n\n"))
+                .collect();
+            let repo = md_repo(area, &[("README.md", format!("# Title\n\n{text}"))]);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(2400.0, 1200.0);
+            d.settle();
+            open_preview(&mut d, "README.md");
+            let (before, zoom_before) = galley_zooms(&mut d, "Paragraph number");
+            assert!(
+                !before.is_empty(),
+                "the preview shows: {:?}",
+                d.visible_labels()
+            );
+            assert!(
+                before.iter().all(|z| *z == zoom_before),
+                "{before:?} at {zoom_before}"
+            );
+
+            d.key(Key::Equals, Modifiers::CTRL);
+            d.settle_until_still();
+            let (after, zoom_after) = galley_zooms(&mut d, "Paragraph number");
+            assert_ne!(zoom_before, zoom_after, "Ctrl+= zooms in");
+            assert!(!after.is_empty());
+            assert!(
+                after.iter().all(|z| *z == zoom_after),
+                "after the zoom step to {zoom_after} the preview draws text laid out at {after:?}"
+            );
+        }
+    );
+}

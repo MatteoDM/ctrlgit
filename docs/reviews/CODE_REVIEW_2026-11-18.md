@@ -627,6 +627,18 @@ Per ognuno: la correzione e il test che lo riproduce (file in `docs/reviews/CODE
   stessi galley tenuti punterebbero in un atlante svuotato (glifi sbagliati) dopo una sessione
   molto lunga.
 
+Punti aperti dalla fase 9, non fatti:
+
+- La barra orizzontale di una tabella larga è sotto la sua ultima riga: in una tabella più alta
+  della vista, finché l'ultima riga non è in vista, si scorre di lato solo con `Shift` e la
+  rotella o con un trackpad.
+- Una riga di tabella larga impagina tutte le sue celle al primo frame in cui entra in vista,
+  anche quelle fuori dalla colonna (le disegna solo se in vista, B10): sul documento di 60
+  tabelle da 24 colonne il salto a un titolo costa 2,1 ms di mediana contro 0,7 prima (sezione
+  9, "Dopo la fase 9"). Impaginare solo le colonne vicine allo spostamento della tabella.
+- I tasti dell'anteprima non comprendono `Space` / `Shift+Space` (un browser scorre di una
+  pagina) né `←` / `→` per una tabella larga: non chiesti dalla review, non aggiunti.
+
 **Editor, Compare, inspector**
 
 - **M22**: gestire `Event::Copy` una volta a frame al livello dello stream di Compare, da
@@ -978,6 +990,17 @@ e le icone dei file spente di default, alternata a `a7e6012`.
   non attribuita, punto aperto. In Compare il costo dell'`interact` delle diff incorporate resta
   (scroll 0,68–0,70 ms contro 0,65 di `a5881d7`): 0,03–0,05 ms a frame, sotto il rumore di una
   misura; non vale una correzione a sé, punto aperto se Compare cresce.
+- **Dopo la fase 9** (`98a0e03` contro la fase 9, release, alternati, tre lanci). Anteprima del
+  `CHANGELOG.md` (849 blocchi): idle 0,34–0,37 ms contro 0,35–0,38, scroll 0,41–0,43 contro
+  0,42–0,43, salto a un titolo 1,72–1,80 contro 1,73–1,78, heap dopo la chiusura 22,6–22,7 MB
+  contro 22,7–22,8: invariati. Un documento nuovo per M16, 60 tabelle da 24 colonne e 12 righe
+  (`TABLES.md`, 901 blocchi): idle 0,61–0,62 contro 0,62–0,63 ms; scroll mediana 0,66–0,68
+  contro 1,11–1,14 e massimo 4,3–4,5 contro 6,3–6,4, ma p90 2,18–2,19 contro 1,69–1,72; salto
+  a un titolo mediana 2,09–2,18 contro 0,70–0,73, p90 3,1–3,2 contro 3,6–3,7, massimo 5,9–6,4
+  contro 8,5–8,8. Non è lo stesso schermo: prima ogni riga, schiacciata a 38 punti per colonna,
+  andava a capo su quattro o cinque righe di testo, ora è una riga sola, e in uno schermo entrano
+  circa tre volte tante righe di tabella da impaginare al primo frame (24 celle ciascuna). Per
+  riga costa meno; resta un punto aperto (sezione 4) impaginare solo le colonne vicine alla vista.
 - **P4**: non è memoria trattenuta dall'anteprima. I 21 MB sono la grammatica Markdown di syntect
   caricata dalla vista Source al primo uso (+18,8 MB, una volta sola); l'anteprima tiene 0,7 MB
   dopo la prima chiusura e nulla per i file successivi.
@@ -1051,7 +1074,7 @@ Nessuna correzione prima della risposta di Matteo.
 | 6 | A12, M3, M4, M5, M6, M30, M34, B1, B3, B4, B5, B6 | **Strumenti esterni**: *Open in \<editor\>* su un file; diff tool in Compare (working tree, rename), `guitool`, pathspec letterali; sonde dimenticate a ogni apertura di Settings; ricerca nel PATH fuori dal frame | fatta: *Open in \<editor\>* di un file dalla sua cartella senza `-n`; Compare nel diff tool con il working tree (`WithWorkingTree`, `-R`) e i due nomi di un rename; `diff.guitool`/`merge.guitool` prima e `--gui`; pathspec `:(literal)`; `$MERGED` e `$BASE`; lo strumento senza le pipe di git; sonde dimenticate a ogni apertura di Settings; ricerca dell'editor sempre su un thread; voci per cartelle grigie con il motivo per lo strumento trovato; tre comandi di palette (il *Find* della palette non fatto: resta in B6); 6 test di regressione; suite 1678 passati, 0 falliti |
 | 7 | M9, M11, M33, M38, B16, B18 (B17 se Matteo lo vuole) | **Grafo e storia dei file**: `pending_top` che si ferma, selezione profonda, corsie fuori dalla colonna, voci di riscrittura, costi all'arrivo di un dettaglio; *Show History of Selected Lines* nella *File History* | fatta: `pending_top` cerca il commit in cima fino a una pagina oltre le righe lasciate, poi resta dove si era; un commit selezionato che manca dalle righe nuove è sparito solo se le righe arrivano oltre il suo posto (una delle righe che lo seguivano c'è ancora), altrimenti resta selezionato; le linee delle corsie oltre la colonna del grafo non sono dipinte (kernel, 300 000 righe, 240 000 in profondità: frecce 0,9–1,2 ms a frame contro 3,0–3,2, scroll 1,2–1,6 contro 3,0–3,5); le voci di riscrittura chiedono a git una volta, su un thread, quando le righe non bastano, grigie nel frattempo; `prefetch_around_commit` con `hash_to_idx`, file ordinati e albero da 1 000 file in su costruiti dove il dettaglio è letto; *Show History of Selected Lines* dalla diff della *File History* e dalla palette (lato nuovo, il vecchio nel genitore per un file cancellato); B17 (Matteo: tenerla) la selezione e l'ultimo commit cliccato nel `RepoView`, ridati al ritorno con i dettagli, tolto ciò che è sparito nel frattempo; 8 test di regressione (7 falliscono sul codice di prima); suite 1686 passati, 0 falliti |
 | 8 | M31, M32, M35 | **Prestazioni**: lookahead senza decodifica (o righe riusate), icone in una sola mesh, *Locally Ignored Files* virtualizzata; numeri prima e dopo nel commit | fatta: la decodifica non era il costo (3 001 commit letti solo con hash e genitori costano quanto letti interi: è la lettura degli oggetti), quindi un refresh completo con la stessa impronta della storia, gli stessi argomenti del cammino e lo stesso limite riprende la prima pagina e il cursore dell'ultimo (`first_page_kept`, solo in process, una pagina per repository fino a 8 MB, liberata da `forget_repository`): refresh completo 36,1 / 41,8 / 36,8 ms contro 52,8 / 56,4 / 53,7 di `733c3f8`; le icone sono glifi dell'atlante dei font (un `GlyphRasterizer` di egui di riserva, solo per i caratteri che nessun font ha), nella mesh del testo: pannello dei conflitti idle 1,25–1,28 contro 1,34–1,37 ms, conflitto da 20 000 righe idle 2,80–2,86 contro 2,92–3,01 e scroll 2,83–2,88 contro 2,91–2,95, Compare invariato (scroll 0,68–0,70 / tutti i file 1,28–1,31 contro 0,69–0,70 / 1,31–1,32), nessuna misura peggiorata, memoria uguale; *Locally Ignored Files* con `rows_in_view` (100 000 file: disegnate meno di 100 righe, prima tutte); 3 test di regressione (M31 e M35 falliscono sul codice di prima); suite 1688 passati, 0 falliti |
-| 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | da fare |
+| 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | fatta: la lettura di un file di un commit sa il suo repository e il cambio di repository la lascia cadere; *Preview* (pulsante, palette, `Ctrl+Shift+V`) mostra l'anteprima al primo click da editor, blame e storia, e la palette dice lo stato visibile; la chiave del layout ha la generazione del tema e `pixels_per_point` (anche le stime), e i layout cadono quando l'atlante dei font si svuota; colonne delle tabelle mai sotto una dozzina di caratteri, tabella più larga della colonna in una `ScrollArea` orizzontale per riga che segue un solo spostamento per tabella, barra sotto l'ultima riga; frecce, Page Up/Down, Home/End con il puntatore sopra o dopo un click nell'anteprima (le frecce non passano più al file successivo), riga nella pagina *Shortcuts* e nel README; *Copy* largo quanto il pulsante stesso; 7 test di regressione (falliscono tutti su `98a0e03`); finestra vera su Xvfb; suite 1695 passati, 0 falliti |
 | 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, M39, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, template di Azure DevOps in *Create Pull Request*, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | da fare |
 | 11 | B2, B20, B21, B22, D1–D18 | **Test, benchmark e documentazione**: test senza CLI vere e senza residui in `/tmp`, benchmark senza rete, `Driver::exercise_window` che controlla i bordi dello schermo, i 18 punti della sezione 10 | da fare |
 | 12 | sezione 13 | **Verifiche su Windows**, alla fine, come nella terza review | da fare |

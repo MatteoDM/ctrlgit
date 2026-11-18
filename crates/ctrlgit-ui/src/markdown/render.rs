@@ -99,9 +99,25 @@ enum Laid {
     },
 }
 
+/// What a block was laid out for: with anything else it is laid out again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    /// The text column's width, in points.
+    width: u32,
+    /// The text size ([`ui_font_scale`], in hundredths).
+    scale: u32,
+    /// Its image's or diagram's state ([`block_ready`]).
+    ready: u8,
+    /// The colours its text was laid out in ([`theme_generation`]): a theme switched since
+    /// left the old theme's colours on screen (review 2026-11-18, M15).
+    theme: u32,
+    /// The zoom its glyphs were drawn at (`pixels_per_point`, as bits): a zoom step with the
+    /// column at its widest kept the old zoom's glyphs, blurred (review 2026-11-18, B23).
+    pixels_per_point: u32,
+}
+
 struct Layout {
-    /// The width it was laid out at, the text size and its image's or diagram's state.
-    key: (u32, u32, u8),
+    key: LayoutKey,
     laid: Laid,
     height: f32,
 }
@@ -115,11 +131,24 @@ pub struct PreviewState {
     measured: Vec<bool>,
     tops: Vec<f32>,
     tops_dirty: bool,
-    /// The width and text size the estimates are for.
-    estimated_for: (u32, u32),
+    /// The width (in steps of 16 points), text size and zoom the estimates are for.
+    estimated_for: (u32, u32, u32),
     layouts: HashMap<usize, Layout>,
+    /// How full the font atlas was after the last layout: less now means egui emptied it, and
+    /// the glyphs the kept layouts point to are gone.
+    atlas_fill: f32,
     /// Each table's column widths for a width.
     columns: HashMap<(u32, u32), Vec<f32>>,
+    /// How far each table wider than the text column is scrolled sideways: its rows are
+    /// blocks of their own, each in a scroll area that follows this one.
+    table_x: HashMap<u32, f32>,
+    /// Where each wide table row's scroll area was last frame, to tell a row the user
+    /// scrolled from one that follows its table.
+    row_x: HashMap<usize, f32>,
+    /// The last click was in the preview: it has the keys (with the pointer over it).
+    focused: bool,
+    /// The pointer was over the preview, or it had the focus, last frame.
+    has_keys: bool,
     /// The block at the top of the view and how far above the view's top it starts.
     anchor: Option<(usize, f32)>,
     /// A block to bring to the top on the next frame.
@@ -151,6 +180,17 @@ impl PreviewState {
     /// The block at the top of the view, for tests and for coming back to the same place.
     pub fn top_block(&self) -> Option<usize> {
         self.anchor.map(|(block, _)| block)
+    }
+
+    /// How far down the document is scrolled, in points.
+    pub fn scroll_offset(&self) -> f32 {
+        self.offset
+    }
+
+    /// Whether the scrolling keys are the preview's: the pointer was over it last frame, or
+    /// the last click was in it. The app's own arrow keys leave them to it then.
+    pub fn has_keys(&self) -> bool {
+        self.has_keys
     }
 
     /// Roughly how much memory the laid-out blocks hold.
@@ -264,7 +304,8 @@ fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) ->
         }
         Kind::Html(text) => text.lines().count().max(1) as f32 * m.code_row_h,
         Kind::TableRow { cells, .. } => {
-            let cell_w = avail / cells.len().max(1) as f32;
+            let cell_w =
+                (avail / cells.len().max(1) as f32).max(column_width(READABLE_COLUMN_CHARS, m));
             cells
                 .iter()
                 .map(|cell| inline_estimate(cell, (cell_w - 2.0 * CELL_PAD).max(20.0), m, 1.0))
@@ -418,21 +459,32 @@ fn marker_text(marker: &Marker) -> String {
     }
 }
 
+/// A column as wide as `chars` characters of text.
+fn column_width(chars: f32, m: &Metrics) -> f32 {
+    (chars * m.char_w * 1.3 + 2.0 * CELL_PAD + 6.0).max(36.0)
+}
+
+/// The narrowest a column is squeezed to, in characters: a dozen keeps a word a word. Before,
+/// 24 columns in 900 points were 38 points each, a few letters a line (review 2026-11-18, M16).
+const READABLE_COLUMN_CHARS: f32 = 12.0;
+
 /// The widths of a table's columns at `width`: each its text's natural width, shrunk in
-/// proportion when they don't fit.
+/// proportion when they don't fit, but not below a readable width; a table still wider than
+/// `width` scrolls sideways.
 fn column_widths(table: &Table, width: f32, m: &Metrics) -> Vec<f32> {
     let natural: Vec<f32> = table
         .chars
         .iter()
-        .map(|chars| (*chars as f32 * m.char_w * 1.3 + 2.0 * CELL_PAD + 6.0).max(36.0))
+        .map(|chars| column_width(*chars as f32, m))
         .collect();
     let total: f32 = natural.iter().sum();
     if total <= width || total <= 0.0 {
         return natural;
     }
+    let readable = column_width(READABLE_COLUMN_CHARS, m);
     natural
         .iter()
-        .map(|w| (w * width / total).max(36.0))
+        .map(|w| (w * width / total).max(w.min(readable)))
         .collect()
 }
 
@@ -447,7 +499,7 @@ fn lay_out(
     mermaid: &mut super::mermaid::MermaidCache,
     diagrams: bool,
     source: &Source,
-    ready: u8,
+    key: LayoutKey,
 ) -> Layout {
     let block = &doc.blocks[index];
     let previous = index.checked_sub(1).map(|i| &doc.blocks[i]);
@@ -528,7 +580,7 @@ fn lay_out(
                         let fit = (avail - 8.0).max(40.0) / size.x;
                         let size = size * fit.min(1.0);
                         return Layout {
-                            key: (width as u32, (ui_font_scale() * 100.0) as u32, ready),
+                            key,
                             laid: Laid::Diagram { size },
                             height: margin + size.y + 8.0,
                         };
@@ -637,9 +689,64 @@ fn lay_out(
         }
     };
     Layout {
-        key: (width as u32, (ui_font_scale() * 100.0) as u32, ready),
+        key,
         laid,
         height: margin + content_h,
+    }
+}
+
+/// A table row laid out, to paint at a place: in the text column, or in its scroll area when
+/// the table is wider.
+struct Row<'a> {
+    /// Each cell's text, its left from the row's and its width.
+    cells: &'a [(Arc<Galley>, f32, f32)],
+    texts: &'a [Inline],
+    height: f32,
+    header: bool,
+    align: Option<&'a [pulldown_cmark::Alignment]>,
+}
+
+impl Row<'_> {
+    /// Paints the row with its left edge at `at.x` and its top at `at.y`; the cells out of
+    /// view cost nothing. Returns what a click on a link asked.
+    fn paint(&self, ui: &mut Ui, at: Pos2, source: &Source) -> Option<PreviewAction> {
+        let mut action = None;
+        let first_x = self.cells.first().map_or(0.0, |(_, x, _)| *x);
+        if self.header {
+            let row_w: f32 = self.cells.iter().map(|(_, _, w)| w).sum();
+            let row_rect = Rect::from_min_size(at, vec2(row_w, self.height));
+            ui.painter()
+                .rect_filled(row_rect, CornerRadius::ZERO, bg_tertiary());
+        }
+        for (column, (galley, x, w)) in self.cells.iter().enumerate() {
+            let cell_rect =
+                Rect::from_min_size(pos2(at.x + x - first_x, at.y), vec2(*w, self.height));
+            // Cells out of view cost nothing: 3 000 columns made each frame 0.5 s
+            // (review 2026-11-18, B10).
+            if !ui.clip_rect().intersects(cell_rect) {
+                continue;
+            }
+            ui.painter().rect_stroke(
+                cell_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, border()),
+                egui::StrokeKind::Inside,
+            );
+            let inner_w = w - 2.0 * CELL_PAD;
+            let room = (inner_w - galley.size().x).max(0.0);
+            let x_in = cell_rect.left()
+                + CELL_PAD
+                + match self.align.and_then(|align| align.get(column)) {
+                    Some(pulldown_cmark::Alignment::Center) => room / 2.0,
+                    Some(pulldown_cmark::Alignment::Right) => room,
+                    _ => 0.0,
+                };
+            let pos = pos2(x_in, at.y + CELL_PAD);
+            if let Some(found) = text_label(ui, galley, pos, self.texts.get(column), source) {
+                action = Some(found);
+            }
+        }
+        action
     }
 }
 
@@ -695,11 +802,21 @@ pub fn show(
     let width =
         (rect.width() - 2.0 * side_pad - 12.0).clamp(80.0, MAX_TEXT_WIDTH * ui_font_scale());
     let scale_key = (ui_font_scale() * 100.0) as u32;
+    let pixels_per_point = ui.ctx().pixels_per_point().to_bits();
+    let theme = theme_generation();
 
-    // Estimates for every block, again only when the width or the text size change.
-    let estimate_key = (width as u32 / 16, scale_key);
+    // A kept layout points into the font atlas: egui empties it when it fills up (the only
+    // time its fill goes down), and nothing laid out before can be drawn then.
+    let atlas_fill = ui.fonts(|f| f.font_atlas_fill_ratio());
+    if atlas_fill < state.atlas_fill {
+        state.layouts.clear();
+    }
+
+    // Estimates for every block, again only when the width, the text size or the zoom change.
+    let estimate_key = (width as u32 / 16, scale_key, pixels_per_point);
     let count = doc.blocks.len();
     if state.heights.len() != count || state.estimated_for != estimate_key {
+        state.columns.clear();
         state.heights = (0..count)
             .map(|i| {
                 estimate(
@@ -714,7 +831,13 @@ pub fn show(
         state.estimated_for = estimate_key;
         state.tops_dirty = true;
     }
-    let layout_key = |ready: u8| (width as u32, scale_key, ready);
+    let layout_key = |ready: u8| LayoutKey {
+        width: width as u32,
+        scale: scale_key,
+        ready,
+        theme,
+        pixels_per_point,
+    };
 
     // The heading an anchor leads to, once the document is here.
     if let Some(anchor) = state.pending_anchor.take() {
@@ -729,8 +852,33 @@ pub fn show(
         }
     }
 
-    // Lay out what will be on screen first, so it is placed with real heights.
+    // The keys that scroll: the preview's when the pointer is over it or it was clicked last,
+    // and no field or menu wants them (review 2026-11-18, M17).
     let view_h = rect.height();
+    if let Some(pressed) = ui.input(|i| {
+        i.pointer
+            .any_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    }) {
+        state.focused = rect.contains(pressed) && ui.rect_contains_pointer(rect);
+    }
+    state.has_keys = state.focused || ui.rect_contains_pointer(rect);
+    if state.has_keys
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && let Some(target) = scroll_keys(ui, state.offset, view_h, m.row_h * 2.0)
+    {
+        if state.tops_dirty {
+            recompute_tops(state);
+        }
+        let total = state.tops.last().copied().unwrap_or(0.0) + 24.0 * ui_font_scale();
+        let target = target.clamp(0.0, (total - view_h).max(0.0));
+        state.jump = None;
+        state.anchor = anchor_at(&state.tops, target);
+    }
+
+    // Lay out what will be on screen first, so it is placed with real heights.
     for _ in 0..2 {
         if state.tops_dirty {
             recompute_tops(state);
@@ -767,7 +915,7 @@ pub fn show(
                     mermaid,
                     diagrams,
                     source,
-                    ready,
+                    layout_key(ready),
                 );
                 if (state.heights[index] - layout.height).abs() > 0.1 || !state.measured[index] {
                     state.heights[index] = layout.height;
@@ -932,52 +1080,67 @@ pub fn show(
                     cells,
                     height: row_h,
                 } => {
-                    let header = matches!(block.kind, Kind::TableRow { header: true, .. });
-                    let row_w: f32 = cells.iter().map(|(_, _, w)| w).sum();
-                    let row_rect = Rect::from_min_size(pos2(left, block_top), vec2(row_w, *row_h));
-                    if header {
-                        ui.painter()
-                            .rect_filled(row_rect, CornerRadius::ZERO, bg_tertiary());
-                    }
-                    let Kind::TableRow { cells: texts, .. } = &block.kind else {
+                    let Kind::TableRow {
+                        table,
+                        header,
+                        cells: texts,
+                    } = &block.kind
+                    else {
                         continue;
                     };
-                    for (column, (galley, x, w)) in cells.iter().enumerate() {
-                        let cell_rect = Rect::from_min_size(
-                            pos2(content_left + x, block_top),
-                            vec2(*w, *row_h),
-                        );
-                        // Cells out of view cost nothing: 3 000 columns made each frame 0.5 s
-                        // (review 2026-11-18, B10).
-                        if !ui.clip_rect().intersects(cell_rect) {
-                            continue;
-                        }
-                        ui.painter().rect_stroke(
-                            cell_rect,
-                            CornerRadius::ZERO,
-                            Stroke::new(1.0, border()),
-                            egui::StrokeKind::Inside,
-                        );
-                        let inner_w = w - 2.0 * CELL_PAD;
-                        let room = (inner_w - galley.size().x).max(0.0);
-                        let align = doc
-                            .tables
-                            .get(table_of(block) as usize)
-                            .and_then(|t| t.align.get(column))
-                            .copied();
-                        let x_in = cell_rect.left()
-                            + CELL_PAD
-                            + match align {
-                                Some(pulldown_cmark::Alignment::Center) => room / 2.0,
-                                Some(pulldown_cmark::Alignment::Right) => room,
-                                _ => 0.0,
-                            };
-                        let pos = pos2(x_in, block_top + CELL_PAD);
-                        if let Some(found) = text_label(ui, galley, pos, texts.get(column), source)
-                        {
+                    let row_w: f32 = cells.iter().map(|(_, _, w)| w).sum();
+                    let avail = width - block_left(block);
+                    let row = Row {
+                        cells,
+                        texts,
+                        height: *row_h,
+                        header: *header,
+                        align: doc.tables.get(*table as usize).map(|t| &t.align[..]),
+                    };
+                    if row_w <= avail + 0.5 {
+                        if let Some(found) = row.paint(ui, pos2(left, block_top), source) {
                             action = Some(found);
                         }
+                        continue;
                     }
+                    // Wider than the column: the row scrolls sideways, as a code block does, and
+                    // its table's other rows with it. The last row shows the bar (review
+                    // 2026-11-18, M16: the last columns could not be reached).
+                    let last_row = !doc.blocks.get(index + 1).is_some_and(
+                        |next| matches!(&next.kind, Kind::TableRow { table: t, .. } if t == table),
+                    );
+                    let shared = state.table_x.get(table).copied().unwrap_or(0.0);
+                    let mut area = egui::ScrollArea::horizontal()
+                        .id_salt(("markdown_table_row", index))
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(if last_row {
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                        } else {
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                        });
+                    if state
+                        .row_x
+                        .get(&index)
+                        .is_none_or(|x| (x - shared).abs() > 0.5)
+                    {
+                        area = area.horizontal_scroll_offset(shared);
+                    }
+                    let row_rect = Rect::from_min_size(pos2(left, block_top), vec2(avail, *row_h));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row_rect));
+                    let output = area.show(&mut child, |ui| {
+                        let origin = ui.min_rect().min;
+                        let found = row.paint(ui, origin, source);
+                        ui.expand_to_include_rect(Rect::from_min_size(origin, vec2(row_w, *row_h)));
+                        found
+                    });
+                    if let Some(found) = output.inner {
+                        action = Some(found);
+                    }
+                    let x = output.state.clamped_offset().x;
+                    if (x - shared).abs() > 0.5 {
+                        state.table_x.insert(*table, x);
+                    }
+                    state.row_x.insert(index, x);
                 }
                 Laid::Rule => {
                     ui.painter().hline(
@@ -1004,6 +1167,10 @@ pub fn show(
         let keep = shown.start.saturating_sub(KEPT_LAYOUTS / 2)..shown.end + KEPT_LAYOUTS / 2;
         state.layouts.retain(|index, _| keep.contains(index));
     }
+    state
+        .row_x
+        .retain(|index, _| state.layouts.contains_key(index));
+    state.atlas_fill = ui.fonts(|f| f.font_atlas_fill_ratio());
     finish(state, output.state.clamped_offset().y, view_h, shown);
     action
 }
@@ -1031,13 +1198,6 @@ fn block_ready(
                 super::mermaid::DiagramState::Drawing => 0,
             }
         }
-        _ => 0,
-    }
-}
-
-fn table_of(block: &Block) -> u32 {
-    match &block.kind {
-        Kind::TableRow { table, .. } => *table,
         _ => 0,
     }
 }
@@ -1072,18 +1232,48 @@ fn blocks_in(tops: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 fn finish(state: &mut PreviewState, offset: f32, view_height: f32, shown: std::ops::Range<usize>) {
-    let count = state.tops.len().saturating_sub(1);
     state.view_height = view_height;
     state.offset = offset;
     state.shown = shown;
-    state.anchor = (count > 0).then(|| {
-        let top = state
-            .tops
+    state.anchor = anchor_at(&state.tops, offset);
+}
+
+/// The block at `offset` and how far above it that block starts.
+fn anchor_at(tops: &[f32], offset: f32) -> Option<(usize, f32)> {
+    let count = tops.len().saturating_sub(1);
+    (count > 0).then(|| {
+        let top = tops
             .partition_point(|&t| t <= offset)
             .saturating_sub(1)
             .min(count - 1);
-        (top, state.tops[top] - offset)
-    });
+        (top, tops[top] - offset)
+    })
+}
+
+/// Where the scrolling keys pressed this frame take the view from `offset`: ↑/↓ a `line`,
+/// Page Up/Down a screen less a line, Home/End (or Ctrl+Home/End) the top and the end. The
+/// keys are taken, so nothing under the preview moves too. `None` without such a key.
+fn scroll_keys(ui: &Ui, offset: f32, view_h: f32, line: f32) -> Option<f32> {
+    use egui::{Key, Modifiers};
+    let page = (view_h - line).max(line);
+    ui.input_mut(|i| {
+        let steps = |i: &mut egui::InputState, key| i.count_and_consume_key(Modifiers::NONE, key);
+        let lines = steps(i, Key::ArrowDown) as f32 - steps(i, Key::ArrowUp) as f32;
+        let pages = steps(i, Key::PageDown) as f32 - steps(i, Key::PageUp) as f32;
+        let home = i.consume_key(Modifiers::NONE, Key::Home)
+            || i.consume_key(Modifiers::COMMAND, Key::Home);
+        let end =
+            i.consume_key(Modifiers::NONE, Key::End) || i.consume_key(Modifiers::COMMAND, Key::End);
+        if home {
+            Some(0.0)
+        } else if end {
+            Some(f32::MAX)
+        } else if lines != 0.0 || pages != 0.0 {
+            Some(offset + lines * line + pages * page)
+        } else {
+            None
+        }
+    })
 }
 
 fn paint_task_box(ui: &Ui, at: Pos2, done: bool, m: &Metrics) {
@@ -1260,17 +1450,39 @@ fn code_box(
     let Kind::Code { text, .. } = &block.kind else {
         return None;
     };
-    let label = egui::RichText::new("Copy").font(font_small());
-    let size = vec2(
-        crate::fit::text_width(ui, "Copy", font_small()) + 14.0,
-        font_small().size + 8.0,
-    );
-    let button = Rect::from_min_size(pos2(rect.right() - size.x - 4.0, rect.top() + 4.0), size);
-    let response = ui.put(button, egui::Button::new(label));
-    let response = response.on_hover_text("Copy the code");
-    response
+    copy_button(ui, rect.right_top() + vec2(-4.0, 4.0), "Copy the code")
         .clicked()
         .then(|| PreviewAction::Copy(text.clone()))
+}
+
+/// The *Copy* of a code block or a diagram, its top right corner at `top_right`: as wide as
+/// the button itself needs, its text and the theme's padding. A width of its own (the text and
+/// 14 points) was narrower than that, and the label broke in two, "Cop / y" (review
+/// 2026-11-18, B19).
+pub(super) fn copy_button(ui: &mut Ui, top_right: Pos2, tip: &str) -> egui::Response {
+    let size = copy_button_size(ui);
+    let rect = Rect::from_min_size(top_right - vec2(size.x, 0.0), size);
+    ui.put(
+        rect,
+        egui::Button::new(egui::RichText::new("Copy").font(font_small()))
+            .wrap_mode(egui::TextWrapMode::Extend),
+    )
+    .on_hover_text(tip)
+}
+
+/// The size [`copy_button`] takes.
+pub(super) fn copy_button_size(ui: &Ui) -> egui::Vec2 {
+    let text = ui
+        .painter()
+        .layout_no_wrap("Copy".to_string(), font_small(), Color32::WHITE)
+        .size();
+    let padding = ui.spacing().button_padding;
+    vec2(
+        (text.x + 2.0 * padding.x).ceil(),
+        (text.y + 2.0 * padding.y)
+            .max(ui.spacing().interact_size.y)
+            .ceil(),
+    )
 }
 
 /// An image of the repository: drawn once read, its alt text until then or if it can't be.

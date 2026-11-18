@@ -171,6 +171,12 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Show a Markdown file as it reads, with its links and images, or its source",
     },
     ShortcutDef {
+        keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),
+        action: "Scroll the Preview",
+        context: "Markdown preview",
+        description: "With the pointer over the preview, or after a click in it: a line, a screen, or the top and the end of the page",
+    },
+    ShortcutDef {
         keys: Keys::Text("Up  /  Down"),
         action: "Navigate Files / Lists / Commits",
         context: "Global / Inspector / Reflog",

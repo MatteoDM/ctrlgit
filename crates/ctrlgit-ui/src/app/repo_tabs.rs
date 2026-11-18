@@ -690,6 +690,8 @@ impl CtrlGitApp {
         self.compare_stream = compare_view::Stream::default();
         self.editor_file_path = None;
         self.editor_file_content = None;
+        // A file of a commit still being read is the repository left's (review 2026-11-18, M12).
+        self.editor_revision_read = None;
         self.editor_blame_result = None;
         self.diff_blame_result = None;
         self.sidebar_state.cached_tree = None;

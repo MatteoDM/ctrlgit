@@ -220,6 +220,7 @@ ctrlgit-app/
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Toggle Markdown Preview** | `Ctrl + Shift + V` | File view / Diff of a `.md` file |
 | **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview |
+| **Scroll the Preview** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Markdown preview, under the pointer or after a click in it |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
 | **Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run** | `P` / `R` / `E` / `S` / `F` / `C` / `D` / `X`, `Ctrl + ↑` / `Ctrl + ↓` to move | Rebase editor |

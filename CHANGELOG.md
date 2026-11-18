@@ -130,6 +130,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **The Markdown preview in use.** A wide table keeps its columns readable and scrolls sideways,
+  all its rows together (`Shift` and the wheel, a trackpad, the bar under its last row): it was
+  squeezed to a few letters a line, and at a small window its last columns could not be reached.
+  The preview scrolls with `↑` / `↓`, `Page Up` / `Page Down` and `Home` / `End` under the
+  pointer or after a click in it. *Preview* from the editor, blame or the file's history shows
+  it at the first click (it took two, and the palette called it on). A theme change or a zoom
+  step redraws its text at once, in the new colours and sharp (it kept the old theme's colours,
+  and after a zoom step with a wide window its text stayed blurred). The *Copy* of a code block
+  or a diagram no longer breaks into "Cop / y". A file of a commit opened in the preview, read
+  slowly, no longer shows up in the repository opened meanwhile.
 - ***Show History of Selected Lines* works in the diff of a file's history.** The entry was
   offered and did nothing, and *File: Show History of Selected Lines* in the palette asked to
   select lines; the lines are now those of the commit selected in the history.

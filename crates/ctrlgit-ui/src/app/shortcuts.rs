@@ -125,6 +125,8 @@ impl CtrlGitApp {
                 } else if (plain_down || plain_up)
                     && !typing
                     && !has_text_caret
+                    // The Markdown preview under the pointer, or clicked, scrolls with them.
+                    && !(self.markdown_preview_visible() && self.markdown.view.has_keys())
                     && !self.diff_history_active
                     && !self.editor_history_active
                     && (diff_open || self.inspector_hovered)

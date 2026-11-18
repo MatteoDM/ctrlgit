@@ -514,18 +514,7 @@ pub fn paint(
     if !ui.rect_contains_pointer(rect.expand(4.0)) {
         return None;
     }
-    let size = vec2(
-        crate::fit::text_width(ui, "Copy", font_small()) + 14.0,
-        font_small().size + 8.0,
-    );
-    let button = Rect::from_min_size(pos2(rect.right() - size.x, rect.top()), size);
-    let response = ui
-        .put(
-            button,
-            egui::Button::new(egui::RichText::new("Copy").font(font_small())),
-        )
-        .on_hover_text("Copy the diagram's source");
-    response
+    super::render::copy_button(ui, rect.right_top(), "Copy the diagram's source")
         .clicked()
         .then(|| PreviewAction::Copy(source.to_string()))
 }

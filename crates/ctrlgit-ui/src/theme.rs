@@ -1110,6 +1110,15 @@ pub fn lane_color(col: usize) -> Color32 {
     unpack(LANES[col % LANES.len()].load(Ordering::Relaxed))
 }
 
+/// How many times the colours were switched: what keeps colours baked into a layout (the
+/// Markdown preview's laid-out blocks) knows from it that they are another theme's.
+static THEME_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Changes whenever [`apply_theme`] switches the colours.
+pub fn theme_generation() -> u32 {
+    THEME_GENERATION.load(Ordering::Relaxed)
+}
+
 /// Switches every color to `colors`, egui's widgets included.
 pub fn apply_theme(ctx: &egui::Context, colors: &ThemeColors) {
     let palette = Palette::derive(colors);
@@ -1117,6 +1126,7 @@ pub fn apply_theme(ctx: &egui::Context, colors: &ThemeColors) {
     for (slot, lane) in LANES.iter().zip(palette.lanes) {
         slot.store(pack(lane), Ordering::Relaxed);
     }
+    THEME_GENERATION.fetch_add(1, Ordering::Relaxed);
     let visuals = palette.visuals();
     ctx.set_visuals_of(Theme::Dark, visuals.clone());
     ctx.set_visuals_of(Theme::Light, visuals);

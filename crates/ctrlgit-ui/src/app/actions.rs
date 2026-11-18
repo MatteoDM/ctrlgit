@@ -824,7 +824,7 @@ impl CtrlGitApp {
             sign_commits: self.inspector_state.gpg_sign,
             word_wrap: self.config.diff_word_wrap,
             markdown_file: repo.is_some() && self.markdown_preview_possible(),
-            markdown_preview: self.editor_preview && self.editor_shows_markdown(),
+            markdown_preview: self.markdown_preview_visible(),
             mermaid_diagrams: self.markdown.diagrams,
             file_shown: repo.is_some() && self.shown_file_path().is_some(),
             version_shown: repo.is_some() && self.shown_file_version().is_some(),
