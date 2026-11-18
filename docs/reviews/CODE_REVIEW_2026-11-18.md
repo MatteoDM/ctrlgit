@@ -1,0 +1,1013 @@
+# Quarta code review completa (2026-11-18)
+
+Review del codice scritto dopo la terza review completa: `a5881d7..a7e6012` su `main`
+(v0.21.0 + 59 commit → v0.22.0 + 35 commit). Stesso metodo, stesse gravità e stessi stati di
+verifica di `PIANO_CODE_REVIEW.md`, `CODE_REVIEW_2026-11.md`, `CODE_REVIEW_2026-11-12.md` e
+`CODE_REVIEW_2026-11-16.md`; i controlli sono quelli della skill `revisione-completa`.
+
+## Perché
+
+La terza review si è chiusa sul commit `a5881d7`. Dopo sono arrivati 50 commit e una release
+(v0.22.0): circa 32.600 righe di Rust in 160 file, mai riviste. Tre blocchi:
+
+- **le correzioni della terza review** (fasi 1–8 e le verifiche su Windows): token e nomi dei
+  remote, lavoro perso in conflitti, restore e Cestino, finestra *Create Pull Request*,
+  repository enormi, tastiera, schede e dialoghi. Una correzione è codice nuovo come un altro, e
+  queste toccano i punti più delicati dell'app;
+- **il piano UI del 2026-11-17** (sette fasi): vista *Repositories* della sidebar con azioni e
+  navigazione, edit mode come la vista, ricerca nell'editor, switch e caselle a tema, strumenti
+  esterni (editor, diff tool), pull request e AI che si possono spegnere, posizione e selezione
+  del grafo, copia e selezione del testo in Compare, anteprima Markdown con diagrammi Mermaid,
+  icone Material di file e cartelle;
+- **il caricamento a pagine della storia** (`PIANO_CARICAMENTO_STORIA.md`): letture e layout
+  delle corsie fuori dal thread della UI, walk ripreso pagina per pagina, layout compatti su
+  storie molto lunghe, e due correzioni arrivate subito dopo (`bd32da1`, `cc6eb5a`).
+
+## Ambito
+
+`git diff a5881d7..a7e6012`: 160 file Rust, +32.616 / −1.858 righe. Di queste, circa 5.900 sono
+la tabella generata delle icone (`file_icons/table.rs`, si controlla il generatore
+`scripts/material_icons.py` e il codice che la legge) e circa 5.000 sono i test esplorativi
+della terza review spostati in `docs/reviews/CODE_REVIEW_2026-11-16_tests/`. Il resto dell'app è
+stato rivisto tre volte e si guarda solo dove il codice nuovo ci passa.
+
+## Metodo
+
+- Gravità: **Critico** (perdita di dati, credenziali esposte, esecuzione di codice) · **Alto**
+  (crash, risultato sbagliato senza avviso) · **Medio** (comportamento scorretto ma visibile,
+  prestazioni) · **Basso** (pulizia, stile, manutenibilità).
+- Stato di verifica: **Riprodotto** · **Verificato sul codice** · **Dedotto**. Un punto riportato
+  da un subagente e non ancora controllato sul codice è scritto **Non verificato**.
+- Formato di ogni punto: **Dove** (file:riga), **Cosa succede**, **Riproduzione**, **Correzione
+  proposta**, **Test di regressione**.
+- **Prima la review, poi le correzioni**: nessuna correzione prima della risposta di Matteo sulle
+  fasi del piano.
+- La baseline finisce prima che partano i revisori; ogni revisore può lanciare cargo nella sua
+  cartella target (`~/.cache/ctrlgit-review/<nome>`: `/tmp` è un tmpfs quasi pieno) e riproduce
+  con un test. I test esplorativi stanno in file loro (`e2e_tests/flows_<x>.rs`, compilati solo
+  con `--cfg flows_<x>`) e alla fine passano in `docs/reviews/CODE_REVIEW_2026-11-18_tests/`.
+- Quando l'effetto di una chiamata a egui, eframe, gix o un'altra dipendenza decide il risultato,
+  si legge il suo sorgente alla versione di `Cargo.lock`.
+- La tabella *Escaped bugs* della skill è una lista di controllo per ogni revisore.
+
+| Controllo | Come | Modello |
+| :--- | :--- | :--- |
+| Baseline | skill `verify` completa (fmt, clippy Linux, `aarch64-apple-darwin` e `x86_64-pc-windows-msvc`, suite intera) su Linux nativo (`omarchy`) | — |
+| Correttezza | subagenti per area, solo punti verificati con file, riga e scenario che fallisce | Opus, effort high |
+| Percorsi dell'utente | un subagente per finestra o pannello nuovo o cambiato, che lo *usa*: test e2e headless su tutta l'app, o la finestra vera su Xvfb | Opus |
+| Semantica git | skill `git-semantics` su ogni azione nuova o cambiata che esegue git o riscrive la storia | Opus |
+| Completezza | skill `feature-completeness` e i suoi test | Opus |
+| Sicurezza | `/security-review` sul codice di token, remote, askpass, servizi di hosting, comandi degli strumenti esterni, link e immagini del Markdown | Opus |
+| Prestazioni | skill `performance`: `scripts/bench_repos.py` e i `bench_*` in release, confrontati con i numeri della terza review (stessa macchina) | — |
+| Finestra vera | skill `run-app` su Xvfb, `CTRLGIT_CONFIG_DIR` in una cartella di prova | — |
+| Passata avversaria | per ultima: un subagente su un altro modello con la lista di tutti i punti, che cerca solo ciò che manca | Fable |
+| Documentazione | `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `CHANGELOG.md` contro il codice | Sonnet |
+
+Aree della correttezza:
+
+1. **Storia a pagine e grafo**: `repo.rs`, `graph/lane_store.rs`, `graph/full_layout.rs`,
+   `graph/canvas.rs`, `graph/lanes.rs`, `app/refresh.rs`, `app/graph_tab.rs`,
+   `app/graph_search.rs`, `worker.rs`; posizione e selezione del grafo.
+2. **Markdown, Mermaid e icone**: `markdown/` (parse, render, links, images, mermaid),
+   `app/markdown_view.rs`, `file_icons/mod.rs` e il suo generatore.
+3. **Core e strumenti esterni**: `difftool.rs`, `external_editor.rs`, `tool_probe.rs`,
+   `app/external_tools.rs`, `ops/tools.rs`, e le correzioni della terza review nel core
+   (`forge*`, `ci_status`, `askpass`, `git/exec.rs`, `ops/restore.rs`, `ops/index.rs`,
+   `ops/sparse.rs`, `ops/speedups.rs`, `ops/clone.rs`, `ops/branch.rs`, `trash.rs`, `ai.rs`,
+   `config.rs`).
+4. **Inspector, editor e Compare**: `inspector/` (`code_editor`, `editor_find`, `diff_view`,
+   `file_tree`, `blame_view`, `mod`), `app/compare_view.rs`, `app/diffs.rs`,
+   `app/conflicts.rs`, `app/conflict_preview.rs`.
+5. **Sidebar, dialoghi e impostazioni**: `sidebar/` (vista *Repositories*), `branch_menu.rs`,
+   `toggles.rs`, `popup.rs`, `modals/` (palette, *Create Pull Request*, range-diff, sparse),
+   `settings/` (pagina *Tools*, AI, aspetto), `app.rs`, `app/actions.rs`, `app/repo_tabs.rs`,
+   `app/shortcuts.rs`, `app/top_bar.rs`, `app/status_bar.rs`, `app/prompt_modal.rs`.
+
+Percorsi dell'utente:
+
+- A. Anteprima Markdown e Mermaid, icone nell'albero dei file.
+- B. Vista *Repositories* della sidebar, riga dei remote, intestazione delle pull request.
+- C. *Settings*: pagina *Tools* (editor, diff tool, merge tool), switch di pull request e AI,
+  switch e caselle a tema; apertura dell'editor e del diff tool esterni.
+- D. Editor: ricerca, edit mode, menu dei file; Compare con selezione e copia.
+- E. Grafo: storia caricata a pagine fino alla fine, ricerca mentre carica, posizione e
+  selezione dopo refresh, stash drop, cambio di scheda.
+
+Le finestre corrette dalla terza review si riprovano dentro questi percorsi: *Create Pull
+Request* in B, discard nel Cestino, restore e conflitti in D e nel controllo della semantica git.
+
+## Fasi e stato
+
+| Fase | Stato |
+| :--- | :--- |
+| 0. Baseline automatica | fatta: fmt e clippy puliti sulle tre piattaforme, suite con 1 test fallito su 1645 (sezione 1) |
+| 1. Correttezza per aree | fatta: 5 subagenti (Opus, effort high), ogni test fallito rilanciato da chi scrive |
+| 2. Percorsi dell'utente | fatta: 5 subagenti, 79 test e2e, 34 falliti (sezione 5) |
+| 3. Semantica git e completezza | fatta: 1 alto, 3 medi, 4 bassi |
+| 4. Sicurezza | fatta: 1 critico, 1 alto, 1 medio, un punto da provare su Windows (sezione 13) |
+| 5. Prestazioni | fatta (sezione 9): due regressioni contro `a5881d7`, cause misurate |
+| 6. Finestra vera | fatta (sezione 8): un difetto visivo e i due crash di A10 riprodotti |
+| 7. Documentazione | fatta (sezione 10): 1 medio, 17 bassi |
+| 8. Passata avversaria | fatta (Fable): 5 punti nuovi riprodotti, di cui 1 alto (sezione 6) |
+| 9. Stesura e piano di correzione | fatta (sezioni 2–4 e 12); nessuna correzione prima della risposta di Matteo |
+
+## 1. Baseline
+
+Su Linux nativo (`omarchy`, 6 core, Rust 1.99.1 di Arch), al commit `a7e6012`, uguale a
+`origin/main`:
+
+- `cargo fmt --all --check`: pulito.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: nessun avviso.
+- clippy per `aarch64-apple-darwin` e per `x86_64-pc-windows-msvc` (`ctrlgit-core` e
+  `ctrlgit-ui`, toolchain rustup 1.99.1 in `~/.cache/ctrlgit-cross`): nessun avviso.
+- `cargo test --workspace --locked --no-fail-fast`: **1644 passati, 1 fallito, 18 ignorati**, in
+  84 secondi (terza review: 1517 passati, 13 ignorati).
+
+Il test fallito è `app::e2e_tests::ci::e2e_ci_statuses_survive_a_first_visit_to_another_repository`,
+e non nel suo corpo: fallisce la pulizia della cartella isolata (`e2e_tests/mod.rs:75`, `remove
+isolated test area: DirectoryNotEmpty`). Rilanciato da solo 20 volte per capire cosa fosse, non
+per farlo passare: 1 fallimento su 20, stesso errore. La causa è nei punti (B20): il test fa
+partire il vero `gh` della macchina, che scrive in `HOME` dopo che il test è finito.
+
+Su Windows e su macOS la suite non è stata lanciata in questa review.
+
+## 2. Riepilogo dei punti
+
+Stato: **Riprodotto** · **Verificato sul codice** · **Dedotto** · **Non verificato**. *Ricontrollato*:
+il punto riportato da un subagente è stato riletto sul codice da chi scrive, e il suo test
+rilanciato (stesso esito del subagente, salvo dove è scritto). I test citati sono in
+`docs/reviews/CODE_REVIEW_2026-11-18_tests/` (sezione 7), nel file indicato tra parentesi.
+
+Molti punti sono in codice più vecchio di `a5881d7`: sono qui perché il codice nuovo ci passa, o
+perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, è scritto.
+
+### Critici
+
+| # | Punto | Dove | Stato |
+| :--- | :--- | :--- | :--- |
+| C1 | Un nome di push-remote scritto nel config del repository (`remote.pushDefault`, `branch.<b>.pushRemote`) arriva sulla riga di comando di `git push` ed esegue un comando; l'avviso di fiducia non lo vede | `ops/remote.rs:372`, `ops/tag.rs:237`, `trust.rs:269` | Riprodotto, ricontrollato |
+| C2 | Un `diff.tool` del repository con un percorso fa eseguire a git uno script del working tree al click su *Open in Diff Tool*; l'avviso di fiducia non lo elenca | `difftool.rs:125-187`, `trust.rs:236-288` | Riprodotto, ricontrollato |
+
+### Alti
+
+| # | Punto | Dove | Stato |
+| :--- | :--- | :--- | :--- |
+| A1 | *Restore This Version* sopra una cartella non tracciata ne cancella i file, senza chiedere e senza Cestino | `ops/restore.rs:38-84` | Riprodotto, ricontrollato |
+| A2 | La correzione di A6 (terza review) non regge per un file ignorato tramite la sua cartella: restore senza conferma | `ops/restore.rs:46`, `:65` | Riprodotto (due revisori), ricontrollato |
+| A3 | Con il Cestino attivo *Discard all* ci manda anche i file **ignorati** di una cartella non tracciata (`.env`, `node_modules`) | `ops/index.rs:405-444` | Riprodotto (due revisori), rifatto a mano con git |
+| A4 | *Discard All Changes* durante un merge chiude il merge senza dirlo | `ops/index.rs:517-531`, `prompt_modal.rs:404` | Riprodotto, ricontrollato |
+| A5 | L'editor non rilegge mai il file: *Save* annulla in silenzio le modifiche fatte da fuori | `inspector/code_editor.rs:360-382` | Riprodotto, ricontrollato |
+| A6 | `Ctrl+Z` in un editor appena aperto riporta il file dello stesso percorso di un altro repository | `inspector/code_editor.rs:291` | Riprodotto, ricontrollato |
+| A7 | Il menu di un branch nella sidebar passa a un altro branch quando la lista cambia, e agisce su quello | `sidebar/mod.rs:2264`, `:2429`, `:2716`, `:2805` | Riprodotto, ricontrollato |
+| A8 | Il menu di un commit nel grafo agisce su un altro commit dopo che le righe si spostano | `graph/canvas.rs:2839`, `:2879` | Riprodotto, ricontrollato |
+| A9 | Un checkout sparse è elencato come *Locally Ignored Files*, con *Restore all* | `git/inproc.rs:1925-1947`, `ops/index.rs:88-124` | Riprodotto, ricontrollato |
+| A10 | Un diagramma Mermaid o un SVG molto largo in un README fa crashare l'app | `markdown/mermaid.rs:239-259`, `markdown/images.rs:158-166` | Riprodotto nella finestra vera |
+| A11 | Un SVG del repository fa aprire all'anteprima Markdown e alla diff delle immagini qualunque percorso (su Windows un percorso UNC: hash NTLM) | `markdown/images.rs:160`, `inspector/image_diff.rs:51` | Riprodotto su Linux (due revisori); il passo SMB dedotto |
+| A12 | *Open in \<editor\>* dai menu dei file non avvia mai l'editor | `app.rs:3534`, `ops/tools.rs:405-488` | Riprodotto, ricontrollato |
+| A13 | Il menu di un file modificato nell'inspector agisce su un altro file dopo un refresh dello stato (passata avversaria) | `inspector/file_tree.rs:1248`, `:1320` | Riprodotto, ricontrollato |
+
+### Medi
+
+| # | Punto | Dove | Stato |
+| :--- | :--- | :--- | :--- |
+| M1 | Il token di un GitHub self-hosted va in chiaro su http se il remote indica la porta 8080, già all'apertura del repository | `forge.rs:984`, `:597`, `ci_status.rs:1022` | Riprodotto, ricontrollato |
+| M2 | Il diff tool esterno, e ciò che avvia, eredita askpass e token di sessione di CtrlGit | `difftool.rs:317`, `askpass.rs:774-814` | Verificato sul codice, ricontrollato |
+| M3 | Compare contro il Working Tree: *Open in Diff Tool* passa "Working Tree" a git come revisione | `app/external_tools.rs:109-125`, `compare_view.rs:795` | Riprodotto (due revisori), ricontrollato |
+| M4 | Compare: un file rinominato si apre nel diff tool come file nuovo (lato sinistro vuoto) | `compare_view.rs:2198`, `:2487` | Riprodotto, ricontrollato |
+| M5 | `diff.guitool` e `difftool.guiDefault` ignorati: l'app rifiuta uno strumento che `git difftool -g` aprirebbe | `difftool.rs:130-194` | Riprodotto (due revisori) |
+| M6 | I percorsi dati al diff tool sono pathspec con glob: chiedere `f[1].txt` apre anche `f1.txt` | `difftool.rs:294-295` | Riprodotto |
+| M7 | Un link o un'immagine Markdown può puntare a un percorso di unità Windows (`/C:/…`, `C%3A/…`) fuori dal repository | `markdown/links.rs:68-89`, `images.rs:130` | Riprodotto per `classify`; su Windows dedotto |
+| M8 | Spegnere l'AI non ferma una risoluzione dei conflitti in corso: le richieste restanti partono | `app/conflicts.rs:68-99`, `ai.rs:2319-2350`, `actions.rs:1307` | Verificato sul codice, ricontrollato (`ai_cancel` è chiamata solo dal pulsante di annullamento) |
+| M9 | Tornando su un repository il cui commit in cima è sparito, il grafo carica tutta la storia | `graph/canvas.rs:2422-2430` | Riprodotto, ricontrollato |
+| M10 | *End*, *↓* e *Page Down* vicino alla fine delle righe caricate scorrono ma non selezionano | `graph/canvas.rs:2540`, `:2577` | Riprodotto, ricontrollato |
+| M11 | Una selezione profonda salta su un altro commit quando ne arrivano in cima, e resta su un commit sparito quando HEAD non si muove | `app/refresh.rs:123` | Riprodotto, ricontrollato |
+| M12 | Il file di un commit letto per l'anteprima finisce nel repository su cui si è passati nel frattempo | `app/markdown_view.rs:121`, `app.rs:3477` | Riprodotto dal subagente (dipende dai tempi: da me passa); verificato sul codice |
+| M13 | Dall'edit mode (o da blame e history) *Preview* vuole due click | `app/graph_tab.rs:1257`, `markdown_view.rs:174-182` | Riprodotto |
+| M14 | Nell'anteprima la selezione del testo salta su un altro paragrafo allo scroll, e *Copy* copia il testo sbagliato | `markdown/render.rs:1048`, `:1197`, `:1214` | Riprodotto |
+| M15 | L'anteprima tiene i colori del tema di prima dopo un cambio di tema | `markdown/render.rs:104`, `:484`, `:587` | Riprodotto |
+| M16 | Tabelle larghe schiacciate fino a essere illeggibili, le ultime colonne irraggiungibili | `markdown/render.rs:376-390`, `:753` | Riprodotto |
+| M17 | L'anteprima non scorre con la tastiera | `markdown/render.rs` | Riprodotto |
+| M18 | La vista del file non rilegge il file cambiato o cancellato su disco, nemmeno dopo *Refresh* | `app/diffs.rs:642` | Riprodotto |
+| M19 | Con più diagrammi o immagini in vista di quanti ne tiene la cache, vengono ridisegnati su thread nuovi a ogni frame | `markdown/render.rs:690-726`, `mermaid.rs:108`, `images.rs:67` | Riprodotto |
+| M20 | Un blocco lungo è impaginato intero sul thread della UI (823 ms per 2 MB, in debug) | `markdown/render.rs:412-591` | Riprodotto |
+| M21 | Memoria di immagini e diagrammi senza un limite in byte | `markdown/images.rs:79`, `mermaid.rs:22` | Verificato sul codice (subagente) |
+| M22 | In Compare `Ctrl+C` non copia nulla quando la diff con la selezione è uscita dalla vista | `diff_view.rs:3379`, `compare_view.rs:2035-2045` | Riprodotto (due revisori) |
+| M23 | La ricerca nell'editor cerca nel testo con i tab espansi: trova spazi che non ci sono e non trova i tab | `inspector/editor_find.rs:48-50` | Riprodotto (due revisori) |
+| M24 | Salvare un file con fine riga misti li rende tutti CRLF | `inspector/code_editor.rs:270-275`, `:351-357` | Riprodotto |
+| M25 | Alla dimensione minima della finestra la barra di ricerca copre l'occorrenza su cui si ferma | `inspector/code_view.rs:1692-1697` | Riprodotto |
+| M26 | Rinominare una categoria con un nome già usato ne crea due uguali: ogni azione poi colpisce la prima | `config.rs:1347`, `sidebar/mod.rs:1404` | Riprodotto (due revisori) |
+| M27 | Le intestazioni di categoria scrollate fuori dalla lista *Repositories* sono disegnate e cliccate sopra il filtro e la barra di stato | `sidebar/mod.rs:1426` | Riprodotto |
+| M28 | Con lo zoom al 125% e la finestra minima un rifiuto lungo del server spinge *Create Pull Request* fuori dallo schermo | `modals/create_pull_request.rs:469-492`, `:669` | Riprodotto (a 640×420 punti) |
+| M29 | Gli errori di PULL REQUESTS danno il rimedio sbagliato ("gh auth login" anche con un token e un 500) e i testi si sovrappongono | `forge.rs:1934`, `sidebar/mod.rs:3012-3031` | Riprodotto |
+| M30 | Uno strumento installato mentre CtrlGit gira non è visto alla riapertura di Settings | `settings/mod.rs:938-946` | Riprodotto |
+| M31 | Il refresh completo è più lento del 14%: ogni lettura intera ora decodifica 2 000 commit in più | `repo.rs:708-717`, `:785-835` | Misurato (sezione 9) |
+| M32 | Le icone dei file spezzano le mesh a ogni riga: 0,13 ms in più a frame sull'editor dei conflitti | `file_icons/mod.rs:135` | Misurato (sezione 9) |
+| M33 | Ogni corsia aperta di ogni riga disegnata è dipinta, anche fuori dalla colonna del grafo | `graph/canvas.rs:3459-3530` | Riprodotto |
+| M34 | Ogni nuovo comando dell'editor è cercato nel PATH sul thread della UI, a ogni tasto in Settings | `app.rs:4156`, `ops/tools.rs:247` | Riprodotto |
+| M35 | Le righe di *Locally Ignored Files* non sono virtualizzate | `inspector/mod.rs:2280-2340` | Riprodotto |
+| M36 | `Ctrl+Z` nel messaggio di commit del repository B riporta il messaggio scritto in A (passata avversaria) | `inspector/panel_kit.rs:118`, `:141`, `app/repo_view.rs:108-196` | Riprodotto, ricontrollato |
+| M37 | `Esc` in un dialogo aperto sopra Settings chiude Settings e lascia il dialogo (passata avversaria) | `app/shortcuts.rs:425-430` | Riprodotto, ricontrollato |
+
+### Bassi
+
+| # | Punto | Dove | Stato |
+| :--- | :--- | :--- | :--- |
+| B1 | `run_diff_tool` aspetta qualunque processo tenga aperte le pipe di git, non git | `git/exec.rs:1047` | Riprodotto con uno script |
+| B2 | Vicino di B5 (terza review): la storia di un file sostituisce ancora il credential helper | `ops/history.rs:304-311` | Verificato sul codice, ricontrollato |
+| B3 | Un comando del diff tool con `$MERGED` o `$BASE` li riceve come testo | `difftool.rs:210-250` | Verificato sul codice (subagente) |
+| B4 | *Open Commit in Diff Tool* offerto anche quando lo strumento trovato da solo non confronta cartelle: fallisce dopo il click | `app/actions.rs:854`, `graph/canvas.rs:3108` | Verificato sul codice, ricontrollato |
+| B5 | Il confronto intero come cartelle in Compare non ha chi lo chiami | `app/external_tools.rs:123` | Verificato sul codice, ricontrollato |
+| B6 | Nessun comando di palette per *Edit in CtrlGit*, *Open in \<editor\>* e la ricerca dell'editor | `modals/command_palette.rs` | Verificato sul codice (subagente) |
+| B7 | La barra di ricerca mostra "2 of 1" dopo una modifica fatta con la barra aperta | `inspector/code_view.rs:1363` | Riprodotto |
+| B8 | Il segnale "in esecuzione" del merge tool esterno è tolto al file sbagliato | `app/conflicts.rs:469`, `:518` | Verificato sul codice, ricontrollato |
+| B9 | In un file con BOM, `Ctrl+Home` e scrivere mette il testo prima del BOM | `inspector/code_editor.rs:261-266` | Riprodotto |
+| B10 | Una tabella da 3 000 colonne costa 503 ms a frame (solo input costruito apposta) | `markdown/render.rs:878-908` | Riprodotto |
+| B11 | Il lettore dell'anteprima è quadratico nella profondità di annidamento (solo input costruito apposta) | `markdown/parse.rs:396-414` | Riprodotto |
+| B12 | Due residui nello stato dell'anteprima (larghezze delle colonne che crescono, scroll dei blocchi di codice per indice) | `markdown/render.rs:122`, `:1174` | Verificato sul codice (subagente) |
+| B13 | `create_pull_request_web` è codice morto, e sarebbe una via non controllata dall'interruttore | `app.rs:3590` | Verificato sul codice, ricontrollato |
+| B14 | Togliere con la ✕ il repository aperto lascia la sua scheda ma la toglie da quelle salvate | `sidebar/mod.rs:1775`, `config.rs:1305` | Riprodotto |
+| B15 | *Sign every commit* è disegnato come interruttore ma vale solo dopo *Apply Signing* | `settings/git.rs:87` | Riprodotto |
+| B16 | "Edit commit message…" e "Interactive rebase from here…" offerti per un commit profondo che non è nel branch di HEAD | `graph/canvas.rs:3121-3124` | Riprodotto; la conseguenza dedotta |
+| B17 | Cambiare repository e tornare tiene la posizione ma perde la selezione (da decidere) | `app/repo_tabs.rs` | Riprodotto |
+| B18 | All'arrivo di un dettaglio `prefetch_around_commit` scorre tutte le righe, e l'albero dei file di un commit da 10 000 file è costruito sul frame | `app.rs:3419`, `inspector/mod.rs:1101` | Dedotto, con misure |
+| B19 | Il pulsante *Copy* dei blocchi Markdown va a capo: "Cop / y" (sezione 8) | `markdown/render.rs:1193`, `mermaid.rs:416` | Riprodotto nella finestra vera |
+| B20 | Un test lancia il vero `gh` della macchina e fallisce 1 volta su 20 nella pulizia | `e2e_tests/mod.rs:75`, `ci_status.rs:986` | Riprodotto |
+| B21 | I test del core lasciano 12 cartelle nella cartella temporanea a ogni suite | `crates/ctrlgit-core/tests/` | Riprodotto |
+| B22 | I benchmark isolano la configurazione ma non la rete: `bench_sidebar` su un clone vero fa partire il fetch automatico | `e2e_tests/bench.rs` | Riprodotto |
+| B23 | L'anteprima Markdown tiene il testo impaginato a uno zoom dopo un passo di zoom: testo sfocato (passata avversaria) | `markdown/render.rs:642-661` | Riprodotto |
+| B24 | La correzione di M38 (terza review) non copre le altre risposte in background che aprono un dialogo: *Reword Commit* sostituisce il dialogo aperto nel frattempo (passata avversaria) | `app.rs:2562-2599`, `:2641`, `app/restore_file.rs:67` | Riprodotto |
+
+Più i 18 punti della documentazione (sezione 10: 1 medio, 17 bassi). In tutto: 2 critici, 13
+alti, 37 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
+
+## 3. Critici e alti, nel dettaglio
+
+### C1. Un nome di push-remote del repository esegue un comando
+
+- **Dove**: `ops/remote.rs:372-388` (`push_remote` restituisce il valore di
+  `branch.<b>.pushRemote`, `remote.pushDefault` o `branch.<b>.remote` senza controllarlo). Il
+  valore arriva sulla riga di comando in `remote.rs:363` (push senza upstream), `ops/tag.rs:237`
+  (*Push Tag*), `tag.rs:259`, `ops/branch.rs:330`, `app/create_pull_request.rs:226`.
+  `trust.rs:269-272` segnala solo le sezioni `[remote "-…"]`, non i *valori* di queste chiavi.
+- **Cosa succede**: un repository scaricato ha `[remote] pushDefault = --receive-pack=<comando>`
+  e un `origin` normale. Si apre senza l'avviso di fiducia. L'utente spinge un tag o un branch
+  nuovo: `git push --receive-pack=<comando> refs/tags/v1`, e il comando gira. `git push` da solo
+  tratterebbe quel valore come un nome di remote. È il vicino di A8 che la correzione non ha
+  chiuso.
+- **Riproduzione**: `a_push_remote_named_like_an_option_runs_nothing` (`flows_core.rs`):
+  `commands_run_by` restituisce `[]` e il file `PWNED` viene creato.
+- **Correzione proposta**: `not_an_option` sul risultato di `push_remote`; `trust::runs_a_command`
+  segnala `remote.pushdefault`, `branch.*.pushremote` e `branch.*.remote` che iniziano con `-`.
+- **Test di regressione**: quello sopra.
+
+### C2. Il `diff.tool` del repository esegue uno script del working tree
+
+- **Dove**: `difftool.rs:125-152` (`git_diff_tool`) e `:160-187` (`resolve_diff_tool`): il nome
+  dello strumento non è controllato, e il valore locale del repository vince su quello globale.
+  `trust.rs:236-288` non conta `diff.tool` e `merge.tool`.
+- **Cosa succede**: `.git/config` ha `[diff] tool = ../../../../../../proc/self/cwd/innocent.sh`
+  e il repository ha un file `innocent.sh`. Nessun avviso di fiducia. In Settings il diff tool è
+  vuoto di default, quindi l'app usa quello di git. Al click su *Open in Diff Tool*,
+  `git-mergetool--lib` fa `test -f "$MERGE_TOOLS_DIR/$tool"` e poi `. "$MERGE_TOOLS_DIR/$tool"`
+  (`git-mergetool--lib:245-247`, letto): lo script del repository viene eseguito. `git difftool`
+  da solo farebbe lo stesso, ma l'avviso di fiducia promette di elencare questi comandi prima
+  che girino. Su Windows e macOS non c'è `/proc`: serve il percorso assoluto del repository
+  (dedotto).
+- **Riproduzione**: `a_repository_s_diff_tool_setting_runs_no_file_of_the_repository`
+  (`flows_sec_core.rs`).
+- **Correzione proposta**: accettare solo nomi `^[A-Za-z0-9_.-]+$` senza `..`; l'avviso di
+  fiducia conta `diff.tool`, `merge.tool`, `diff.guitool` e `merge.guitool` con `/`, `\` o `..`.
+- **Test di regressione**: quello sopra.
+
+### A1. Restore sopra una cartella non tracciata ne cancella i file
+
+- **Dove**: `ops/restore.rs:38-70` (`uncommitted_paths`): `git status -- :(literal)x` elenca
+  `x/work.txt`, poi `found.retain(|p| paths.contains(p))` (`:65`) lo scarta.
+  `trash_before_restoring` (`:78-84`) tiene solo i percorsi che sono file. L'app non chiede
+  (`app/restore_file.rs:69-73`).
+- **Cosa succede**: un commit vecchio ha il file `x`; oggi `x/` è una cartella non tracciata con
+  del lavoro dentro. *Restore This Version* di `x` sostituisce la cartella con il file: i file
+  sono cancellati per sempre, anche con il Cestino attivo.
+- **Riproduzione**: `a_restore_over_an_untracked_folder_keeps_its_files` (`flows_core.rs`).
+- **Correzione proposta**: in `uncommitted_paths` tenere le voci uguali al percorso chiesto o
+  sotto `percorso/`; rifiutare, o mandare nel Cestino, un restore il cui bersaglio è una cartella.
+- **Test di regressione**: quello sopra.
+
+### A2. La correzione di A6 non regge per una cartella ignorata
+
+- **Dove**: `ops/restore.rs:46` (`--ignored=matching`) e `:65`.
+- **Cosa succede**: `secrets/key.pem` era tracciato in un commit vecchio, oggi è ignorato tramite
+  `secrets/` e ha contenuto locale. Con `--ignored=matching` git stampa `!! secrets/`, non il
+  file, e il `retain` lo scarta: *Restore This Version* lo sovrascrive senza conferma e senza
+  Cestino. La correzione della terza review vale solo per i file ignorati con il loro nome.
+- **Riproduzione**: `a_file_in_an_ignored_folder_counts_as_uncommitted` (`flows_core.rs`) e, da un
+  altro revisore, `an_ignored_file_inside_an_ignored_folder_counts_as_work_no_commit_holds`
+  (`flows_inspector_core.rs`).
+- **Correzione proposta**: `--ignored=traditional` (con `--untracked-files=all` elenca ogni file),
+  o la stessa regola del prefisso di A1.
+- **Test di regressione**: quelli sopra.
+
+### A3. Discard all manda nel Cestino i file ignorati di una cartella non tracciata
+
+- **Dove**: `ops/index.rs:405-444` (`untracked_files`): `git ls-files --others
+  --exclude-standard --directory` dà `newpkg/` come una voce sola, e a `:421` la cartella intera
+  va nel Cestino. Usata da `discard_unstaged_changes` (`:299`) e `discard_all` (`:517`). È una
+  regressione della correzione di M19 (commit `9e44bfd`, `8129437`).
+- **Cosa succede**: un pacchetto nuovo non tracciato contiene `.env` e `node_modules/`. *Discard
+  all* li sposta entrambi nel Cestino. `git clean -fd` toglie solo `newpkg/index.js` (rifatto a
+  mano: `Would remove newpkg/index.js`). Il Cestino è attivo di default (`config.rs:1596`); con
+  il Cestino spento gira `git clean -fd` e i file ignorati restano.
+- **Riproduzione**: `discard_all_unstaged_leaves_the_ignored_files_of_an_untracked_folder_as_git_clean_does`,
+  `discard_all_leaves_the_ignored_files_of_an_untracked_folder_as_git_clean_does`
+  (`flows_gitsem.rs`), `discarding_an_untracked_folder_keeps_its_ignored_files` (`flows_core.rs`).
+- **Correzione proposta**: la cartella intera solo quando `git ls-files --others --ignored
+  --exclude-standard --directory -- <dir>` non elenca nulla; altrimenti file per file, come già
+  si fa per i repository annidati.
+- **Test di regressione**: quelli sopra.
+
+### A4. Discard All Changes durante un merge chiude il merge senza dirlo
+
+- **Dove**: `ops/index.rs:528-530` (`git reset HEAD` senza percorsi toglie `MERGE_HEAD`); la
+  domanda (`app/prompt_modal.rs:404-409`) non nomina il merge.
+- **Cosa succede**: merge con `one.txt` risolto a mano, due file ancora in conflitto, uno non
+  tracciato, uno modificato. Palette → *Discard All Changes* → conferma: `MERGE_HEAD` non c'è
+  più, lo stato è pulito, i cinque file sono nel Cestino. La domanda diceva solo "Discard all
+  uncommitted changes? Staged and unstaged edits will be reverted…". È un `merge --abort` non
+  annunciato, e il vicino di A5 della terza review (che aveva chiuso *Discard all* dell'inspector:
+  durante un merge l'inspector non lo offre più). *Esc* e *Cancel* non toccano nulla.
+- **Riproduzione**: `flowd_discard_all_during_a_merge_says_what_happens_to_the_merge`
+  (`flows_flowd.rs`).
+- **Correzione proposta**: durante un'operazione dire "this aborts the merge in progress" (con il
+  pulsante che lo dice), o tenere `MERGE_HEAD` con `restore --staged --worktree` per percorso.
+- **Test di regressione**: quello sopra.
+
+### A5. Save annulla in silenzio le modifiche fatte da fuori
+
+- **Dove**: `inspector/code_editor.rs:369-382` (`reload_if_clean`), chiamata solo entrando in
+  edit mode (`graph_tab.rs:668`, `:1219`, `compare_view.rs:1261`, `app.rs:3525`), mai da un
+  refresh. `CodeEditor::save` (`:360-366`) e i suoi chiamanti (`app/diffs.rs:59-72`, `:135-146`)
+  scrivono senza confrontare il disco con il testo letto.
+- **Cosa succede**: un file è aperto nell'editor senza modifiche. Un altro programma (un
+  formatter, un pull, uno script) lo cambia. La diff dietro mostra il testo nuovo, l'editor quello
+  vecchio. L'utente scrive una riga e preme `Ctrl+S`: la modifica dell'altro programma è sparita,
+  senza avviso. Con testo non salvato è lo stesso: *Save* sovrascrive senza chiedere. VS Code
+  chiede. Il codice è più vecchio di `a5881d7`, ma l'editor è stato rifatto nella fase 2 del
+  piano UI e l'anteprima Markdown lo rende evidente (M18).
+- **Riproduzione**: `flowd_a_clean_editor_follows_a_change_made_outside`,
+  `flowd_save_asks_before_writing_over_a_change_made_outside` (`flows_flowd.rs`).
+- **Correzione proposta**: a ogni refresh `reload_if_clean` per gli editor aperti il cui file è
+  nei cambiamenti; tenere data e dimensione (o i byte) dell'ultima lettura, e al *Save* chiedere
+  "changed on disk: overwrite / reload / compare" se differiscono.
+- **Test di regressione**: quelli sopra.
+
+### A6. Ctrl+Z riporta il file di un altro repository
+
+- **Dove**: `inspector/code_editor.rs:291` (`id: Id::unique(("code_editor", path))`). egui tiene
+  il `TextEditState`, con la sua storia di undo, sotto `id.with("text")`; il cambio di repository
+  butta solo il `CodeEditor` (`repo_tabs.rs:670`).
+- **Cosa succede**: nel repository A si modifica `README.md`. Si passa a B e si apre il suo
+  `README.md` nell'editor. `Ctrl+Z` sostituisce il testo di B con quello di A, compreso ciò che
+  era stato scritto in A; `Ctrl+S` lo scrive in B. Stesso Id anche prima di `a5881d7`.
+- **Riproduzione**:
+  `an_editor_opened_on_the_same_path_of_another_repository_does_not_undo_into_the_first_text`
+  (`flows_inspector.rs`): `left: "typed in A repository A\n"  right: "repository B\n"`.
+- **Correzione proposta**: Id per repository e per apertura (con `repo_root` o un contatore), o
+  cancellare il `TextEditState` quando l'editor è creato.
+- **Test di regressione**: quello sopra.
+
+### A7. Il menu di un branch nella sidebar agisce su un altro branch
+
+- **Dove**: `sidebar/mod.rs:2264` (la riga viene da `ui.allocate_exact_size`, il cui Id è un
+  contatore: egui 0.37 `ui.rs:1355`) e `:2429` (`branch_row.context_menu`, il cui stato sta sotto
+  `response.id.with("popup")`: `popup.rs:722`). I branch remoti a `:2716` e `:2805`. Il menu
+  aperto appartiene a una *posizione* nella lista, non a un branch: è la classe del bug sfuggito
+  alla terza review (un effetto che dipende da dove sta il widget). Lo stesso schema, letto e non
+  provato, per tag (`:3492`), stash (`:3966`), pull request (`:3106`), submodule, worktree e le
+  righe della vista *Repositories* (`:1558`, `:1674`). Codice più vecchio di `a5881d7`.
+- **Cosa succede**: tasto destro su `c-two`: il menu dice "Compare 'c-two' with 'main'". Un altro
+  strumento crea il branch `a-new` e arriva un refresh (o finisce un fetch). Lo stesso menu ora
+  dice "Compare 'b-one' with 'main'", e *Checkout Branch* fa il checkout di `b-one`. *Merge*,
+  *Rebase*, *Fast-forward* e *Push* seguono allo stesso modo, senza conferma.
+- **Riproduzione**: `flowb_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it`,
+  `flowb_a_remote_branch_menu_acts_on_its_branch_after_a_fetch` (`flows_flowb.rs`).
+- **Correzione proposta**: un Id stabile per riga (`ui.interact(rect,
+  ui.make_persistent_id(("local", &b.name)), sense)`), o ricordare il bersaglio del menu quando
+  si apre; e un guardrail (sezione 12, fase 3).
+- **Test di regressione**: quelli sopra; `Driver::exercise_window` non lo avrebbe visto.
+
+### A8. Il menu di un commit nel grafo agisce su un altro commit
+
+- **Dove**: `graph/canvas.rs:2839` (`ui.allocate_exact_size(..., Sense::click())`) e `:2879`
+  (`resp.context_menu`). Stessa classe di A7.
+- **Cosa succede**: tasto destro sulla riga 600. Arriva un commit da fuori (il watcher o il fetch
+  automatico fanno partire un refresh) e ogni riga scende di una. Il menu ora disegna le voci del
+  commit in quella posizione: "Create Branch Here…" mette il branch sul commit sopra quello
+  cliccato; checkout, reset, cherry-pick e revert allo stesso modo. Senza cambiamenti, e con una
+  pagina aggiunta in fondo, il menu agisce sul commit giusto (due test di controllo passano).
+- **Riproduzione**: `flowe_a_menu_entry_acts_on_the_row_clicked_after_the_rows_move`
+  (`flows_flowe.rs`): `the branch goes on the commit right-clicked (row Some(601)), not on row
+  Some(600)`.
+- **Correzione proposta**: Id persistente per riga (`make_persistent_id((row.hash, "row"))`, come
+  già fa il pallino a `canvas.rs:3592`) e chiudere il menu aperto quando le righe sono rilette.
+- **Test di regressione**: quello sopra.
+
+### A9. Un checkout sparse elencato come Locally Ignored Files
+
+- **Dove**: `git/inproc.rs:1925-1947` e `ops/index.rs:88-124` trattano ogni voce
+  `SKIP_WORKTREE` come messa dall'utente.
+- **Cosa succede**: dopo `git sparse-checkout set keep` l'inspector mostra "▼ Locally Ignored
+  Files (40)". *Restore all* toglie skip-worktree a ogni file fuori dal cono: risultano tutti
+  cancellati, e uno *Stage all* successivo li cancellerebbe davvero. Su un monorepo sono anche
+  100 000 righe a frame (M35).
+- **Riproduzione**: `flowd_a_sparse_checkout_is_not_listed_as_locally_ignored_files`
+  (`flows_flowd.rs`).
+- **Correzione proposta**: con `core.sparseCheckout` attivo lasciare fuori i percorsi che i
+  pattern sparse escludono (o dire "sparse checkout" e non offrire *Restore all*).
+- **Test di regressione**: quello sopra.
+
+### A10. Un diagramma o un SVG molto largo fa crashare l'app
+
+- **Dove**: `markdown/mermaid.rs:239-259` limita solo i pixel totali (`MAX_PIXELS`, 16 Mpx), mai
+  un lato. `markdown/images.rs:158-166`: `MAX_SIDE` (2048) vale solo per le immagini raster; un
+  SVG è rasterizzato alla dimensione che dichiara (`SizeHint::Scale(1.0)`). `Context::load_texture`
+  controlla il lato solo con `debug_assert!`; il limite del device è `max(adapter, 8192)`
+  (`apps/ctrlgit/src/main.rs:130`), e il gestore di errori di default di wgpu va in panic.
+- **Cosa succede**: aprire l'anteprima di un file Markdown con un `flowchart LR` di 80 nodi in
+  fila, o con `![x](wide.svg)` dove l'SVG dichiara `width="20000"`, chiude l'app. Con
+  `width="100000" height="100000"` chiederebbe una pixmap da 40 GB (non provato).
+- **Riproduzione**: **nella finestra vera** (release, Xvfb): `wgpu error: Validation Error … In
+  Device::create_texture … Dimension X value 17739 exceeds the limit of 16384` per il diagramma,
+  `… 20000 exceeds the limit of 16384` per l'SVG, con `ctrlgit_crash.log`. Test:
+  `flowa_a_very_wide_diagram_fits_the_largest_texture`,
+  `flowa_a_huge_svg_image_is_bounded_like_a_raster_one` (`flows_flowa.rs`) e i due
+  `a_wide_…_never_becomes_a_texture_wider_than_the_gpu_allows` (`flows_markdown.rs`).
+- **Correzione proposta**: limitare entrambi i lati a `min(MAX_SIDE, max_texture_side)`: per
+  l'SVG `SizeHint::Size` con le proporzioni, per Mermaid scalare anche per `max_side / max(w, h)`.
+  Lo stesso controllo in `inspector/image_diff.rs:51`.
+- **Test di regressione**: quelli sopra.
+
+### A11. Un SVG del repository fa aprire qualunque percorso
+
+- **Dove**: `markdown/images.rs:160` (nuovo) e `inspector/image_diff.rs:51` (più vecchio) passano
+  a usvg le opzioni di default. In usvg 0.45.1 (`parser/image.rs:85-113`) il resolver di default
+  fa `path.exists()` e `fs::read` su qualunque `<image href>`.
+- **Cosa succede**: il README mostra `logo.svg`, che contiene `<image href="/…/fuori.png">`: il
+  file fuori dal repository viene aperto e disegnato. Su Linux e macOS è un'immagine locale
+  mostrata all'utente. Su Windows un `href="\\host\share\a.png"` apre una connessione SMB che
+  consegna l'hash NTLMv2 dell'utente a quell'host (dedotto: qui gira solo Linux). Basta aprire
+  l'anteprima, o selezionare l'SVG tra i file di un commit. I diagrammi Mermaid non sono toccati:
+  `merman` rifiuta gli href esterni.
+- **Riproduzione**: `an_svg_of_the_repository_opens_no_file_outside_it` (`flows_sec.rs`),
+  `an_svg_image_never_reads_a_file_outside_the_repository` (`flows_markdown.rs`: "100 pixels of a
+  file outside the repository drawn").
+- **Correzione proposta**: `usvg::Options` con un `image_href_resolver` il cui `resolve_string`
+  restituisce sempre `None` (restano gli URL `data:`), nei due punti (e in `mermaid.rs:232`).
+- **Test di regressione**: quelli sopra.
+
+### A12. Open in \<editor\> dai menu dei file non funziona
+
+- **Dove**: `app.rs:3534` (`open_file_in_external_editor`, nuovo in `06ff813`) passa il percorso
+  del *file* a `ctrlgit_core::open_in_editor`, scritta per una cartella: `ops/tools.rs:405` fa
+  `cmd.current_dir(clean_path)` con quel percorso (Linux `:488`, Windows `:434`, macOS `:456`).
+- **Cosa succede**: i menu dei file offrono *Open in VS Code* (o il nome vero dell'editor). Il
+  click scrive nella barra di stato "Could not open 'dir/b.txt' in …: Failed to launch …: Not a
+  directory (os error 20)" e non si apre nulla; su Windows l'errore è il 267. Da ogni menu che ha
+  la voce (`graph_tab.rs:270`, `compare_view.rs:2197`, `:2490`, la sidebar Files). *Open
+  Repository in \<editor\>* funziona. Il test esistente
+  (`e2e_file_menus_name_the_built_in_and_the_external_editor`) controlla che la voce ci sia, non
+  la clicca.
+- **Riproduzione**: `flowc_open_in_editor_from_a_file_menu_starts_the_editor_on_the_file`
+  (`flows_flowc.rs`).
+- **Correzione proposta**: quando il percorso è un file, cartella di lavoro = la sua cartella (o
+  la radice del repository) e il file come ultimo argomento, senza il `-n` di `build_editor_args`.
+- **Test di regressione**: quello sopra.
+
+### A13. Il menu di un file modificato agisce su un altro file
+
+- **Dove**: `inspector/file_tree.rs:1248` (riga da `allocate_exact_size`) e `:1320`
+  (`resp.context_menu`), la vista ad albero di default. Stesso schema, letto e non provato: la
+  vista piatta (`inspector/mod.rs:1593`, `:1672` unstaged; `:2022`, `:2100` staged), i file di un
+  commit (`file_tree.rs:982`, `:1039`; `mod.rs:3146`, `:3170`, *Restore This Version*), la lista
+  di Compare (`compare_view.rs:2872`, `:2929`, `:3011`, *Restore as in…*). È la classe di A7 e
+  A8, ma le correzioni proposte lì (righe della sidebar, righe del grafo) lasciano vive queste
+  liste: trovato dalla passata avversaria.
+- **Cosa succede**: Changes mostra `dir/b.txt`, `m.txt`, `z.txt`. Tasto destro su `z.txt`. Un
+  altro programma modifica `a.txt` (un formatter, una build, il salvataggio automatico di un
+  editor) e il refresh del watcher aggiunge una riga sopra. Il menu aperto ora è della posizione,
+  che contiene `m.txt`: *Stage File* fa `git add -- m.txt`; *Discard Changes…* scarta la
+  modifica di `m.txt` (la domanda nomina `m.txt`: questo si vede). *Quick Stash File*, *Stage
+  File*, le voci di `.gitignore` e di assume-unchanged/skip-worktree non chiedono nulla.
+- **Riproduzione**: `adv_a_changed_file_menu_stages_its_file_when_the_list_changes_under_it`
+  (`left: ["m.txt"] right: ["z.txt"]`),
+  `adv_a_changed_file_menu_discards_its_file_when_the_list_changes_under_it` (`flows_adv.rs`).
+- **Correzione proposta**: un Id dal percorso e dalla lista per ogni riga di file
+  (`make_persistent_id(("unstaged", &file.path))` o `push_id(path)`), in tutte le liste sopra; o
+  ricordare il bersaglio del menu e chiuderlo se il file esce dalla lista.
+- **Test di regressione**: quelli sopra, più uno per ogni lista letta e non provata.
+
+## 4. Medi e bassi: correzioni proposte
+
+Per ognuno: la correzione e il test che lo riproduce (file in `docs/reviews/CODE_REVIEW_2026-11-18_tests/`).
+
+**Sicurezza e rete**
+
+- **M1**: mai un token su http se l'account non è stato configurato con `http://`; tenere lo
+  schema del remote in `ForgeRemoteInfo::host` e togliere la regola `:8080` → http di
+  `normalize_forge_endpoint`; i token d'ambiente e di `gh` solo su https. Test
+  `a_github_server_s_token_never_goes_over_plain_http` (`flows_sec_core.rs`: lo stub su
+  127.0.0.1:8080 riceve `Authorization: Bearer …` in chiaro). M1 della terza review aveva
+  forzato https solo per i servizi cloud.
+- **M2**: per un comando di Settings togliere `CTRLGIT_*`, `GIT_ASKPASS`, `SSH_ASKPASS*` e
+  `GIT_CONFIG_*` nella riga di shell di `difftool.ctrlgit.cmd`; per gli strumenti di git lanciare
+  senza prompt. Il merge tool e l'editor esterno partono direttamente e non hanno il problema.
+- **M7**: rifiutare ogni componente con `:` e controllare che `Path::components()` siano tutti
+  `Normal` prima del `join`. Test `a_link_or_image_never_resolves_to_a_drive_path`
+  (`flows_markdown.rs`). Su Windows `Path::new(root).join("C:/…")` sostituisce la radice: le
+  immagini si caricano da tutto il disco, e un link apre il file nella vista dove *Edit → Save*
+  scrive fuori dal repository.
+- **M8**: quando `config.ai.feature_off(Conflicts)` diventa `Some`, `ai_cancel()` sull'editor dei
+  conflitti aperto (un controllo a frame, come `pull_requests_settings_seen`); ricontrollare
+  `feature_off` in `send_conflicts_to_ai` e `send_ai_commit_message`. Test da scrivere: stub
+  Ollama lento, file da almeno tre lotti, AI spenta dopo la prima risposta.
+
+**Diff tool esterno**
+
+- **M3**: una variante `DiffToolRange::WithWorkingTree { rev, reverse }` (`git difftool <rev> --
+  path`, con `-R` quando il working tree è la base). Test
+  `a_comparison_with_the_working_tree_is_not_given_to_git_as_a_revision` (`flows_gitsem.rs`),
+  `compare_against_the_working_tree_opens_in_the_diff_tool` (`flows_core.rs`).
+- **M4**: passare `compare_restore_paths(file)` (i due nomi), come già fanno l'inspector e il
+  *Restore* di Compare. Test `a_renamed_file_of_compare_opens_against_its_old_name`.
+- **M5**: leggere `diff.guitool`, `merge.guitool` e `difftool.guiDefault` nella stessa lettura e
+  passare `--gui` quando c'è. Test `the_diff_tool_follows_diff_guitool_as_git_difftool_gui_does`.
+- **M6**: `:(literal)` davanti a ogni percorso, come nel resto del core. Test
+  `the_diff_tool_opens_only_the_file_asked_for`.
+- **B1**: stdout nullo o su file per `git difftool`, o smettere di leggere le pipe quando git è
+  uscito. Test `the_diff_tool_returns_when_git_does`.
+- **B3**: lasciare alla shell anche `$MERGED` e `$BASE`, e dirlo nella descrizione di Settings.
+- **B4**: portare `compares_folders` nel risultato della sonda e disabilitare la voce con il
+  motivo, nel menu del grafo e in palette.
+- **B5**, **B6**: una voce *Open Comparison in Diff Tool (Folder Diff)* o togliere il ramo;
+  comandi `File:` per *Edit in CtrlGit* e *Open in \<editor\>* sul file mostrato, `Edit: Find`.
+- **M30**: `tool_probe::forget_all()` a ogni ingresso in `AppTab::Settings`, non solo al primo.
+  Test `flowc_a_tool_installed_meanwhile_is_found_when_settings_opens_again`,
+  `flowc_external_tools_presets_write_the_file_and_leave_git_config_alone`.
+- **M34**: il ramo `None` di `is_editor_available` lancia la ricerca sul thread, come già fa il
+  ricontrollo, e risponde "non si sa" finché non torna; o `publish` legge `tool_probe`. Test
+  `flows_sidebar_a_new_editor_command_is_not_looked_up_on_the_frame` (frame da 16,7 ms contro
+  1,3 con un PATH da 14 000 voci). Il pulsante "code" della barra di stato faceva lo stesso prima
+  di questa review: il costo non è nuovo, ma sulla macchina con l'antivirus è una scansione del
+  PATH (tre su Windows) per ogni carattere scritto.
+
+**Grafo**
+
+- **M9**: fermarsi quando le righe arrivano al `commit_limit` ripristinato più una pagina, poi
+  tornare a `pending_scroll_y`. Test
+  `e2e_flows_graph_back_on_a_repository_whose_top_commit_is_gone_does_not_load_all_the_history`
+  (`flows_graph.rs`: 4 000 righe caricate, 600 alla partenza; sul kernel sarebbero 1,5 milioni).
+- **M10**: `LoadMore` non sostituisce un'azione già scelta nel frame (un flag suo, o solo se
+  `requested_action.is_none()`); stesso schema a `canvas.rs:2426`. Test
+  `flowe_the_end_key_reaches_the_last_commit_across_pages`,
+  `flowe_page_down_moves_across_the_page_boundary`.
+- **M11**: non decidere che un commit è sparito finché può essere solo oltre la fine: leggere
+  fino a trovarlo o alla fine della storia (come `select_commit`), o far rispondere al thread del
+  refresh "è ancora raggiungibile?". Test
+  `flowe_a_deep_selection_stays_on_its_commit_when_commits_arrive_on_top`,
+  `flowe_deleting_the_branch_of_a_deep_selected_commit_selects_the_row_in_its_place`
+  (`USER_GUIDE.md:78` promette la riga al suo posto).
+- **M33**: saltare le linee i cui due capi sono oltre l'ultima corsia visibile. Test
+  `e2e_flows_graph_rows_paint_only_the_lanes_inside_the_graph_column` ("15598 of 16287 lines and
+  curves painted outside the graph column" con 300 corsie). Codice più vecchio di `a5881d7`: è la
+  causa del costo "8,6 ms in profondità contro 1,7 in cima" che la skill `performance` elenca
+  come non indagato.
+- **B16**: quando `is_ancestor` risponde `None`, chiedere a git una volta all'apertura del menu,
+  o mostrare le voci disabilitate. **B17**: da decidere con Matteo (le altre GUI a schede tengono
+  la selezione). **B18**: `hash_to_idx` in `prefetch_around_commit`; albero dei file fuori dal
+  thread della UI oltre una soglia.
+
+**Anteprima Markdown**
+
+- **M12**: `editor_revision_read = None` nel cambio di repository, o `repo_root` dentro
+  `RevisionRead`. Il test `flowa_a_commits_file_read_for_the_preview_stays_in_its_repository`
+  dipende dai tempi (fallisce 3 volte su 3 dal subagente a macchina carica, passa 3 su 3 da me):
+  la fase di correzione lo riscrive con una lettura lenta simulata.
+- **M13**: `set_markdown_preview(on)` che spegne edit, blame e history; palette e scorciatoia
+  alternano lo stato *visibile*. Test
+  `flowa_preview_clicked_while_editing_shows_the_preview_at_the_first_click`.
+- **M14**: i widget di ogni blocco sotto `UiBuilder::new().id_salt(("md", index))`. Test
+  `e2e_flows_markdown_a_selection_stays_on_its_text_when_the_preview_scrolls` (doppio click su
+  `Word010`, scroll di 70 punti, copia: `Word011`). Stessa classe di A7 e A8.
+- **M15**: una generazione del tema nella chiave del layout. Test
+  `the_preview_takes_the_new_theme_colours_at_once`.
+- **M16**: una `ScrollArea` orizzontale per tabella, come i blocchi di codice, e larghezze
+  naturali fino a un minimo leggibile. Test
+  `flowa_every_construct_is_drawn_and_reachable_at_every_size`.
+- **M17**: PageUp, PageDown, Home, End e frecce quando la vista ha il puntatore o il focus e
+  nessun campo vuole la tastiera. Test `flowa_the_preview_scrolls_with_page_keys_and_arrows`.
+- **M18**: a un refresh che tocca `editor_file_path`, rileggere in background se non c'è una
+  modifica non salvata (insieme ad A5). Test
+  `flowa_the_preview_follows_the_file_changed_on_disk_after_a_refresh`.
+- **M19**: mai togliere dalla cache una voce chiesta in questo frame; chiedere solo i blocchi
+  nella vista; un tetto ai worker. Test `many_small_diagrams_in_view_are_drawn_once` (1 545 thread
+  in 44 frame con 40 diagrammi), `many_small_images_in_view_are_read_once`.
+- **M20**: spezzare paragrafi, blocchi di codice e HTML lunghi, o tornare alla vista Source oltre
+  una dimensione per blocco. Test `a_long_block_is_laid_out_without_freezing_the_window`.
+- **M21**: un semaforo sulle decodifiche, un limite di pixel prima di decodificare
+  (`ImageReader::with_limits`), un budget in byte sulle due cache.
+- **B10**, **B11**, **B12**: saltare le celle fuori dal clip; contatori correnti di profondità al
+  posto delle scansioni dello stack; pulire `columns` e legare lo scroll al documento. Test
+  `a_wide_table_costs_a_frame_like_a_narrow_one`, `adversarial_markdown_is_read_in_bounded_time`.
+- **B19**: larghezza del pulsante *Copy* dal pulsante stesso.
+- **B23**: `pixels_per_point` nella chiave del layout (e in `estimated_for`), più il controllo
+  sul riempimento dell'atlante dei font che `code_editor.rs:186` già fa. Test
+  `adv_the_preview_lays_its_text_out_again_at_the_new_zoom`. In una finestra larga la larghezza
+  del testo è ferma a 920 punti e lo zoom non cambia la chiave. Dedotto, non provato: gli
+  stessi galley tenuti punterebbero in un atlante svuotato (glifi sbagliati) dopo una sessione
+  molto lunga.
+
+**Editor, Compare, inspector**
+
+- **M22**: gestire `Event::Copy` una volta a frame al livello dello stream di Compare, da
+  `compare_stream.selection` e dal layout in cache. Test
+  `e2e_inspector_compare_copies_a_selection_scrolled_out_of_view`,
+  `flowd_compare_copies_the_text_git_has`.
+- **M23**: cercare nelle righe grezze (`raw()`, poi `expanded_offset` per le posizioni). Test
+  `editor_find_counts_no_space_where_the_file_has_a_tab`,
+  `editor_find_finds_the_tabs_of_the_file_with_a_regex`,
+  `flowd_find_in_the_editor_counts_what_is_in_the_text`.
+- **M24**: tenere il fine riga di ogni riga, o chiedere prima di uniformare. **B9**: togliere il
+  BOM alla lettura, ricordarlo, riscriverlo al salvataggio. Test
+  `flowd_the_editor_saves_exactly_what_was_typed`.
+- **M25**: mostrare l'occorrenza con un margine alto quanto la barra. Test
+  `flowd_the_find_bar_fits_small_windows`.
+- **M35**: `show_rows` o lo schema a righe ritagliate delle altre liste. Test
+  `flowd_locally_ignored_files_at_every_count_and_size` (la correzione di `a7e6012` regge: le
+  intestazioni restano nell'inspector con 0, 3 e 500 file alle tre dimensioni).
+- **B7**: `view.find.seen = None` in `follow_text` quando il testo cambia. Test
+  `e2e_inspector_find_count_follows_an_edit_made_while_the_bar_is_open`.
+- **B8**: lo stesso filtro `editor.path == path` nei due punti.
+
+- **M36**: la radice del repository negli Id dei due campi del messaggio, o buttare i due
+  `TextEditState` in `put_repo_view`. Test `adv_undo_in_the_commit_message_stays_in_its_repository`
+  (`flows_adv.rs`: dopo un undo in B, "Secret message of repository A"). `repo_view.rs:1-3`
+  promette "what was typed in one never shows in another"; è il vicino di A6, e la sua
+  correzione, limitata a `code_editor.rs`, non lo chiuderebbe.
+
+**Sidebar, dialoghi, impostazioni**
+
+- **M26**: rifiutare un nome già usato da un'altra categoria (senza spazi ai bordi e senza
+  distinguere maiuscole), dirlo nella riga e tenere il campo aperto. Test
+  `flows_sidebar_renaming_a_category_to_a_taken_name_keeps_names_unique`,
+  `flowb_renaming_a_category_to_a_name_in_use_does_not_make_two`.
+- **M27**: `ui.shrink_clip_rect(ui.max_rect())` al posto di `set_clip_rect`, che in egui
+  *sostituisce* il clip (`ui.rs:685`). Test
+  `flowb_category_headers_scrolled_away_stay_inside_the_list` (un click sul campo del filtro
+  richiude 'Category 00').
+- **M28**: stato, blocco ed errore in un'area che scorre con altezza limitata. Test
+  `flowb_pull_request_window_at_three_sizes_with_a_refusal`. La finestra minima è 800×500
+  (`main.rs:85`): 640×420 punti si raggiungono con lo zoom al 125%. Il rifiuto del tentativo di
+  prima resta mostrato dopo *Cancel* e riapertura. Da aggiungere a `Driver::exercise_window`: la
+  finestra resta dentro lo schermo.
+- **M29**: mostrare l'errore REST da solo quando CtrlGit ha un token o l'errore non è 401/403;
+  il suggerimento di `gh` solo senza token; un pezzo per riga. Test
+  `flowb_pull_request_header_refresh_against_a_server` (serve una macchina con `gh` installato e
+  non autenticato su quell'host).
+- **M37**: i rami di `prompt_modal` e `clone_repo_modal` sopra quello di Settings nella catena
+  di `Esc` (la correzione di M37 della terza review aveva aggiunto sopra solo `code_search` e
+  `range_diff`). Test `adv_esc_in_a_dialog_over_settings_leaves_settings_open`: in Settings,
+  `Ctrl+Shift+P`, "create branch", Invio, un nome, `Esc`: Settings sparisce e *Create Branch*
+  resta aperto.
+- **B24**: far passare `show_reword_prompt`, `ask_merge_parent` e il `request_destructive` di
+  `restore_file.rs` da `offer_modal`. Test
+  `adv_the_reword_dialog_waits_for_the_dialog_opened_meanwhile`. Vicino, solo letto:
+  `pending_modal` è un posto solo (`shortcuts.rs:13`), una seconda risposta sostituisce la prima.
+- **B13**: togliere la funzione. **B14**: chiudere la scheda, o tenerla tra quelle salvate finché
+  è aperta. Test `flowb_remove_the_open_repository_with_its_x`. **B15**: una casella accanto ai
+  pulsanti *Apply*, o scrivere `commit.gpgSign` al cambio. Test
+  `flowc_the_sign_every_commit_switch_takes_effect_like_the_other_switches`.
+
+**Prestazioni** (sezione 9)
+
+- **M31**: leggere i commit del lookahead solo con hash e genitori, o riusare le righe quando
+  l'impronta della storia è quella dello stato mostrato. Test: il `walked` del cursore per un
+  limite fisso.
+- **M32**: raccogliere le icone di una lista in una sola `Shape` dopo le righe, o metterle
+  nell'atlante dei font.
+
+**Test e benchmark**
+
+- **B20**: i test isolati non devono trovare le CLI vere (un `PATH` senza `gh` e `glab`, o un
+  interruttore letto da `find_cli_binary`). **B21**: cartelle temporanee che si cancellano da
+  sole. **B22**: `autoFetch` spento in `isolate_bench_config`.
+
+## 5. Percorsi dell'utente
+
+Cinque subagenti hanno usato le funzioni nuove con test e2e headless che guidano tutta l'app
+(click, tasti, trascinamenti), in file esplorativi separati, confrontando ciò che l'app mostra
+con il disco, con l'output di git e con ciò che uno strumento finto riceve. Ogni test fallito è
+stato rilanciato da chi scrive: stesso esito, salvo M12.
+
+| Percorso | Test | Falliti | Punti |
+| :--- | :--- | :--- | :--- |
+| A. Anteprima Markdown, Mermaid, icone | 15 | 7 | A10, M12, M13, M16, M17, M18 |
+| B. Vista *Repositories*, sidebar, *Create Pull Request*, menu dei branch | 15 | 7 | A7, M26, M27, M28, M29, B14 |
+| C. *Settings*, strumenti esterni, interruttori di pull request e AI | 14 | 4 | A12, M30, B15 |
+| D. Editor, ricerca, menu dei file, copia in Compare, discard, inspector | 15 | 9 | A4, A5, A9, M22, M23, M24, M25, M35, B9 |
+| E. Grafo sulla storia a pagine | 20 | 7 | A8, M10, M11, B16, B17 |
+
+Quello che ha retto, confrontato con git e con il disco:
+
+- **Storia a pagine**: scorrere fino in fondo dà esattamente `git log`, ogni commit una volta, in
+  ordine: una fila di 5 000; lunghezze di 1 000, 1 001, 1 500, 2 000 e 2 001; merge ogni tre
+  commit; 300 branch e 300 tag, tre radici, stash su commit vecchi; first-parent, anche cambiato
+  mentre una pagina arriva; un clone shallow. Figli datati fino a 2 600 commit prima dei
+  genitori: le due correzioni di ieri (`bd32da1`, `cc6eb5a`) reggono. Storia cambiata da fuori
+  mentre una pagina è in viaggio (commit, amend, squash, branch cancellato, fetch, stash, drop):
+  le righe tornano a `git log`. I risultati della ricerca sono quelli di `git log --grep`.
+- **Interruttori**: i 36 di Settings su 14 pagine scrivono `config.json` e lo riportano byte per
+  byte, sopravvivono al riavvio, rispondono a Tab e Spazio. Pull request spente: zero richieste
+  all'avvio, al refresh, in ogni menu, in palette e cambiando repository; riaccese, la lista si
+  carica senza riavvio; spente con *Create Pull Request* aperta, la finestra si chiude e non
+  parte nessun POST. AI: *Cancel* non manda nulla.
+- **Diff tool**: da file unstaged, staged, di un commit e dalla palette, con nomi con spazi,
+  virgolette, trattino iniziale e accenti, lo strumento finto riceve ciò che riceve da `git
+  difftool`. Uno strumento che non esce mai lascia l'app reattiva. Senza strumento la voce è
+  grigia e Settings dice dove impostarlo.
+- **Editor**: il testo non salvato sopravvive a un altro file, a Compare e ritorno, a un refresh,
+  a `Esc Esc`, all'uscita annullata; nulla è scritto senza *Save*; un *Save* che fallisce lo dice
+  e tiene il testo; vista di lettura ed editor tengono la stessa prima riga (5 000 righe, a capo
+  automatico acceso e spento).
+- **Anteprima**: l'interruttore con pulsante, palette e `Ctrl+Shift+V` alle tre dimensioni; i
+  link a script non eseguono nulla; i 10 tipi di diagramma del piano; 31 diagrammi; un file da
+  5 MB; un `.md` binario; le icone per tipo in Files, Changes e nei file dei commit.
+- **Vista *Repositories***: nomi vuoti, lunghi, duplicati alla creazione; rename e delete dal `…`
+  e dal tasto destro; trascinamento ovunque; una cartella sparita; 300 repository in 30
+  categorie; sezioni piegate che sopravvivono a cambio di repository e riavvio.
+- ***Create Pull Request***: intera a 1280×820 e 800×500 con `exercise_window`, un 422, un server
+  irraggiungibile; le scorciatoie non passano sotto la finestra.
+
+## 6. Passata avversaria
+
+Per ultima: un subagente su un altro modello (Fable) ha avuto il registro di tutti i punti
+trovati, con ciò che ogni revisore aveva provato e trovato a posto, e il compito di cercare solo
+ciò che mancava, leggendo il sorgente delle dipendenze e scrivendo test e2e (`flows_adv.rs`,
+7 test, 6 falliti, rilanciati da chi scrive con lo stesso esito). Ha generalizzato dalle classi
+già trovate invece di ripeterle.
+
+| # | Punto | Classe da cui viene |
+| :--- | :--- | :--- |
+| A13 | Il menu di un file modificato agisce su un altro file dopo un refresh | Id dalla posizione (A7, A8): le liste di file non erano coperte dalle correzioni proposte |
+| M36 | `Ctrl+Z` nel messaggio di commit riporta il testo di un altro repository | stato di un `TextEdit` portato da un testo a un altro (A6) |
+| M37 | `Esc` in un dialogo sopra Settings chiude Settings | instradamento di `Esc` con due livelli aperti (M37 della terza review, corretto per due finestre sole) |
+| B23 | L'anteprima Markdown non rifà il layout al cambio di zoom | cache che cuociono dentro un valore (M15, il tema) |
+| B24 | Un dialogo aperto da una risposta in ritardo sostituisce quello aperto nel frattempo | risposte in ritardo (M38 della terza review, corretto per un caso solo) |
+
+Ha cercato senza trovare nulla, e la prossima review può non rifarlo: reword e rebase interattivo
+di un commit fuori dal branch di HEAD (B16) si rifiutano in modo pulito (`ops/reword.rs:78`,
+`interactive_rebase.rs:190`), nessuna storia riscritta; la rotella sotto un menu di file aperto;
+il file di un commit e poi *Save* (la vista a una revisione è in sola lettura); le risposte in
+ritardo di blame, `read_then`, cache di Mermaid e delle immagini; la cache del grafo
+(`invalidate_cache` a ogni refresh completo); la selezione di Compare quando la diff è riletta;
+Invio su una casella con il focus in un dialogo; `Ctrl+Z`/`Ctrl+Y` di git tenuti premuti (l'undo
+è a un livello e rifiuta il secondo); *Create* nella finestra delle pull request mentre il remote
+è ancora in lettura (disabilitato); l'undo nell'output dell'editor dei conflitti; discard con il
+Cestino su submodule e link simbolici.
+
+Non ha provato: A13 sulle liste staged, dei commit e di Compare (solo lette); il click singolo
+ritardato su una riga di *Repositories* (`sidebar/mod.rs:1266`: apre il repository 0,3 secondi
+dopo, qualunque cosa si sia aperta nel frattempo); l'ordine di Tab tra i nuovi interruttori; le
+caselle dentro i menu; l'undo dei campi di Settings tra repository (stessa classe di M36).
+
+## 7. I test di questa review
+
+I test esplorativi (correttezza, percorsi e passata avversaria) sono in
+`docs/reviews/CODE_REVIEW_2026-11-18_tests/`, fuori dai crate: ogni fase di correzione prende il
+test del suo punto come test di regressione.
+
+| File | Da dove viene | Test | Falliti |
+| :--- | :--- | :--- | :--- |
+| `flows_core.rs` | core e strumenti esterni (core) | 9 | 8 |
+| `flows_gitsem.rs` | semantica git (core) | 5 | 4 |
+| `flows_sec_core.rs`, `flows_sec.rs` | sicurezza (core, UI) | 2 + 1 | 3 |
+| `flows_graph.rs`, `flows_graph_core.rs` | grafo (UI; due sonde ignorate nel core) | 2 + 2 | 2 |
+| `flows_inspector.rs`, `flows_inspector_core.rs` | inspector, editor, Compare | 6 + 1 | 5 + 1 |
+| `flows_markdown.rs` | Markdown, Mermaid, icone | 14 | 11 |
+| `flows_sidebar.rs` | sidebar, dialoghi, impostazioni | 2 | 2 |
+| `flows_flowa.rs` … `flows_flowe.rs` | percorsi dell'utente A–E | 79 | 34 |
+| `flows_adv.rs` | passata avversaria | 7 | 6 |
+
+I file del core avevano lo stesso nome di quelli della UI (`flows_<nome>.rs` in
+`crates/ctrlgit-core/tests/`): spostandoli hanno preso il suffisso `_core`. Per rilanciarne uno:
+rimetterlo in `crates/ctrlgit-ui/src/app/e2e_tests/` con la riga `#[cfg(flows_x)] mod flows_x;`
+in `mod.rs` e compilare solo il binario dei test della UI con quel `cfg` (`cargo rustc -p
+ctrlgit-ui --lib --profile test -- --cfg flows_x`), o in `crates/ctrlgit-core/tests/` per quelli
+del core.
+
+Alcuni test falliscono apposta su più punti e si fermano al primo; due dipendono dalla macchina
+(M12 dai tempi, M29 da un `gh` installato e non autenticato).
+
+## 8. Finestra vera
+
+Su Xvfb (1600×1000, senza window manager), build release di `a7e6012`, `CTRLGIT_CONFIG_DIR` in
+una cartella di prova, repository usa e getta con un README pieno (tabella, lista di task,
+immagine presente e mancante, tre blocchi Mermaid di cui uno non valido), file di molti tipi e
+41 commit. Finestra alla dimensione di avvio (1280×820), tema Dark+ e GitHub Light.
+
+Ha retto: le icone Material nell'albero dei file (cartelle `src`, `tests`, `docs`, `.github`,
+`assets`; file senza estensione e con estensione sconosciuta), leggibili anche nel tema chiaro;
+l'anteprima Markdown con il suo interruttore, che ricorda la scelta per file; flowchart e
+sequence diagram; il blocco non valido, che resta come codice con "Diagram not drawn: Not a
+diagram kind this preview draws"; l'immagine mancante con il suo testo alternativo; il link
+relativo a `docs/guide.md`, che apre l'altro file in anteprima; *Settings → External Tools*
+(tre sezioni, preset, "Executable not detected in system PATH" e "git has no diff.tool and no
+preset is installed" detti prima di usarli); *AI Assistant* con i quattro interruttori; la
+vista *Repositories*; il pulsante del commit box, intero (M36 della terza review); `Esc` che
+esce da Settings senza chiudere il file aperto sotto, anche dopo un cambio di tema. Nessun
+`ctrlgit_crash.log`.
+
+Non ha retto:
+
+- **B19. Il pulsante *Copy* dei blocchi di codice e dei diagrammi va a capo: "Cop / y".**
+  `markdown/render.rs:1193` e `markdown/mermaid.rs:416`: la larghezza è `text_width("Copy") +
+  14.0`, meno del testo più il margine interno del pulsante nel tema dell'app, e l'etichetta si
+  spezza su due righe uscendo dal rettangolo. **Riprodotto** nella finestra (passando il mouse
+  su un blocco di codice e su un diagramma). Correzione: prendere la larghezza dal pulsante
+  stesso (`Button` con `truncate`/`extend`, o misurarlo con il suo `button_padding`). Test: la
+  larghezza disegnata del testo sta dentro il rettangolo del pulsante.
+
+- **A10, i due crash.** Dopo il rapporto del percorso A, provati qui: un repository con un
+  `flowchart LR` di 80 nodi in fila e uno con un SVG largo 20 000 px mostrato da un file
+  Markdown. In entrambi i casi l'app si chiude appena l'anteprima si apre, con `wgpu error:
+  Validation Error … Dimension X value … exceeds the limit of 16384` e un `ctrlgit_crash.log`.
+
+Note, senza punto: alla dimensione di avvio *Reset Defaults* in fondo alla sidebar di Settings
+è sotto il bordo (ci si arriva scorrendo); aprire *Cloud & Forge Integrations* lancia `git
+credential-manager --version`, e il suo fallimento atteso accende l'avviso rosso "⚠ 1" sul
+pulsante *Git Console* (codice di prima di questa review, fuori ambito: va in ROADMAP se
+interessa).
+
+## 9. Prestazioni
+
+Benchmark in release su questa macchina, a macchina ferma, prima di lanciare i revisori.
+`a5881d7` è stato misurato di nuovo oggi (sorgenti estratti con `git archive`, cartella target
+sua), così il confronto non dipende dai numeri scritti due giorni fa. Repository generati da
+`scripts/bench_repos.py` (config isolata); il kernel di Linux è il clone in `~/Work/linux`.
+
+| Misura | `a5881d7` (oggi) | `a7e6012` | |
+| :--- | :--- | :--- | :--- |
+| refresh completo, 30 000 commit e 5 000 modifiche (mediana di 3, tre lanci) | 80,5 / 81,1 / 82,9 ms | 93,0 / 94,4 / 94,5 ms (un lancio a 82,0) | **+14%** (P1) |
+| tick idle / status | 68,6–69,1 / 58,9–59,5 ms | 67,9–69,6 / 57,8–59,5 ms | invariati |
+| conflitto da 20 000 righe: idle (tre lanci) | 2,62–2,66 ms | 2,92–2,96 ms | **+11%** (P2) |
+| conflitto: scroll dei pannelli | 2,67–2,76 ms | 2,94–2,96 ms | **+8%** (P2) |
+| conflitto: scegli un lato e vai al successivo / Take all | 27,6–27,8 / 21,5–21,8 ms | 29,0 / 22,6–22,7 ms | +5% (P2) |
+| Compare, 5 000 file: scroll / salto fino alla diff / tutti i file | 0,65 / 4,42 / 1,23 ms | 0,69 / 4,61 / 1,30 ms | +4–6% (P2) |
+| Compare: idle sul grafo / memoria dopo l'uscita | 0,35 ms / 11,6 MB | 0,36 ms / 11,6 MB | invariati |
+| grafo da 30 000 commit: idle / scroll / fino alla fine | 0,91 / 1,10 ms / 520 ms | 0,96 / 1,13 ms / 529 ms | +3–5% (P2) |
+| grafo da 30 000 commit: heap alla fine | 46,4 MB | 40,7 MB | −12% |
+| memoria alla fine di `bench_workflows` | 32,7–33,1 MB | 33,2 MB | invariata |
+| diff da 100k righe: idle / scroll (unificata), Ctrl+F (mediana) | — | 1,15 / 1,57 ms, 8,03 ms | come nella terza review (1,12 / 1,63, 8,08) |
+| status di un checkout sparse (`bench_status`) | — | 27,0 ms in process, 0 processi | come nella terza review (26,9) |
+
+Misure nuove, senza un prima con cui confrontarle:
+
+| Misura | `a7e6012` |
+| :--- | :--- |
+| kernel, 300 000 righe: fino alla fine / frame peggiore durante il caricamento / frame da 100 ms o più | 18 s / 25–27 ms / 0 (tre lanci) |
+| kernel, 300 000 righe: heap alla fine | 460–503 MB (con la ricerca aperta 510 MB) |
+| kernel, freccia a 240 000 righe di profondità, ogni frame: mediana / p90 / massimo | 3,0–3,2 / 9,0–9,3 / 15–76 ms |
+| kernel, freccia fino al dettaglio disegnato: mediana / p90 / massimo | 13 / 28–84 / 74–206 ms (P3) |
+| kernel, 700 070 righe a pagine contro una lettura intera (`bench_history_pages`) | stesse righe, 1 350 pagine, 2 riletture intere, 21,9 s |
+| `bench-hist` (200 001 commit in fila) con la ricerca aperta: frame peggiore / fino alla fine | 11 ms / 7 s |
+| sidebar: 200 branch e 199 tag / kernel (954 tag) | 0,27 ms / 0,15 ms a frame |
+| anteprima Markdown del `CHANGELOG.md` (816 blocchi): idle / scroll / salto a un titolo | 0,34 / 0,38 / 1,71 ms |
+| anteprima Markdown: heap prima di aprire / dopo aver chiuso il file | 2,9 MB / 24,3 MB (P4) |
+
+Tutti i frame restano sotto il budget di 4 ms tranne quelli già noti del kernel. Ma la regola 0
+della skill `performance` dice "più veloce, mai peggio", e due cose sono peggiorate in modo
+ripetibile: il refresh completo (P1) e, di poco, i frame di alcune viste (P2). Le cause sono
+sotto.
+
+Nota: `bench_sidebar` lanciato sul clone del kernel ha fatto partire il fetch automatico
+dell'app (`git fetch --all --prune` e `git ls-remote --tags origin` verso kernel.org): i
+benchmark isolano la configurazione ma non la rete.
+### Le cause, misurate
+
+A revisori finiti e macchina ferma: una copia di `a7e6012` con il lookahead delle pagine a zero
+e le icone dei file spente di default, alternata a `a7e6012`.
+
+| Misura | `a5881d7` | `a7e6012` | copia di prova |
+| :--- | :--- | :--- | :--- |
+| refresh completo (tre lanci) | 80,5–82,9 ms | 92,9 / 93,3 / 95,6 ms | 85,4 / 83,5 / 81,6 ms |
+| pannello dei conflitti, idle | — | 1,35–1,36 ms | 1,24 ms |
+| conflitto da 20 000 righe: idle | 2,62–2,66 ms | 2,92 ms | 2,79 ms |
+| Compare: scroll / tutti i file | 0,65 / 1,23 ms | 0,69 / 1,31–1,33 ms | 0,68 / 1,30 ms |
+| grafo da 30 000 commit: idle | 0,91 ms | 0,92–0,93 ms | 0,92–1,00 ms |
+
+- **P1 (M31)**: confermato. Un refresh completo senza cursore chiama `first_page(limit)`, che ora
+  legge `limit + lookahead(limit)` commit, con `lookahead = clamp(2000, 10000)`: 3 001 commit
+  invece di 1 001, decodificati interi (autore, oggetto, corpo), solo perché `page_len` cerchi
+  una coppia genitore/figlio a cavallo del taglio. Senza lookahead il refresh torna a 82–85 ms. E
+  ogni azione, anche uno stage che non muove la storia, fa un refresh completo.
+- **P2**: le icone (M32) spiegano circa metà dello 0,3 ms dell'editor dei conflitti (a ogni riga
+  con un'icona la texture cambia e epaint apre una mesh nuova: `tessellator.rs:1518-1528`);
+  l'altra metà non è attribuita. In Compare le icone non c'entrano: lì le diff incorporate sono
+  diventate interattive per la selezione e la copia (un `interact`, una scansione degli eventi e,
+  sotto il puntatore, un `hit_test` a frame). Il +5% sul frame idle del grafo visto nella prima
+  misura non si ripete: era rumore.
+- **P3**: non è una regressione. "Fino al dettaglio disegnato" misura la lettura in background
+  del dettaglio: il merge `0d21364c6e` del kernel, alla riga 240 013, ha 10 254 file. Il costo
+  fisso in profondità è M33; i frame peggiori sono B18.
+- **P4**: non è memoria trattenuta dall'anteprima. I 21 MB sono la grammatica Markdown di syntect
+  caricata dalla vista Source al primo uso (+18,8 MB, una volta sola); l'anteprima tiene 0,7 MB
+  dopo la prima chiusura e nulla per i file successivi.
+
+## 10. Documentazione
+
+Passata di un subagente (Sonnet) su `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`,
+`docs/DEVELOPMENT.md` e `CHANGELOG.md` contro il codice. Ricontrollati a campione da chi scrive
+i punti 1–5 e 17 (i numeri di riga sono quelli di `a7e6012`).
+
+| # | Documento | Cosa non torna | Gravità |
+| :--- | :--- | :--- | :--- |
+| D1 | `README.md:275` | "Rust 2024 edition (version 1.85 or newer recommended)": `Cargo.toml:12` chiede `rust-version = "1.95"` e `DEVELOPMENT.md:11` dice 1.95. Con la 1.85 il workspace non compila (ricontrollato) | Medio |
+| D2 | `README.md:122` | l'elenco delle categorie di Settings non ha *External Tools* (`settings/mod.rs:96`) (ricontrollato) | Basso |
+| D3 | `README.md:418` | nell'esempio di config `"ctrlgit.mergeTool.command": "code --wait --merge …"` tra chiavi che hanno tutte il valore di default: il default è la stringa vuota (`config.rs:607`, `:1538`) (ricontrollato) | Basso |
+| D4 | `README.md:43` | menu dello stash: *Hide in Graph*; la voce è "Hide Stash '<ref>' in Graph (Mute)" (`graph/canvas.rs:2894`) (ricontrollato) | Basso |
+| D5 | `README.md` (tabella delle scorciatoie) | manca la riga generale di `Ctrl+S` ("Save the File: File / Compare / Merge Tool" nel cheat sheet) | Basso |
+| D6 | `settings/shortcuts.rs:150-160` (cheat sheet) | manca `Alt+←` che torna indietro lungo i link dell'anteprima Markdown (README e USER_GUIDE lo dicono, il codice lo fa: `graph_tab.rs:1096`) | Basso |
+| D7 | `README.md` (tabella delle skill) | 6 skill; in `.claude/skills/` sono 11 | Basso |
+| D8 | `README.md` (License), `DEVELOPMENT.md:170-174` | non nominano Material Icon Theme né `merman`, le cui note di licenza sono però aggiunte a `THIRD_PARTY_LICENSES.txt` da `scripts/third_party_licenses.sh:27-67` | Basso |
+| D9 | `USER_GUIDE.md:42` | "Mouse Back Button: Navigates back to the previous commit selection": non c'è una storia delle selezioni; il tasto esce da Settings, torna al repository padre, chiude diff o file, torna indietro nei link Markdown | Basso |
+| D10 | `USER_GUIDE.md:287` | *Commit and push…*: l'etichetta è "Commit and push changes to N file(s)" (`inspector/mod.rs:2538`) | Basso |
+| D11 | `USER_GUIDE.md:590` | *Solo Branch*: è "Solo this Branch in Graph" (`branch_menu.rs:703`) | Basso |
+| D12 | `USER_GUIDE.md:306` | *Delete on the remote*: è "Delete {what} on the remote" (`sidebar/mod.rs:381`) | Basso |
+| D13 | `USER_GUIDE.md:696` | `Show more`: è "Show {N} more ({x} of {y})" (`sidebar/mod.rs:3246`) | Basso |
+| D14 | `ARCHITECTURE.md:114-151` | l'elenco di `app/` non ha `external_tools.rs` e `markdown_view.rs` | Basso |
+| D15 | `ARCHITECTURE.md` (riga di `settings/`) | manca `tools.rs` | Basso |
+| D16 | `ARCHITECTURE.md` (albero del core) | manca `test_http.rs` | Basso |
+| D17 | `DEVELOPMENT.md:107` | il task *Test everything (as CI)* è descritto con `--no-fail-fast`; `.vscode/tasks.json:77` lo lancia senza, la CI con (ricontrollato) | Basso |
+| D18 | `.claude/skills/verify/SKILL.md:29` | "about 1,060" test: sono 1644 e 18 ignorati | Basso |
+
+Tornano con il codice: tutte le scorciatoie nelle tre fonti (`app/shortcuts.rs`, cheat sheet,
+tabella del README) a parte D5 e D6, tutte le chiavi `ctrlgit.*` citate e i loro default, i
+titoli della palette, i numeri (195 icone di file e 92 di cartelle, limiti di immagini e
+Mermaid, 13 temi), i circa 500 identificatori citati in `ARCHITECTURE.md`, e il CHANGELOG: la
+sezione `[0.22.0]` è identica a quella del tag e ogni cambiamento visibile dopo il tag ha la
+sua riga in *Unreleased*.
+
+## 11. Cosa non si è potuto controllare
+
+- **Windows e macOS a run time**: tutto è stato provato su Linux; clippy passa per i tre target.
+  I punti che dipendono da Windows sono nella sezione 13.
+- **La macchina con l'antivirus aziendale**: i costi per processo e per apertura di file sono
+  ragionati (M34), non misurati lì.
+- **Account e servizi veri**: i server di GitHub, GitLab, Bitbucket e Azure sono stub su
+  127.0.0.1; i servizi cloud hanno l'host scritto nel codice e non si simulano.
+- **Editor e diff tool veri**: solo script finti che registrano gli argomenti. Sublime Merge,
+  P4Merge, WinMerge e i launcher di JetBrains non sono installati qui (B1 dipende da come si
+  comportano).
+- **Una GPU vera**: A10 è riprodotto con il rendering software, dove il lato massimo di una
+  texture è 16 384; su una GPU vecchia è 8 192 e bastano 60 nodi in fila.
+- **Non provato**: `Reachable`/`Ancestry` contro `git merge-base --is-ancestor` su storie a
+  pagine (solo i test unitari esistenti); cloni shallow o con graft con il lookahead (ogni pagina
+  legge 2 000–10 000 commit in più via `git log`); una bomba di decodifica vera (M21, per non
+  fermare la macchina condivisa); il trascinamento della barra di scorrimento del grafo; i menu
+  dei file su un submodule o su una selezione multipla; se reword e rebase di un commit fuori dal
+  branch di HEAD (B16) si rifiutano in modo pulito.
+
+## 12. Piano di correzione
+
+Una fase, un commit. I test esplorativi del punto diventano i test di regressione della fase.
+Nessuna correzione prima della risposta di Matteo.
+
+| Fase | Punti | Cosa | Stato |
+| :--- | :--- | :--- | :--- |
+| 1 | C1, C2, A11, M1, M2, M7 | **Sicurezza**: nomi di push-remote e di `diff.tool` che eseguono comandi e avviso di fiducia; resolver degli href di usvg; token solo su https; ambiente del diff tool; percorsi di unità nei link | da fare |
+| 2 | A1, A2, A3, A4, A9 | **Lavoro perso nel core**: restore sopra una cartella e in una cartella ignorata; file ignorati nel Cestino; *Discard All Changes* durante un merge; sparse checkout in *Locally Ignored Files* | da fare |
+| 3 | A7, A8, A13, M14, M10 | **Menu e selezioni legati alla posizione**: Id stabili per le righe di sidebar, grafo, liste di file (inspector, file dei commit, Compare) e anteprima, in tutte le liste con un menu (tag, stash, pull request, submodule, worktree, *Repositories*); un'azione a frame che non ne sovrascrive un'altra. Guardrail: un helper per le righe con menu e `Response::context_menu` vietato in `clippy.toml` fuori da quello; un test che apre il menu di ogni lista, cambia la lista e controlla il bersaglio | da fare |
+| 4 | A5, A6, M36, M18, M24, B9 | **Editor e file su disco**: rilettura al refresh, domanda al *Save* se il file è cambiato, storia di undo per apertura e per repository (editor e messaggio di commit), fine riga misti, BOM | da fare |
+| 5 | A10, M19, M20, M21, B10, B11, B12 | **Limiti dell'anteprima Markdown**: lato massimo delle texture, cache che non si svuota da sola, blocchi lunghi, budget di memoria, input costruiti apposta | da fare |
+| 6 | A12, M3, M4, M5, M6, M30, M34, B1, B3, B4, B5, B6 | **Strumenti esterni**: *Open in \<editor\>* su un file; diff tool in Compare (working tree, rename), `guitool`, pathspec letterali; sonde dimenticate a ogni apertura di Settings; ricerca nel PATH fuori dal frame | da fare |
+| 7 | M9, M11, M33, B16, B18 (B17 se Matteo lo vuole) | **Grafo**: `pending_top` che si ferma, selezione profonda, corsie fuori dalla colonna, voci di riscrittura, costi all'arrivo di un dettaglio | da fare |
+| 8 | M31, M32, M35 | **Prestazioni**: lookahead senza decodifica (o righe riusate), icone in una sola mesh, *Locally Ignored Files* virtualizzata; numeri prima e dopo nel commit | da fare |
+| 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | da fare |
+| 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | da fare |
+| 11 | B2, B20, B21, B22, D1–D18 | **Test, benchmark e documentazione**: test senza CLI vere e senza residui in `/tmp`, benchmark senza rete, `Driver::exercise_window` che controlla i bordi dello schermo, i 18 punti della sezione 10 | da fare |
+| 12 | sezione 13 | **Verifiche su Windows**, alla fine, come nella terza review | da fare |
+
+Ordine consigliato: 1, 2, 3 e 4 prima di una release (sono i punti in cui si perde lavoro o si
+esegue codice); 5 e 6 subito dopo (un crash e una voce di menu che non funziona, entrambi nelle
+funzioni nuove non ancora rilasciate); il resto quando serve.
+
+## 13. Da verificare su Windows
+
+| # | Cosa | Perché solo lì |
+| :--- | :--- | :--- |
+| W1 | *Open in Diff Tool* con i preset VS Code, VSCodium o IntelliJ su un file chiamato `x&evil&.txt`, con `evil.bat` nella radice: non deve partire nessun secondo comando. **Critico se confermato** (dedotto, confidenza 0,5): `which` restituisce `code.cmd`, la riga passa per la bash MSYS di git, che lancia `cmd.exe` senza le regole di quoting dei file batch; il merge tool e l'editor passano da `std::process::Command`, che le applica | `difftool.rs:212-255`, `:270-284` |
+| W2 | A11: un SVG con `<image href="\\host\share\a.png">` non deve aprire una connessione SMB | `GetFileAttributesW` su un percorso UNC |
+| W3 | M7: un link o un'immagine con `/C:/Windows/win.ini` o `C%3A/…` non deve uscire dal repository | `Path::join` con un percorso di unità sostituisce la radice |
+| W4 | C2 con il percorso assoluto del repository al posto di `/proc/self/cwd` | niente `/proc` |
+| W5 | A12: *Open in \<editor\>* su un file (errore 267) e, dopo la correzione, che l'editor si apra sul file | `current_dir` su un file |
+| W6 | M34: scrivere un comando nel campo dell'editor di *Settings → External Tools* sulla macchina con l'antivirus | tre scansioni del PATH a tasto |
+| W7 | I comandi `.cmd`/`.bat` di un diff tool di Settings con spazi nel percorso, lanciati dalla shell di git | quoting di MSYS |
+| W8 | La suite intera, che in questa review non è stata lanciata su Windows né su macOS | — |

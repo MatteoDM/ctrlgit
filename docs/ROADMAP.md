@@ -84,6 +84,12 @@ Sicurezza e flusso:
 - [ ] Rami impilati detti prima del rebase (review 2026-11-16, B20): oggi la barra di stato
   nomina i rami spostati da `--update-refs` dopo il rebase. Dirlo prima chiede di leggere i rami
   sui commit da riapplicare (un processo git in più a ogni rebase), sul thread del rebase.
+- [ ] Sonde che falliscono contate come errori (review 2026-11-18, fuori ambito): aprire *Settings →
+  Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso
+  accende l'avviso rosso "⚠ 1" sul pulsante *Git Console*.
+- [ ] Token usato come nome utente nell'URL (review 2026-11-18, fuori ambito):
+  `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` nella traccia
+  della console.
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
 - [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
   nell'editor del rebase.
