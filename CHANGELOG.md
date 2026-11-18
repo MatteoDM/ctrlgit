@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-18
+
 ### Added
 - *Git: Open Comparison in Diff Tool (Folder Diff)*, *File: Edit File Shown in CtrlGit* and
   *File: Open File Shown in External Editor* in the command palette.
@@ -67,10 +69,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Assistant*: *Use AI*, *AI commit messages*, *Auto-resolve conflicts with AI* (off, its button
   is gone and its palette command says why), and *Ask before sending*. *Preferences: Toggle AI
   Features* and *Preferences: Toggle Ask Before Sending to AI* in the palette.
-- **The Repositories view acts on each repository.** A click opens it in the current tab, in
-  place of the repository shown there, as a link in a browser; a double click opens it in a new
-  tab; a middle click adds its tab behind the current one and stays in the view (a repository
-  already in a tab opens there). A right click on its row, or its `…`, opens its menu: *Open*,
+- **The Repositories view acts on each repository.** A click opens it in a new tab (a
+  repository already in a tab opens there); a middle click adds its tab behind the current one
+  and stays in the view. The row shows its `…` and ✕ only under the pointer. A right click on its row, or its `…`, opens its menu: *Open*,
   *Open in New Tab*, *Open in Background Tab*, *Move to Category* (with *New Category…*),
   *Reveal in File Manager*, *Open in Terminal*, *Open in <editor>* (greyed out with the reason
   when the editor isn't found), *Copy Path*, *Remove from CtrlGit*. A repository dragged onto
@@ -88,13 +89,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - ***Sign every commit* in *Settings → Git & Identity* takes effect when switched**, as the other
   switches: it writes `commit.gpgSign` in the repository open (globally with none open). The
   *Apply Signing* buttons still write it with the format and the key.
-- **A click on a repository in the Repositories view opens it in a new tab**, at once: it
-  replaced the repository shown, after the time of a double click. *Open* in the row's menu still
-  opens it in the current tab.
-- **A click on a repository in the Repositories view opens it in the current tab**, no longer
-  in a tab added at the end; a double click does that now. The row shows its `…` and ✕ only
-  under the pointer, and the editor entry of its menu stays, greyed out, when the editor isn't
-  found.
 - **The AI asks before every request, commit messages included.** With *Ask before sending* (on
   by default) *AI Generate* first shows what goes and to whom, as *Auto-resolve with AI* did;
   turned off, both send at once unless the text may hold a password or a key.
@@ -158,7 +152,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   has no token for the server and the server refused to answer without one; with a token, or on
   a server error, the server's own answer. The error, the hint and *Retry* are each on a row of
   their own: they were drawn over each other.
-- **Ctrl+C in Compare copies the selection of a diff scrolled out of view**; it copied nothing.
 - **Find in the editor searches the text as it is written**: a space no longer finds the columns
   of a tab, and `\t` with *Regular expression* finds the tabs. A match is shown where it is
   drawn, as before.
@@ -172,16 +165,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   off sends nothing, for commit messages too.
 - **The external merge tool closing on one file no longer frees the merge editor of another**,
   whose own tool still runs.
-- **The Markdown preview in use.** A wide table keeps its columns readable and scrolls sideways,
-  all its rows together (`Shift` and the wheel, a trackpad, the bar under its last row): it was
-  squeezed to a few letters a line, and at a small window its last columns could not be reached.
-  The preview scrolls with `↑` / `↓`, `Page Up` / `Page Down` and `Home` / `End` under the
-  pointer or after a click in it. *Preview* from the editor, blame or the file's history shows
-  it at the first click (it took two, and the palette called it on). A theme change or a zoom
-  step redraws its text at once, in the new colours and sharp (it kept the old theme's colours,
-  and after a zoom step with a wide window its text stayed blurred). The *Copy* of a code block
-  or a diagram no longer breaks into "Cop / y". A file of a commit opened in the preview, read
-  slowly, no longer shows up in the repository opened meanwhile.
 - ***Show History of Selected Lines* works in the diff of a file's history.** The entry was
   offered and did nothing, and *File: Show History of Selected Lines* in the palette asked to
   select lines; the lines are now those of the commit selected in the history.
@@ -189,10 +172,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   or a commit made in a terminal pushed it past the commits loaded, and the selection jumped to
   another commit; and a selected commit whose branch was deleted stayed selected instead of
   giving the selection to the row in its place.
-- **Coming back to a repository whose top commit is gone no longer loads the whole history.**
-  When the commit left at the top of the graph was deleted, rebased or reset meanwhile, every
-  page of the history was read looking for it (1.5 million commits on the Linux kernel); the
-  graph now looks one page further and stays where it was left.
 - **The graph is faster deep in a long history**: a row painted every open branch line, also
   those past the right edge of the graph column (500–700 on the Linux kernel).
 - ***Edit commit message...* and *Interactive rebase from here...* are offered only for commits
@@ -212,35 +191,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A token never goes to a server in clear text unless you set it up so.** A remote written
   `https://<server>:8080/…` is read on https (the port alone made it http), and the tokens of
   the environment and of the GitHub CLI go only to https servers.
-- **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
-  the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
-  CtrlGit's askpass, session credentials or kept SSH passphrase.
-- **On Windows, a file's name can no longer run a command through the diff tool.** git's shell
-  passes the files to a `.cmd` or `.bat` tool (VS Code's `code.cmd`) without quoting them for
-  `cmd.exe`, so a file named `x&evil&.txt` ran the repository's `evil.bat` when it was opened in
-  VS Code. CtrlGit now starts such a tool itself, with the arguments quoted for `cmd.exe`.
 - ***Open in <editor>* in a file's menu opens the file.** The editor was started in the file as
   if it were a folder, and never ran ("Not a directory").
-- ***Open in Diff Tool* in Compare works with the working tree and with renamed files**: a
-  comparison with the working tree gave git "Working Tree" as a revision, and a renamed file
-  showed as a new one. A file named with pattern characters (`f[1].txt`) opens alone.
-- **Git's GUI diff tool is used**: with `diff.tool=vimdiff` and `diff.guitool=meld`, CtrlGit
-  refused the terminal tool instead of running Meld, as `git difftool --gui` does. A command of
-  your own gets `$MERGED` and `$BASE` too, and a tool that leaves a process running no longer
-  keeps the action waiting.
-- **Settings sees a tool installed meanwhile** each time it opens, not only the first time, and
-  typing an editor command no longer looks it up in PATH on every key (seconds on Windows with an
-  antivirus).
-- ***Open Commit in Diff Tool* is greyed out when the tool found compares files only**, with the
-  reason, instead of failing after the click.
 - **A wide Mermaid diagram or SVG no longer closes CtrlGit.** A chain of 80 nodes, or an SVG
   that declares 20 000 pixels, became a texture wider than the GPU takes, which stops the app:
   both are now drawn within the GPU's limits (an SVG's declared size could also ask for gigabytes).
-- **The Markdown preview stays fast and bounded on documents made to strain it.** More diagrams or
-  images in view than it keeps no longer redraws them on new threads every frame; images and
-  diagrams decode a few at a time and keep at most 128 MB each; a 2 MB paragraph shows its first
-  64 KB instead of freezing the window; a table of thousands of columns draws only the cells in
-  view; 20 000 nested lists are read in milliseconds instead of seconds.
 - **Saving in the editor no longer undoes what another program wrote.** The editor and the file's
   view never read the file again: a formatter's or a pull's change was shown old and written over
   by the next save. A clean editor and the view now follow the file at each refresh, and a save
@@ -256,8 +211,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   menu now stays with what it was opened on, and closes when that is gone.
 - **End, Page Down and ↓ near the end of the commits loaded select the commit they go to**, as
   elsewhere in the graph: they scrolled and left the selection where it was.
-- **A selection in the Markdown preview stays on its text when the view scrolls**: it moved to
-  another paragraph, and Ctrl+C copied that one.
 - **A restore no longer deletes work without asking.** *Restore This Version* of a file where
   the working tree has a folder of that name, with files in it, now asks and puts them in the
   bin first (they were deleted for good), and a file ignored through its folder (`secrets/`) is
@@ -268,8 +221,6 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   its button too, and always asks: git forgets the operation with the reset.
 - **A sparse checkout's files are no longer listed under *Locally Ignored Files***, where
   *Restore all* turned them into deleted files: git marks them `skip-worktree` itself.
-- **A Markdown link or image can no longer name a Windows drive** (`/C:/…`, `C%3A/…`) or a
-  file's hidden stream: it is refused like a path outside the repository.
 - **The graph no longer covers the inspector when files are locally ignored.** The heading of
   *Locally Ignored Files* asked for more than the panel's width, which pushed the panel's edge
   under the graph and its *Restore all* button off the window. A long path in that list now
@@ -2615,7 +2566,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.19.0...v0.20.0
