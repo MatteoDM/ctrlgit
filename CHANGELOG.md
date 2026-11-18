@@ -13,6 +13,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- *Git: Open Comparison in Diff Tool (Folder Diff)*, *File: Edit File Shown in CtrlGit* and
+  *File: Open File Shown in External Editor* in the command palette.
 - **File and folder icons by type**, in the style of VS Code's Material Icon Theme: Rust,
   Python, TypeScript, `Cargo.toml`, `package.json`, `Dockerfile`, `README.md`, `.gitignore`…
   (195 file icons, picked by the file's exact name, then its longest extension) and folders by
@@ -138,6 +140,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- ***Open in <editor>* in a file's menu opens the file.** The editor was started in the file as
+  if it were a folder, and never ran ("Not a directory").
+- ***Open in Diff Tool* in Compare works with the working tree and with renamed files**: a
+  comparison with the working tree gave git "Working Tree" as a revision, and a renamed file
+  showed as a new one. A file named with pattern characters (`f[1].txt`) opens alone.
+- **Git's GUI diff tool is used**: with `diff.tool=vimdiff` and `diff.guitool=meld`, CtrlGit
+  refused the terminal tool instead of running Meld, as `git difftool --gui` does. A command of
+  your own gets `$MERGED` and `$BASE` too, and a tool that leaves a process running no longer
+  keeps the action waiting.
+- **Settings sees a tool installed meanwhile** each time it opens, not only the first time, and
+  typing an editor command no longer looks it up in PATH on every key (seconds on Windows with an
+  antivirus).
+- ***Open Commit in Diff Tool* is greyed out when the tool found compares files only**, with the
+  reason, instead of failing after the click.
 - **A wide Mermaid diagram or SVG no longer closes CtrlGit.** A chain of 80 nodes, or an SVG
   that declares 20 000 pixels, became a texture wider than the GPU takes, which stops the app:
   both are now drawn within the GPU's limits (an SVG's declared size could also ask for gigabytes).

@@ -848,8 +848,28 @@ fn test_stash_push_options_include_untracked_flag() {
 
 #[test]
 fn test_editor_detection_and_open_in_editor() {
+    // The lookup runs on a thread: the answer settles a moment after the first ask, which never
+    // waits for it (review 2026-11-18, M34).
+    let settled = |command: &str| {
+        let started = std::time::Instant::now();
+        let first = std::time::Instant::now();
+        let answer = is_editor_available(command);
+        assert!(
+            first.elapsed() < std::time::Duration::from_millis(50),
+            "the first ask waits"
+        );
+        let mut answer = answer;
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            answer = is_editor_available(command);
+            if !answer {
+                break;
+            }
+        }
+        answer
+    };
     // Non-existent command should return false / None
-    assert!(!is_editor_available("non_existent_binary_foo_bar_xyz"));
+    assert!(!settled("non_existent_binary_foo_bar_xyz"));
     assert_eq!(
         get_editor_detected_path("non_existent_binary_foo_bar_xyz"),
         None

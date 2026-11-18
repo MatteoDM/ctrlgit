@@ -851,11 +851,11 @@ impl CtrlGitApp {
                     crate::external_editor::diff_tool_state(&self.repaint),
                     Some(Err(_))
                 ),
-            diff_tool_no_folders: ctrlgit_core::difftool::DIFF_TOOL_PRESETS
-                .iter()
-                .any(|preset| {
-                    preset.command == self.config.diff_tool_command.trim() && !preset.folders
-                }),
+            // The tool that would run, Settings' or the one found by itself.
+            diff_tool_no_folders: repo.is_some()
+                && !crate::external_editor::diff_tool_compares_folders(&self.repaint),
+            compare_shown: self.compare_revs.is_some(),
+            working_file_shown: self.working_file_shown().is_some(),
             merge_tool_missing: repo.is_some()
                 && matches!(
                     crate::external_editor::merge_tool_state(&self.repaint),
@@ -1607,6 +1607,17 @@ impl CtrlGitApp {
             PaletteCommand::OpenFileInDiffTool => {
                 if let Some((file, staged)) = self.shown_diff_for_diff_tool() {
                     self.inspector_file_in_diff_tool(file, staged);
+                }
+            }
+            PaletteCommand::OpenComparisonInDiffTool => self.compare_in_diff_tool(None),
+            PaletteCommand::EditFileShown => {
+                if let Some(path) = self.working_file_shown() {
+                    self.open_file_in_editor(path);
+                }
+            }
+            PaletteCommand::OpenFileShownInEditor => {
+                if let Some(path) = self.working_file_shown() {
+                    self.open_file_in_external_editor(&path);
                 }
             }
             PaletteCommand::OpenCommitInDiffTool => {

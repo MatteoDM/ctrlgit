@@ -212,3 +212,74 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
         }
     );
 }
+
+/// Review 2026-11-18, M30: a diff tool installed while CtrlGit runs is found when Settings is
+/// opened again: the tools were looked up again only the first time Settings opened in a session.
+#[cfg(unix)]
+#[test]
+fn e2e_a_tool_installed_meanwhile_is_found_when_settings_opens_again() {
+    run_isolated!(
+        "e2e_a_tool_installed_meanwhile_is_found_when_settings_opens_again",
+        |area| {
+            let bin = area.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let path = format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            // SAFETY: the child test process, before the app and its threads start.
+            unsafe { std::env::set_var("PATH", &path) };
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let open_tools_page = |d: &mut Driver| {
+                if d.app.active_tab != AppTab::Settings {
+                    d.key(Key::Comma, Modifiers::CTRL);
+                }
+                let tab = d
+                    .widgets
+                    .iter()
+                    .find(|w| w.role == Role::Tab && w.label == "External Tools")
+                    .map(|w| w.center)
+                    .expect("the External Tools page");
+                d.click(tab);
+                d.settle_until_still();
+            };
+            open_tools_page(&mut d);
+            let field = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Diff tool command" && w.role == Role::TextInput)
+                .map(|w| w.center)
+                .expect("the diff tool's field");
+            d.click(field);
+            d.type_text("ctrlgit-test-diff $LOCAL $REMOTE");
+            d.settle();
+            crate::tool_probe::settle();
+            d.settle();
+            assert!(
+                d.has("This program was not found in PATH"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_ne!(d.app.active_tab, AppTab::Settings);
+
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let tool = bin.join("ctrlgit-test-diff");
+                fs::write(&tool, "#!/bin/sh\nexit 0\n").unwrap();
+                fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            open_tools_page(&mut d);
+            crate::tool_probe::settle();
+            d.settle_until_still();
+            assert!(
+                !d.has("This program was not found in PATH"),
+                "Settings opened again still says not found: {:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}

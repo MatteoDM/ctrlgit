@@ -33,6 +33,8 @@ pub enum Probe {
 pub struct Found {
     pub name: String,
     pub path: String,
+    /// It can compare two folders (a diff tool): VS Code and a few others compare files only.
+    pub folders: bool,
 }
 
 /// The answer: found, or why not.
@@ -140,6 +142,7 @@ fn look_up(probe: &Probe) -> Answer {
             .map(|path| Found {
                 name: ctrlgit_core::ops::editor_display_name(command),
                 path,
+                folders: true,
             })
             .ok_or_else(|| "Executable not detected in system PATH".to_string()),
         Probe::MergeTool(command) => match effective_merge_tool(command) {
@@ -147,6 +150,7 @@ fn look_up(probe: &Probe) -> Answer {
                 .map(|path| Found {
                     name: merge_tool_name(&command),
                     path: path.display().to_string(),
+                    folders: true,
                 })
                 .ok_or_else(|| {
                     format!(
@@ -162,21 +166,27 @@ fn look_up(probe: &Probe) -> Answer {
             .map(|path| Found {
                 name: String::new(),
                 path: path.display().to_string(),
+                folders: true,
             })
             .ok_or_else(|| "not found".to_string()),
         Probe::DiffTool { root, command } => {
             use ctrlgit_core::difftool::{DiffTool, resolve_diff_tool};
-            resolve_diff_tool(root, command).map(|tool| match &tool {
-                DiffTool::Command { command, name } => Found {
-                    name: name.clone(),
-                    path: merge_tool_program(command)
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default(),
-                },
-                DiffTool::Git { tool, key } => Found {
-                    name: tool.clone(),
-                    path: format!("git difftool, {key} = {tool}"),
-                },
+            resolve_diff_tool(root, command).map(|tool| {
+                let folders = tool.compares_folders();
+                match &tool {
+                    DiffTool::Command { command, name } => Found {
+                        name: name.clone(),
+                        path: merge_tool_program(command)
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_default(),
+                        folders,
+                    },
+                    DiffTool::Git { tool, key } => Found {
+                        name: tool.clone(),
+                        path: format!("git difftool, {key} = {tool}"),
+                        folders,
+                    },
+                }
             })
         }
     }

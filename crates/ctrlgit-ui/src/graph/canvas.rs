@@ -3117,10 +3117,11 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                         crate::popup::close(ui);
                     }
+                    let no_folders = crate::external_editor::diff_tool_folders_reason(ui.ctx());
                     if crate::external_editor::diff_tool_entry(
                         ui,
                         OPEN_COMMIT_IN_DIFF_TOOL,
-                        None,
+                        no_folders.as_deref(),
                     ) {
                         requested_action = Some(GraphAction::OpenCommitInDiffTool {
                             hash: row.hash.clone(),

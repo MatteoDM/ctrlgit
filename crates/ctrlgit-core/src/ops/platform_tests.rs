@@ -220,3 +220,45 @@ fn shims_that_run_through_cmd_are_told_apart() {
         assert!(!runs_through_cmd(Path::new(program)), "{program}");
     }
 }
+
+/// Review 2026-11-18, A12: a file of a repository goes to the editor from its folder, as the
+/// last argument; started in the file itself the editor never ran ("Not a directory").
+#[cfg(unix)]
+#[test]
+fn an_editor_opens_a_file_from_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("editor-file");
+    std::fs::create_dir_all(dir.join("tools")).expect("folder");
+    std::fs::create_dir_all(dir.join("repo").join("dir")).expect("folder");
+    let file = dir.join("repo").join("dir").join("b.txt");
+    std::fs::write(&file, "bee\n").expect("file");
+    let program = dir.join("tools").join("edit");
+    let marker = dir.join("ran");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s' \"$PWD\" \"$*\" > '{}'\n",
+            marker.display()
+        ),
+    )
+    .expect("program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    open_in_editor(
+        file.to_str().expect("UTF-8"),
+        program.to_str().expect("UTF-8"),
+    )
+    .expect("the editor starts");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !marker.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let given = std::fs::read_to_string(&marker).expect("the editor ran");
+    let (cwd, args) = given.split_once('|').expect("cwd and arguments");
+    assert!(cwd.ends_with("dir"), "started in {cwd}");
+    assert!(args.ends_with("b.txt"), "{args}");
+    assert!(
+        !args.contains("-n"),
+        "a file opens in the editor's window: {args}"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+}

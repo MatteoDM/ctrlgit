@@ -111,14 +111,40 @@ impl CtrlGitApp {
             self.set_status("Choose the two revisions to compare first");
             return;
         };
-        let range = DiffToolRange::Between {
-            from: Some(from),
-            to,
+        let working_tree = ctrlgit_core::ops::WORKING_TREE;
+        // The working tree is no revision: git compares a commit with it (review 2026-11-18,
+        // M3, which gave git "Working Tree").
+        let range = if to == working_tree {
+            DiffToolRange::WithWorkingTree {
+                rev: from,
+                reverse: false,
+            }
+        } else if from == working_tree {
+            DiffToolRange::WithWorkingTree {
+                rev: to,
+                reverse: true,
+            }
+        } else {
+            DiffToolRange::Between {
+                from: Some(from),
+                to,
+            }
         };
         match path {
             Some(path) => {
                 let what = format!("'{path}'");
-                self.open_in_diff_tool(range, vec![path], false, what);
+                // A rename under both its names, or git shows it as a new file (M4).
+                let mut paths = vec![path.clone()];
+                if let Some(old) = self
+                    .compare_index
+                    .get(&path)
+                    .and_then(|&index| self.compare_files.get(index))
+                    .and_then(|file| file.old_path.clone())
+                    .filter(|old| *old != path)
+                {
+                    paths.push(old);
+                }
+                self.open_in_diff_tool(range, paths, false, what);
             }
             None => self.open_in_diff_tool(range, Vec::new(), true, "the comparison".into()),
         }
@@ -136,6 +162,20 @@ impl CtrlGitApp {
 
     /// The file shown in the center, for the palette's *Open File in Diff Tool*: a file of the
     /// working changes or of the commit details whose diff is on screen.
+    /// The file of the working tree on screen, for the palette's editor commands: the file's
+    /// own view (not a commit's version), else the diff of a working-tree change that is still
+    /// on disk.
+    pub(super) fn working_file_shown(&self) -> Option<String> {
+        if let Some(path) = &self.editor_file_path
+            && self.editor_revision.is_none()
+        {
+            return Some(path.clone());
+        }
+        let file = self.inspector_state.selected_file.as_ref()?;
+        (self.inspector_state.is_working_tree && !file.status.contains('D'))
+            .then(|| file.path.clone())
+    }
+
     pub(super) fn shown_diff_for_diff_tool(&self) -> Option<(FileChange, Option<bool>)> {
         let file = self.inspector_state.selected_file.clone()?;
         self.inspector_state.diff_content.as_ref()?;

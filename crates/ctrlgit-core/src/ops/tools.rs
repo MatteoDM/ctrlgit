@@ -193,12 +193,15 @@ pub fn open_terminal(path: &str) -> Result<(), String> {
 /// How old a cached answer of [`is_editor_available`] may get before it is checked again.
 const EDITOR_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Whether the editor command resolves to a program. The toolbar and the status bar ask on every
-/// frame, and the PATH lookup behind the answer probes every PATH directory: tens of
-/// milliseconds on Windows, where an antivirus inspects each probe. So the first ask for a
-/// command looks it up, and later ones get the remembered answer; once it is older than
-/// [`EDITOR_RECHECK`] it is looked up again on a background thread (an editor installed or
-/// removed meanwhile shows up a moment later).
+/// Whether the editor command resolves to a program. The toolbar, the menus and the status bar ask
+/// on every frame, and the PATH lookup behind the answer probes every PATH directory: tens of
+/// milliseconds on Windows, where an antivirus inspects each probe. So a command is never looked
+/// up on the caller's thread: the first ask starts its lookup on a background thread and answers
+/// "available" until it is done (the menus offer the entry; a click on one that isn't there says
+/// so), and later asks get the remembered answer; once it is older than [`EDITOR_RECHECK`] it is
+/// looked up again on a background thread (an editor installed or removed meanwhile shows up a
+/// moment later). Typing a command in Settings asked one new command per key, each looked up on
+/// the frame (review 2026-11-18, M34).
 pub fn is_editor_available(command: &str) -> bool {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -206,61 +209,55 @@ pub fn is_editor_available(command: &str) -> bool {
 
     struct Known {
         available: bool,
-        checked: Instant,
+        /// When it was last looked up; `None` before its first lookup is done.
+        checked: Option<Instant>,
         rechecking: bool,
     }
+    /// Commands remembered: each key typed in Settings is one.
+    const KEPT: usize = 64;
     static KNOWN: OnceLock<Arc<Mutex<HashMap<String, Known>>>> = OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
 
-    // Never the PATH lookup on each frame: a poisoned map is still a map.
+    // Never the PATH lookup on the caller's thread: a poisoned map is still a map.
     let mut map = known
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match map.get_mut(command) {
-        Some(entry) => {
-            if !entry.rechecking && entry.checked.elapsed() >= EDITOR_RECHECK {
-                entry.rechecking = true;
-                let (known, command) = (Arc::clone(known), command.to_string());
-                let spawned = std::thread::Builder::new()
-                    .name("ctrlgit-editor-lookup".into())
-                    .spawn(move || {
-                        let available = get_editor_detected_path(&command).is_some();
-                        known
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(
-                                command,
-                                Known {
-                                    available,
-                                    checked: Instant::now(),
-                                    rechecking: false,
-                                },
-                            );
-                    });
-                if spawned.is_err() {
-                    entry.rechecking = false;
-                    entry.checked = Instant::now();
-                }
-            }
-            entry.available
-        }
-        None => {
-            drop(map);
-            let available = get_editor_detected_path(command).is_some();
-            known
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(
-                    command.to_string(),
-                    Known {
-                        available,
-                        checked: Instant::now(),
-                        rechecking: false,
-                    },
-                );
-            available
+    if !map.contains_key(command) && map.len() >= KEPT {
+        map.retain(|_, entry| entry.rechecking);
+    }
+    let entry = map.entry(command.to_string()).or_insert(Known {
+        available: true,
+        checked: None,
+        rechecking: false,
+    });
+    let due = entry
+        .checked
+        .is_none_or(|checked| checked.elapsed() >= EDITOR_RECHECK);
+    if !entry.rechecking && due {
+        entry.rechecking = true;
+        let (known, command) = (Arc::clone(known), command.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("ctrlgit-editor-lookup".into())
+            .spawn(move || {
+                let available = get_editor_detected_path(&command).is_some();
+                known
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        command,
+                        Known {
+                            available,
+                            checked: Some(Instant::now()),
+                            rechecking: false,
+                        },
+                    );
+            });
+        if spawned.is_err() {
+            entry.rechecking = false;
+            entry.checked = Some(Instant::now());
         }
     }
+    entry.available
 }
 
 /// The program and the arguments of an editor command (*Settings → Editor*): the whole text when
@@ -402,11 +399,24 @@ fn product_name(program: &str) -> Option<&'static str> {
     })
 }
 
+/// Opens `path`, a folder (a repository) or a file of one, in the editor of `command`. A file is
+/// given to the editor from its folder: the editor started in the file itself failed ("Not a
+/// directory", error 267 on Windows), so *Open in <editor>* of every file menu never opened
+/// anything (review 2026-11-18, A12).
 pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
     let clean_path = if path.trim().is_empty() || !std::path::Path::new(path).exists() {
         return Err("Repository path does not exist".to_string());
     } else {
         path
+    };
+    let is_file = std::path::Path::new(clean_path).is_file();
+    let work_dir = if is_file {
+        std::path::Path::new(clean_path)
+            .parent()
+            .and_then(|dir| dir.to_str())
+            .unwrap_or(clean_path)
+    } else {
+        clean_path
     };
 
     let (bin, mut args) = editor_program_and_args(command);
@@ -421,7 +431,10 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
         .unwrap_or(&bin)
         .to_lowercase();
 
-    args = build_editor_args(&bin_name, args);
+    if !is_file {
+        // A file opens in the window the editor has; only a folder asks for a new one.
+        args = build_editor_args(&bin_name, args);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -431,7 +444,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
         if crate::git::exec::runs_through_cmd(std::path::Path::new(&resolved_bin)) {
             crate::git::exec::hide_console_window(&mut cmd);
         }
-        cmd.current_dir(clean_path);
+        cmd.current_dir(work_dir);
         for a in &args {
             cmd.arg(a);
         }
@@ -453,7 +466,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
     {
         if which::which(&bin).is_ok() || std::path::Path::new(&resolved_bin).is_file() {
             let mut cmd = std::process::Command::new(&resolved_bin);
-            cmd.current_dir(clean_path);
+            cmd.current_dir(work_dir);
             for a in &args {
                 cmd.arg(a);
             }
@@ -485,7 +498,7 @@ pub fn open_in_editor(path: &str, command: &str) -> Result<(), String> {
         use std::process::Stdio;
 
         let mut cmd = std::process::Command::new(&resolved_bin);
-        cmd.current_dir(clean_path);
+        cmd.current_dir(work_dir);
         for a in &args {
             cmd.arg(a);
         }

@@ -124,11 +124,14 @@ impl DiffTool {
     }
 }
 
-/// The tool git is set to compare with in `root` (`diff.tool`, else `merge.tool`, as
-/// `git difftool` falls back), and the key it was read from. One `git config`.
-/// Without a repository (`root` empty), the user's global setting.
+/// The tool git is set to compare with in `root`, and the key it was read from. One `git
+/// config`. Without a repository (`root` empty), the user's global setting. CtrlGit is a window:
+/// a GUI tool set apart (`diff.guitool`, else `merge.guitool`, what `git difftool --gui` and
+/// `difftool.guiDefault` run) comes first, then `diff.tool`, else `merge.tool`, as `git difftool`
+/// falls back. With `diff.tool=vimdiff` and `diff.guitool=meld` the terminal tool was refused
+/// instead of Meld run (review 2026-11-18, M5).
 pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
-    let pattern = r"^(diff|merge)\.tool$";
+    let pattern = r"^(diff|merge)\.(gui)?tool$";
     let listing = if root.trim().is_empty() {
         crate::git::exec::git_exec(
             std::env::temp_dir(),
@@ -140,6 +143,8 @@ pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
     .ok()?;
     let mut diff = None;
     let mut merge = None;
+    let mut diff_gui = None;
+    let mut merge_gui = None;
     for entry in listing.split('\0').filter(|entry| !entry.is_empty()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
         let value = value.trim();
@@ -149,10 +154,15 @@ pub fn git_diff_tool(root: &str) -> Option<(String, &'static str)> {
         match key.to_ascii_lowercase().as_str() {
             "diff.tool" => diff = Some(value.to_string()),
             "merge.tool" => merge = Some(value.to_string()),
+            "diff.guitool" => diff_gui = Some(value.to_string()),
+            "merge.guitool" => merge_gui = Some(value.to_string()),
             _ => {}
         }
     }
-    diff.map(|tool| (tool, "diff.tool"))
+    diff_gui
+        .map(|tool| (tool, "diff.guitool"))
+        .or_else(|| merge_gui.map(|tool| (tool, "merge.guitool")))
+        .or_else(|| diff.map(|tool| (tool, "diff.tool")))
         .or_else(|| merge.map(|tool| (tool, "merge.tool")))
 }
 
@@ -221,17 +231,24 @@ pub enum DiffToolRange {
     Staged,
     /// Two commits; `from` `None` is the empty tree (a first commit).
     Between { from: Option<String>, to: String },
+    /// A commit and the working tree (`git difftool <rev>`); `reverse` when the working tree is
+    /// the side compared from (`-R`): Compare with the working tree on either side. It used to
+    /// give git "Working Tree" as a revision (review 2026-11-18, M3).
+    WithWorkingTree { rev: String, reverse: bool },
 }
 
 /// `command`'s words as one line for git's shell (`difftool.<name>.cmd`): each word quoted,
-/// with `$LOCAL` and `$REMOTE` left for the shell to put the files in. The program is
-/// `program`, the path it was found at.
+/// with `$LOCAL`, `$REMOTE`, `$MERGED` (the file's name) and `$BASE` left for the shell to put
+/// in, as git gives a `difftool.<name>.cmd`. The program is `program`, the path it was found at.
+/// The tool reads nothing from git's input and writes nothing to its output: a tool that left a
+/// process of its own running (a launcher) kept git's pipes open, and CtrlGit waited for it
+/// after git was done (review 2026-11-18, B1).
 fn shell_command(command: &str, program: &str) -> String {
     let quote = |word: &str| {
         let mut quoted = String::from("\"");
         let mut rest = word;
         while !rest.is_empty() {
-            let next = ["$LOCAL", "$REMOTE"]
+            let next = ["$LOCAL", "$REMOTE", "$MERGED", "$BASE"]
                 .iter()
                 .filter_map(|name| rest.find(name).map(|at| (at, *name)))
                 .min();
@@ -262,10 +279,11 @@ fn shell_command(command: &str, program: &str) -> String {
     } else {
         program.to_string()
     };
-    std::iter::once(quote(&program))
+    let line = std::iter::once(quote(&program))
         .chain(words.iter().skip(1).map(|word| quote(word)))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    format!("{line} </dev/null >/dev/null 2>&1")
 }
 
 /// The arguments of `git` that compare `range` (the `paths` only, if any; every file in two
@@ -292,7 +310,12 @@ pub fn diff_tool_arguments(
             ));
             args.extend(["difftool".into(), "--tool=ctrlgit".into()]);
         }
-        DiffTool::Git { .. } => args.push("difftool".into()),
+        DiffTool::Git { key, .. } => {
+            args.push("difftool".into());
+            if key.ends_with("guitool") {
+                args.push("--gui".into());
+            }
+        }
     }
     // Never "Launch 'meld' [Y/n]?": nobody could answer it.
     args.push("--no-prompt".into());
@@ -309,9 +332,16 @@ pub fn diff_tool_arguments(
             );
             args.push(to.clone());
         }
+        DiffToolRange::WithWorkingTree { rev, reverse } => {
+            if *reverse {
+                args.push("-R".into());
+            }
+            args.push(rev.clone());
+        }
     }
     args.push("--".into());
-    args.extend(paths.iter().cloned());
+    // Paths, not patterns: `f[1].txt` opened `f1.txt` too (review 2026-11-18, M6).
+    args.extend(paths.iter().map(|path| format!(":(literal){path}")));
     Ok(args)
 }
 
@@ -346,11 +376,19 @@ mod tests {
     fn a_command_goes_to_git_quoted_with_the_files_left_to_the_shell() {
         assert_eq!(
             shell_command("meld $LOCAL $REMOTE", "/usr/bin/meld"),
-            r#""/usr/bin/meld" "$LOCAL" "$REMOTE""#
+            r#""/usr/bin/meld" "$LOCAL" "$REMOTE" </dev/null >/dev/null 2>&1"#
         );
         assert_eq!(
             shell_command(r#"tool -o "a $b" --left=$LOCAL x`y`"#, "/opt/my tool/tool"),
-            r#""/opt/my tool/tool" "-o" "a \$b" "--left=$LOCAL" "x\`y\`""#
+            r#""/opt/my tool/tool" "-o" "a \$b" "--left=$LOCAL" "x\`y\`" </dev/null >/dev/null 2>&1"#
+        );
+        // Review 2026-11-18, B3: git gives a tool's command `$MERGED` and `$BASE` too.
+        assert_eq!(
+            shell_command(
+                "bcompare $LOCAL $REMOTE -title1=$MERGED",
+                "/usr/bin/bcompare"
+            ),
+            r#""/usr/bin/bcompare" "$LOCAL" "$REMOTE" "-title1=$MERGED" </dev/null >/dev/null 2>&1"#
         );
     }
 
@@ -366,11 +404,46 @@ mod tests {
         };
         assert_eq!(
             args(DiffToolRange::Unstaged, &["a.txt"], false),
-            ["difftool", "--no-prompt", "--", "a.txt"]
+            ["difftool", "--no-prompt", "--", ":(literal)a.txt"]
         );
         assert_eq!(
             args(DiffToolRange::Staged, &["a.txt"], false),
-            ["difftool", "--no-prompt", "--cached", "--", "a.txt"]
+            [
+                "difftool",
+                "--no-prompt",
+                "--cached",
+                "--",
+                ":(literal)a.txt"
+            ]
+        );
+        // Review 2026-11-18, M3: a comparison with the working tree, on either side.
+        let with_tree = |reverse| DiffToolRange::WithWorkingTree {
+            rev: "abc".into(),
+            reverse,
+        };
+        assert_eq!(
+            args(with_tree(false), &["a.txt"], false),
+            ["difftool", "--no-prompt", "abc", "--", ":(literal)a.txt"]
+        );
+        assert_eq!(
+            args(with_tree(true), &["a.txt"], false),
+            [
+                "difftool",
+                "--no-prompt",
+                "-R",
+                "abc",
+                "--",
+                ":(literal)a.txt"
+            ]
+        );
+        // Review 2026-11-18, M5: a GUI tool of git's runs as `git difftool --gui` does.
+        let gui = DiffTool::Git {
+            tool: "meld".into(),
+            key: "diff.guitool",
+        };
+        assert_eq!(
+            diff_tool_arguments(&gui, &DiffToolRange::Unstaged, &[], false).unwrap(),
+            ["difftool", "--gui", "--no-prompt", "--"]
         );
         assert_eq!(
             args(

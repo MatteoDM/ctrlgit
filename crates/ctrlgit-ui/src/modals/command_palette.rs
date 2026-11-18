@@ -129,6 +129,10 @@ pub struct PaletteContext {
     /// No diff tool was found, or the one set compares no folders.
     pub diff_tool_missing: bool,
     pub diff_tool_no_folders: bool,
+    /// Compare shows two revisions.
+    pub compare_shown: bool,
+    /// A file of the working tree is on screen (its view, or its diff).
+    pub working_file_shown: bool,
     /// No external merge tool was found.
     pub merge_tool_missing: bool,
     /// What the repository's health read said (`app/large_repo.rs`): its sparse checkout is
@@ -267,6 +271,12 @@ pub enum PaletteCommand {
     ToggleMaterialFileIcons,
     OpenFileInDiffTool,
     OpenCommitInDiffTool,
+    /// Compare's two revisions, every file, as two folders in the diff tool.
+    OpenComparisonInDiffTool,
+    /// The working-tree file on screen, in CtrlGit's editor.
+    EditFileShown,
+    /// The working-tree file on screen, in the external editor of Settings.
+    OpenFileShownInEditor,
     OpenConflictInMergeTool,
     UnmuteAllBranches,
     ViewLfsLocks,
@@ -365,7 +375,10 @@ impl PaletteCommand {
         PaletteCommand::ToggleCiStatus,
         PaletteCommand::OpenFileInDiffTool,
         PaletteCommand::OpenCommitInDiffTool,
+        PaletteCommand::OpenComparisonInDiffTool,
         PaletteCommand::OpenConflictInMergeTool,
+        PaletteCommand::EditFileShown,
+        PaletteCommand::OpenFileShownInEditor,
         PaletteCommand::Undo,
         PaletteCommand::Redo,
         PaletteCommand::Refresh,
@@ -614,6 +627,11 @@ impl PaletteCommand {
             }
             PaletteCommand::OpenFileInDiffTool => "Git: Open File in Diff Tool",
             PaletteCommand::OpenCommitInDiffTool => "Git: Open Commit in Diff Tool (Folder Diff)",
+            PaletteCommand::OpenComparisonInDiffTool => {
+                "Git: Open Comparison in Diff Tool (Folder Diff)"
+            }
+            PaletteCommand::EditFileShown => "File: Edit File Shown in CtrlGit",
+            PaletteCommand::OpenFileShownInEditor => "File: Open File Shown in External Editor",
             PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
             PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
@@ -846,11 +864,22 @@ impl PaletteCommand {
                 Some("Open the diff of a changed file or of a commit's file first")
             }
             OpenCommitInDiffTool if !c.commit_shown => Some("Select a commit in the graph first"),
-            OpenFileInDiffTool | OpenCommitInDiffTool if c.diff_tool_missing => {
+            OpenComparisonInDiffTool if !c.compare_shown => {
+                Some("Choose the two revisions to compare in Compare first")
+            }
+            OpenFileInDiffTool | OpenCommitInDiffTool | OpenComparisonInDiffTool
+                if c.diff_tool_missing =>
+            {
                 Some("No diff tool found: choose one in Settings → External Tools")
             }
-            OpenCommitInDiffTool if c.diff_tool_no_folders => Some(
-                "The diff tool of Settings compares files, not folders: choose another one in Settings → External Tools",
+            EditFileShown | OpenFileShownInEditor if !c.working_file_shown => {
+                Some("Open a file of the working tree first")
+            }
+            OpenFileShownInEditor if !c.editor_available => {
+                Some("No external editor found: choose one in Settings → External Tools")
+            }
+            OpenCommitInDiffTool | OpenComparisonInDiffTool if c.diff_tool_no_folders => Some(
+                "The diff tool compares files, not folders: choose another one in Settings → External Tools",
             ),
             OpenConflictInMergeTool if !c.has_conflicts => Some("No conflicts to resolve"),
             OpenConflictInMergeTool if c.merge_tool_missing => {
@@ -996,7 +1025,10 @@ impl PaletteCommand {
             OpenExternalToolsSettings | OpenDiffSettings => Codicon::Settings,
             ToggleMermaidDiagrams => Codicon::ListTree,
             ToggleMaterialFileIcons => Codicon::File,
-            OpenFileInDiffTool | OpenCommitInDiffTool => Codicon::DiffSplit,
+            OpenFileInDiffTool | OpenCommitInDiffTool | OpenComparisonInDiffTool => {
+                Codicon::DiffSplit
+            }
+            EditFileShown | OpenFileShownInEditor => Codicon::Edit,
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
             OpenReflog | FindLostCommits => Codicon::History,
@@ -1765,6 +1797,8 @@ mod tests {
             commit_shown: true,
             diff_tool_missing: false,
             diff_tool_no_folders: false,
+            compare_shown: true,
+            working_file_shown: true,
             merge_tool_missing: false,
         }
     }

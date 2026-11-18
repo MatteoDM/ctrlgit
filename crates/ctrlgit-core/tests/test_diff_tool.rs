@@ -266,3 +266,90 @@ fn a_diff_tool_named_by_a_path_runs_no_file_of_the_repository() {
         "the trust check lists the diff tool"
     );
 }
+
+/// Review 2026-11-18, M3, M4, M6, B1: a commit against the working tree, on either side; a
+/// renamed file under both its names; a name with pattern characters, alone; and a tool that
+/// leaves a process of its own running does not keep CtrlGit waiting after git is done.
+#[test]
+fn the_working_tree_a_rename_and_a_pattern_name_go_to_the_tool_as_git_has_them() {
+    let area = TestArea::new();
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "ctrlgit@example.invalid"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    std::fs::write(repo.join("old.txt"), "same\n").unwrap();
+    std::fs::write(repo.join("f[1].txt"), "pattern\n").unwrap();
+    std::fs::write(repo.join("f1.txt"), "other\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    let first = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    std::fs::write(repo.join("f[1].txt"), "pattern changed\n").unwrap();
+    std::fs::write(repo.join("f1.txt"), "other changed\n").unwrap();
+    git(&repo, &["commit", "-qam", "two"]);
+    let second = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+    let script = area.0.join("record.sh");
+    let calls = area.0.join("calls.txt");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$(cat \"$1\" | tr '\\n' ' ')|$(cat \"$2\" | tr '\\n' ' ')\" >> '{}'\n(sleep 8) &\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let command = format!("\"{}\" $LOCAL $REMOTE", script.display());
+    let root = repo.to_str().unwrap();
+    let run = |range: DiffToolRange, paths: &[&str]| {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        let started = std::time::Instant::now();
+        run_diff_tool(root, &command, &range, &paths, false).expect("the tool runs");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "waited for the tool's own process: {:?}",
+            started.elapsed()
+        );
+        take_calls(&calls)
+    };
+
+    let with_tree = |reverse| DiffToolRange::WithWorkingTree {
+        rev: second.clone(),
+        reverse,
+    };
+    assert_eq!(run(with_tree(false), &["a.txt"]), ["one |two"]);
+    assert_eq!(run(with_tree(true), &["a.txt"]), ["two |one"]);
+    let between = DiffToolRange::Between {
+        from: Some(first.clone()),
+        to: second.clone(),
+    };
+    assert_eq!(
+        run(between.clone(), &["new.txt", "old.txt"]),
+        ["same |same"]
+    );
+    assert_eq!(run(between, &["f[1].txt"]), ["pattern |pattern changed"]);
+}
+
+/// Review 2026-11-18, M5: with a terminal tool for `diff.tool` and a windowed one for
+/// `diff.guitool`, the windowed one runs, as `git difftool --gui` would: the terminal one was
+/// refused.
+#[test]
+fn git_s_gui_tool_comes_before_its_terminal_one() {
+    let area = TestArea::new();
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "diff.tool", "vimdiff"]);
+    git(&repo, &["config", "diff.guitool", "meld"]);
+    match resolve_diff_tool(repo.to_str().unwrap(), "") {
+        Ok(DiffTool::Git { tool, key }) => {
+            assert_eq!((tool.as_str(), key), ("meld", "diff.guitool"));
+        }
+        other => panic!("{other:?}"),
+    }
+}

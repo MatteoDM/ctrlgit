@@ -422,6 +422,8 @@ pub struct SettingsState {
     pub lfs_force_unlock_confirm: Option<String>,
     /// The frame the Git LFS page last showed in: coming back to it reads the state again.
     pub lfs_page_seen_pass: u64,
+    /// The frame Settings was last drawn on: a gap means it was left and opened again.
+    pub drawn_frame: u64,
     pub initialized: bool,
 }
 
@@ -493,6 +495,7 @@ impl Default for SettingsState {
             lfs_actions_pending: 0,
             lfs_force_unlock_confirm: None,
             lfs_page_seen_pass: 0,
+            drawn_frame: 0,
             initialized: false,
         }
     }
@@ -941,10 +944,15 @@ pub fn render_settings_content(
         state.merge_tool_input = config.merge_tool_command.clone();
         state.diff_tool_input = config.diff_tool_command.clone();
         state.git_executable_input = config.git_executable_path.clone();
-        // A tool installed since the last visit shows up: the page asks again.
-        crate::tool_probe::forget_all();
         state.initialized = true;
     }
+    // A tool installed, or a git `diff.tool` changed, since the last visit shows up: the page
+    // asks again each time Settings opens, not only the first (review 2026-11-18, M30).
+    let frame = ui.ctx().cumulative_frame_nr();
+    if frame > state.drawn_frame + 1 {
+        crate::tool_probe::forget_all();
+    }
+    state.drawn_frame = frame;
 
     // What the SSH page's threads answered, whichever page shows: a key made from an account's
     // card is set up and added there.

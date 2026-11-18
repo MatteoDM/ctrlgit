@@ -161,6 +161,36 @@ pub fn diff_tool_state(ctx: &Context) -> Option<Result<String, String>> {
     .map(|answer| answer.map(|found| found.name))
 }
 
+/// Whether the diff tool that would run compares folders; `true` while it is looked up. The
+/// tool found by itself, with nothing in Settings, can be VS Code, which compares files only:
+/// *Open Commit in Diff Tool* failed after the click (review 2026-11-18, B4).
+pub fn diff_tool_compares_folders(ctx: &Context) -> bool {
+    let Some(place): Option<Arc<ToolPlace>> = ctx.data(|d| d.get_temp(diff_slot())) else {
+        return true;
+    };
+    crate::tool_probe::get(
+        ctx,
+        &crate::tool_probe::Probe::DiffTool {
+            root: place.root.clone(),
+            command: place.command.clone(),
+        },
+    )
+    .is_none_or(|answer| answer.is_err() || answer.is_ok_and(|found| found.folders))
+}
+
+/// Why a whole commit can't go to the diff tool: it compares files, not folders.
+pub fn diff_tool_folders_reason(ctx: &Context) -> Option<String> {
+    (!diff_tool_compares_folders(ctx)).then(|| {
+        let name = match diff_tool_state(ctx) {
+            Some(Ok(name)) => name,
+            _ => "The diff tool".to_string(),
+        };
+        format!(
+            "{name} compares files, not folders: choose a tool such as Meld or Beyond Compare in Settings → External Tools"
+        )
+    })
+}
+
 /// *Open in Diff Tool* (`label`), disabled with the reason when `blocked` says why this file
 /// can't go, or when no diff tool is found. Closes the menu and says whether it was clicked.
 pub fn diff_tool_entry(ui: &mut Ui, label: &str, blocked: Option<&str>) -> bool {
