@@ -138,6 +138,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
   the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
   CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **A wide Mermaid diagram or SVG no longer closes CtrlGit.** A chain of 80 nodes, or an SVG
+  that declares 20 000 pixels, became a texture wider than the GPU takes, which stops the app:
+  both are now drawn within the GPU's limits (an SVG's declared size could also ask for gigabytes).
+- **The Markdown preview stays fast and bounded on documents made to strain it.** More diagrams or
+  images in view than it keeps no longer redraws them on new threads every frame; images and
+  diagrams decode a few at a time and keep at most 128 MB each; a 2 MB paragraph shows its first
+  64 KB instead of freezing the window; a table of thousands of columns draws only the cells in
+  view; 20 000 nested lists are read in milliseconds instead of seconds.
 - **Saving in the editor no longer undoes what another program wrote.** The editor and the file's
   view never read the file again: a formatter's or a pull's change was shown old and written over
   by the next save. A clean editor and the view now follow the file at each refresh, and a save

@@ -18,8 +18,16 @@ pub const MAX_SOURCE_BYTES: usize = 64 << 10;
 pub const TIME_LIMIT: Duration = Duration::from_secs(4);
 /// The most pixels a diagram's texture holds; a larger one is drawn smaller.
 const MAX_PIXELS: f32 = 16_000_000.0;
-/// Diagrams kept drawn.
+/// The longest side of a diagram's texture, in pixels, under the GPU's own limit: 80 nodes in a
+/// row were 17 000 pixels wide, a texture wgpu refuses by stopping the app (review 2026-11-18,
+/// A10).
+const MAX_SIDE: u32 = 8192;
+/// Diagrams kept drawn, and the bytes of their pixels; the oldest go first, never one asked
+/// for on this frame (review 2026-11-18, M19).
 const KEPT: usize = 32;
+const MAX_KEPT_BYTES: usize = 128 << 20;
+/// Diagrams drawn at once.
+const MAX_DRAWING: usize = 2;
 
 /// Whether a code block's language names a Mermaid diagram.
 pub fn is_mermaid(lang: &str) -> bool {
@@ -50,11 +58,33 @@ enum Slot {
     Failed(String),
 }
 
+impl Slot {
+    /// The bytes of the pixels it keeps.
+    fn bytes(&self) -> usize {
+        match self {
+            Slot::Ready(drawn) => {
+                let [w, h] = drawn.texture.size();
+                w * h * 4
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// A diagram kept: its state, when it was last asked for (a counter), and on which frame.
+struct Kept {
+    slot: Slot,
+    used: u64,
+    frame: u64,
+}
+
 /// The diagrams drawn, by their source, colours and the screen's scale.
 #[derive(Default)]
 pub struct MermaidCache {
-    slots: HashMap<u64, (Slot, u64)>,
+    slots: HashMap<u64, Kept>,
     clock: u64,
+    /// The frame the answers of every drawing were last taken on.
+    collected: u64,
 }
 
 /// The theme's colours a diagram is drawn with.
@@ -105,16 +135,19 @@ impl MermaidCache {
         let key = key(source, &colors, ppp);
         self.clock += 1;
         let clock = self.clock;
+        let frame = ctx.cumulative_frame_nr();
+        self.collect(ctx, frame);
         if !self.slots.contains_key(&key) {
-            if self.slots.len() >= KEPT
-                && let Some(oldest) = self
-                    .slots
-                    .iter()
-                    .min_by_key(|(_, (_, used))| *used)
-                    .map(|(k, _)| *k)
-            {
-                self.slots.remove(&oldest);
+            let drawing = self
+                .slots
+                .values()
+                .filter(|kept| matches!(kept.slot, Slot::Drawing(_)))
+                .count();
+            if drawing >= MAX_DRAWING && source.len() <= MAX_SOURCE_BYTES {
+                // Asked again on a later frame, when a drawing is done (it repaints).
+                return DiagramState::Drawing;
             }
+            let max_side = ctx.input(|i| i.max_texture_side).min(MAX_SIDE as usize) as u32;
             let slot = if source.len() > MAX_SOURCE_BYTES {
                 Slot::Failed(format!(
                     "The diagram is too long to draw ({} KB, at most {} KB)",
@@ -126,13 +159,23 @@ impl MermaidCache {
                 Slot::Drawing(crate::worker::on_thread(
                     ctx,
                     "ctrlgit-mermaid",
-                    move || draw(&source, &colors, ppp),
+                    move || draw(&source, &colors, ppp, max_side),
                 ))
             };
-            self.slots.insert(key, (slot, clock));
+            self.slots.insert(
+                key,
+                Kept {
+                    slot,
+                    used: clock,
+                    frame,
+                },
+            );
+            self.evict(frame);
         }
-        let (slot, used) = self.slots.get_mut(&key).expect("just inserted");
-        *used = clock;
+        let kept = self.slots.get_mut(&key).expect("just inserted");
+        kept.used = clock;
+        kept.frame = frame;
+        let slot = &mut kept.slot;
         if let Slot::Drawing(rx) = slot
             && let Some(answer) =
                 crate::worker::answer_or(rx, || Err(crate::worker::LOST.to_string()))
@@ -148,14 +191,64 @@ impl MermaidCache {
                 }),
                 Err(reason) => Slot::Failed(reason),
             };
+            self.evict(frame);
         }
-        match slot {
+        match &self.slots.get(&key).expect("kept").slot {
             Slot::Drawing(_) => DiagramState::Drawing,
             Slot::Ready(drawn) => DiagramState::Ready {
                 texture: &drawn.texture,
                 size: drawn.size,
             },
             Slot::Failed(reason) => DiagramState::Failed(reason),
+        }
+    }
+
+    /// Takes the answer of every drawing that has one, once a frame: a diagram scrolled out of
+    /// view before its answer came stayed "drawing", and the drawings at once never went below
+    /// [`MAX_DRAWING`] again.
+    fn collect(&mut self, ctx: &egui::Context, frame: u64) {
+        if self.collected == frame {
+            return;
+        }
+        self.collected = frame;
+        for kept in self.slots.values_mut() {
+            if let Slot::Drawing(rx) = &kept.slot
+                && let Some(answer) =
+                    crate::worker::answer_or(rx, || Err(crate::worker::LOST.to_string()))
+            {
+                kept.slot = match answer {
+                    Ok((image, size)) => Slot::Ready(Drawn {
+                        texture: ctx.load_texture(
+                            "markdown-mermaid",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ),
+                        size,
+                    }),
+                    Err(reason) => Slot::Failed(reason),
+                };
+            }
+        }
+    }
+
+    /// Lets the diagrams used longest ago go while more are kept than [`KEPT`] or
+    /// [`MAX_KEPT_BYTES`]; never one asked for on `frame`.
+    fn evict(&mut self, frame: u64) {
+        loop {
+            let bytes: usize = self.slots.values().map(|kept| kept.slot.bytes()).sum();
+            if self.slots.len() <= KEPT && bytes <= MAX_KEPT_BYTES {
+                return;
+            }
+            let Some(oldest) = self
+                .slots
+                .iter()
+                .filter(|(_, kept)| kept.frame < frame)
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(key, _)| *key)
+            else {
+                return;
+            };
+            self.slots.remove(&oldest);
         }
     }
 
@@ -167,7 +260,7 @@ impl MermaidCache {
     pub fn drawing(&self) -> bool {
         self.slots
             .values()
-            .any(|(slot, _)| matches!(slot, Slot::Drawing(_)))
+            .any(|kept| matches!(kept.slot, Slot::Drawing(_)))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,7 +320,12 @@ fn text_width(text: &str, size: f64, bold: bool) -> f64 {
 }
 
 /// Draws a diagram on a worker: its SVG within the time limit, then its pixels at `ppp`.
-fn draw(source: &str, colors: &Colors, ppp: f32) -> Result<(egui::ColorImage, egui::Vec2), String> {
+fn draw(
+    source: &str,
+    colors: &Colors,
+    ppp: f32,
+    max_side: u32,
+) -> Result<(egui::ColorImage, egui::Vec2), String> {
     let svg = svg_of(source, colors)?;
     let options = resvg::usvg::Options {
         fontdb: font().db.clone(),
@@ -245,9 +343,12 @@ fn draw(source: &str, colors: &Colors, ppp: f32) -> Result<(egui::ColorImage, eg
     if pixels > MAX_PIXELS {
         scale *= (MAX_PIXELS / pixels).sqrt();
     }
+    // And no side longer than the GPU takes: a long chain of nodes is wide but has few pixels.
+    let max_side = max_side.max(1) as f32;
+    scale = scale.min(max_side / width).min(max_side / height);
     let (w, h) = (
-        (width * scale).ceil() as u32,
-        (height * scale).ceil() as u32,
+        ((width * scale).ceil() as u32).min(max_side as u32),
+        ((height * scale).ceil() as u32).min(max_side as u32),
     );
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1))
         .ok_or_else(|| "The diagram is too large to draw".to_string())?;
@@ -434,7 +535,7 @@ mod tests {
     use super::*;
 
     fn draw_now(source: &str) -> Result<(egui::ColorImage, egui::Vec2), String> {
-        draw(source, &Colors::now(), 1.0)
+        draw(source, &Colors::now(), 1.0, MAX_SIDE)
     }
 
     #[test]

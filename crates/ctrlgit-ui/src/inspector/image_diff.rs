@@ -55,6 +55,35 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
     }
 }
 
+/// Draws an SVG into pixels at its own size, or smaller so that no side is longer than
+/// `max_side`. An SVG declares the size it is drawn at: drawn as declared, `width="20000"` made
+/// a texture wider than any GPU takes (wgpu stops the app), and `100000` square asked for 40 GB
+/// (review 2026-11-18, A10).
+pub fn rasterize_svg(bytes: &[u8], max_side: u32) -> Result<ColorImage, String> {
+    let tree = resvg::usvg::Tree::from_data(bytes, &svg_options()).map_err(|e| e.to_string())?;
+    let size = tree.size();
+    let (width, height) = (size.width().max(1.0), size.height().max(1.0));
+    let scale = (max_side as f32 / width)
+        .min(max_side as f32 / height)
+        .min(1.0);
+    let pixels = |side: f32| ((side * scale).ceil() as u32).clamp(1, max_side);
+    let (w, h) = (pixels(width), pixels(height));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+        .ok_or_else(|| "The image is too large to draw".to_string())?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(ColorImage::from_rgba_premultiplied(
+        [w as usize, h as usize],
+        pixmap.data(),
+    ))
+}
+
+/// The longest side of an SVG the image diff draws, in pixels: within any GPU's textures.
+const SVG_MAX_SIDE: u32 = 4096;
+
 /// Decodes raw file bytes into an `egui::ColorImage` for GPU texture creation.
 pub fn decode_image(bytes: &[u8], is_svg: bool) -> Result<ColorImage, String> {
     if bytes.is_empty() {
@@ -62,7 +91,7 @@ pub fn decode_image(bytes: &[u8], is_svg: bool) -> Result<ColorImage, String> {
     }
 
     if is_svg || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
-        match egui_extras::image::load_svg_bytes(bytes, &svg_options()) {
+        match rasterize_svg(bytes, SVG_MAX_SIDE) {
             Ok(img) => return Ok(img),
             Err(e) if !is_svg => {
                 // If it wasn't explicitly named .svg, fall through to raster decoder

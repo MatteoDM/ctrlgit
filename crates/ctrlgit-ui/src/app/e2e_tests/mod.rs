@@ -1792,6 +1792,7 @@ mod jobs;
 mod large_repos;
 mod layout;
 mod markdown;
+mod markdown_limits;
 mod palette;
 mod pull_request_window;
 mod remotes;

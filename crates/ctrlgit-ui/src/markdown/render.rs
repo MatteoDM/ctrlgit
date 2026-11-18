@@ -313,11 +313,47 @@ fn format(style: Style, size: f32, base: Color32) -> TextFormat {
     fmt
 }
 
+/// The most text one block shows, in bytes: egui lays a block out whole on the frame that shows
+/// it, and a paragraph of 2 MB took 0.8 s and 340 MB there (review 2026-11-18, M20). The rest
+/// is said, and shown by the Source view.
+const MAX_BLOCK_BYTES: usize = 64 << 10;
+
+/// `text` up to [`MAX_BLOCK_BYTES`] in all with `used` already laid out, cut at a character.
+fn within_block(text: &str, used: usize) -> &str {
+    let room = MAX_BLOCK_BYTES.saturating_sub(used);
+    if text.len() <= room {
+        return text;
+    }
+    let mut end = room;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// What ends a block cut at [`MAX_BLOCK_BYTES`]: how much is left out, and where it is.
+fn cut_note(left_out: usize, size: f32) -> (String, TextFormat) {
+    (
+        format!(
+            " … ({} KB more: the Source view shows it all)",
+            left_out.div_ceil(1024)
+        ),
+        TextFormat::simple(FontId::proportional(size), warning()),
+    )
+}
+
 fn inline_job(text: &Inline, size: f32, base: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     for (range, style) in text.styled() {
-        job.append(&text.text[range], 0.0, format(style, size, base));
+        let part = &text.text[range.clone()];
+        let shown = within_block(part, job.text.len());
+        job.append(shown, 0.0, format(style, size, base));
+        if shown.len() < part.len() {
+            let (note, format) = cut_note(text.text.len() - (range.start + shown.len()), size);
+            job.append(&note, 0.0, format);
+            break;
+        }
     }
     if job.text.is_empty() {
         job.append(
@@ -333,9 +369,20 @@ fn code_job(text: &str, tokens: &[crate::syntax::LineTokens]) -> LayoutJob {
     let font = FontId::monospace(code_size());
     let mut job = LayoutJob::default();
     let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut offset = 0;
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             job.append("\n", 0.0, TextFormat::simple(font.clone(), text_primary()));
+        }
+        let start = offset;
+        offset += line.len() + 1;
+        if job.text.len() + line.len() > MAX_BLOCK_BYTES {
+            let shown = within_block(line, job.text.len());
+            job.append(shown, 0.0, TextFormat::simple(font.clone(), text_primary()));
+            let (note, format) =
+                cut_note(text.len().saturating_sub(start + shown.len()), code_size());
+            job.append(&note, 0.0, format);
+            break;
         }
         let line = line.strip_suffix('\r').unwrap_or(line);
         match tokens.get(index) {
@@ -515,11 +562,15 @@ fn lay_out(
         }
         Kind::Html(text) => {
             let mut job = LayoutJob::simple(
-                text.clone(),
+                within_block(text, 0).to_string(),
                 FontId::monospace(code_size()),
                 text_muted(),
                 avail,
             );
+            if job.text.len() < text.len() {
+                let (note, format) = cut_note(text.len() - job.text.len(), code_size());
+                job.append(&note, 0.0, format);
+            }
             job.wrap.break_anywhere = true;
             let galley = painter.layout_job(job);
             let h = galley.size().y;
@@ -537,6 +588,8 @@ fn lay_out(
             header,
             cells,
         } => {
+            // One width per table: resizing the window added an entry per pixel.
+            columns.retain(|(t, w), _| *t != *table || *w == avail as u32);
             let widths = columns
                 .entry((*table, avail as u32))
                 .or_insert_with(|| {
@@ -770,6 +823,9 @@ pub fn show(
         let range = blocks_in(&state.tops, viewport.top(), viewport.bottom());
         shown = range.clone();
         let preview_id = ui.scope_id();
+        // The document, so that its blocks' state (a code block's scroll, a selection) is never
+        // another document's block at the same place.
+        let document = std::sync::Weak::as_ptr(&state.doc) as usize;
         for index in range {
             // Each block's widgets under an id of their own: egui gives a label the frame's
             // next number, so when the first block in view changed, a selection in a paragraph
@@ -777,7 +833,7 @@ pub fn show(
             // 2026-11-18, M14).
             let mut block_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .scope_id(preview_id.with(("markdown-block", index)))
+                    .scope_id(preview_id.with(("markdown-block", document, index)))
                     .max_rect(ui.max_rect()),
             );
             let ui = &mut block_ui;
@@ -891,6 +947,11 @@ pub fn show(
                             pos2(content_left + x, block_top),
                             vec2(*w, *row_h),
                         );
+                        // Cells out of view cost nothing: 3 000 columns made each frame 0.5 s
+                        // (review 2026-11-18, B10).
+                        if !ui.clip_rect().intersects(cell_rect) {
+                            continue;
+                        }
                         ui.painter().rect_stroke(
                             cell_rect,
                             CornerRadius::ZERO,

@@ -307,6 +307,11 @@ enum Target {
 struct Reader {
     doc: Doc,
     containers: Vec<Container>,
+    /// What the blocks read need of `containers`, kept as they are pushed and popped: scanning
+    /// the stack for each block made 20 000 nested lists take 29 s (review 2026-11-18, B11).
+    items: usize,
+    lists: usize,
+    quotes: Vec<Option<Alert>>,
     inline: Option<(Inline, Target)>,
     bold: u32,
     italic: u32,
@@ -349,6 +354,9 @@ pub fn parse(text: &str) -> Doc {
             ..Doc::default()
         },
         containers: Vec::new(),
+        items: 0,
+        lists: 0,
+        quotes: Vec::new(),
         inline: None,
         bold: 0,
         italic: 0,
@@ -393,24 +401,35 @@ impl Reader {
         Style(bits)
     }
 
+    fn push_container(&mut self, container: Container) {
+        match &container {
+            Container::Item { .. } | Container::Footnote { .. } => self.items += 1,
+            Container::List { .. } => self.lists += 1,
+            Container::Quote(alert) => self.quotes.push(*alert),
+        }
+        self.containers.push(container);
+    }
+
+    fn pop_container(&mut self) {
+        match self.containers.pop() {
+            Some(Container::Item { .. } | Container::Footnote { .. }) => self.items -= 1,
+            Some(Container::List { .. }) => self.lists -= 1,
+            Some(Container::Quote(_)) => {
+                self.quotes.pop();
+            }
+            None => {}
+        }
+    }
+
     fn indent(&self) -> u8 {
-        self.containers
-            .iter()
-            .filter(|c| matches!(c, Container::Item { .. } | Container::Footnote { .. }))
-            .count()
-            .min(12) as u8
+        self.items.min(12) as u8
     }
 
     fn quote(&self) -> (u8, Option<Alert>) {
-        let mut depth = 0u8;
-        let mut alert = None;
-        for container in &self.containers {
-            if let Container::Quote(kind) = container {
-                depth = depth.saturating_add(1);
-                alert = *kind;
-            }
-        }
-        (depth, alert)
+        (
+            self.quotes.len().min(255) as u8,
+            self.quotes.last().copied().flatten(),
+        )
     }
 
     fn push_block(&mut self, kind: Kind) {
@@ -576,7 +595,7 @@ impl Reader {
                     BlockQuoteKind::Warning => Alert::Warning,
                     BlockQuoteKind::Caution => Alert::Caution,
                 });
-                self.containers.push(Container::Quote(alert));
+                self.push_container(Container::Quote(alert));
                 if let Some(alert) = alert {
                     let mut title = Inline::default();
                     title.push(alert.title(), Style(Style::BOLD));
@@ -606,13 +625,8 @@ impl Reader {
             }
             Tag::List(start) => {
                 self.flush();
-                let depth = self
-                    .containers
-                    .iter()
-                    .filter(|c| matches!(c, Container::List { .. }))
-                    .count()
-                    .min(255) as u8;
-                self.containers.push(Container::List { next: start, depth });
+                let depth = self.lists.min(255) as u8;
+                self.push_container(Container::List { next: start, depth });
             }
             Tag::Item => {
                 self.flush();
@@ -627,14 +641,14 @@ impl Reader {
                     Some(Container::List { depth, .. }) => Marker::Bullet(*depth),
                     _ => Marker::Bullet(0),
                 };
-                self.containers.push(Container::Item {
+                self.push_container(Container::Item {
                     marker,
                     started: false,
                 });
             }
             Tag::FootnoteDefinition(label) => {
                 self.flush();
-                self.containers.push(Container::Footnote {
+                self.push_container(Container::Footnote {
                     label: label.to_string(),
                     started: false,
                 });
@@ -675,7 +689,7 @@ impl Reader {
             TagEnd::Paragraph | TagEnd::Heading(_) => self.flush(),
             TagEnd::BlockQuote(_) => {
                 self.flush();
-                self.containers.pop();
+                self.pop_container();
                 self.tight_next = true;
             }
             TagEnd::CodeBlock => {
@@ -701,18 +715,18 @@ impl Reader {
             }
             TagEnd::List(_) => {
                 self.flush();
-                self.containers.pop();
+                self.pop_container();
                 self.tight_next = true;
             }
             TagEnd::Item => {
                 self.flush();
                 self.start_item_if_needed();
-                self.containers.pop();
+                self.pop_container();
                 self.tight_next = true;
             }
             TagEnd::FootnoteDefinition => {
                 self.flush();
-                self.containers.pop();
+                self.pop_container();
             }
             TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
