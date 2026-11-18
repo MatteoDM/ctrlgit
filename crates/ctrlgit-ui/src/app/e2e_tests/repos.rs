@@ -1309,13 +1309,14 @@ fn status(d: &Driver) -> Option<String> {
     d.app.status_message.as_ref().map(|(m, _)| m.clone())
 }
 
-/// A click on a repository of the Repositories view opens it in the current tab, a double
-/// click in a new tab, a middle click in a tab behind, staying in the view; one already in a
-/// tab opens there (docs/reviews/PIANO_UI_2026-11-17.md, point 8).
+/// A click on a repository of the Repositories view opens it in a new tab, at once (Matteo's
+/// choice of 2026-11-18; it used to replace the repository shown, after the double click's time);
+/// *Open* in its menu opens it in the current tab; a middle click in a tab behind, staying in the
+/// view; one already in a tab opens there (docs/reviews/PIANO_UI_2026-11-17.md, point 8).
 #[test]
-fn e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row() {
+fn e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row() {
     run_isolated!(
-        "e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row",
+        "e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row",
         |area| {
             let (mut d, root, other, third) = repositories_in_categories(area, false);
             assert_eq!(d.app.open_repo_tabs, std::slice::from_ref(&root));
@@ -1330,18 +1331,18 @@ fn e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row() {
                 Some("Opened other in a background tab")
             );
 
-            // Click: in this tab, once a second click can no longer come.
-            d.click(repo_row(&d, "third"));
-            assert_eq!(d.app.repo_root, root, "not before the double click time");
+            // *Open* in the row's menu: in this tab, in place of the repository shown.
+            d.click_with(repo_row(&d, "third"), PointerButton::Secondary);
+            d.click_label("\u{E256} Open");
             d.run_until("third read", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.root == third)
             });
             assert_eq!(d.app.open_repo_tabs, [third.clone(), other.clone()]);
             assert!(!d.app.sidebar_state.show_repo_manager);
 
-            // Double click: a new tab, and nothing replaced on the way.
+            // Click: a new tab at once, nothing replaced on the way.
             open_repositories_view(&mut d);
-            d.double_click(repo_row(&d, "repo"));
+            d.click(repo_row(&d, "repo"));
             assert!(!d.app.sidebar_state.show_repo_manager);
             d.run_until("repo read", |app| {
                 app.repo_state.as_ref().is_some_and(|r| r.root == root)
@@ -1355,11 +1356,22 @@ fn e2e_a_repository_opens_here_in_a_new_tab_or_behind_from_its_row() {
             );
             assert_eq!(d.app.repo_root, root);
 
-            // A repository already in a tab opens there, by any click.
+            // A repository already in a tab opens there, by a click or a double click.
             open_repositories_view(&mut d);
             d.click(repo_row(&d, "other"));
-            d.run_until("other opened", |app| app.repo_root == other);
-            assert_eq!(d.app.open_repo_tabs, [third, other, root]);
+            d.run_until("other read", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root == other)
+            });
+            assert_eq!(d.app.open_repo_tabs, [third.clone(), other, root.clone()]);
+            open_repositories_view(&mut d);
+            d.double_click(repo_row(&d, "repo"));
+            d.run_until("repo read again", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.root == root)
+            });
+            for _ in 0..30 {
+                d.step(Vec::new());
+            }
+            assert_eq!(d.app.open_repo_tabs.len(), 3, "never in two tabs");
         }
     );
 }

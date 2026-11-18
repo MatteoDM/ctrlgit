@@ -472,9 +472,6 @@ pub struct SidebarState {
     pub show_new_group_row: bool,
     pub new_group_focus: bool,
     pub edit_group_focus: bool,
-    /// A repository clicked once in the Repositories view, and when it opens: a second click
-    /// before then is a double click, which opens it in a new tab instead.
-    pub repo_click: Option<(String, f64)>,
     /// The repository *Move to Category → New Category…* moves into the category being named.
     pub new_group_for_repo: Option<String>,
     /// The category a repository is dragged over, lit on its header (as of the last frame).
@@ -545,7 +542,6 @@ impl Default for SidebarState {
             show_new_group_row: false,
             new_group_focus: false,
             edit_group_focus: false,
-            repo_click: None,
             new_group_for_repo: None,
             repo_drop_group: None,
             repo_files: Vec::new(),
@@ -1259,21 +1255,6 @@ pub fn render_sidebar(
         }
     });
 
-    // A click on a repository of the Repositories view opens it once no second click came
-    // (a double click); leaving the view first forgets it.
-    if !state.show_repo_manager {
-        state.repo_click = None;
-    } else if let Some((path, at)) = state.repo_click.take() {
-        let now = ui.input(|i| i.time);
-        if now >= at {
-            requested_action = Some(SidebarAction::OpenRepoHere(path));
-            state.show_repo_manager = false;
-            return requested_action;
-        }
-        ui.ctx().request_repaint_after_secs((at - now) as f32);
-        state.repo_click = Some((path, at));
-    }
-
     // If Repo Manager mode is active, render Projects & Repositories Manager
     if state.show_repo_manager {
         ui.add_space(6.0);
@@ -1371,7 +1352,6 @@ pub fn render_sidebar(
             let mut repo_to_remove = None;
             let mut repo_to_move = None;
             let mut drop_group_now = None;
-            let now = ui.input(|i| i.time);
 
             if config.repo_groups.is_empty() {
                 config.repo_groups.push(ctrlgit_core::config::RepoGroup {
@@ -1605,17 +1585,14 @@ pub fn render_sidebar(
                         );
                     }
 
-                    // A click opens the repository in this tab, once the time for a second
-                    // click has passed (see `repo_click`); a double click in a new tab; a
-                    // middle click in a tab behind this one, staying here.
-                    if resp.double_clicked() {
-                        state.repo_click = None;
+                    // A click opens the repository in a new tab, at once (or goes to its tab
+                    // when it has one), as Matteo asked on 2026-11-18: it used to replace the
+                    // repository shown, after the time of a double click; *Open* in the row's
+                    // menu still does that. A middle click adds a tab behind this one, staying
+                    // here.
+                    if resp.clicked() || resp.double_clicked() {
                         requested_action = Some(SidebarAction::OpenRepo(repo_path.clone()));
                         state.show_repo_manager = false;
-                    } else if resp.clicked() {
-                        let wait = ui.ctx().options(|o| o.input_options.max_double_click_delay);
-                        state.repo_click = Some((repo_path.clone(), now + wait));
-                        ui.ctx().request_repaint_after_secs(wait as f32);
                     } else if resp.middle_clicked() {
                         requested_action =
                             Some(SidebarAction::OpenRepoInBackground(repo_path.clone()));

@@ -82,6 +82,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for the branch checked out; on a detached HEAD it is greyed out and says why.
 
 ### Changed
+- **A click on a repository in the Repositories view opens it in a new tab**, at once: it
+  replaced the repository shown, after the time of a double click. *Open* in the row's menu still
+  opens it in the current tab.
 - **A click on a repository in the Repositories view opens it in the current tab**, no longer
   in a tab added at the end; a double click does that now. The row shows its `…` and ✕ only
   under the pointer, and the editor entry of its menu stays, greyed out, when the editor isn't
