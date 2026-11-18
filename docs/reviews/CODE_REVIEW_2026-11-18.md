@@ -1180,13 +1180,38 @@ funzioni nuove non ancora rilasciate); il resto quando serve.
 
 ## 13. Da verificare su Windows
 
-| # | Cosa | Perché solo lì |
-| :--- | :--- | :--- |
-| W1 | *Open in Diff Tool* con i preset VS Code, VSCodium o IntelliJ su un file chiamato `x&evil&.txt`, con `evil.bat` nella radice: non deve partire nessun secondo comando. **Critico se confermato** (dedotto, confidenza 0,5): `which` restituisce `code.cmd`, la riga passa per la bash MSYS di git, che lancia `cmd.exe` senza le regole di quoting dei file batch; il merge tool e l'editor passano da `std::process::Command`, che le applica | `difftool.rs:212-255`, `:270-284` |
-| W2 | A11: un SVG con `<image href="\\host\share\a.png">` non deve aprire una connessione SMB | `GetFileAttributesW` su un percorso UNC |
-| W3 | M7: un link o un'immagine con `/C:/Windows/win.ini` o `C%3A/…` non deve uscire dal repository | `Path::join` con un percorso di unità sostituisce la radice |
-| W4 | C2 con il percorso assoluto del repository al posto di `/proc/self/cwd` | niente `/proc` |
-| W5 | A12: *Open in \<editor\>* su un file (errore 267) e, dopo la correzione, che l'editor si apra sul file | `current_dir` su un file |
-| W6 | M34: scrivere un comando nel campo dell'editor di *Settings → External Tools* sulla macchina con l'antivirus | tre scansioni del PATH a tasto |
-| W7 | I comandi `.cmd`/`.bat` di un diff tool di Settings con spazi nel percorso, lanciati dalla shell di git | quoting di MSYS |
-| W8 | La suite intera, che in questa review non è stata lanciata su Windows né su macOS | — |
+Fase 12: Matteo passa tutto sul PC Windows alla fine delle fasi 1–11, come nella terza review.
+
+**Come si parte.** Nel checkout `D:\Local_projects\gitardo-app`: `git fetch`, poi
+`git switch review/2026-11-18` (il branch è su `origin` dopo il push; ultimo commit delle fasi:
+`b06cab1`). Una sessione di Claude Code lì, con "fase 12": la skill `prossima-fase` trova questo
+piano. Per ogni prova nella finestra: skill `run-app`, `CTRLGIT_CONFIG_DIR` su una cartella di
+prova e un repository usa e getta, mai l'installazione vera di CtrlGit né le impostazioni di
+Matteo; un'istanza si ferma solo per PID, dopo aver controllato che il percorso sia
+`target\debug`.
+
+**Come si chiude.** Ogni riga riceve il suo esito nella colonna *Esito*: OK con cosa si è visto,
+non OK con cosa succede, oppure "Non provato" con il motivo. Ciò che non va si corregge nella
+fase 12 (un commit, con il suo test); ciò che non si può provare va alla fase 13 (roadmap). Su
+Linux la suite di `b06cab1` è 1720 passati, 0 falliti, 18 ignorati.
+
+| # | Fase | Cosa provare | Perché solo lì | Esito |
+| :--- | :--- | :--- | :--- | :--- |
+| W1 | 6 | *Open in Diff Tool* con i preset VS Code, VSCodium o IntelliJ su un file chiamato `x&evil&.txt`, con `evil.bat` nella radice: non deve partire nessun secondo comando. **Critico se confermato** (dedotto, confidenza 0,5): `which` restituisce `code.cmd`, la riga passa per la bash MSYS di git, che lancia `cmd.exe` senza le regole di quoting dei file batch; il merge tool e l'editor passano da `std::process::Command`, che le applica. Dopo la fase 6 la riga ha anche `:(literal)` e `</dev/null >/dev/null 2>&1`: controllare che lo strumento si apra ancora | `difftool.rs`, quoting di `cmd.exe` | |
+| W2 | 1 | A11: un SVG con `<image href="\\host\share\a.png">` (anteprima Markdown e diff delle immagini) non deve aprire una connessione SMB | `GetFileAttributesW` su un percorso UNC | |
+| W3 | 1 | M7: un link o un'immagine con `/C:/Windows/win.ini`, `C%3A/…` o `\\host\share` nell'anteprima non deve uscire dal repository | `Path::join` con un percorso di unità sostituisce la radice | |
+| W4 | 1 | C2 con il percorso assoluto del repository al posto di `/proc/self/cwd` (push remote e `diff.tool` che iniziano con `-`): rifiutati, e l'avviso di fiducia li nomina | niente `/proc` | |
+| W5 | 6 | A12: *Open in \<editor\>* su un file (prima: errore 267) e su una cartella: l'editor si apre sul file, nella sua cartella, senza una finestra nuova (`-n` tolto) | `current_dir` su un file | |
+| W6 | 6 | M34: scrivere un comando nel campo dell'editor di *Settings → External Tools* sulla macchina con l'antivirus: la UI non si ferma (ricerca su un thread); aprire e chiudere Settings rifà le sonde | scansioni del PATH con l'antivirus | |
+| W7 | 6 | Un diff tool di Settings `.cmd`/`.bat` con spazi nel percorso, lanciato dalla shell di git; `diff.guitool` con `--gui` (WinMerge o Beyond Compare se installati); Compare nel diff tool con il working tree e con un rename (i due nomi) | quoting di MSYS, strumenti solo Windows | |
+| W8 | tutte | La skill `verify` intera sul branch: fmt, clippy, `cargo test --workspace --locked --no-fail-fast` (numeri, e ogni test fallito con il suo messaggio, senza rilanciarlo fino al verde) | la suite non è mai stata lanciata su Windows in questa review | |
+| W9 | 1 | Il diff tool non riceve i segreti: un diff tool `.cmd` che scrive `set > %TEMP%\env.txt`; nel file nessun `GIT_ASKPASS`/`SSH_ASKPASS` di CtrlGit né credenziali o passphrase di sessione | ambiente dei processi su Windows | |
+| W10 | 2 | Restore sopra una cartella con file ignorati dentro (un `.env` ignorato in `config/`): la domanda conta anche quelli; *Discard All* con una cartella nuova che contiene file ignorati e il Cestino acceso: la cartella non va nel Cestino intera, i file ignorati restano; *Discard All Changes* durante un merge dice che chiude il merge | Cestino di Windows (`IFileOperation`), percorsi con `\` | |
+| W11 | 4 | Editor con `core.autocrlf=true` (il checkout di Windows è CRLF): aprire un file CRLF, uno con BOM e uno con fine riga misti, modificare una riga, salvare: `git diff` mostra solo quella riga, fine riga e BOM restano. Poi cambiare il file da un altro programma (Notepad o VS Code): *Save* chiede *Overwrite* / *Reload from Disk* / *Keep editing*; un editor senza modifiche si rilegge al refresh | CRLF, date dei file su NTFS | |
+| W12 | 4, 8 | Con l'antivirus: refresh completo e status su un repository grande (`scripts/bench_repos.py` o un repository vero) con un file aperto nell'editor; tempi contro `a5881d7` se si riesce (`first_page_kept` della fase 8, un controllo del file su disco per refresh della fase 4) | costo di ogni apertura di file con l'antivirus | |
+| W13 | 5 | Sulla GPU vera (DX12 o Vulkan): un diagramma Mermaid molto largo e un SVG di 20 000 px nell'anteprima e nella diff delle immagini: niente crash, disegnati ridotti (A10 era un crash di wgpu sul lato massimo delle texture) | lato massimo della GPU vera | |
+| W14 | 8, 9 | Scala di Windows al 125% e al 150% (e zoom dell'app): icone di file e cartelle nitide e allineate nelle liste (ora sono glifi dell'atlante dei font); anteprima Markdown nitida dopo un passo di zoom (B23), *Copy* su una riga (B19), tabella larga che scorre di lato con il touchpad e con `Shift`+rotella (M16), frecce e Page Up/Down nell'anteprima (M17) | DPI di Windows, touchpad | |
+| W15 | 10 | *Create Pull Request* alla finestra minima con la scala al 125% e al 150% e un rifiuto lungo del server: tutto nello schermo (M28); `Esc` in un dialogo sopra Settings chiude solo il dialogo (M37); la ✕ sul repository aperto chiude anche la sua scheda (B14); *Sign every commit* scrive `commit.gpgSign` subito (B15) | scala di Windows | |
+| W16 | 10 | Il portachiavi: con Gestione credenziali di Windows *Create Pull Request* e la sezione PULL REQUESTS rispondono (su Linux un Secret Service che non risponde le blocca per sempre: punto aperto della fase 10). Se si riesce, con il portachiavi lento o bloccato | Credential Manager | |
+| W17 | 11 | Test isolati: con `gh.exe` e `glab.exe` installati la suite non li lancia (`CTRLGIT_CLI_PATH`); dopo la suite nessuna `cg_e2e_*`, `ctrlgit-trash-*` o cartella dei test del core in `%TEMP%` (contare prima e dopo: su Windows un file aperto impedisce di cancellare); la storia di un file con un nome non ASCII (B2, `core.quotePath`) | lock dei file, `%TEMP%` | |
+| W18 | — | Il clic su una repository della vista *Repositories* la apre in una nuova scheda, il clic centrale in una scheda dietro, *Open* del menu nella scheda attuale (`95032c9`) | tasto centrale del mouse | |
