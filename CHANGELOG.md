@@ -125,6 +125,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **The graph no longer covers the inspector when files are locally ignored.** The heading of
+  *Locally Ignored Files* asked for more than the panel's width, which pushed the panel's edge
+  under the graph and its *Restore all* button off the window. A long path in that list now
+  stops before its button, shown whole on hover.
 - **Back on a repository, the graph shows the commit that was at its top**, however far it had
   been scrolled: past the commits loaded at first it went back to the end of them. As many
   commits as were loaded are read again in the background, and the same commit comes back at

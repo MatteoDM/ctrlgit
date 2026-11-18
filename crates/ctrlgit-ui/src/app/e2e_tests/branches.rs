@@ -1241,6 +1241,66 @@ fn e2e_assume_unchanged_and_skip_worktree() {
     });
 }
 
+/// The *Locally Ignored Files* section stays inside the inspector. Its header used to ask for
+/// the title plus the whole width: egui then moved the panel's left edge, and the graph was
+/// drawn over the inspector (seen on the Linux kernel, its case-colliding files skipped).
+#[test]
+fn e2e_locally_ignored_files_stay_inside_the_inspector() {
+    run_isolated!(
+        "e2e_locally_ignored_files_stay_inside_the_inspector",
+        |area| {
+            let repo = area.join("repo");
+            let dir = repo.join("tools/memory-model/litmus-tests");
+            fs::create_dir_all(&dir).expect("create the folders");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            let long = "tools/memory-model/litmus-tests/Z6.0+pooncelock+poonceLock+pombonce.litmus";
+            fs::write(repo.join(long), "C Z6.0\n").expect("write the long file");
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", "initial commit"]);
+            fs::write(repo.join("dummy.txt"), "dummy unstaged\n").expect("write dummy.txt");
+            let repo_str = repo.to_string_lossy().to_string();
+            ctrlgit_core::ops::set_skip_worktree(&repo_str, &[long.to_string()], true)
+                .expect("set skip-worktree");
+
+            let inspector_width = 300.0;
+            let mut d =
+                Driver::open_with(&repo, |app| app.config.inspector_width = inspector_width);
+            d.run_until("the skipped file in repo_state", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.skip_worktree.is_empty())
+            });
+            d.settle();
+
+            let panel_left = VIEWPORT.x - inspector_width;
+            let restore = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Restore all")
+                .expect("the Restore all button")
+                .rect;
+            assert!(
+                restore.right() <= VIEWPORT.x && restore.left() >= panel_left,
+                "Restore all ({restore:?}) inside the inspector ({panel_left}..{})",
+                VIEWPORT.x
+            );
+            let title = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("Locally Ignored"))
+                .expect("the section title");
+            assert!(
+                title.center.x > panel_left,
+                "the section title ({:?}) inside the inspector, not under the graph",
+                title.center
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_submodule_add_deinit_and_sync() {
     run_isolated!("e2e_submodule_add_deinit_and_sync", |area| {
