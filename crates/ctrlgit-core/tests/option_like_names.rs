@@ -193,3 +193,53 @@ fn a_remote_named_like_an_option_runs_nothing_at_a_pull_request_checkout() {
         ctrlgit_core::trust::commands_run_by(root)
     );
 }
+
+/// Review 2026-11-18, C1: the remote a push goes to comes from the repository's configuration
+/// (`remote.pushDefault`, `branch.<name>.pushRemote`): a value named like an option would put
+/// `--receive-pack=<command>` on git's command line. The trust check lists it, and the pushes
+/// refuse it.
+#[test]
+fn a_push_remote_named_like_an_option_runs_nothing_and_is_listed_by_the_trust_check() {
+    let base = scratch("option_push_remote");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let bare = base.join("origin.git");
+    git(&base, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(
+        &repo,
+        &[
+            "config",
+            "remote.pushDefault",
+            "--receive-pack=touch PWNED;",
+        ],
+    );
+    git(&repo, &["tag", "v1"]);
+    let root = repo.to_str().unwrap();
+
+    let listed = ctrlgit_core::trust::commands_run_by(root);
+    assert!(
+        listed
+            .iter()
+            .any(|command| command.source.eq_ignore_ascii_case("remote.pushdefault")),
+        "the trust check lists the push remote: {listed:?}"
+    );
+    for (what, result) in [
+        ("push tag", ops::push_tag(root, "v1").map(|_| ())),
+        ("push", ops::push(root, None)),
+        ("delete remote tag", ops::delete_remote_tag(root, "", "v1")),
+    ] {
+        let error = result.expect_err(what).to_string();
+        assert!(
+            error.contains("would read it as an option"),
+            "{what}: {error}"
+        );
+    }
+    assert!(
+        !repo.join("PWNED").exists(),
+        "git ran the repository's command"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -1021,7 +1021,10 @@ pub(crate) fn gh_cli_token(host: &str) -> Option<String> {
 /// server.
 pub fn ci_token(info: &ForgeRemoteInfo) -> Option<String> {
     get_saved_forge_token(info.provider, &info.host).or_else(|| match info.provider {
-        ForgeProvider::GitHub => gh_cli_token(&info.host),
+        // Not over plain http: the CLI's token is for the server's https address.
+        ForgeProvider::GitHub if normalize_forge_endpoint(&info.host, "").0 == "https" => {
+            gh_cli_token(&info.host)
+        }
         _ => None,
     })
 }

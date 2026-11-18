@@ -173,6 +173,11 @@ pub fn resolve_diff_tool(root: &str, configured: &str) -> Result<DiffTool, Strin
         });
     }
     if let Some((tool, key)) = git_diff_tool(root) {
+        if !is_tool_name(&tool) {
+            return Err(format!(
+                "git's {key} is '{tool}', which is not the name of a tool: git would run a file of that path. Choose a tool in Settings → External Tools"
+            ));
+        }
         if TERMINAL_TOOLS.contains(&tool.to_ascii_lowercase().as_str()) {
             return Err(format!(
                 "git's {key} is '{tool}', which runs in a terminal: choose a windowed tool in Settings → External Tools"
@@ -191,6 +196,20 @@ pub fn resolve_diff_tool(root: &str, configured: &str) -> Result<DiffTool, Strin
             "No diff tool: choose one in Settings → External Tools, or set git's diff.tool"
                 .to_string()
         })
+}
+
+/// Whether `tool`, a value of git's `diff.tool` or `merge.tool`, is a name: git looks a name up
+/// in its own folder of tools (`$MERGE_TOOLS_DIR/<name>`) and sources the file it finds, so a
+/// value with `/`, `\` or `..` makes it run a file of the working tree
+/// (`../../proc/self/cwd/script.sh`). Letters, digits, `_`, `-`, `.` and `+`, not starting with
+/// `-` or `.`.
+pub fn is_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && !tool.starts_with(['-', '.'])
+        && !tool.contains("..")
+        && tool
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
 }
 
 /// What is compared.
@@ -314,7 +333,8 @@ pub fn run_diff_tool(
         )));
     }
     let args = diff_tool_arguments(&tool, range, paths, folders)?;
-    crate::git::exec::git_exec(root, &args)?;
+    // The tool, and what it starts in turn, gets none of CtrlGit's answers for the user.
+    crate::git::exec::git_exec_withholding_secrets(root, &args)?;
     Ok(tool.name())
 }
 

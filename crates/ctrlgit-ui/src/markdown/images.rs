@@ -155,12 +155,17 @@ fn read_image(root: &str, rev: Option<&str>, path: &str) -> Result<egui::ColorIm
     decode(path, &bytes)
 }
 
+#[cfg(test)]
+pub(crate) fn decode_for_tests(path: &str, bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    decode(path, bytes)
+}
+
 fn decode(path: &str, bytes: &[u8]) -> Result<egui::ColorImage, String> {
     if path.to_ascii_lowercase().ends_with(".svg") {
         return egui_extras::image::load_svg_bytes_with_size(
             bytes,
             egui::SizeHint::Scale(egui::emath::OrderedFloat(1.0)),
-            &Default::default(),
+            &crate::inspector::image_diff::svg_options(),
         )
         .map_err(|e| format!("{path} could not be drawn: {e}"));
     }

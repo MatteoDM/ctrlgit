@@ -824,6 +824,25 @@ fn credential_helper_command(program: &std::path::Path) -> String {
     format!("!'{}' {CREDENTIAL_HELPER_ARG}", path.replace('\'', r"'\''"))
 }
 
+/// What a git command gets instead of CtrlGit's answers when it starts a program that is not
+/// git: the external diff tool `git difftool` runs, and whatever that program starts (an editor
+/// opening a terminal or an extension keeps its environment for as long as it runs). No
+/// askpass program, no session credentials, no kept SSH passphrase; `GIT_CONFIG_COUNT` back to
+/// the user's own, which leaves out the credential helper CtrlGit added after it.
+pub(crate) fn withheld_secrets() -> Vec<(&'static str, String)> {
+    let count = std::env::var("GIT_CONFIG_COUNT").unwrap_or_else(|_| "0".to_string());
+    vec![
+        ("GIT_ASKPASS", String::new()),
+        ("SSH_ASKPASS", String::new()),
+        ("SSH_ASKPASS_REQUIRE", "never".to_string()),
+        (SOCKET_ENV, String::new()),
+        (TOKEN_ENV, String::new()),
+        (CREDENTIAL_SOCKET_ENV, String::new()),
+        (CREDENTIAL_TOKEN_ENV, String::new()),
+        ("GIT_CONFIG_COUNT", count),
+    ]
+}
+
 /// Makes sure the git started by `cmd` asks nothing: no askpass program (an empty
 /// `GIT_ASKPASS` also hides `core.askPass` and `SSH_ASKPASS` from git), none for ssh, no Git
 /// Credential Manager window. On Unix git runs in a session of its own, so ssh cannot open the

@@ -125,6 +125,21 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **A repository's settings can no longer run a command through a push or the diff tool.** A
+  remote a push goes to (`remote.pushDefault`, `branch.<name>.pushRemote`) named like an option
+  (`--receive-pack=<command>`) is refused, and a `diff.tool` or `merge.tool` that names a path
+  instead of a tool (git sources that file) too; both are listed in *Trust This Repository?*.
+- **An SVG in a README or in a commit's files no longer reads other files.** An image it names
+  in an `<image href>` is left out, as on GitHub; on Windows such a path could reach a network
+  share with your credentials.
+- **A token never goes to a server in clear text unless you set it up so.** A remote written
+  `https://<server>:8080/…` is read on https (the port alone made it http), and the tokens of
+  the environment and of the GitHub CLI go only to https servers.
+- **The external diff tool no longer inherits CtrlGit's passwords.** git hands its environment to
+  the tool, and an editor keeps it for its extensions and terminals: the tool now gets none of
+  CtrlGit's askpass, session credentials or kept SSH passphrase.
+- **A Markdown link or image can no longer name a Windows drive** (`/C:/…`, `C%3A/…`) or a
+  file's hidden stream: it is refused like a path outside the repository.
 - **The graph no longer covers the inspector when files are locally ignored.** The heading of
   *Locally Ignored Files* asked for more than the panel's width, which pushed the panel's edge
   under the graph and its *Restore all* button off the window. A long path in that list now

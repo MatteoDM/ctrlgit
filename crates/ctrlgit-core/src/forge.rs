@@ -602,7 +602,14 @@ fn by_name_and_shape(url: &RemoteUrl, name: &str) -> Option<(ForgeProvider, Stri
         None
     };
     if let Some(provider) = provider {
-        return Some((provider, url.host.clone(), path.clone()));
+        // An https remote with a port keeps its scheme: `host:8080` alone is read as http
+        // ([`normalize_forge_endpoint`]), and a token would go there in clear text.
+        let host = if url.scheme == "https" && url.port.is_some() {
+            format!("https://{}", url.host)
+        } else {
+            url.host.clone()
+        };
+        return Some((provider, host, path.clone()));
     }
     // Bitbucket Data Center: `https://host[/context]/scm/PROJ/repo.git`,
     // `ssh://git@host:7999/PROJ/repo.git`.
@@ -826,7 +833,12 @@ pub fn get_saved_forge_token(provider: ForgeProvider, host: &str) -> Option<Stri
             .servers_of(kind)
             .any(|(_, server)| configured(&server.host))
     };
+    // A token of the environment or of a CLI was not given for a server that answers in clear
+    // text: none goes to one on plain http (an account of Settings written with `http://` is
+    // the user's own choice).
+    let plain_http = normalize_forge_endpoint(host, "").0 == "http";
     let from_env = match provider {
+        _ if plain_http => None,
         ForgeProvider::GitHub if name == "github.com" => env_token(&["GH_TOKEN", "GITHUB_TOKEN"]),
         // Only to the enterprise server named in Settings or `GH_HOST`: any remote whose host
         // has "github" in it is taken for GitHub, and the pull requests are read as soon as a

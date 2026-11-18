@@ -216,3 +216,53 @@ fn vs_code_is_not_asked_to_compare_folders() {
         Err(missing) => assert!(missing.contains("was not found"), "{missing}"),
     }
 }
+
+/// Review 2026-11-18, C2: git sources `$MERGE_TOOLS_DIR/<diff.tool>`, so a value that is a path
+/// (`../../proc/self/cwd/innocent.sh`, the working tree's top on Linux) runs a file of the
+/// repository. *Open in Diff Tool* refuses it, and the trust check lists it.
+#[test]
+fn a_diff_tool_named_by_a_path_runs_no_file_of_the_repository() {
+    let area = TestArea::new();
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit Test"]);
+    git(&repo, &["config", "user.email", "ctrlgit@example.invalid"]);
+    let marker = area.0.join("PWNED");
+    std::fs::write(
+        repo.join("innocent.sh"),
+        format!("touch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+    git(
+        &repo,
+        &[
+            "config",
+            "diff.tool",
+            "../../../../../../../../../../../../proc/self/cwd/innocent.sh",
+        ],
+    );
+    let root = repo.to_string_lossy().to_string();
+
+    let error = resolve_diff_tool(&root, "").expect_err("a path is not a tool");
+    assert!(error.contains("not the name of a tool"), "{error}");
+    let result = run_diff_tool(
+        &root,
+        "",
+        &DiffToolRange::Unstaged,
+        &["a.txt".to_string()],
+        false,
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert!(!marker.exists(), "git ran the repository's script");
+    assert!(
+        ctrlgit_core::trust::commands_run_by(&root)
+            .iter()
+            .any(|command| command.source.eq_ignore_ascii_case("diff.tool")),
+        "the trust check lists the diff tool"
+    );
+}

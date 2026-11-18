@@ -708,6 +708,25 @@ pub fn git_exec_without_prompts<P: AsRef<Path>, S: AsRef<str>>(
     })
 }
 
+/// [`git_exec_without_prompts`] for a git command that starts a program of the user's
+/// (`git difftool`): the program gets none of CtrlGit's askpass, session credentials or kept
+/// passphrase ([`crate::askpass::withheld_secrets`]). git itself may still use the user's own
+/// credential helper.
+pub fn git_exec_withholding_secrets<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+) -> AppResult<String> {
+    let withheld = crate::askpass::withheld_secrets();
+    let envs: Vec<(&str, &str)> = withheld
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    git_exec_raw(repo_path.as_ref(), args, None, &envs, false).map(|(stdout, _)| {
+        String::from_utf8(stdout)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    })
+}
+
 /// [`git_exec`] returning the output as git wrote it, for text that may not be UTF-8 (a file
 /// read in another encoding).
 pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(

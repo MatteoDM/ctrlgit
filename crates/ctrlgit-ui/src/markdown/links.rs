@@ -55,6 +55,9 @@ pub fn classify(url: &str, doc_path: &str) -> LinkTarget {
     };
     let rest = rest.split_once('?').map_or(rest, |(path, _)| path);
     let decoded = percent_decode(rest).replace('\\', "/");
+    if decoded.chars().any(|c| c.is_control()) {
+        return LinkTarget::Refused("The link's address has control characters".to_string());
+    }
     if decoded.is_empty() {
         // `?x` or `#x` alone: this document.
         return match anchor {
@@ -79,6 +82,12 @@ pub fn classify(url: &str, doc_path: &str) -> LinkTarget {
                 if parts.pop().is_none() {
                     return LinkTarget::Refused(format!("{url} points outside the repository"));
                 }
+            }
+            // `/C:/…`, `%43:/…`, `C%3A/…`: on Windows a drive replaces the repository's folder
+            // when the path is joined to it (`Path::join`); `name:stream` is a file's hidden
+            // stream. Neither is a file of the repository.
+            part if part.contains(':') => {
+                return LinkTarget::Refused(format!("{url} points outside the repository"));
             }
             part => parts.push(part),
         }
@@ -153,6 +162,27 @@ mod tests {
         LinkTarget::File {
             path: path.to_string(),
             anchor: anchor.map(str::to_string),
+        }
+    }
+
+    /// Review 2026-11-18, M7: a drive written after a `/` or with `%` escapes is not a scheme,
+    /// and on Windows `Path::join` with it replaces the repository's folder.
+    #[test]
+    fn a_drive_or_a_stream_is_never_a_file_of_the_repository() {
+        for url in [
+            "/C:/Windows/win.ini",
+            "%43:/Users/Public/secret.png",
+            "C%3A/Users/Public/secret.png",
+            "/c:/x.md",
+            "docs/../D:/x.md",
+            "notes.md:hidden",
+            "a%00b.md",
+        ] {
+            assert!(
+                matches!(classify(url, "README.md"), LinkTarget::Refused(_)),
+                "{url} -> {:?}",
+                classify(url, "README.md")
+            );
         }
     }
 

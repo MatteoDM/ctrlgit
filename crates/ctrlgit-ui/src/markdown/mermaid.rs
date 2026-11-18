@@ -232,7 +232,8 @@ fn draw(source: &str, colors: &Colors, ppp: f32) -> Result<(egui::ColorImage, eg
     let options = resvg::usvg::Options {
         fontdb: font().db.clone(),
         font_family: font().family.clone(),
-        ..Default::default()
+        // merman refuses external images; a label that slipped one through reads nothing.
+        ..crate::inspector::image_diff::svg_options()
     };
     let tree = resvg::usvg::Tree::from_str(&svg, &options)
         .map_err(|e| format!("The diagram's drawing could not be read: {e}"))?;

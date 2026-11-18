@@ -41,6 +41,20 @@ pub fn is_raster_image_path(path: &str) -> bool {
     is_image_path(path) && !is_svg_path(path)
 }
 
+/// How every SVG of a repository is read: an `<image href>` naming a file or a URL is left out,
+/// only images inside the SVG (`data:` URLs) are drawn. usvg's default reads any path it is
+/// given (`fs::read`), so an SVG of a cloned repository would draw a file from anywhere on the
+/// disk, and on Windows a `\\host\share\x.png` connects to that host with the user's credentials.
+pub fn svg_options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
+}
+
 /// Decodes raw file bytes into an `egui::ColorImage` for GPU texture creation.
 pub fn decode_image(bytes: &[u8], is_svg: bool) -> Result<ColorImage, String> {
     if bytes.is_empty() {
@@ -48,7 +62,7 @@ pub fn decode_image(bytes: &[u8], is_svg: bool) -> Result<ColorImage, String> {
     }
 
     if is_svg || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
-        match egui_extras::image::load_svg_bytes(bytes, &Default::default()) {
+        match egui_extras::image::load_svg_bytes(bytes, &svg_options()) {
             Ok(img) => return Ok(img),
             Err(e) if !is_svg => {
                 // If it wasn't explicitly named .svg, fall through to raster decoder
@@ -1024,6 +1038,38 @@ pub fn fit_aspect_ratio(bounds: Rect, img_w: f32, img_h: f32, fit_to_view: bool)
 
 #[cfg(test)]
 mod tests {
+    /// Review 2026-11-18, A11: an SVG of a repository names a file outside it in an
+    /// `<image href>`. The file is never read: the SVG draws without it (usvg's default reads
+    /// it, which the first assertion checks, so the test sees the difference).
+    #[test]
+    fn an_svg_draws_no_file_its_image_href_names() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_svg_href_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.join("outside.svg");
+        std::fs::write(
+            &outside,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##,
+        )
+        .unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="{}" width="10" height="10"/></svg>"#,
+            outside.display()
+        );
+        let red = |image: &ColorImage| image.pixels.iter().filter(|p| p.r() > 200).count();
+        let read_by_default =
+            egui_extras::image::load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
+        let shown = decode_image(svg.as_bytes(), true).unwrap();
+        let in_markdown = crate::markdown::images::decode_for_tests("logo.svg", svg.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(red(&read_by_default) > 0, "usvg's default reads the file");
+        assert_eq!(red(&shown), 0, "the image diff drew the file outside");
+        assert_eq!(
+            red(&in_markdown.unwrap()),
+            0,
+            "the Markdown preview drew the file outside"
+        );
+    }
+
     use super::*;
 
     #[test]

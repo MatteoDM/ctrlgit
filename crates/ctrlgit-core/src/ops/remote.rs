@@ -337,7 +337,11 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
         return Ok(());
     }
 
-    let remote = push_remote(root, Some(&branch)).map_err(|_| {
+    let remote = push_remote(root, Some(&branch)).map_err(|error| {
+        if let AppError::General(_) = error {
+            // A name refused because git would read it as an option: said as it is.
+            return error;
+        }
         let message = if git_exec(root, &["remote"]).is_ok_and(|remotes| remotes.trim().is_empty()) {
             "No remote is configured; add a remote before pushing."
         } else {
@@ -368,11 +372,19 @@ pub fn push(root: &str, force: Option<&str>) -> AppResult<()> {
 /// The remote `git push` sends `branch` to: `branch.<name>.pushRemote`, `remote.pushDefault`,
 /// `branch.<name>.remote`, then `origin`, as git chooses, or the only remote when there is no
 /// `origin`. Without a branch (detached HEAD) only `remote.pushDefault` applies. An error when
-/// none of those gives one: no remote, or several and none chosen.
+/// none of those gives one: no remote, or several and none chosen. A name that starts with `-`
+/// is refused: it comes from the repository's configuration, and on the command line git would
+/// read `--receive-pack=<command>` as an option and run the command.
 pub fn push_remote(root: &str, branch: Option<&str>) -> AppResult<String> {
     if let Some(value) = branch {
         not_an_option(value, "branch")?;
     }
+    let remote = configured_push_remote(root, branch)?;
+    not_an_option(&remote, "remote")?;
+    Ok(remote)
+}
+
+fn configured_push_remote(root: &str, branch: Option<&str>) -> AppResult<String> {
     let mut keys = vec!["remote.pushDefault".to_string()];
     if let Some(branch) = branch {
         keys.insert(0, format!("branch.{branch}.pushRemote"));

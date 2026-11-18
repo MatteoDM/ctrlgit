@@ -257,6 +257,8 @@ fn runs_a_command(key: &str, value: &str) -> bool {
         ("merge", true, "driver") => true,
         // `path` replaces the program of a tool the user chose (`mergetool.meld.path`).
         ("mergetool" | "difftool", true, "cmd" | "path") => true,
+        // A tool named by a path: git sources that file (`git difftool`, `git mergetool`).
+        ("diff" | "merge", false, "tool" | "guitool") => !crate::difftool::is_tool_name(value),
         ("filter", true, "clean" | "smudge" | "process") => {
             !(subsection == "lfs" && is_lfs_filter(name, value))
         }
@@ -270,6 +272,11 @@ fn runs_a_command(key: &str, value: &str) -> bool {
         // A remote named like an option (`[remote "--upload-pack=…"]`) runs its value as a
         // command wherever its name reaches git's command line.
         ("remote", true, _) if subsection.starts_with('-') => true,
+        // The remote a push goes to, named like an option: `git push <value>` runs
+        // `--receive-pack=<command>`.
+        ("remote", false, "pushdefault") | ("branch", true, "pushremote" | "remote") => {
+            value.starts_with('-')
+        }
         ("submodule", true, "update") => value.starts_with('!'),
         ("credential", _, "helper") => {
             value.starts_with('!') || value.contains('/') || value.contains('\\')
@@ -499,6 +506,12 @@ mod tests {
             ("gpg.program", "evil"),
             ("gpg.ssh.program", "evil"),
             ("remote.origin.uploadpack", "evil"),
+            ("remote.pushDefault", "--receive-pack=touch x;"),
+            ("branch.main.pushRemote", "--receive-pack=evil"),
+            ("branch.main.remote", "--upload-pack=evil"),
+            ("diff.tool", "../../proc/self/cwd/innocent.sh"),
+            ("merge.tool", "C:\\Users\\me\\evil"),
+            ("diff.guitool", "/tmp/evil"),
         ] {
             assert!(runs_a_command(key, value), "{key} = {value}");
         }
@@ -518,6 +531,11 @@ mod tests {
             ("protocol.file.allow", "always"),
             ("remote.origin.url", "ext::sh -c evil"),
             ("core.editor", ""),
+            ("remote.pushDefault", "upstream"),
+            ("branch.main.remote", "origin"),
+            ("diff.tool", "meld"),
+            ("merge.tool", "vscode"),
+            ("diff.guitool", "bc3"),
         ] {
             assert!(!runs_a_command(key, value), "{key} = {value}");
         }

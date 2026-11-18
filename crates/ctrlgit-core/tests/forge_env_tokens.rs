@@ -96,6 +96,20 @@ fn the_enterprise_token_goes_only_to_the_configured_server() {
         );
     }
 
+    // Review 2026-11-18, M1: a token of the environment never goes in clear text, even to the
+    // server it is for: `http://`, or a bare `host:8080`, which is asked on http.
+    for (provider, host) in [
+        (ForgeProvider::GitHub, "http://ghe.corp.example.org"),
+        (ForgeProvider::GitHub, "ghe.corp.example.org:8080"),
+        (ForgeProvider::GitLab, "http://gitlab.corp.example.org"),
+    ] {
+        assert_eq!(
+            get_saved_forge_token(provider, host),
+            None,
+            "{provider:?} {host}"
+        );
+    }
+
     // CI status asks the GitHub CLI when nothing else answers: `gh auth token --hostname`
     // answers with GH_ENTERPRISE_TOKEN for any host but github.com, so gh gets none of the
     // environment's tokens and gives only what it keeps for that server (here, a stand-in).
@@ -161,4 +175,31 @@ fn a_cloud_service_is_always_reached_on_https() {
         (scheme.as_str(), host_port.as_str()),
         ("http", "tfs.corp.example:8080")
     );
+}
+
+/// Review 2026-11-18, M1: a remote written `https://<server>:8080/…` is read on https. The port
+/// alone used to make it http, and the token of that server (the GitHub CLI's, the environment's)
+/// went there in clear text as soon as the repository opened.
+#[test]
+fn an_https_remote_with_a_port_is_read_on_https() {
+    use ctrlgit_core::forge::{ForgeHosts, normalize_forge_endpoint, parse_forge_url_with};
+    let hosts = ForgeHosts::from_integrations(&Default::default());
+    for url in [
+        "https://github.corp.example.org:8080/acme/app.git",
+        "https://gitlab.corp.example.org:80/acme/app.git",
+        "https://tfs.corp.example.org:8080/tfs/Coll/_git/app",
+    ] {
+        let (_, host, _) = parse_forge_url_with(url, &hosts).expect(url);
+        let (scheme, host_port, ..) = normalize_forge_endpoint(&host, "");
+        assert_eq!(scheme, "https", "{url} -> {host}");
+        assert!(
+            host_port.ends_with(":8080") || host_port.ends_with(":80"),
+            "{url} -> {host_port}"
+        );
+    }
+    // Written with http, a server of one's own stays what its remote says.
+    let (_, host, _) =
+        parse_forge_url_with("http://tfs.corp.example.org:8080/tfs/Coll/_git/app", &hosts)
+            .expect("http remote");
+    assert_eq!(normalize_forge_endpoint(&host, "").0, "http");
 }
