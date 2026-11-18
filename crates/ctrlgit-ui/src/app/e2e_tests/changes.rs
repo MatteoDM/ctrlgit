@@ -2758,3 +2758,196 @@ fn e2e_save_asks_before_writing_over_a_change_made_outside() {
         }
     );
 }
+
+/// Review 2026-11-18, M35: the inspector with 0, 3 and 500 locally ignored files at the window's
+/// sizes keeps every section header inside the panel and reachable by scrolling it, and the
+/// Locally Ignored Files list draws only the rows in view: a monorepo can mark 100 000 files
+/// skip-worktree, and every row was drawn on every frame.
+#[test]
+fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() {
+    run_isolated!(
+        "e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view",
+        |area| {
+            let wheel = |d: &mut Driver, over: Pos2, delta: Vec2| {
+                d.step(vec![Event::PointerMoved(over)]);
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                d.settle_until_still();
+            };
+            let badges = |d: &Driver, badge: &str| {
+                let drawn = d.texts.iter().filter(|t| t.text == badge).count();
+                let seen = d
+                    .texts
+                    .iter()
+                    .filter(|t| t.text == badge && t.clip.contains(t.center))
+                    .count();
+                (drawn, seen)
+            };
+            let mut problems = Vec::new();
+            for count in [0usize, 3, 500] {
+                let repo = area.join(format!("repo{count}"));
+                fs::create_dir_all(repo.join("ignored")).unwrap();
+                git(&repo, &["init", "-q", "-b", "main"]);
+                git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+                git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+                git(&repo, &["config", "core.autocrlf", "false"]);
+                let paths: Vec<String> = (0..count)
+                    .map(|i| format!("ignored/file_{i:04}.txt"))
+                    .collect();
+                for p in &paths {
+                    fs::write(repo.join(p), "x\n").unwrap();
+                }
+                fs::write(repo.join("tracked.txt"), "t\n").unwrap();
+                git(&repo, &["add", "."]);
+                git(&repo, &["commit", "-qm", "initial"]);
+                fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
+                if count > 0 {
+                    ctrlgit_core::ops::set_skip_worktree(&repo.to_string_lossy(), &paths, true)
+                        .expect("skip-worktree");
+                }
+                let repo = canonical_path(&repo).unwrap();
+                let mut d = Driver::open(&repo);
+                d.run_until("the skipped files", move |app| {
+                    app.repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.skip_worktree.len() == count)
+                });
+                for size in [vec2(1440.0, 900.0), vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
+                    d.viewport = size;
+                    d.settle_until_still();
+                    let width = d.app.config.inspector_width;
+                    let panel = Rect::from_min_max(
+                        pos2(size.x - width - 2.0, 0.0),
+                        pos2(size.x + 0.5, size.y),
+                    );
+                    let mut headers = vec![
+                        "▼ Unstaged (1)".to_string(),
+                        "▼ Staged Files (0)".to_string(),
+                        "Commit Message".to_string(),
+                    ];
+                    if count > 0 {
+                        headers.push(format!("▼ Locally Ignored Files ({count})"));
+                    }
+                    let (drawn, seen) = badges(&d, "skipped");
+                    if count == 500 && drawn > 4 * seen.max(10) {
+                        problems.push(format!(
+                            "{count} files at {size:?}: {drawn} rows drawn every frame for {seen} in view"
+                        ));
+                    }
+                    // Over the lists of files, above the commit box.
+                    let over = d
+                        .texts
+                        .iter()
+                        .find(|t| t.text == "▼ Unstaged (1)")
+                        .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
+                        .expect("the Unstaged header");
+                    for header in &headers {
+                        let mut found = None;
+                        for _ in 0..300 {
+                            found = d
+                                .texts
+                                .iter()
+                                .find(|t| &t.text == header && t.clip.contains(t.center))
+                                .map(|t| t.rect);
+                            if found.is_some() {
+                                break;
+                            }
+                            wheel(&mut d, over, vec2(0.0, -50.0));
+                        }
+                        match found {
+                            None => problems
+                                .push(format!("{count} files at {size:?}: `{header}` never in view")),
+                            Some(r) if !panel.contains_rect(r) => problems.push(format!(
+                                "{count} files at {size:?}: `{header}` at {r:?} outside the inspector {panel:?}"
+                            )),
+                            Some(_) => {}
+                        }
+                        for _ in 0..80 {
+                            wheel(&mut d, over, vec2(0.0, 2000.0));
+                            if d.texts
+                                .iter()
+                                .any(|t| t.text == "▼ Unstaged (1)" && t.clip.contains(t.center))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    for p in d.layout_problems() {
+                        problems.push(format!("{count} files at {size:?}: {p}"));
+                    }
+                }
+                if count == 500 {
+                    // The last row comes into view at the end of the list, where drawing every
+                    // row put it: the rows out of view take their place.
+                    d.viewport = vec2(1280.0, 820.0);
+                    d.settle_until_still();
+                    let over = d
+                        .texts
+                        .iter()
+                        .find(|t| t.text == "▼ Unstaged (1)")
+                        .map(|t| pos2(t.clip.center().x, t.clip.bottom() - 20.0))
+                        .expect("the Unstaged header");
+                    let last = "ignored/file_0499.txt";
+                    let mut steps = 0;
+                    while !d
+                        .texts
+                        .iter()
+                        .any(|t| t.text == last && t.clip.contains(t.center))
+                    {
+                        steps += 1;
+                        assert!(steps < 400, "the last skipped file never came into view");
+                        wheel(&mut d, over, vec2(0.0, -200.0));
+                    }
+                    let (_, seen) = badges(&d, "skipped");
+                    assert!(
+                        seen > 3,
+                        "the rows above the last one are drawn too ({seen})"
+                    );
+                    for _ in 0..80 {
+                        wheel(&mut d, over, vec2(0.0, 2000.0));
+                        if d.texts
+                            .iter()
+                            .any(|t| t.text == "▼ Unstaged (1)" && t.clip.contains(t.center))
+                        {
+                            break;
+                        }
+                    }
+
+                    // A monorepo's 100 000 skipped files (with 2 assumed unchanged): the rows
+                    // in view are drawn, not every row.
+                    let mut many: Vec<String> = (0..100_000)
+                        .map(|i| format!("monorepo/pkg_{:03}/file_{i:06}.rs", i / 1000))
+                        .collect();
+                    let repo_state = d.app.repo_state.as_mut().expect("the repository");
+                    repo_state.working.assume_unchanged =
+                        vec!["a/assumed_0.txt".into(), "a/assumed_1.txt".into()];
+                    std::mem::swap(&mut repo_state.working.skip_worktree, &mut many);
+                    d.step(Vec::new());
+                    d.step(Vec::new());
+                    let (drawn, seen) = badges(&d, "skipped");
+                    let paths = d
+                        .texts
+                        .iter()
+                        .filter(|t| t.text.starts_with("monorepo/"))
+                        .count();
+                    assert!(
+                        d.texts
+                            .iter()
+                            .any(|t| t.text == "▼ Locally Ignored Files (100002)"),
+                        "the header counts every file"
+                    );
+                    assert!(
+                        drawn < 100 && paths < 100,
+                        "{drawn} rows and {paths} paths drawn of 100 000 ({seen} in view)"
+                    );
+                }
+            }
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}

@@ -218,6 +218,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   *Locally Ignored Files* asked for more than the panel's width, which pushed the panel's edge
   under the graph and its *Restore all* button off the window. A long path in that list now
   stops before its button, shown whole on hover.
+- **Thousands of locally ignored files no longer slow down every frame**: *Locally Ignored Files*
+  in the inspector drew all its rows on each frame (a monorepo can mark 100 000 files
+  skip-worktree); only the rows in view are drawn now.
+- **Staging, discarding and the other actions that leave the history as it is refresh faster**:
+  the refresh after them read the graph's first 1 000 commits again, and the 2 000 read past
+  them to see where a page may be cut. It now keeps them while the branches, tags, stashes and
+  HEAD stay the same: 36–42 ms instead of 53–56 ms on a history of 30 000 commits with 5 000
+  changed files. File and folder icons are drawn with the text, which takes 0.1 ms off a frame of
+  the conflicts' lists.
 - **Back on a repository, the graph shows the commit that was at its top**, however far it had
   been scrolled: past the commits loaded at first it went back to the end of them. As many
   commits as were loaded are read again in the background, and the same commit comes back at

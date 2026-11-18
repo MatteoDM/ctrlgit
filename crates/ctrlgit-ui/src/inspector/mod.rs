@@ -2330,15 +2330,26 @@ pub fn render_inspector(
 
                         ui.add_space(2.0);
 
-                        for path in &repo.working.assume_unchanged {
+                        // Only the rows in view are drawn: a monorepo can mark 100 000 files.
+                        let assumed = repo.working.assume_unchanged.len();
+                        panel_kit::rows_in_view(ui, ignored_count, crate::theme::list_row_h(), None, |ui, index| {
+                            let (path, is_assumed) = match repo.working.assume_unchanged.get(index) {
+                                Some(path) => (path, true),
+                                None => (&repo.working.skip_worktree[index - assumed], false),
+                            };
                             let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
                             if resp.hovered() {
                                 ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                             }
 
+                            let (badge, badge_fill, badge_text) = if is_assumed {
+                                ("assumed", egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35), purple())
+                            } else {
+                                ("skipped", egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35), warning())
+                            };
                             let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
-                            ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35));
-                            ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "assumed", font_small(), purple());
+                            ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), badge_fill);
+                            ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, badge, font_small(), badge_text);
 
                             // A long path stops before the button, its whole text on hover.
                             let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
@@ -2361,44 +2372,14 @@ pub fn render_inspector(
                             }
                             paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
                             if x_resp.clicked() {
-                                requested_action = Some(InspectorAction::SetAssumeUnchanged { paths: vec![path.clone()], assume: false });
+                                let paths = vec![path.clone()];
+                                requested_action = Some(if is_assumed {
+                                    InspectorAction::SetAssumeUnchanged { paths, assume: false }
+                                } else {
+                                    InspectorAction::SetSkipWorktree { paths, skip: false }
+                                });
                             }
-                        }
-
-                        for path in &repo.working.skip_worktree {
-                            let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
-                            }
-
-                            let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
-                            ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35));
-                            ui.painter().text(b_rect.center(), Align2::CENTER_CENTER, "skipped", font_small(), warning());
-
-                            // A long path stops before the button, its whole text on hover.
-                            let x_rect = Rect::from_min_size(pos2(row_rect.right() - 20.0, row_rect.center().y - 8.0), vec2(16.0, 16.0));
-                            let text_clip = Rect::from_min_max(row_rect.min, pos2(x_rect.left() - 4.0, row_rect.max.y));
-                            let path_rect = ui.painter().with_clip_rect(text_clip.intersect(ui.clip_rect())).text(
-                                pos2(row_rect.left() + 68.0, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                path,
-                                font_small(),
-                                text_primary(),
-                            );
-                            if path_rect.right() > text_clip.right() {
-                                resp.on_hover_text(path);
-                            }
-
-                            let x_resp = ui.allocate_rect(x_rect, Sense::click());
-                            if x_resp.hovered() {
-                                ui.painter().rect_filled(x_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            paint_codicon(ui.painter(), x_rect, Codicon::Close, text_muted());
-                            if x_resp.clicked() {
-                                requested_action = Some(InspectorAction::SetSkipWorktree { paths: vec![path.clone()], skip: false });
-                            }
-                        }
+                        });
                     }
                 });
 

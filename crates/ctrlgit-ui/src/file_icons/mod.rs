@@ -4,22 +4,20 @@
 //! `THIRD_PARTY_LICENSES.txt`), embedded in the binary with the theme's own mapping from file
 //! names, extensions and folder names: `scripts/material_icons.py` writes both (`table.rs`).
 //!
-//! An icon is drawn from a texture atlas, one per pixel size: the first time an icon is needed at
-//! a size it is rasterized with `resvg` into a free cell of that atlas, and afterwards a row costs
-//! a binary search in the tables (no allocation) and one textured rectangle. A change of the
-//! window's scale drops the atlases; they fill again as icons are drawn.
-//!
-//! The cache is per thread (egui draws on one thread) and remembers the [`egui::Context`] it
-//! belongs to, so the headless tests, one context per thread, never share textures.
+//! An icon is a glyph of the font atlas, the texture all text is drawn from: a character of the
+//! Supplementary Private Use Area that no font has, which egui asks [`rasterizer`] to draw (with
+//! `resvg`, once per icon and pixel size, again after egui empties the atlas). A row's icon is
+//! then drawn in the same mesh as its text and background: an icon in a texture of its own made
+//! epaint start a new mesh before it and after it, two more draw calls for every row with an icon
+//! (review 2026-11-18, M32).
 
 mod table;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::cmp::Ordering;
 
-use egui::{
-    Color32, ColorImage, Context, Painter, Rect, TextureHandle, TextureOptions, pos2, vec2,
-};
+use egui::epaint::text::{GlyphBitmap, GlyphRasterizer, RasterizedGlyph};
+use egui::{Color32, ColorImage, FontId, Painter, Rect, pos2, vec2};
 
 /// An icon of the embedded set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,10 +34,20 @@ impl Icon {
         Icon(table::LIGHT[usize::from(self.0)])
     }
 
-    fn svg(self) -> &'static [u8] {
+    #[cfg(test)]
+    fn svg_for_test(self) -> &'static [u8] {
         table::ICONS[usize::from(self.0)].1
     }
+
+    /// The character the font atlas knows the icon by ([`rasterizer`]).
+    fn glyph(self) -> char {
+        char::from_u32(GLYPH_BASE + u32::from(self.0)).unwrap_or(char::REPLACEMENT_CHARACTER)
+    }
 }
+
+/// Where the icons' characters start: the Supplementary Private Use Area-A, which no font fills
+/// (the icon font's glyphs are in the Basic Multilingual Plane's).
+const GLYPH_BASE: u32 = 0xF_0000;
 
 /// How many icons are embedded.
 pub fn count() -> usize {
@@ -99,7 +107,6 @@ fn compare_lower(lower: &str, key: &str) -> Ordering {
 
 thread_local! {
     static MATERIAL: Cell<bool> = const { Cell::new(true) };
-    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
 /// Applies `ctrlgit.ui.materialFileIcons`, every frame: off, the trees and lists draw the
@@ -114,7 +121,7 @@ pub fn material() -> bool {
 }
 
 /// Draws `icon` centered in `rect`, as big as the rect's smaller side, on whole pixels; its light
-/// variant on a light theme.
+/// variant on a light theme. Nothing until [`rasterizer`] is installed (the next frame after).
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon) {
     let icon = if crate::theme::theme_is_light() {
         icon.for_light_theme()
@@ -124,127 +131,55 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon) {
     let ppp = painter.pixels_per_point();
     let side = rect.width().min(rect.height());
     let px = (side * ppp).round().clamp(1.0, MAX_PX as f32) as u32;
-    let Some((texture, uv)) =
-        CACHE.with(|cache| cache.borrow_mut().cell(painter.ctx(), ppp, px, icon))
-    else {
-        return;
-    };
     let size = px as f32 / ppp;
-    let min = rect.center() - vec2(size, size) / 2.0;
-    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
-    painter.image(
-        texture,
-        Rect::from_min_size(min, vec2(size, size)),
-        uv,
+    let galley = painter.layout_no_wrap(
+        icon.glyph().to_string(),
+        FontId::proportional(size),
         Color32::WHITE,
     );
+    // A font's box for the character (the rasterizer not installed yet) is not the icon.
+    let drawn = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .is_some_and(|glyph| glyph.is_color && !glyph.uv_rect.is_nothing());
+    if !drawn {
+        return;
+    }
+    let min = rect.center() - vec2(size, size) / 2.0;
+    let min = pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
+    // The glyph's square, wherever the galley puts it, lands on `min`.
+    let at = min - galley.mesh_bounds.min.to_vec2();
+    painter.galley(at, galley, Color32::WHITE);
+}
+
+/// Draws the icons' characters ([`Icon::glyph`]) into the font atlas. A fallback rasterizer, so
+/// egui asks it only for a character no installed font has: other text is laid out as before.
+pub fn rasterizer() -> GlyphRasterizer {
+    GlyphRasterizer::new("ctrlgit::file_icons", |request| {
+        let mut chars = request.cluster.chars();
+        let glyph = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        let at = u32::from(glyph).checked_sub(GLYPH_BASE)?;
+        let (_, svg) = table::ICONS.get(usize::try_from(at).ok()?)?;
+        let px = (request.font_size_px.round() as u32).clamp(1, MAX_PX);
+        let image = rasterize(svg, px)?;
+        Some(RasterizedGlyph {
+            bitmap: GlyphBitmap {
+                image,
+                // On the baseline, like a letter: `paint` places the square itself.
+                offset_px: vec2(0.0, -(px as f32)),
+                is_color: true,
+            },
+            advance_px: px as f32,
+        })
+    })
 }
 
 /// The largest icon rasterized, in pixels: 14 points at 400% and a large font are under it.
 const MAX_PX: u32 = 96;
-/// Cells per side of an atlas page.
-const CELLS: u32 = 16;
-/// Atlases kept, one per pixel size (the font size and the scale change it).
-const MAX_ATLASES: usize = 4;
-
-#[derive(Default)]
-struct Cache {
-    ctx: Option<Context>,
-    ppp: f32,
-    /// Most recently used last.
-    atlases: Vec<Atlas>,
-}
-
-struct Atlas {
-    px: u32,
-    pages: Vec<TextureHandle>,
-    /// For each icon, its page and cell, once rasterized.
-    cells: Vec<Option<(u16, u16)>>,
-    used: u32,
-}
-
-impl Cache {
-    fn cell(
-        &mut self,
-        ctx: &Context,
-        ppp: f32,
-        px: u32,
-        icon: Icon,
-    ) -> Option<(egui::TextureId, Rect)> {
-        if self.ctx.as_ref() != Some(ctx) || self.ppp != ppp {
-            self.atlases.clear();
-            self.ctx = Some(ctx.clone());
-            self.ppp = ppp;
-        }
-        let at = match self.atlases.iter().position(|atlas| atlas.px == px) {
-            Some(at) => at,
-            None => {
-                if self.atlases.len() == MAX_ATLASES {
-                    self.atlases.remove(0);
-                }
-                self.atlases.push(Atlas {
-                    px,
-                    pages: Vec::new(),
-                    cells: vec![None; table::ICONS.len()],
-                    used: 0,
-                });
-                self.atlases.len() - 1
-            }
-        };
-        if at + 1 != self.atlases.len() {
-            let atlas = self.atlases.remove(at);
-            self.atlases.push(atlas);
-        }
-        let atlas = self.atlases.last_mut()?;
-        let (page, cell) = match atlas.cells[usize::from(icon.0)] {
-            Some(found) => found,
-            None => {
-                let placed = atlas.place(ctx, icon);
-                atlas.cells[usize::from(icon.0)] = Some(placed);
-                placed
-            }
-        };
-        let texture = atlas.pages.get(usize::from(page))?;
-        let pitch = (atlas.px + 2) as f32;
-        let side = pitch * CELLS as f32;
-        let x = f32::from(cell % CELLS as u16) * pitch + 1.0;
-        let y = f32::from(cell / CELLS as u16) * pitch + 1.0;
-        let uv = Rect::from_min_size(
-            pos2(x / side, y / side),
-            vec2(atlas.px as f32 / side, atlas.px as f32 / side),
-        );
-        Some((texture.id(), uv))
-    }
-}
-
-impl Atlas {
-    /// Rasterizes `icon` into the next free cell, opening a page when the last one is full.
-    fn place(&mut self, ctx: &Context, icon: Icon) -> (u16, u16) {
-        let per_page = CELLS * CELLS;
-        let page = self.used / per_page;
-        let cell = self.used % per_page;
-        self.used += 1;
-        let pitch = self.px + 2;
-        if page as usize == self.pages.len() {
-            let side = (pitch * CELLS) as usize;
-            self.pages.push(ctx.load_texture(
-                format!("file-icons-{}px-{page}", self.px),
-                ColorImage::filled([side, side], Color32::TRANSPARENT),
-                TextureOptions::LINEAR,
-            ));
-        }
-        if let Some(image) = rasterize(icon.svg(), self.px) {
-            let x = (cell % CELLS) * pitch + 1;
-            let y = (cell / CELLS) * pitch + 1;
-            self.pages[page as usize].set_partial(
-                [x as usize, y as usize],
-                image,
-                TextureOptions::LINEAR,
-            );
-        }
-        (page as u16, cell as u16)
-    }
-}
 
 /// `svg` drawn in a `px` square, centered, premultiplied as egui wants it. `None` if it does not
 /// parse (the tests rasterize every embedded icon).
@@ -266,25 +201,14 @@ fn rasterize(svg: &[u8], px: u32) -> Option<ColorImage> {
     ))
 }
 
-/// The icon drawn with this texture and these texture coordinates on this thread, for the
-/// end-to-end tests that look at what a row shows.
+/// The icon a character of the font atlas draws ([`Icon::glyph`]), for the end-to-end tests that
+/// look at what a row shows.
 #[cfg(test)]
-pub(crate) fn drawn_icon(texture: egui::TextureId, uv_min: egui::Pos2) -> Option<&'static str> {
-    CACHE.with(|cache| {
-        let cache = cache.borrow();
-        cache.atlases.iter().find_map(|atlas| {
-            let page = atlas.pages.iter().position(|page| page.id() == texture)? as u16;
-            let pitch = (atlas.px + 2) as f32;
-            let side = pitch * CELLS as f32;
-            let cell = ((uv_min.y * side / pitch) as u16) * CELLS as u16
-                + (uv_min.x * side / pitch) as u16;
-            let at = atlas
-                .cells
-                .iter()
-                .position(|placed| *placed == Some((page, cell)))?;
-            Some(table::ICONS[at].0)
-        })
-    })
+pub(crate) fn drawn_icon(glyph: char) -> Option<&'static str> {
+    let at = u32::from(glyph).checked_sub(GLYPH_BASE)?;
+    table::ICONS
+        .get(usize::try_from(at).ok()?)
+        .map(|(name, _)| *name)
 }
 
 #[cfg(test)]
@@ -398,18 +322,25 @@ mod tests {
         }
     }
 
-    /// What the first use costs: every embedded icon rasterized and uploaded into an atlas, at
-    /// the sizes of 100%, 150% and 200%, and a lookup of a name.
+    /// What the first use costs: every embedded icon rasterized for the font atlas, at the sizes
+    /// of 100%, 150% and 200%, and a lookup of a name.
     /// `cargo test --release -p ctrlgit-ui --lib bench_file_icons -- --ignored --nocapture`.
     #[test]
     #[ignore = "a benchmark"]
     fn bench_file_icons() {
-        let ctx = Context::default();
+        let rasterizer = rasterizer();
+        let family = egui::FontFamily::Proportional;
         for px in [14, 21, 28] {
-            let mut cache = Cache::default();
             let started = std::time::Instant::now();
             for id in 0..table::ICONS.len() as u16 {
-                cache.cell(&ctx, 1.0, px, Icon(id)).expect("a cell");
+                let mut utf8 = [0; 4];
+                let request = egui::epaint::text::GlyphRasterizerRequest {
+                    cluster: Icon(id).glyph().encode_utf8(&mut utf8),
+                    family: &family,
+                    font_size_px: px as f32,
+                    subpixel_offset_px: 0.0,
+                };
+                (rasterizer.rasterize)(&request).expect("a glyph");
             }
             let all = started.elapsed();
             eprintln!(
@@ -437,33 +368,107 @@ mod tests {
         );
     }
 
+    /// Rows of a list as the file lists draw them, each a background, an icon and a name, at
+    /// `ppp` pixels per point, tessellated as the window does.
+    fn draw_rows(ctx: &egui::Context, ppp: f32, icons: &[Icon]) -> Vec<egui::ClippedPrimitive> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0))),
+            ..Default::default()
+        };
+        ctx.set_pixels_per_point(ppp);
+        let output = ctx.run_ui(input, |ui| {
+            let painter = ui.painter();
+            for (row, icon) in icons.iter().enumerate() {
+                let top = 10.0 + row as f32 * 22.0;
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(0.0, top), vec2(300.0, 22.0)),
+                    0.0,
+                    Color32::from_gray(40),
+                );
+                paint(
+                    painter,
+                    Rect::from_min_size(pos2(4.3, top + 3.0), vec2(16.0, 16.0)),
+                    *icon,
+                );
+                painter.text(
+                    pos2(24.0, top + 11.0),
+                    egui::Align2::LEFT_CENTER,
+                    icon.name(),
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+            }
+        });
+        let mut output = output;
+        output.textures_delta.clear();
+        ctx.tessellate(output.shapes, output.pixels_per_point)
+    }
+
+    /// Review 2026-11-18, M32: each icon in a texture of its own split the mesh of its list
+    /// twice. Drawn from the font atlas, a list of rows with icons is one mesh, and each icon is
+    /// the picture `resvg` draws, on whole pixels, at the size asked.
     #[test]
-    fn icons_are_rasterized_once_per_size_and_found_again() {
-        let ctx = Context::default();
-        let mut cache = Cache::default();
-        let rust = for_file("main.rs");
-        let first = cache.cell(&ctx, 1.0, 14, rust).expect("a cell");
-        let again = cache.cell(&ctx, 1.0, 14, rust).expect("a cell");
-        assert_eq!(first, again);
-        assert_eq!(cache.atlases.len(), 1);
-        assert_eq!(cache.atlases[0].used, 1);
-        let other = cache.cell(&ctx, 1.0, 14, for_file("a.py")).expect("a cell");
-        assert_eq!(other.0, first.0, "same page");
-        assert_ne!(other.1, first.1, "another cell");
-        // Another size is another atlas; a new scale starts over.
-        cache.cell(&ctx, 1.0, 21, rust).expect("a cell");
-        assert_eq!(cache.atlases.len(), 2);
-        cache.cell(&ctx, 1.5, 21, rust).expect("a cell");
-        assert_eq!(cache.atlases.len(), 1);
-        // A full page opens the next one.
-        for id in 0..(CELLS * CELLS + 1) as u16 {
-            cache.cell(&ctx, 1.5, 21, Icon(id)).expect("a cell");
+    fn a_list_of_icons_and_names_is_one_mesh_and_each_icon_its_picture() {
+        let ctx = egui::Context::default();
+        crate::icons::install_icon_font(&ctx);
+        let icons = [
+            for_file("main.rs"),
+            for_file("Cargo.toml"),
+            for_folder("src", true),
+            for_file("README.md"),
+            for_file("main.rs"),
+        ];
+        // The rasterizer takes over from the next frame.
+        draw_rows(&ctx, 1.0, &icons);
+        for ppp in [1.0, 1.5, 2.0] {
+            let primitives = draw_rows(&ctx, ppp, &icons);
+            assert_eq!(primitives.len(), 1, "one mesh at {ppp}x");
+            let egui::epaint::Primitive::Mesh(mesh) = &primitives[0].primitive else {
+                panic!("a mesh");
+            };
+            assert_eq!(mesh.texture_id, egui::TextureId::default());
+            let atlas = ctx.fonts(|fonts| fonts.image());
+            let px = (16.0 * ppp).round() as usize;
+            // The quads whose texels are an icon's: one per row, at its place and size.
+            let mut found = 0;
+            for quad in mesh.indices.chunks(6) {
+                let corners: Vec<_> = quad.iter().map(|&i| mesh.vertices[i as usize]).collect();
+                let min = corners
+                    .iter()
+                    .fold(pos2(f32::MAX, f32::MAX), |a, v| a.min(v.pos));
+                let max = corners
+                    .iter()
+                    .fold(pos2(f32::MIN, f32::MIN), |a, v| a.max(v.pos));
+                let uv = corners
+                    .iter()
+                    .fold(pos2(f32::MAX, f32::MAX), |a, v| a.min(v.uv));
+                if ((max.x - min.x) * ppp - px as f32).abs() > 0.01 || min.x > 10.0 {
+                    continue;
+                }
+                let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+                assert!(((max.y - min.y) * ppp - px as f32).abs() < 1e-3, "a square");
+                assert!(
+                    whole(min.x * ppp) && whole(min.y * ppp),
+                    "on whole pixels at {ppp}x"
+                );
+                let row = ((min.y - 10.0) / 22.0) as usize;
+                let icon = icons[row];
+                let picture = rasterize(icon.svg_for_test(), px as u32).expect("an image");
+                let x0 = (uv.x * atlas.size[0] as f32).round() as usize;
+                let y0 = (uv.y * atlas.size[1] as f32).round() as usize;
+                for y in 0..px {
+                    for x in 0..px {
+                        assert_eq!(
+                            atlas[(x0 + x, y0 + y)],
+                            picture[(x, y)],
+                            "{} at ({x}, {y}), {ppp}x",
+                            icon.name()
+                        );
+                    }
+                }
+                found += 1;
+            }
+            assert_eq!(found, icons.len(), "every row's icon at {ppp}x");
         }
-        assert_eq!(cache.atlases[0].pages.len(), 2);
-        // At most a few sizes are kept.
-        for px in 30..40 {
-            cache.cell(&ctx, 1.5, px, rust).expect("a cell");
-        }
-        assert_eq!(cache.atlases.len(), MAX_ATLASES);
     }
 }

@@ -97,6 +97,8 @@ pub fn install_icon_font(ctx: &egui::Context) {
         .or_default()
         .push(ICON_FONT_NAME.to_owned());
     ctx.set_fonts(fonts);
+    // The Material file and folder icons are glyphs no font has, drawn by their own rasterizer.
+    ctx.add_glyph_rasterizer(crate::file_icons::rasterizer());
 }
 
 impl Codicon {

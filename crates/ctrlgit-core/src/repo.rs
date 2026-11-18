@@ -525,7 +525,7 @@ fn assemble_repo_state_with_status(
             }
         };
         let mut walk = start(scope);
-        let mut parsed = walk.first_page(root, limit);
+        let mut parsed = walk.first_page_kept(root, limit);
         // Solo mode walks only the soloed refs; a stash made on a commit of that history is
         // part of it too, so the walk is repeated with it as one more tip.
         if let Some(Scope::Refs { refs }) = scope
@@ -535,7 +535,7 @@ fn assemble_repo_state_with_status(
             if !based.is_empty() {
                 let refs = refs.iter().cloned().chain(based.iter().cloned()).collect();
                 walk = start(Some(&Scope::Refs { refs }));
-                parsed = walk.first_page(root, limit);
+                parsed = walk.first_page_kept(root, limit);
             }
             walk.solo_stashes = stashes
                 .iter()
@@ -716,6 +716,141 @@ fn lookahead(target: usize) -> usize {
     }
 }
 
+thread_local! {
+    static COMMITS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many commits the graph's history walks read on this thread so far, for tests that check
+/// a refresh did not walk the history again.
+#[doc(hidden)]
+pub fn history_commits_walked_on_this_thread() -> usize {
+    COMMITS_WALKED.with(std::cell::Cell::get)
+}
+
+/// What a full refresh's first page was read with ([`HistoryWalk::first_page_key`]).
+#[derive(Clone, PartialEq, Eq)]
+struct FirstPageKey {
+    fingerprint: u64,
+    git_args: Vec<String>,
+    git_stdin: String,
+    internal: Vec<String>,
+    limit: usize,
+    lookahead: usize,
+}
+
+/// The last first page of each repository: the walk after it, and the commits it gave.
+struct KeptFirstPage {
+    key: FirstPageKey,
+    walk: HistoryWalk,
+    page: Vec<Commit>,
+    bytes: usize,
+    /// When it was last used, to let go of the oldest first.
+    used: u64,
+}
+
+/// The most a kept first page may hold, the commits read ahead included: 1 000 rows and the
+/// 2 000 read past them are about 1 MB; a page of many thousands of rows (the graph scrolled far
+/// down, then an action) is walked again rather than kept twice, once here and once in the rows.
+const KEPT_FIRST_PAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Repositories whose first page is kept: the tabs refreshed one after another.
+const KEPT_FIRST_PAGES: usize = 4;
+
+#[derive(Default)]
+struct KeptFirstPages {
+    /// Counts the uses, for [`KeptFirstPage::used`].
+    clock: u64,
+    by_root: HashMap<String, KeptFirstPage>,
+}
+
+static KEPT_FIRST_PAGES_BY_ROOT: std::sync::Mutex<Option<KeptFirstPages>> =
+    std::sync::Mutex::new(None);
+
+fn kept_first_pages() -> std::sync::MutexGuard<'static, Option<KeptFirstPages>> {
+    KEPT_FIRST_PAGES_BY_ROOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The walk and the page kept for `root` under `key`, as [`HistoryWalk::first_page`] left them.
+fn kept_first_page(root: &str, key: &FirstPageKey) -> Option<(HistoryWalk, Vec<Commit>)> {
+    let mut kept = kept_first_pages();
+    let kept = kept.as_mut()?;
+    let entry = kept
+        .by_root
+        .get_mut(root)
+        .filter(|entry| &entry.key == key)?;
+    kept.clock += 1;
+    entry.used = kept.clock;
+    Some((entry.walk.clone(), entry.page.clone()))
+}
+
+fn keep_first_page(root: &str, key: FirstPageKey, walk: &HistoryWalk, page: &[Commit]) {
+    let commit_bytes = |c: &Commit| {
+        std::mem::size_of::<Commit>()
+            + c.hash.len()
+            + c.parents.iter().map(|p| p.len() + 24).sum::<usize>()
+            + c.author.len()
+            + c.email.len()
+            + c.subject.len()
+            + c.description.len()
+    };
+    // The commits, and about as much again for the walk's own sets of ids.
+    let bytes = 2 * page
+        .iter()
+        .chain(&walk.pending)
+        .map(commit_bytes)
+        .sum::<usize>();
+    let mut kept = kept_first_pages();
+    let kept = kept.get_or_insert_with(Default::default);
+    let pages = &mut kept.by_root;
+    if bytes > KEPT_FIRST_PAGE_BYTES {
+        pages.remove(root);
+        return;
+    }
+    kept.clock += 1;
+    pages.insert(
+        root.to_string(),
+        KeptFirstPage {
+            key,
+            walk: walk.clone(),
+            page: page.to_vec(),
+            bytes,
+            used: kept.clock,
+        },
+    );
+    while pages.len() > KEPT_FIRST_PAGES {
+        let Some(oldest) = pages
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(root, _)| root.clone())
+        else {
+            break;
+        };
+        pages.remove(&oldest);
+    }
+}
+
+/// Lets go of the first page kept for `root` ([`HistoryWalk::first_page_kept`]).
+pub(crate) fn forget_first_page(root: &str) {
+    if let Some(kept) = kept_first_pages().as_mut() {
+        kept.by_root.remove(root);
+    }
+}
+
+/// The bytes the kept first pages hold, by repository (for tests).
+#[doc(hidden)]
+pub fn kept_first_page_bytes() -> Vec<(String, usize)> {
+    kept_first_pages()
+        .as_ref()
+        .map(|kept| {
+            kept.by_root
+                .iter()
+                .map(|(root, entry)| (root.clone(), entry.bytes))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The graph's walk of the history: what was given, what waits to be shown, and how to go on.
 #[derive(Clone)]
 struct HistoryWalk {
@@ -752,6 +887,49 @@ enum WalkSource {
 }
 
 impl HistoryWalk {
+    /// [`Self::first_page`], or the page a full refresh read last time with the same walk, the
+    /// same limit and the same history fingerprint: a full refresh follows every action, and
+    /// most (staging, discarding, a stash applied) leave the history as it was. The page and the
+    /// commits read past it ([`lookahead`], up to [`MAX_LOOKAHEAD`]) are walked again only when
+    /// one of them changed.
+    fn first_page_kept(&mut self, root: &str, limit: usize) -> Vec<Commit> {
+        let key = self.first_page_key(limit);
+        if let Some(key) = &key
+            && let Some((walk, page)) = kept_first_page(root, key)
+        {
+            *self = walk;
+            return page;
+        }
+        let page = self.first_page(root, limit);
+        if let Some(key) = key
+            && matches!(self.source, WalkSource::InProcess(_))
+        {
+            keep_first_page(root, key, self, &page);
+        }
+        page
+    }
+
+    /// What the first page of this walk depends on, besides the objects (which never change):
+    /// the references, HEAD and the stashes (the fingerprint), the revisions, filter and path
+    /// walked, the stash snapshots left out, the limit and the commits read ahead. `None` when
+    /// the page is not kept: no fingerprint, or a walk `git log` makes (its output also depends
+    /// on configuration the fingerprint does not see).
+    fn first_page_key(&self, limit: usize) -> Option<FirstPageKey> {
+        if !matches!(self.source, WalkSource::InProcess(_)) || self.walked > 0 {
+            return None;
+        }
+        let mut internal: Vec<String> = self.internal.iter().cloned().collect();
+        internal.sort_unstable();
+        Some(FirstPageKey {
+            fingerprint: self.fingerprint?,
+            git_args: self.git_args.clone(),
+            git_stdin: self.git_stdin.clone(),
+            internal,
+            limit,
+            lookahead: LOOKAHEAD.load(std::sync::atomic::Ordering::Relaxed),
+        })
+    }
+
     /// The first `limit` commits shown: what one `git log --max-count=<limit + snapshots + 1>`
     /// gives, without the stash snapshots. An in-process walk that fails hands it to git.
     fn first_page(&mut self, root: &str, limit: usize) -> Vec<Commit> {
@@ -808,6 +986,7 @@ impl HistoryWalk {
                 };
                 self.exhausted = commits.len() < want;
                 self.walked += commits.len();
+                COMMITS_WALKED.with(|n| n.set(n.get() + commits.len()));
                 self.pending.extend(commits);
             }
             let take = self.page_len(count);

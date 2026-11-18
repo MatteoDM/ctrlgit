@@ -206,6 +206,7 @@ pub fn forget_repository(root: &str) {
             .remove(std::path::Path::new(root));
     }
     crate::git::inproc_cache::forget_repository(root);
+    crate::repo::forget_first_page(root);
 }
 
 /// How many repositories the pool keeps open (for tests).

@@ -155,6 +155,32 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
                 }));
             }
         }
+        // A Material file or folder icon: a glyph of the font atlas no font has (`file_icons`).
+        Shape::Text(text)
+            if text.galley.job.text.chars().count() == 1
+                && text
+                    .galley
+                    .job
+                    .text
+                    .chars()
+                    .next()
+                    .and_then(crate::file_icons::drawn_icon)
+                    .is_some() =>
+        {
+            if clip.intersects(text.visual_bounding_rect()) {
+                icons.push(IconHit {
+                    glyph: '\0',
+                    center: text.visual_bounding_rect().center(),
+                    file_icon: text
+                        .galley
+                        .job
+                        .text
+                        .chars()
+                        .next()
+                        .and_then(crate::file_icons::drawn_icon),
+                });
+            }
+        }
         Shape::Text(text) => {
             // The glyphs' extent: a label continuing a wrapped row has a galley that starts at
             // the row's left edge, with its text indented after the previous widget.
@@ -191,24 +217,6 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
         Shape::Vec(shapes) => {
             for shape in shapes {
                 collect_texts(shape, clip, out, icons);
-            }
-        }
-        Shape::Mesh(mesh) if !mesh.vertices.is_empty() => {
-            let bounds = mesh.calc_bounds();
-            let uv_min = mesh
-                .vertices
-                .iter()
-                .map(|vertex| vertex.uv)
-                .reduce(|a, b| a.min(b))
-                .unwrap_or_default();
-            if clip.intersects(bounds)
-                && let Some(name) = crate::file_icons::drawn_icon(mesh.texture_id, uv_min)
-            {
-                icons.push(IconHit {
-                    glyph: '\0',
-                    center: bounds.center(),
-                    file_icon: Some(name),
-                });
             }
         }
         _ => {}

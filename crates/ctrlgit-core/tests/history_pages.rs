@@ -1165,3 +1165,141 @@ fn pages_of_a_history_full_of_commits_dated_before_their_parents_are_those_of_a_
         "without a lookahead the histories hold pairs that a page cannot take in"
     );
 }
+
+/// `count` commits in a line on `main`, a second apart, made in one `git fast-import`.
+fn long_line(name: &str, count: usize) -> TestRepo {
+    use std::io::Write;
+    let repo = TestRepo::new(name);
+    let mut stream = String::new();
+    for i in 0..count {
+        let message = format!("commit {i}\n\nbody of {i}\n");
+        let content = format!("{i}\n");
+        stream.push_str(&format!(
+            "commit refs/heads/main\nauthor A <a@example.invalid> {date} +0000\ncommitter A <a@example.invalid> {date} +0000\ndata {}\n{message}M 644 inline f.txt\ndata {}\n{content}\n",
+            message.len(),
+            content.len(),
+            date = 1_700_000_000 + i,
+        ));
+    }
+    let mut import = Command::new("git")
+        .current_dir(&repo.0)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    import
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    repo
+}
+
+/// Review 2026-11-18, M31: every action ends in a full refresh, and the first page read ahead
+/// up to 2 000 commits past its 1 001 to see where it may be cut (14% of a full refresh). When
+/// the history is the one the last full refresh read, its page is not walked again: the rows
+/// and the cursor are those of a walk, and anything the page depends on walks it again.
+#[test]
+fn a_full_refresh_of_an_unchanged_history_does_not_walk_it_again() {
+    use ctrlgit_core::repo::{
+        RefreshOutcome, history_commits_walked_on_this_thread, kept_first_page_bytes,
+        refresh_repo_state,
+    };
+    let _turn = turn();
+    // The lookahead the app uses: 2 000 commits past a first page of 1 000 rows.
+    ctrlgit_core::repo::set_history_lookahead(usize::MAX);
+    inproc::set_enabled(true);
+    let repo = long_line("kept_first_page", 3_500);
+    let config = CtrlGitConfig::default();
+    let limit = 1_000;
+    let full_refresh = |limit: usize, scope: Option<&Scope>| {
+        let before = history_commits_walked_on_this_thread();
+        let (outcome, _) = refresh_repo_state(repo.root(), limit, None, scope, &config, None)
+            .expect("refresh the repository");
+        let RefreshOutcome::Full(state) = outcome else {
+            panic!("a refresh without a cursor reads the whole state");
+        };
+        (*state, history_commits_walked_on_this_thread() - before)
+    };
+    let walked_by_cursor = |state: &RepoState| {
+        let cursor = format!("{:?}", state.history.as_ref().expect("more rows to load"));
+        cursor
+            .split("walked: ")
+            .nth(1)
+            .and_then(|rest| rest.split([',', ' ']).next())
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("no walked count in {cursor}"))
+    };
+
+    let (first, walked) = full_refresh(limit, None);
+    assert_eq!(first.rows.len(), limit);
+    assert_eq!(walked, 3_001, "1 000 rows, one more, and 2 000 read ahead");
+    assert_eq!(walked_by_cursor(&first), 3_001);
+    assert_eq!(first.rows[0].subject, "commit 3499");
+    assert_eq!(first.rows[0].description, "body of 3499");
+
+    // Staged a file, discarded a change: the history is the same.
+    std::fs::write(repo.0.join("f.txt"), "edited\n").expect("edit");
+    let (again, walked) = full_refresh(limit, None);
+    assert_eq!(walked, 0, "the same history is not walked again");
+    assert_eq!(rows(&again), rows(&first));
+    assert_eq!(walked_by_cursor(&again), 3_001);
+    assert_eq!(again.changes, 1, "the rest of the state is read again");
+    assert!(
+        kept_first_page_bytes()
+            .iter()
+            .any(|(root, bytes)| root == repo.root() && *bytes < 8 * 1024 * 1024)
+    );
+
+    // The cursor of a kept page goes on as the walk's: the next page is the rows a full read of
+    // as many gives.
+    let mut paged = again;
+    match load_more_history(repo.root(), paged.history.take().unwrap(), 500) {
+        HistoryPage::More { rows, .. } => paged.rows.extend(rows),
+        HistoryPage::Reload => panic!("the page after a kept first page asked for a full read"),
+    }
+    let (wider, walked) = full_refresh(paged.rows.len(), None);
+    assert!(walked > 0, "another limit walks the history");
+    assert_eq!(rows(&wider).0, rows(&paged).0);
+
+    // Another scope, a new commit, a stash: walked again, with what changed in the rows.
+    let current = Scope::Current;
+    let (_, walked) = full_refresh(limit, Some(&current));
+    assert!(walked > 0, "another scope walks the history");
+    let before = history_commits_walked_on_this_thread();
+    let first_parent = first_parent_config(&repo);
+    refresh_repo_state(repo.root(), limit, None, None, &first_parent, None)
+        .expect("refresh the repository");
+    assert!(
+        history_commits_walked_on_this_thread() > before,
+        "first parents only walks the history"
+    );
+    repo.git(&["checkout", "-q", "--", "f.txt"]);
+    repo.commit("f.txt", "made since", 1_800_000_000);
+    let (moved, walked) = full_refresh(limit, None);
+    assert!(walked > 0, "a new commit walks the history");
+    assert_eq!(moved.rows[0].subject, "made since");
+    std::fs::write(repo.0.join("f.txt"), "work\n").expect("edit");
+    repo.git(&["stash", "push", "-q", "-m", "kept work"]);
+    let (stashed, walked) = full_refresh(limit, None);
+    assert!(walked > 0, "a stash walks the history");
+    assert!(stashed.rows.iter().any(|r| r.subject.contains("kept work")));
+
+    // With in-process reads off git walks it, every time.
+    inproc::set_enabled(false);
+    let (by_git, _) = full_refresh(limit, None);
+    assert_eq!(rows(&by_git), rows(&stashed));
+    inproc::set_enabled(true);
+
+    // A repository no longer shown lets go of its page.
+    inproc::forget_repository(repo.root());
+    assert!(
+        kept_first_page_bytes()
+            .iter()
+            .all(|(root, _)| root != repo.root())
+    );
+    ctrlgit_core::repo::set_history_lookahead(2);
+}
