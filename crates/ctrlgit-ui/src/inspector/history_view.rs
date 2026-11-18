@@ -2,7 +2,9 @@
 //! newest first and followed across renames, beside the file's diff in the one selected.
 
 use super::commit_info::avatar;
-use super::diff_view::{DiffMode, DiffSelectionState, DiffViewOptions, render_diff_viewer};
+use super::diff_view::{
+    DiffAction, DiffMode, DiffSelectionState, DiffViewOptions, render_diff_viewer,
+};
 use super::file_tree::{RESTORE_VERSION, SAVE_VERSION_AS};
 use super::image_diff::is_image_path;
 use crate::theme::*;
@@ -191,6 +193,8 @@ pub enum HistoryAction {
     RestoreVersion { rev: String, path: String },
     /// Save the file as this commit has it somewhere else.
     SaveVersionAs { rev: String, path: String },
+    /// Show the history of the lines selected in the diff (`git log -L`).
+    ShowLineHistory,
 }
 
 /// The menu of a commit in a file's history: show it, bring the file back as it has it (not
@@ -560,7 +564,7 @@ pub fn render_file_history(
             Some((hash, Ok(diff))) if *hash == entry.hash => {
                 let diff = diff.clone();
                 // The diff of a commit: nothing to stage.
-                render_diff_viewer(
+                match render_diff_viewer(
                     ui,
                     &diff,
                     &entry.path,
@@ -569,7 +573,13 @@ pub fn render_file_history(
                     false,
                     false,
                     options,
-                );
+                ) {
+                    Some(DiffAction::ShowLineHistory) => {
+                        action = Some(HistoryAction::ShowLineHistory);
+                    }
+                    Some(DiffAction::ClearSelection) => state.diff_selection.clear_selection(),
+                    _ => {}
+                }
             }
             Some((hash, Err(error))) if *hash == entry.hash => {
                 ui.vertical_centered(|ui| {

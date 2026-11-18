@@ -127,6 +127,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- ***Show History of Selected Lines* works in the diff of a file's history.** The entry was
+  offered and did nothing, and *File: Show History of Selected Lines* in the palette asked to
+  select lines; the lines are now those of the commit selected in the history.
+- **A commit selected deep in the graph stays selected when new commits arrive on top.** A pull
+  or a commit made in a terminal pushed it past the commits loaded, and the selection jumped to
+  another commit; and a selected commit whose branch was deleted stayed selected instead of
+  giving the selection to the row in its place.
+- **Coming back to a repository whose top commit is gone no longer loads the whole history.**
+  When the commit left at the top of the graph was deleted, rebased or reset meanwhile, every
+  page of the history was read looking for it (1.5 million commits on the Linux kernel); the
+  graph now looks one page further and stays where it was left.
+- **The graph is faster deep in a long history**: a row painted every open branch line, also
+  those past the right edge of the graph column (500–700 on the Linux kernel).
+- ***Edit commit message...* and *Interactive rebase from here...* are offered only for commits
+  of the checked-out branch**, also far down a long history, where they were offered for any
+  commit and then refused.
+- **Selecting a commit that changes thousands of files no longer stutters**: its files are laid
+  out as a tree where they are read, not on the frame they arrive.
 - **A repository's settings can no longer run a command through a push or the diff tool.** A
   remote a push goes to (`remote.pushDefault`, `branch.<name>.pushRemote`) named like an option
   (`--receive-pack=<command>`) is refused, and a `diff.tool` or `merge.tool` that names a path

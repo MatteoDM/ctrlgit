@@ -580,6 +580,7 @@ impl CtrlGitApp {
             Some(HistoryAction::SaveVersionAs { rev, path }) => {
                 self.save_file_version_as(rev, path);
             }
+            Some(HistoryAction::ShowLineHistory) => self.show_selected_lines_history(),
             None => {}
         }
     }

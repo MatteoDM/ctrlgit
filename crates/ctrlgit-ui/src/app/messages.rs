@@ -315,13 +315,14 @@ impl CtrlGitApp {
                 continue;
             }
             match result {
-                Ok(mut detail) => {
-                    if let Some(detail) = detail.as_mut() {
-                        ctrlgit_core::types::sort_files_naturally(&mut detail.files);
-                        if let Some(untracked) = detail.untracked.as_mut() {
-                            ctrlgit_core::types::sort_files_naturally(&mut untracked.files);
+                Ok(detail) => {
+                    // Sorted, and for many files laid out as trees, where it was read.
+                    let detail = detail.map(|(detail, trees)| {
+                        if let Some(trees) = trees {
+                            self.inspector_state.take_trees(trees);
                         }
-                    }
+                        detail
+                    });
                     self.commit_detail = detail;
                     self.multi_commit_detail = None;
                     self.prefetch_around_commit();

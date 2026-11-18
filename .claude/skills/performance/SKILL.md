@@ -60,6 +60,10 @@ if it is 0.1 ms on Linux: on Windows each file open goes through the antivirus f
 Any per-frame loop over *all* files, commits, lines or refs is O(repository) and will be slow on
 somebody's repository.
 
+- **Shapes the clip throws away cost all the same**: epaint tessellates every shape a painter
+  is given, clipped or not. A graph row skips the lane lines whose two ends are past the graph
+  column (`lane_line_shows`); the test `e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column`
+  counts the lines painted wholly outside their clip.
 - **Lists**: `ScrollArea::show_rows` for fixed-height rows; for trees, flatten the visible rows
   once (rebuilt when the tree, the filter or a fold changes) and `show_rows` them
   (`app/compare_view.rs`, `FileList`). `panel_kit::skip_offscreen_row` still walks every row —
@@ -324,7 +328,8 @@ machine, after the work that introduced this skill:
 | graph of 300 000 Linux kernel commits (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=300000`, Linux): heap / worst frame while loading | 0.5 GB / 22 ms (was 10.8 GB, every row's lanes kept whole, / 5.4 s, a copy of every open lane's hash on every row; then 4.0 s, a full re-layout after a `Reload` on the UI thread; then 273 ms, the old rows freed and the new ones walked there) |
 | the same 300 000 rows, loaded by scrolling to the end with a commit selected: frames of 100 ms or more, worst frame / time to the end (Linux) | 0, 22 ms / 44 s (was 5, 0.9 s in all, up to 273 ms: the frames of a `Reload` freed the old rows and walked the new ones for "on HEAD's branch" on the UI thread; before that 209, 28.6 s / 89 s: each page walked the whole history again for the details panel's "on HEAD's branch" (`inspector::on_head`), and was laid out on the UI thread, up to 10 ms a page) |
 | the same, with the graph search open (`CTRLGIT_BENCH_SEARCH=fix`): frames of 100 ms or more / worst frame / time to the end (Linux) | 0 / 20-44 ms / 44-45 s, heap peak 788-892 MB over six runs (was 174-190, 24-26 s in all / 160-185 ms / 89-91 s: with the first hit shown, a commit not known to be on HEAD's branch, each page walked the whole loaded history again for the details panel's "on HEAD's branch", 85-155 ms a page past 190 000 rows, heap peak 790-850 MB; before that 372, 67 s / 381 ms / 122 s: each page searched every loaded row again, up to 100 ms, and a `Reload` searched them on the UI thread) |
-| the same 300 000 rows, 240 000 rows deep: the arrow key, every frame / until the details are drawn; a commit's context menu held open, a frame (Linux) | 8.6-8.7 ms / 12.4-12.9 ms; 5.5-5.9 ms (was 52-55 ms / 56-59 ms: the details panel walked the rows for each commit selected, `inspector::on_head`; 172-181 ms: the menu asked `is_ancestor` three times a frame, each a map of every row and a walk) |
+| the same 300 000 rows, 240 000 rows deep: the arrow key, every frame / until the details are drawn; a commit's context menu held open, a frame (Linux) | 0.9-1.2 ms / 4.1-15.6 ms (median); 3.3-4.2 ms (was 3.0-3.2 ms / 12.8-14.4 ms; 5.3-5.4 ms in the same runs, against the 8.6 ms here before: each row painted every open lane, 500-700, also those right of the graph column that the clip threw away, review 2026-11-18, M33. Before that 52-55 ms / 56-59 ms: the details panel walked the rows for each commit selected, `inspector::on_head`; 172-181 ms: the menu asked `is_ancestor` three times a frame, each a map of every row and a walk) |
+| the same 300 000 rows: scrolling deep 3 rows a frame / frames while loading to the end, median (Linux) | 1.2-1.6 ms / 1.0-1.5 ms (was 3.0-3.5 ms / 2.8-3.0 ms: the lanes past the graph column painted, M33) |
 | graph of 700 000 Linux kernel commits loaded to the end (`bench_graph`, `CTRLGIT_BENCH_MAX_ROWS=700000`, Linux, three runs): time to the end / heap peak / open of the first 1 000 rows / frames of 100 ms or more | 54-55 s / 1.66-1.73 GB / 263-282 ms / 0 (was 261-267 s, 1.86-1.91 GB, 198-310 ms, 0: 13 full re-reads of the loaded history, one for each child dated before a parent in an earlier page, 1 s at 26 000 rows to 16 s at 623 000; the page now takes in the child with its parent, reading 2 000-10 000 commits ahead (`HistoryWalk::page_len`); `bench_history_walk` simulates the cuts) |
 | `bench-hist` (200 001 commits in a line) with the graph search open (`module 7`): worst frame while loading / time to the end (Linux) | 11 ms / 7 s (was 80 ms / 23 s) |
 | the same 300 000 rows: a jump between 30% and 60% / scrolling 3 rows a frame, median (max) | 4.7 ms / 3.3 ms (5.7 ms) (was 4.0 ms / 3.1 ms (4.5 ms) with the rows' lanes kept whole: the rows in view are now rebuilt from a checkpoint) |
@@ -396,8 +401,7 @@ Known remaining costs worth attacking next: the first question of a pair other t
 HEAD's history" after the rows change walks them once with the graph's map (a commit's menu
 240 000 rows deep in the kernel: one 21 ms frame when it opens, then 6 ms); HEAD's reachable
 rows are walked on the UI thread once when no refresh brought them (a cached tab shown again,
-rows laid out here; not measured); with the arrow keys deep in the kernel each frame takes
-8.6 ms against 1.7 ms near the top, cause not looked into; the heap figures of `bench_graph` on the kernel vary by about 60 MB
+rows laid out here; not measured); the heap figures of `bench_graph` on the kernel vary by about 60 MB
 between identical runs (peak 781-845 MB, end 484-548 MB), compare several runs; and
 the graph's rows themselves
 stay in memory (about 0.9 KB a row of strings, structs and the hash index on the kernel); the sidebar still visits every row of its open

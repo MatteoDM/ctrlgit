@@ -117,14 +117,22 @@ impl CtrlGitApp {
                 || new_state.rows.iter().any(|row| row.hash == hash)
                 || new_state.stashes.iter().any(|stash| stash.hash == hash)
         };
-        // A commit can also fall past the rows loaded; that is only taken for gone when
-        // history moved (HEAD changed) or it was a stash, or when every commit is loaded.
+        // A commit can also fall past the rows loaded, as when commits arrive on top: it is
+        // taken for gone when it was a stash, when every commit is loaded, or when the rows
+        // reach past where it was (`may_be_past_the_rows`).
         let was_stash = |hash: &str| old_state.stashes.iter().any(|stash| stash.hash == hash);
-        let history_moved = old_state.head != new_state.head || !new_state.has_more;
+        let index = self.graph_state.rows_index(old_state);
+        let gone_from_history = |hash: &str| {
+            !new_state.has_more
+                || match may_be_past_the_rows(old_state, new_state, index, hash) {
+                    Some(past) => !past,
+                    None => old_state.head != new_state.head,
+                }
+        };
         let gone: Vec<String> = self
             .selected_hashes
             .iter()
-            .filter(|hash| !listed(hash) && (history_moved || was_stash(hash)))
+            .filter(|hash| !listed(hash) && (was_stash(hash) || gone_from_history(hash)))
             .cloned()
             .collect();
         if gone.is_empty() {
@@ -619,6 +627,38 @@ pub(super) fn read_ahead(
         on_head,
         search,
     }
+}
+
+/// Whether the commit `hash`, a row of `old` that `new`'s rows do not list, can still be past
+/// the end of them: none of the rows that came after it in `old` is in `new`, as when commits
+/// arrive on top and push the rows read down. One of them in `new` puts its place inside the
+/// rows: it is gone (its branch deleted, reset away). `None` when `old` has nothing to tell by:
+/// `hash` is not in its rows, or is its last one. `index` is `old`'s rows' (the graph's), when
+/// it has one: the deepest row of `new` it knows tells at once.
+fn may_be_past_the_rows(
+    old: &RepoState,
+    new: &RepoState,
+    index: Option<&HashMap<String, usize>>,
+    hash: &str,
+) -> Option<bool> {
+    let at = match index {
+        Some(index) => *index.get(hash)?,
+        None => old.rows.iter().position(|row| row.hash == hash)?,
+    };
+    let after = old.rows.get(at + 1..).filter(|after| !after.is_empty())?;
+    let covered = match index {
+        Some(index) => new
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| index.get(&row.hash))
+            .is_some_and(|&deepest| deepest > at),
+        None => {
+            let later: HashSet<&str> = after.iter().map(|row| row.hash.as_str()).collect();
+            new.rows.iter().any(|row| later.contains(row.hash.as_str()))
+        }
+    };
+    Some(!covered)
 }
 
 /// What the selected commits `gone` from `old`'s rows leave selected in `new`: each one

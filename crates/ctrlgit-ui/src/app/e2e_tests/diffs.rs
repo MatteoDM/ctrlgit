@@ -2847,6 +2847,122 @@ fn e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame() {
     );
 }
 
+/// Review 2026-11-18, M38: *Show History of Selected Lines* in the diff a file's History shows,
+/// from the diff's menu and from the palette: the history of those lines in the commit selected
+/// there; for a commit that deleted the file, of its old lines in the commit's parent. The
+/// entry was offered and its click did nothing; the palette said "Select lines…".
+#[test]
+fn e2e_the_history_of_lines_selected_in_a_file_history_s_diff() {
+    run_isolated!(
+        "e2e_the_history_of_lines_selected_in_a_file_history_s_diff",
+        |area| {
+            use crate::inspector::code_view::{TextPos, TextSelection};
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").expect("write a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-qm", "change two"]);
+            let changed = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            git(&repo, &["rm", "-q", "a.txt"]);
+            git(&repo, &["commit", "-qm", "delete a"]);
+            let deleted = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let subjects = |range: &str, rev: &str| -> Vec<String> {
+                git_stdout(&repo, &["log", range, "--format=%s", "-s", rev])
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let history_of = |marker: &'static str| {
+                move |app: &CtrlGitApp| {
+                    app.diff_history_active
+                        && app.file_history.as_ref().is_some_and(|h| {
+                            h.lines.is_none()
+                                && matches!(&h.entries, Some(Ok(_)))
+                                && h.diff.as_ref().is_some_and(|(hash, d)| {
+                                    h.selected_entry().is_some_and(|e| e.hash == *hash)
+                                        && d.as_deref().is_ok_and(|d| d.contains(marker))
+                                })
+                        })
+                }
+            };
+            let lines_read = |app: &CtrlGitApp| {
+                app.file_history
+                    .as_ref()
+                    .is_some_and(|h| h.lines.is_some() && !h.loading)
+            };
+            let select_rows = |d: &mut Driver, from: u32, to: u32| {
+                d.app
+                    .file_history
+                    .as_mut()
+                    .unwrap()
+                    .diff_selection
+                    .view
+                    .selection = Some(TextSelection {
+                    side: 0,
+                    anchor: TextPos::new(from, 0),
+                    caret: TextPos::new(to, 3),
+                });
+                d.settle();
+            };
+
+            // The diff's menu, in the commit that changed line 2.
+            let mut d = Driver::open(&repo);
+            open_diff_in_commit(&mut d, &changed, "a.txt");
+            d.click_label("File History");
+            d.run_until("the history and the diff of the commit", history_of("+TWO"));
+            d.settle();
+            select_rows(&mut d, 1, 2);
+            d.context_click_label("TWO");
+            assert!(
+                d.has("Show History of Selected Lines"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Show History of Selected Lines");
+            d.run_until("the history of line 2", lines_read);
+            assert_eq!(
+                d.app.file_history.as_ref().unwrap().lines,
+                Some((2, 2)),
+                "status: {}",
+                status_text(&d.app)
+            );
+            assert_eq!(history_subjects(&d.app), subjects("-L2,2:a.txt", &changed));
+            assert_eq!(history_subjects(&d.app), vec!["change two", "second"]);
+
+            // The palette, in the commit that deleted the file: its old line 2, in the parent.
+            open_diff_in_commit(&mut d, &deleted, "a.txt");
+            // The history stays open over the diff of another commit: read from that one.
+            assert!(d.app.diff_history_active);
+            d.run_until("the history and the diff of the delete", history_of("-TWO"));
+            d.settle();
+            select_rows(&mut d, 1, 1);
+            assert_eq!(
+                d.app.line_history_target(),
+                Ok(super::super::line_history::LineHistoryTarget {
+                    rev: changed.clone(),
+                    path: "a.txt".to_string(),
+                    start: 2,
+                    end: 2,
+                })
+            );
+            d.key(
+                Key::P,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            );
+            d.type_text("history of selected lines");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.run_until("the history of the deleted line 2", lines_read);
+            assert_eq!(d.app.file_history.as_ref().unwrap().lines, Some((2, 2)));
+            assert_eq!(history_subjects(&d.app), subjects("-L2,2:a.txt", &changed));
+        }
+    );
+}
+
 /// Where the caret and selection of the editor of `path` are, as characters.
 fn editor_selection(d: &Driver, path: &str) -> Option<std::ops::Range<usize>> {
     let id = d.app.editors.get(path)?.text_id();

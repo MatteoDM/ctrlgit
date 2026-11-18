@@ -57,7 +57,9 @@ use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Row, Stash, Worktree};
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
@@ -1252,6 +1254,18 @@ pub fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke_color: Colo
     }
 }
 
+/// Whether a line or curve of a row between the lanes at `from_x` and `to_x` can show inside
+/// the graph column `clip`: it stays between the two, give or take its stroke. A row of the
+/// Linux kernel has 500–700 lanes open, most of them past the column's right edge: painting
+/// them anyway cost every row drawn O(lanes) shapes the clip then threw away.
+/// Why a rewrite entry of the commit menu is greyed out for an instant.
+const CHECKING_ON_HEAD: &str = "Finding out whether this commit is on the current branch…";
+
+fn lane_line_shows(clip: Rect, from_x: f32, to_x: f32) -> bool {
+    const MARGIN: f32 = 2.0;
+    from_x.max(to_x) >= clip.left() - MARGIN && from_x.min(to_x) <= clip.right() + MARGIN
+}
+
 pub fn paint_dashed_vertical_line(
     painter: &egui::Painter,
     x: f32,
@@ -1474,6 +1488,10 @@ pub struct GraphCanvasState {
     /// Which commits are in which ones' history over the rows of [`Self::hash_to_idx`]:
     /// [`Self::is_ancestor`].
     pub ancestry: crate::branch_menu::Ancestry,
+    /// git's answers to whether a commit is in HEAD's history, for the commit menu where the
+    /// rows loaded can't tell ([`Self::on_head_for_menu`]): (commit, HEAD) to the answer, set
+    /// by the thread that asks once git gives it.
+    pub on_head_from_git: RefCell<HashMap<(String, String), Arc<OnceLock<bool>>>>,
     pub last_repo_root: String,
     pub last_rows_len: usize,
     pub last_head: String,
@@ -1508,6 +1526,10 @@ pub struct GraphCanvasState {
     /// or went, and may not be loaded yet. Kept until its row is drawn (more rows are loaded
     /// meanwhile) or the user scrolls; `pending_scroll_y` is the fallback.
     pub pending_top: Option<(String, f32)>,
+    /// How many rows `pending_top` may have loaded to look for its commit: the rows the
+    /// repository had when it was left and one page more. A commit gone meanwhile (its branch
+    /// deleted, rebased, reset) would otherwise have every page of the history read for it.
+    pub pending_top_rows: usize,
     /// The repository whose graph was drawn last and whether it had the row of the changes:
     /// kept over the refreshes that drop the cache, to keep the commits in place when that row
     /// comes or goes.
@@ -1582,6 +1604,7 @@ impl Default for GraphCanvasState {
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
             ancestry: crate::branch_menu::Ancestry::default(),
+            on_head_from_git: RefCell::default(),
             last_repo_root: String::new(),
             last_rows_len: 0,
             last_head: String::new(),
@@ -1604,6 +1627,7 @@ impl Default for GraphCanvasState {
             current_scroll_y: 0.0,
             pending_scroll_y: None,
             pending_top: None,
+            pending_top_rows: 0,
             wip_drawn: (String::new(), false),
             target_scroll_y: None,
             scroll_anim_start_y: 0.0,
@@ -1744,6 +1768,53 @@ impl GraphCanvasState {
             ),
             None => self.ancestry.walk_over(repo, ancestor, descendant),
         }
+    }
+
+    /// Whether `hash` is in the history of `head`, for the rewrite entries of the commit menu:
+    /// the rows' answer ([`Self::is_ancestor`]) or, where they can't tell (a commit in a later
+    /// page that is not on HEAD's branch, the rows of a path filter), git's, asked once on a
+    /// thread. `None` until git answers. The rows' "can't tell" used to offer the entries,
+    /// which git then refused (review 2026-11-18, B16).
+    pub fn on_head_for_menu(
+        &self,
+        ctx: &egui::Context,
+        repo: &RepoState,
+        hash: &str,
+        head: &str,
+    ) -> Option<bool> {
+        /// Answers kept: one per menu opened on such a commit, and the commits of a selection.
+        const KEPT: usize = 64;
+        if let Some(answer) = self.is_ancestor(repo, hash, head) {
+            return Some(answer);
+        }
+        let key = (hash.to_string(), head.to_string());
+        let mut asked = self.on_head_from_git.borrow_mut();
+        if let Some(answer) = asked.get(&key) {
+            return answer.get().copied();
+        }
+        if asked.len() >= KEPT {
+            asked.clear();
+        }
+        let answer = Arc::new(OnceLock::new());
+        asked.insert(key, answer.clone());
+        let (root, hash, head, ctx) = (
+            repo.root.clone(),
+            hash.to_string(),
+            head.to_string(),
+            ctx.clone(),
+        );
+        let given = answer.clone();
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-on-head".into())
+            .spawn(move || {
+                let _ = given.set(ctrlgit_core::ops::is_in_history_of(&root, &hash, &head));
+                ctx.request_repaint();
+            });
+        if started.is_err() {
+            // As before: offered, and git says no if it is not.
+            let _ = answer.set(true);
+        }
+        answer.get().copied()
     }
 
     pub fn update_cache(&mut self, repo: &RepoState) {
@@ -2426,7 +2497,8 @@ pub fn render_graph_canvas(
     }
 
     // Back on a repository: the commit that was at the top, wherever its row is now; until
-    // it is loaded, the position left (more rows are asked for).
+    // it is loaded, the position left (more rows are asked for, up to a page past the rows
+    // left: past them the commit is gone, and the position left stays).
     if user_scrolled || state.target_scroll_y.is_some() {
         state.pending_top = None;
     }
@@ -2434,7 +2506,7 @@ pub fn render_graph_canvas(
         if let Some(&index) = state.hash_to_idx.get(hash) {
             state.pending_scroll_y = Some((index + extra_wip_rows) as f32 * ROW_HEIGHT + within);
             state.pending_top = None;
-        } else if repo.has_more {
+        } else if repo.has_more && repo.rows.len() < state.pending_top_rows {
             wants_more = true;
         } else {
             state.pending_top = None;
@@ -2724,6 +2796,9 @@ pub fn render_graph_canvas(
                         for line in &layout.top {
                             let from_x = lane_x(line.from);
                             let to_x = lane_x(line.to);
+                            if !lane_line_shows(graph_clip, from_x, to_x) {
+                                continue;
+                            }
                             let stroke = Stroke::new(2.0, lane_color(line.color));
 
                             if line.from == line.to {
@@ -2750,6 +2825,9 @@ pub fn render_graph_canvas(
                         for line in &layout.bottom {
                             let from_x = lane_x(line.from);
                             let to_x = lane_x(line.to);
+                            if !lane_line_shows(graph_clip, from_x, to_x) {
+                                continue;
+                            }
                             let stroke = Stroke::new(2.0, wip_color);
 
                             if line.from == line.to {
@@ -3132,20 +3210,19 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         crate::popup::close(ui);
                     }
-                    let on_branch = repo.branch.is_some()
-                        && repo.head.as_deref().is_some_and(|head| {
-                            state.is_ancestor(repo, &row.hash, head) != Some(false)
-                        });
+                    // Whether the commit is on the checked-out branch, the rewrite entries' bar:
+                    // `None` while git is asked (the rows loaded can't tell), the entries greyed.
+                    let on_head = |hash: &str| match (&repo.branch, repo.head.as_deref()) {
+                        (Some(_), Some(head)) => state.on_head_for_menu(ui.ctx(), repo, hash, head),
+                        _ => Some(false),
+                    };
+                    let on_branch_known = on_head(&row.hash);
+                    let on_branch = on_branch_known == Some(true);
+                    let maybe_on_branch = on_branch_known != Some(false);
                     let selected_on_branch: Vec<String> = if is_selected && selected_hashes.len() > 1 {
                         selected_hashes
                             .iter()
-                            .filter(|hash| {
-                                hash.as_str() != "WORKTREE"
-                                    && repo.branch.is_some()
-                                    && repo.head.as_deref().is_some_and(|head| {
-                                        state.is_ancestor(repo, hash, head) != Some(false)
-                                    })
-                            })
+                            .filter(|hash| hash.as_str() != "WORKTREE" && on_head(hash) == Some(true))
                             .cloned()
                             .collect()
                     } else {
@@ -3160,19 +3237,21 @@ pub fn render_graph_canvas(
                             requested_action = Some(GraphAction::RewordCommits(selected_on_branch.clone()));
                             crate::popup::close(ui);
                         }
-                    } else if on_branch
+                    } else if maybe_on_branch
                         && ui
-                            .button("\u{E3B4} Edit commit message...")
+                            .add_enabled(on_branch, egui::Button::new("\u{E3B4} Edit commit message..."))
                             .on_hover_text("Reword this commit; for an older one, the commits after it get new ids but keep their files")
+                            .on_disabled_hover_text(CHECKING_ON_HEAD)
                             .clicked()
                     {
                         requested_action = Some(GraphAction::RewordCommit(row.hash.clone()));
                         crate::popup::close(ui);
                     }
-                    if on_branch
+                    if maybe_on_branch
                         && ui
-                            .button("\u{E026} Interactive rebase from here...")
+                            .add_enabled(on_branch, egui::Button::new("\u{E026} Interactive rebase from here..."))
                             .on_hover_text("Reorder, reword, squash or drop the commits from this one to HEAD")
+                            .on_disabled_hover_text(CHECKING_ON_HEAD)
                             .clicked()
                     {
                         requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
@@ -3216,10 +3295,7 @@ pub fn render_graph_canvas(
                     }
                     ui.separator();
                     // A commit the branch already contains has nothing to merge or rebase onto.
-                    let contained = repo
-                        .head
-                        .as_deref()
-                        .is_some_and(|head| state.is_ancestor(repo, &row.hash, head) == Some(true));
+                    let contained = on_branch;
                     if let Some(ref current) = repo.branch
                         && !contained
                     {
@@ -3472,6 +3548,9 @@ pub fn render_graph_canvas(
                 for line in &layout.top {
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
+                    if !lane_line_shows(graph_clip, from_x, to_x) {
+                        continue;
+                    }
                     let stroke_color = if line.is_stash {
                         purple()
                     } else {
@@ -3510,6 +3589,9 @@ pub fn render_graph_canvas(
                 for line in &layout.bottom {
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
+                    if !lane_line_shows(graph_clip, from_x, to_x) {
+                        continue;
+                    }
                     let stroke_color = if line.is_stash {
                         purple()
                     } else {

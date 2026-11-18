@@ -703,6 +703,8 @@ impl CtrlGitApp {
         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
         // As many commits as the graph had loaded when it was left: its position is in them.
         self.commit_limit = commit_limit.max(initial_limit);
+        // The commit left at the top is looked for one page past them, no further.
+        self.graph_state.pending_top_rows = self.commit_limit + MORE_COMMITS_PAGE;
 
         // Invalidate previous in-flight refreshes
         self.refresh_epoch += 1;

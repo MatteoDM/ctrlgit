@@ -2748,3 +2748,765 @@ fn e2e_end_selects_the_last_row_loaded() {
         );
     });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 2026-11-18, phase 7: the history in pages (M9, M11, M33, B16).
+// ---------------------------------------------------------------------------------------------
+
+const BASE_DATE: i64 = 1_900_000_000;
+
+/// Feeds `stream` to `git fast-import` in `repo`.
+fn fast_import(repo: &Path, stream: &str) {
+    use std::io::Write as _;
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fast-import", "--quiet", "--force"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+}
+
+fn commit_cmd(branch: &str, mark: usize, date: i64, message: &str) -> String {
+    format!(
+        "commit refs/heads/{branch}\nmark :{mark}\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata {}\n{message}\n",
+        message.len()
+    )
+}
+
+/// The fixture (two commits and an unstaged edit) with `n` more commits on `main`, one a
+/// minute, subjects `line <i>`; every commit whose number is in `needles` says `needle` too.
+fn line_repo(area: &Path, n: usize, needles: &[usize]) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut s = String::new();
+    for i in 0..n {
+        let msg = if needles.contains(&i) {
+            format!("line {i} needle")
+        } else {
+            format!("line {i}")
+        };
+        s.push_str(&commit_cmd(
+            "main",
+            i + 1,
+            BASE_DATE + 60 * (i as i64 + 1),
+            &msg,
+        ));
+        if i == 0 {
+            s.push_str("from refs/heads/main^0\n");
+        }
+        s.push('\n');
+    }
+    fast_import(&repo, &s);
+    repo
+}
+
+/// `n` commits on `main` with a side commit merged every few commits, and a side branch
+/// `topic` forked at the bottom that is never merged, its commits dated among main's.
+fn merges_repo(area: &Path, n: usize) -> PathBuf {
+    let repo = fixture_repo(area);
+    let mut s = String::new();
+    let mut mark = 0;
+    let mut date = BASE_DATE;
+    let mut main_tip: Option<usize> = None;
+    let mut topic_tip: Option<usize> = None;
+    let mut made = 0;
+    while made < n {
+        // A side commit off main, then two on main, then the merge.
+        mark += 1;
+        date += 60;
+        let side = mark;
+        s.push_str(&commit_cmd("side", side, date, &format!("side {made}")));
+        match main_tip {
+            Some(m) => s.push_str(&format!("from :{m}\n")),
+            None => s.push_str("from refs/heads/main^0\n"),
+        }
+        s.push('\n');
+        for _ in 0..2 {
+            mark += 1;
+            date += 60;
+            s.push_str(&commit_cmd("main", mark, date, &format!("main {made}")));
+            match main_tip {
+                Some(m) => s.push_str(&format!("from :{m}\n")),
+                None => s.push_str("from refs/heads/main^0\n"),
+            }
+            s.push('\n');
+            main_tip = Some(mark);
+            made += 1;
+        }
+        mark += 1;
+        date += 60;
+        s.push_str(&commit_cmd("main", mark, date, &format!("merge {made}")));
+        s.push_str(&format!("from :{}\nmerge :{side}\n\n", main_tip.unwrap()));
+        main_tip = Some(mark);
+        made += 2;
+        // The topic branch: one commit every four rounds, never merged.
+        if made % 8 < 4 {
+            mark += 1;
+            date += 60;
+            s.push_str(&commit_cmd("topic", mark, date, &format!("topic {made}")));
+            match topic_tip {
+                Some(t) => s.push_str(&format!("from :{t}\n")),
+                None => s.push_str("from refs/heads/main^0\n"),
+            }
+            s.push('\n');
+            topic_tip = Some(mark);
+        }
+    }
+    fast_import(&repo, &s);
+    git(&repo, &["update-ref", "-d", "refs/heads/side"]);
+    repo
+}
+
+/// The commits of the graph's default view, in git's order, as (hash, parents): every branch,
+/// remote branch and tag, HEAD and the stashes, without the stashes' index and untracked
+/// snapshots. `extra` goes before the tips (`--first-parent`).
+fn git_log_rows(repo: &Path, extra: &[&str]) -> Vec<(String, Vec<String>)> {
+    let stashes: Vec<String> = git_stdout(repo, &["stash", "list", "--format=%H"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let mut internal = HashSet::new();
+    for stash in &stashes {
+        let parents = git_stdout(repo, &["log", "-1", "--format=%P", stash]);
+        for p in parents.split_whitespace().skip(1) {
+            internal.insert(p.to_string());
+        }
+    }
+    let mut args: Vec<&str> = vec!["log", "--format=%H %P"];
+    args.extend_from_slice(extra);
+    args.extend([
+        "--branches",
+        "--remotes",
+        "--tags",
+        "--ignore-missing",
+        "HEAD",
+    ]);
+    args.extend(stashes.iter().map(String::as_str));
+    git_stdout(repo, &args)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let mut parts = l.split(' ').map(str::to_string);
+            let hash = parts.next().unwrap();
+            (hash, parts.filter(|p| !p.is_empty()).collect())
+        })
+        .filter(|(hash, _)| !internal.contains(hash))
+        .collect()
+}
+
+fn app_rows(d: &Driver) -> Vec<(String, Vec<String>)> {
+    d.app
+        .repo_state
+        .as_ref()
+        .map(|r| {
+            r.rows
+                .iter()
+                .map(|row| (row.hash.clone(), row.parents.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn loaded(d: &Driver) -> usize {
+    d.app.repo_state.as_ref().map_or(0, |r| r.rows.len())
+}
+
+fn has_more(d: &Driver) -> bool {
+    d.app.repo_state.as_ref().is_some_and(|r| r.has_more)
+}
+
+/// The rows shown are the first ones of git's list, each once, and "more" is offered exactly
+/// while git has more.
+fn assert_prefix_of_git(d: &Driver, expected: &[(String, Vec<String>)], what: &str) {
+    let rows = app_rows(d);
+    let unique: HashSet<&String> = rows.iter().map(|(h, _)| h).collect();
+    assert_eq!(unique.len(), rows.len(), "{what}: a commit shown twice");
+    assert!(
+        rows.len() <= expected.len(),
+        "{what}: {} rows, git has {}",
+        rows.len(),
+        expected.len()
+    );
+    if let Some(i) = (0..rows.len()).find(|&i| rows[i] != expected[i]) {
+        panic!(
+            "{what}: row {i} of {} is {:?}, git log has {:?}",
+            rows.len(),
+            rows[i],
+            expected[i]
+        );
+    }
+    assert_eq!(
+        has_more(d),
+        rows.len() < expected.len(),
+        "{what}: has_more with {} of {} rows",
+        rows.len(),
+        expected.len()
+    );
+}
+
+fn wheel(d: &mut Driver, dy: f32) {
+    d.step(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    }]);
+}
+
+fn point_at_graph(d: &mut Driver) {
+    // Over a row of the graph: the middle of the window is another panel when it is narrow.
+    let at = graph_hit_clip(d)
+        .map(|clip| pos2(clip.left() + 40.0, clip.center().y))
+        .unwrap_or(pos2(d.viewport.x / 2.0, d.viewport.y / 2.0));
+    d.step(vec![Event::PointerMoved(at)]);
+}
+
+/// The clip of the graph's rows: that of the leftmost row subject drawn (the details panel,
+/// on the right, draws the selected commit's subject too).
+fn graph_hit_clip(d: &Driver) -> Option<Rect> {
+    let r = d.app.repo_state.as_ref()?;
+    let subjects: HashSet<&str> = r.rows.iter().map(|row| row.subject.as_str()).collect();
+    d.texts
+        .iter()
+        .filter(|t| subjects.contains(t.text.as_str()) && t.clip.contains(t.center))
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+        .map(|t| t.clip)
+}
+
+fn config_with(initial: u32) -> CtrlGitConfig {
+    CtrlGitConfig {
+        initial_load_commits: initial,
+        repository_refresh_interval_seconds: 3600,
+        ..CtrlGitConfig::default()
+    }
+}
+
+fn subject_of(d: &Driver, hash: &str) -> String {
+    d.app
+        .repo_state
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|r| r.hash == hash)
+        .map(|r| r.subject.clone())
+        .unwrap_or_else(|| panic!("{hash} not loaded"))
+}
+
+/// Scrolls with the wheel until the row of `hash` is drawn, and returns where.
+fn scroll_to_row(d: &mut Driver, hash: &str) -> Pos2 {
+    point_at_graph(d);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "row {hash} never drawn"
+        );
+        let index = d
+            .app
+            .repo_state
+            .as_ref()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|r| r.hash == hash);
+        if let Some(index) = index {
+            let subject = subject_of(d, hash);
+            if let Some(pos) = d.commit_row(&hash[..7], &subject)
+                && pos.y > 150.0
+                && pos.y < d.viewport.y - 80.0
+            {
+                // The wheel's smooth scrolling goes on for a few frames: where it stops.
+                d.settle_until_still();
+                if let Some(pos) = d.commit_row(&hash[..7], &subject)
+                    && pos.y > 150.0
+                    && pos.y < d.viewport.y - 80.0
+                {
+                    return pos;
+                }
+            }
+            let y = (index as f32 + 1.0) * crate::graph::canvas::ROW_HEIGHT - d.viewport.y / 3.0;
+            let dy = (d.app.graph_state.current_scroll_y - y).clamp(-600.0, 600.0);
+            wheel(d, if dy.abs() < 1.0 { -1.0 } else { dy });
+        } else {
+            wheel(d, -600.0);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        d.step(Vec::new());
+    }
+}
+
+fn detail_hash(d: &Driver) -> Option<String> {
+    d.app.commit_detail.as_ref().map(|c| c.hash.clone())
+}
+
+fn wait_detail(d: &mut Driver, hash: &str) {
+    let hash = hash.to_string();
+    d.run_until("the details of the selected commit", move |app| {
+        app.commit_detail.as_ref().is_some_and(|c| c.hash == hash)
+    });
+}
+
+fn settled(app: &CtrlGitApp) -> bool {
+    !app.is_refreshing && !app.pending_full_refresh && app.more_commits_epoch.is_none()
+}
+
+/// A root commit, `side` branches of one commit each on it dated after everything else, and
+/// `main` commits on it dated in between: while the rows of `main` are drawn, `side` lanes are
+/// open, waiting for the root (as the Linux kernel keeps 500-700 open).
+fn repo_with_many_open_lanes(area: &Path, side: usize, main: usize) -> PathBuf {
+    let repo = area.join("lanes");
+    fs::create_dir_all(&repo).expect("create repository");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "E2E"]);
+    git(&["config", "user.email", "e2e@example.invalid"]);
+    git(&["config", "core.autocrlf", "false"]);
+    let mut stream = String::new();
+    let commit = |stream: &mut String, branch: &str, mark: usize, date: i64, from: usize| {
+        let message = format!("c{mark}");
+        stream.push_str(&format!(
+            "commit refs/heads/{branch}\nmark :{mark}\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+        if from > 0 {
+            stream.push_str(&format!("from :{from}\n"));
+        }
+        stream.push('\n');
+    };
+    let base = 1_800_000_000;
+    commit(&mut stream, "main", 1, base, 0);
+    for i in 0..main {
+        commit(&mut stream, "main", 2 + i, base + 10 + i as i64, 1 + i);
+    }
+    for s in 0..side {
+        let mark = 2 + main + s;
+        commit(
+            &mut stream,
+            &format!("side{s}"),
+            mark,
+            base + 100_000 + s as i64,
+            1,
+        );
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    git(&["reset", "-q", "--hard", "main"]);
+    // The driver waits for a working-tree change.
+    fs::write(repo.join("untracked.txt"), "x\n").expect("write a change");
+    repo
+}
+
+/// Shapes of `shape` (nested ones included) that are lines or curves drawn wholly outside `clip`.
+fn lines_outside(shape: &Shape, clip: Rect, outside: &mut usize, all: &mut usize) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                lines_outside(shape, clip, outside, all);
+            }
+        }
+        Shape::LineSegment { .. } | Shape::CubicBezier(_) | Shape::Path(_) => {
+            *all += 1;
+            if !clip.intersects(shape.visual_bounding_rect()) {
+                *outside += 1;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Review 2026-11-18, M33: the rows paint only the lanes inside the graph column. Every open
+/// lane of every row drawn was painted, also those right of the column that the clip rect
+/// threw away: O(lanes) shapes a row, the frame cost that grew with depth in the Linux kernel
+/// (500-700 lanes open; 8.6 ms a frame 240 000 rows deep against 1.7 ms at the top).
+#[test]
+fn e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column() {
+    run_isolated!(
+        "e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column",
+        |area| {
+            let repo = repo_with_many_open_lanes(area, 300, 200);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            assert_eq!(rows, 501, "every commit loaded");
+            // Rows of `main`, below the side branches: 300 lanes open through them.
+            d.app.graph_state.pending_scroll_y = Some(380.0 * crate::graph::ROW_HEIGHT);
+            d.step(Vec::new());
+            d.settle();
+            assert!(
+                d.app.graph_state.max_lanes >= 300,
+                "{} lanes",
+                d.app.graph_state.max_lanes
+            );
+
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, d.viewport)),
+                focused: true,
+                time: Some(d.clock),
+                ..Default::default()
+            };
+            let app = &mut d.app;
+            let frame = &mut d.frame;
+            let output = d.ctx.run_ui(input, |ui| {
+                eframe::App::logic(app, ui.ctx(), frame);
+                eframe::App::ui(app, ui, frame);
+            });
+            let (mut outside, mut all) = (0, 0);
+            for clipped in &output.shapes {
+                lines_outside(&clipped.shape, clipped.clip_rect, &mut outside, &mut all);
+            }
+            eprintln!("lines and curves painted: {all}, wholly outside their clip rect: {outside}");
+            assert!(
+                outside < 200,
+                "{outside} of {all} lines and curves painted outside the graph column"
+            );
+        }
+    );
+}
+
+/// `main` commits in a line, and `side` commits on its tip dated after all of them (the first
+/// rows of the graph), in branch `side`; HEAD on `main`, a change in the working tree.
+fn repo_with_a_side_branch_on_top(area: &Path, main: usize, side: usize) -> PathBuf {
+    let repo = area.join("first");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "E2E"]);
+    git(&repo, &["config", "user.email", "e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let mut stream = String::new();
+    let base = 1_800_000_000i64;
+    for i in 1..=main + side {
+        let (branch, date) = if i <= main {
+            ("main", base + i as i64)
+        } else {
+            ("side", base + 100_000 + i as i64)
+        };
+        let message = format!("c{i}");
+        stream.push_str(&format!(
+            "commit refs/heads/{branch}\nmark :{i}\ncommitter E2E <e2e@example.invalid> {date} +0000\ndata {}\n{message}\n",
+            message.len()
+        ));
+        if i > 1 {
+            stream.push_str(&format!("from :{}\n", i - 1));
+        }
+        stream.push('\n');
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    use std::io::Write;
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    git(&repo, &["reset", "-q", "--hard", "main"]);
+    fs::write(repo.join("untracked.txt"), "x\n").expect("write a change");
+    repo
+}
+
+/// Review 2026-11-18, M9: back on a repository whose commit at the top of the graph is gone
+/// (its branch deleted, rebased or reset while away), the graph looks for it one page past the
+/// rows it had, then stays where it was left. `pending_top` asked for pages until the whole
+/// history was loaded: on the Linux kernel 1.5 million rows and gigabytes, for a commit that
+/// would never come.
+#[test]
+fn e2e_back_on_a_repository_whose_top_commit_is_gone_the_graph_loads_one_page_more() {
+    run_isolated!(
+        "e2e_back_on_a_repository_whose_top_commit_is_gone_the_graph_loads_one_page_more",
+        |area| {
+            let first = repo_with_a_side_branch_on_top(area, 4000, 400);
+            let second_area = area.join("b");
+            fs::create_dir_all(&second_area).unwrap();
+            let second = fixture_repo(&second_area);
+            let canonical = |path: &Path| {
+                ctrlgit_core::git::discover::canonical_path(path)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let config = CtrlGitConfig {
+                initial_load_commits: 100,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            let mut d = Driver::open_with_config(&first, config);
+            d.settle();
+            let row_h = crate::graph::canvas::ROW_HEIGHT;
+            d.step(vec![Event::PointerMoved(pos2(
+                VIEWPORT.x / 2.0,
+                VIEWPORT.y / 2.0,
+            ))]);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.graph_state.current_scroll_y < 200.0 * row_h {
+                assert!(std::time::Instant::now() < deadline, "did not scroll");
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            d.settle_until_still();
+            let loaded = d.app.repo_state.as_ref().unwrap().rows.len();
+            let top = d
+                .app
+                .graph_state
+                .top_row(d.app.repo_state.as_ref().unwrap());
+            eprintln!("left with {loaded} rows, {top:?} at the top");
+
+            d.app.open_repository(canonical(&second));
+            d.run_until("the second repository", |app| {
+                app.repo_root == canonical(&second) && app.repo_state.is_some()
+            });
+            d.settle_until_still();
+            // The commits at the top of the graph go while away.
+            git(&first, &["branch", "-D", "-q", "side"]);
+            d.app.open_repository(canonical(&first));
+            d.run_until("back to the first", |app| {
+                app.repo_root == canonical(&first)
+                    && app.repo_state.as_ref().is_some_and(|r| r.rows.len() > 1)
+                    && !app.is_refreshing
+            });
+            for _ in 0..400 {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let repo = d.app.repo_state.as_ref().unwrap();
+            assert!(
+                repo.rows.len() <= loaded + 500,
+                "{} rows loaded (has_more {}) for a commit at the top that is gone; {loaded} when left",
+                repo.rows.len(),
+                repo.has_more
+            );
+        }
+    );
+}
+
+/// Review 2026-11-18, M11: a commit selected near the end of the loaded rows stays selected,
+/// with its own details, when commits arrive on top of HEAD from outside (a pull, a commit in a
+/// terminal): it still exists, only further down. The full read of `commit_limit` rows left it
+/// past the rows, HEAD moved, so `follow_vanished_selection` took it for gone and selected the
+/// row now in its place, another commit.
+#[test]
+fn e2e_a_deep_selection_stays_on_its_commit_when_commits_arrive_on_top() {
+    run_isolated!(
+        "e2e_a_deep_selection_stays_on_its_commit_when_commits_arrive_on_top",
+        |area| {
+            let repo = line_repo(area, 3000, &[]);
+            let mut d = Driver::open_with_config(&repo, config_with(1000));
+            d.run_until("settled", settled);
+            let rows = app_rows(&d);
+            let target = rows[960].0.clone();
+            let at = scroll_to_row(&mut d, &target);
+            d.click(at);
+            wait_detail(&mut d, &target);
+            d.run_until("settled", settled);
+            let index = app_rows(&d).iter().position(|(h, _)| *h == target).unwrap();
+            let past = loaded(&d) - index;
+            // As many commits on HEAD as there are rows below it, and a few more (a pull).
+            let mut s = String::new();
+            for i in 0..past + 5 {
+                s.push_str(&commit_cmd(
+                    "main",
+                    900_000 + i,
+                    BASE_DATE + 10_000_000 + 60 * i as i64,
+                    &format!("pulled {i}"),
+                ));
+                if i == 0 {
+                    s.push_str("from refs/heads/main^0\n");
+                }
+                s.push('\n');
+            }
+            fast_import(&repo, &s);
+            d.app.refresh_incremental();
+            d.run_until("the new commits", |app| {
+                settled(app)
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.rows
+                            .first()
+                            .is_some_and(|row| row.subject.starts_with("pulled"))
+                    })
+            });
+            d.settle();
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([target.clone()]),
+                "the commit selected ({}) is still in the history",
+                &target[..7]
+            );
+            assert_eq!(
+                detail_hash(&d),
+                Some(target.clone()),
+                "details of another commit"
+            );
+        }
+    );
+}
+
+/// Review 2026-11-18, M11: the selected commit's branch deleted, deep in the history, the
+/// commit left with no ref: the row in its place is selected and shown, the graph is git log
+/// (`USER_GUIDE.md`). With more history to load and HEAD unchanged, `follow_vanished_selection`
+/// took a commit missing from the new rows for "past the rows loaded", even one well inside
+/// them: the deleted commit stayed selected and shown in the details.
+#[test]
+fn e2e_deleting_the_branch_of_a_deep_selected_commit_selects_the_row_in_its_place() {
+    run_isolated!(
+        "e2e_deleting_the_branch_of_a_deep_selected_commit_selects_the_row_in_its_place",
+        |area| {
+            let repo = merges_repo(area, 3000);
+            let mut d = Driver::open_with_config(&repo, config_with(1000));
+            d.run_until("settled", settled);
+            let expected = git_log_rows(&repo, &[]);
+            let topic: Vec<String> = git_stdout(&repo, &["rev-list", "topic", "^main"])
+                .lines()
+                .map(str::to_string)
+                .collect();
+            // A topic commit past the first page.
+            let target = expected
+                .iter()
+                .skip(1100)
+                .find(|(h, _)| topic.contains(h))
+                .unwrap()
+                .0
+                .clone();
+            let at = scroll_to_row(&mut d, &target);
+            d.click(at);
+            wait_detail(&mut d, &target);
+            d.run_until("settled", settled);
+            let index = app_rows(&d).iter().position(|(h, _)| *h == target).unwrap();
+            git(&repo, &["branch", "-q", "-D", "topic"]);
+            d.app.refresh_incremental();
+            d.run_until("topic gone", |app| {
+                settled(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.iter().all(|row| row.hash != target))
+            });
+            d.settle();
+            let expected = git_log_rows(&repo, &[]);
+            assert_prefix_of_git(&d, &expected, "after the delete");
+            let rows = app_rows(&d);
+            let sel = d
+                .app
+                .selected_hashes
+                .iter()
+                .next()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([rows[index].0.clone()]),
+                "the row in its place ({index}); selected row {:?}, subject {:?}, target subject {:?}",
+                rows.iter().position(|(h, _)| *h == sel),
+                git_stdout(&repo, &["log", "-1", "--format=%s %ct", &sel]),
+                git_stdout(&repo, &["log", "-1", "--format=%s %ct", &target]),
+            );
+            wait_detail(&mut d, &rows[index].0);
+        }
+    );
+}
+
+/// Review 2026-11-18, B16: the commit menu of a row far down offers "Edit commit message..."
+/// exactly when git says the commit is in HEAD's history (`git merge-base --is-ancestor`): a
+/// topic commit in a later page is not. `is_ancestor` answers `None` for a row whose HEAD walk
+/// reaches past the loaded rows, and the menu offered the rewrite entries on `!= Some(false)`;
+/// git is now asked once when the menu opens.
+#[test]
+fn e2e_the_menu_of_a_deep_row_knows_whether_it_is_on_head() {
+    run_isolated!(
+        "e2e_the_menu_of_a_deep_row_knows_whether_it_is_on_head",
+        |area| {
+            let repo = merges_repo(area, 3000);
+            let mut d = Driver::open_with_config(&repo, config_with(1000));
+            d.run_until("settled", settled);
+            let expected = git_log_rows(&repo, &[]);
+            let topic: Vec<String> = git_stdout(&repo, &["rev-list", "topic", "^main"])
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let deep_topic = expected
+                .iter()
+                .skip(1400)
+                .find(|(h, _)| topic.contains(h))
+                .unwrap()
+                .0
+                .clone();
+            let deep_main = expected
+                .iter()
+                .skip(1400)
+                .find(|(h, _)| !topic.contains(h))
+                .unwrap()
+                .0
+                .clone();
+            for target in [deep_topic, deep_main] {
+                let at = scroll_to_row(&mut d, &target);
+                d.run_until("settled", settled);
+                d.settle();
+                let at = d
+                    .commit_row(&target[..7], &subject_of(&d, &target))
+                    .unwrap_or(at);
+                d.click_with(at, PointerButton::Secondary);
+                d.run_until("git's answer for the menu", |app| {
+                    app.graph_state
+                        .on_head_from_git
+                        .borrow()
+                        .values()
+                        .all(|answer| answer.get().is_some())
+                });
+                d.settle();
+                let on_head =
+                    git_output_ok(&repo, &["merge-base", "--is-ancestor", &target, "HEAD"]);
+                assert_eq!(
+                    d.has("\u{E3B4} Edit commit message..."),
+                    on_head,
+                    "{}: on HEAD's branch per git: {on_head}",
+                    &target[..7]
+                );
+                d.key(Key::Escape, Modifiers::NONE);
+            }
+        }
+    );
+}

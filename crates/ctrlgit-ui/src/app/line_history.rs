@@ -27,8 +27,12 @@ impl CtrlGitApp {
     /// they are; or why there are none. A diff of a commit numbers them on its new side, in
     /// that commit (on its old side, in the parent, for a deleted file); a diff of the
     /// working tree on its old side, the last commit, which only the staged diff, or the
-    /// unstaged diff of a file with nothing staged, has.
+    /// unstaged diff of a file with nothing staged, has. With the file's history open, the
+    /// lines selected in its diff, in the commit selected there.
     pub(crate) fn line_history_target(&self) -> Result<LineHistoryTarget, &'static str> {
+        if let Some(history) = self.file_history_on_screen() {
+            return history_lines_target(history);
+        }
         let file = self
             .inspector_state
             .selected_file
@@ -105,13 +109,22 @@ impl CtrlGitApp {
     /// Shows the history of the lines `target` names in the place of the file's history,
     /// read in the background (`git log -L`).
     pub(crate) fn open_line_history(&mut self, target: LineHistoryTarget) {
-        let Some(file) = self.inspector_state.selected_file.clone() else {
-            return;
+        // Kept while the same file's diff, or the same file in the editor, stays open
+        // (`keep_file_history_on`): asked from a history, under that history's file and commit.
+        let in_editor = self.editor_file_path.is_some() && self.editor_history_active;
+        let (path, at) = match self.file_history_on_screen() {
+            Some(history) => (history.path.clone(), history.at.clone()),
+            None => {
+                let Some(file) = self.inspector_state.selected_file.clone() else {
+                    return;
+                };
+                let at = self.history_commit(&file);
+                (file.path, at)
+            }
         };
         self.history_requests += 1;
         let request = self.history_requests;
-        // Kept while the same file's diff stays open (`keep_file_history_on`).
-        let mut state = FileHistoryState::new(&file.path, self.history_commit(&file), request);
+        let mut state = FileHistoryState::new(&path, at, request);
         state.lines = Some((target.start, target.end));
         state.start = Some(FileHistoryStart {
             rev: target.rev.clone(),
@@ -124,9 +137,11 @@ impl CtrlGitApp {
             self.repaint.clone(),
         );
         self.file_history = Some(state);
-        self.diff_history_active = true;
-        self.diff_blame_active = false;
-        self.diff_file_mode = false;
+        if !in_editor {
+            self.diff_history_active = true;
+            self.diff_blame_active = false;
+            self.diff_file_mode = false;
+        }
         let started = std::thread::Builder::new()
             .name("ctrlgit-line-history".into())
             .spawn(move || {
@@ -151,6 +166,16 @@ impl CtrlGitApp {
         }
     }
 
+    /// The file's history shown in place of the file's diff, or of the file in the editor.
+    fn file_history_on_screen(&self) -> Option<&FileHistoryState> {
+        let shown = if self.editor_file_path.is_some() {
+            self.editor_history_active
+        } else {
+            self.diff_history_active && self.inspector_state.selected_file.is_some()
+        };
+        self.file_history.as_ref().filter(|_| shown)
+    }
+
     /// The history of the lines selected, or why there is none, said in the status bar.
     pub(crate) fn show_selected_lines_history(&mut self) {
         match self.line_history_target() {
@@ -158,4 +183,37 @@ impl CtrlGitApp {
             Err(why) => self.set_status(why),
         }
     }
+}
+
+/// The lines selected in the diff a file's history shows, in the commit selected there: on the
+/// diff's new side, or on its old side, in the commit's parent, when the commit deleted the
+/// file.
+fn history_lines_target(history: &FileHistoryState) -> Result<LineHistoryTarget, &'static str> {
+    let entry = history.selected_entry().ok_or(SELECT_LINES)?;
+    // The selection is of the diff on screen: the selected commit's, once it is read.
+    if !history
+        .diff
+        .as_ref()
+        .is_some_and(|(hash, diff)| *hash == entry.hash && diff.is_ok())
+    {
+        return Err(SELECT_LINES);
+    }
+    let (old, new) = history.diff_selection.file_lines;
+    if entry.status.contains('D') {
+        let (start, end) = old.ok_or(SELECT_LINES)?;
+        let parent = entry.parents.first().ok_or(NOT_COMMITTED)?;
+        return Ok(LineHistoryTarget {
+            rev: parent.clone(),
+            path: entry.old_path.clone().unwrap_or_else(|| entry.path.clone()),
+            start,
+            end,
+        });
+    }
+    let (start, end) = new.ok_or(SELECT_LINES)?;
+    Ok(LineHistoryTarget {
+        rev: entry.hash.clone(),
+        path: entry.path.clone(),
+        start,
+        end,
+    })
 }

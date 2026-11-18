@@ -53,7 +53,9 @@ use crate::inspector::history_view::{
 use crate::inspector::image_diff::{
     ImageDiffState, is_image_path, is_raster_image_path, is_svg_path,
 };
-use crate::inspector::{InspectorAction, InspectorState, MultiCommitDetail, render_inspector};
+use crate::inspector::{
+    CommitTrees, InspectorAction, InspectorState, MultiCommitDetail, render_inspector,
+};
 use crate::modals::{
     AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
     PaletteCommand, PaletteContext, PaletteMode, PickItem, PickKind, PreferencesModalState,
@@ -384,8 +386,14 @@ fn conflicts_after<T>(root: &str, result: &Result<T, String>) -> Option<Vec<Stri
     }
 }
 
-/// (request id, repository root, commit hash, detail or error) from a background load.
-type CommitDetailMessage = (u64, String, String, Result<Option<CommitDetail>, String>);
+/// (request id, repository root, commit hash, detail or error) from a background load, the
+/// detail with its files sorted and, for a commit with many files, their trees.
+type CommitDetailMessage = (
+    u64,
+    String,
+    String,
+    Result<Option<(CommitDetail, Option<CommitTrees>)>, String>,
+);
 
 /// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
 /// was read in when the user picked one (`None`: as git prints it, UTF-8).
@@ -3371,14 +3379,27 @@ impl CtrlGitApp {
     fn request_commit_detail(&mut self, hash: &str) {
         self.commit_detail_request_id += 1;
         let id = self.commit_detail_request_id;
-        if let Some(detail) = cached_commit_detail(&self.repo_root, hash) {
-            // Seen before or prefetched: it shows on the next frame, without a spinner.
+        if let Some(mut detail) = cached_commit_detail(&self.repo_root, hash) {
+            // Seen before or prefetched: it shows on the next frame, without a spinner. A
+            // commit with many files has its trees built on the details reader first.
             self.commit_detail_loading = None;
             let root = self.repo_root.clone();
-            let _ = self
-                .commit_detail_tx
-                .send((id, root, hash.to_string(), Ok(Some(detail))));
-            self.repaint.request_repaint();
+            let hash = hash.to_string();
+            let files = detail.files.len() + detail.untracked.as_ref().map_or(0, |u| u.files.len());
+            if files < CommitTrees::FILES_OFF_THREAD {
+                let trees = CommitTrees::of_detail(&mut detail);
+                let _ = self
+                    .commit_detail_tx
+                    .send((id, root, hash, Ok(Some((detail, trees)))));
+                self.repaint.request_repaint();
+                return;
+            }
+            let (tx, repaint) = (self.commit_detail_tx.clone(), self.repaint.clone());
+            self.detail_reader.submit(move || {
+                let trees = CommitTrees::of_detail(&mut detail);
+                let _ = tx.send((id, root, hash, Ok(Some((detail, trees)))));
+                repaint.request_repaint();
+            });
             return;
         }
         self.commit_detail_loading = Some(hash.to_string());
@@ -3388,7 +3409,14 @@ impl CtrlGitApp {
         let hash = hash.to_string();
         // On the details reader: a newer selection replaces this one if it hasn't started yet.
         let spawned = self.detail_reader.submit(move || {
-            let result = get_commit_detail(&root, &hash).map_err(|e| e.to_string());
+            let result = get_commit_detail(&root, &hash)
+                .map(|detail| {
+                    detail.map(|mut detail| {
+                        let trees = CommitTrees::of_detail(&mut detail);
+                        (detail, trees)
+                    })
+                })
+                .map_err(|e| e.to_string());
             let _ = tx.send((id, root, hash, result));
             repaint.request_repaint();
         });
@@ -3431,8 +3459,14 @@ impl CtrlGitApp {
             });
         let mut ordered = detail.files.iter().map(file_task).chain(untracked_files);
         let mut tasks: Vec<PrefetchTask> = ordered.by_ref().take(FIRST_FILES).collect();
+        // The commit's row from the graph's index: a scan of the rows took milliseconds deep
+        // in a large history, on the frame the details arrive (review 2026-11-18, B18).
         if let Some(repo) = self.repo_state.as_ref()
-            && let Some(index) = repo.rows.iter().position(|row| row.hash == detail.hash)
+            && let Some(&index) = self.graph_state.hash_to_idx.get(&detail.hash)
+            && repo
+                .rows
+                .get(index)
+                .is_some_and(|row| row.hash == detail.hash)
         {
             let neighbours = [
                 index + 1,

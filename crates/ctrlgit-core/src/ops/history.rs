@@ -184,6 +184,15 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
     git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)])
 }
 
+/// Whether `commit` is in the history of `descendant` (`git merge-base --is-ancestor`), as
+/// the commit menu asks when the rows loaded can't tell. Anything git refuses (an unknown
+/// commit, a name that would be an option) is a no.
+pub fn is_in_history_of(root: &str, commit: &str, descendant: &str) -> bool {
+    not_an_option(commit, "commit").is_ok()
+        && not_an_option(descendant, "commit").is_ok()
+        && git_exec(root, &["merge-base", "--is-ancestor", commit, descendant]).is_ok()
+}
+
 /// The commit `rev` names, after refusing what git would take for an option.
 fn checked_commit(root: &str, rev: &str) -> AppResult<String> {
     resolve_commit(root, not_an_option(rev, "revision")?)

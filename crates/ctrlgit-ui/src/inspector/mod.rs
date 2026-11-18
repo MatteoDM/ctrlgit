@@ -537,6 +537,50 @@ fn on_head(
     }
 }
 
+/// A commit's files as trees, for a commit with so many files that building them would cost
+/// the frame its details arrive on: built on the thread that read them
+/// ([`CommitTrees::of_detail`]), and taken in with the details ([`InspectorState::take_trees`]).
+/// The merge `0d21364c6e` of the Linux kernel changes 10 254 files (review 2026-11-18, B18).
+pub struct CommitTrees {
+    hash: String,
+    files: crate::inspector::file_tree::FileTree,
+    untracked: Option<crate::inspector::file_tree::FileTree>,
+}
+
+impl CommitTrees {
+    /// From this many files (a stash's untracked ones included), the trees are built off the
+    /// UI thread.
+    pub const FILES_OFF_THREAD: usize = 1_000;
+
+    /// `detail`'s files sorted as the panel lists them and, past [`Self::FILES_OFF_THREAD`],
+    /// as trees: the work of the frame the details arrive on, for the thread that read them.
+    pub fn of_detail(detail: &mut CommitDetail) -> Option<Self> {
+        ctrlgit_core::types::sort_files_naturally(&mut detail.files);
+        if let Some(untracked) = detail.untracked.as_mut() {
+            ctrlgit_core::types::sort_files_naturally(&mut untracked.files);
+        }
+        let count = detail.files.len() + detail.untracked.as_ref().map_or(0, |u| u.files.len());
+        (count >= Self::FILES_OFF_THREAD).then(|| Self {
+            hash: detail.hash.clone(),
+            files: TreeNode::build_tree(&detail.files),
+            untracked: detail
+                .untracked
+                .as_ref()
+                .map(|u| TreeNode::build_tree(&u.files)),
+        })
+    }
+}
+
+impl InspectorState {
+    /// The trees of the commit whose details arrive, built where they were read: the panel
+    /// draws them instead of building its own.
+    pub fn take_trees(&mut self, trees: CommitTrees) {
+        self.cached_commit_tree = Some(trees.files);
+        self.cached_untracked_tree = trees.untracked;
+        self.cached_commit_hash = Some(trees.hash);
+    }
+}
+
 pub fn render_inspector(
     ui: &mut Ui,
     state: &mut InspectorState,
@@ -3389,6 +3433,63 @@ pub fn render_gitignore_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 2026-11-18, B18: a commit's files arrive sorted, and from
+    /// `CommitTrees::FILES_OFF_THREAD` files with their trees, which the panel then draws
+    /// instead of building them on the frame the details arrive.
+    #[test]
+    fn a_commit_with_many_files_comes_with_its_trees() {
+        let detail = |files: usize| CommitDetail {
+            hash: format!("c{files}"),
+            parents: Vec::new(),
+            author: String::new(),
+            email: String::new(),
+            date: 0,
+            subject: String::new(),
+            committer: String::new(),
+            committer_email: String::new(),
+            commit_date: 0,
+            body: String::new(),
+            files: (0..files)
+                .rev()
+                .map(|i| FileChange {
+                    status: "M".to_string(),
+                    path: format!("dir{}/file{i}.txt", i % 7),
+                    old_path: None,
+                })
+                .collect(),
+            untracked: None,
+            signature_status: Default::default(),
+            signer: None,
+            key: None,
+        };
+        let mut few = detail(3);
+        assert!(CommitTrees::of_detail(&mut few).is_none());
+        let paths: Vec<&str> = few.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["dir0/file0.txt", "dir1/file1.txt", "dir2/file2.txt"]
+        );
+
+        let mut many = detail(CommitTrees::FILES_OFF_THREAD);
+        let trees = CommitTrees::of_detail(&mut many).expect("built where read");
+        let mut state = InspectorState::default();
+        state.take_trees(trees);
+        assert_eq!(
+            state.cached_commit_hash.as_deref(),
+            Some(many.hash.as_str())
+        );
+        let tree = state.cached_commit_tree.as_ref().unwrap();
+        assert_eq!(tree.len(), 7, "one folder per directory");
+        let files: usize = tree
+            .values()
+            .map(|node| match node {
+                TreeNode::Folder { file_count, .. } => *file_count,
+                TreeNode::File { .. } => 1,
+            })
+            .sum();
+        assert_eq!(files, CommitTrees::FILES_OFF_THREAD);
+    }
 
     #[test]
     fn whether_the_commit_is_on_head_follows_the_commit_head_and_rows() {
