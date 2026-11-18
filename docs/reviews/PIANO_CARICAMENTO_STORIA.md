@@ -1,7 +1,8 @@
 # Piano: caricamento della storia sui repository enormi (kernel Linux)
 
-Stato: **opzione A fatta e verificata il 18 novembre 2026** (fasi 1–5), non ancora committata; la fase 6 (Windows) e la
-prova del walker di gix restano aperte. Una fase = un commit su `main`.
+Stato: **opzione A fatta e verificata il 18 novembre 2026** (fasi 1–5), in `main` con `cc6eb5a` e le correzioni
+`bd32da1` e `ef2478b` (sezioni 11 e 12); la fase 6 (Windows) e la prova del walker di gix restano aperte. Una fase =
+un commit su `main`.
 
 | Fase | Stato |
 |------|-------|
