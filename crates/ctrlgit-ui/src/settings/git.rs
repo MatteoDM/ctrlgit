@@ -82,12 +82,19 @@ fn render_commit_signing_card(
                 );
             }
             ui.add_space(6.0);
-            setting_toggle_row(
+            let sign_desc = if repo_root.is_empty() {
+                "commit.gpgSign, written globally when switched. Off: a commit is signed only when Sign is ticked beside the commit button"
+            } else {
+                "commit.gpgSign, written in this repository when switched. Off: a commit is signed only when Sign is ticked beside the commit button"
+            };
+            if setting_toggle_row(
                 ui,
                 "Sign every commit",
-                "commit.gpgSign. Off: a commit is signed only when Sign is ticked beside the commit button",
+                sign_desc,
                 &mut state.sign_commits_input,
-            );
+            ) {
+                state.request_sign_commits = Some(state.sign_commits_input);
+            }
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 if !repo_root.is_empty()

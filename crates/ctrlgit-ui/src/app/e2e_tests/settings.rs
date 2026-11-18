@@ -955,3 +955,43 @@ fn e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them() {
         },
     );
 }
+
+/// Review 2026-11-18, B15 (Matteo, 2026-11-18: it takes effect at once): *Sign every commit* is a
+/// switch like the others, so switching it writes `commit.gpgSign` in the repository open, with
+/// no *Apply*, and the commit box's *Sign* follows it.
+#[test]
+fn flowc_the_sign_every_commit_switch_takes_effect_like_the_other_switches() {
+    run_isolated!(
+        "flowc_the_sign_every_commit_switch_takes_effect_like_the_other_switches",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::OpenIdentitySettings);
+            d.app.settings_state.search_query = "signing".into();
+            d.settle();
+            d.click_label("Sign every commit");
+            d.run_until("commit.gpgSign to be read back on", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.identity.sign_commits)
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "commit.gpgsign"]).trim(),
+                "true"
+            );
+            d.click_label("Sign every commit");
+            d.run_until("commit.gpgSign to be read back off", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| !repo.identity.sign_commits)
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "commit.gpgsign"]).trim(),
+                "false"
+            );
+            assert!(!d.app.settings_state.sign_commits_input);
+            assert!(d.has("commit.gpgSign, written in this repository when switched. Off: a commit is signed only when Sign is ticked beside the commit button"));
+        }
+    );
+}

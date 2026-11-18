@@ -417,6 +417,7 @@ impl CtrlGitApp {
             }
             SidebarAction::OpenRepoHere(path) => self.open_repository_here(path),
             SidebarAction::OpenRepoInBackground(path) => self.open_repository_in_background(path),
+            SidebarAction::RemoveRepo(path) => self.remove_repository_from_list(path),
             SidebarAction::MoveRepoToCategory { path, category } => {
                 self.config.move_repo_to_group(&path, &category);
                 let _ = ctrlgit_core::config::save_config(&self.config);

@@ -947,6 +947,14 @@ pub fn render_code_editor(
         }
         ui.memory_mut(|m| m.request_focus(edit_id));
     }
+    // While the bar is open the text starts below it, as VS Code's `find.addExtraSpaceOnTop`:
+    // a match on the first lines is never under it (review 2026-11-18, M25).
+    let cover = code_view::find_bar_cover(
+        ui.ctx(),
+        editor.id.with("find"),
+        code_area,
+        editor.find.view.find.open,
+    );
     let found = editor.find.matches().filter(|_| editor.find.view.find.open);
     let dragging = focused && ui.input(|i| i.pointer.primary_down());
     let occurrences = editor.find.occurrences(dragging);
@@ -1083,7 +1091,7 @@ pub fn render_code_editor(
                 .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                     left: pad,
                     right: 8,
-                    top: 0,
+                    top: cover.round().clamp(0.0, 127.0) as i8,
                     bottom: 0,
                 }))
                 .desired_width(width)
@@ -1260,7 +1268,9 @@ pub fn render_code_editor(
 
     // A match stepped to outside the view: scrolled to on the next frame.
     if let Some((top, bottom, x)) = revealed {
-        editor.pending_scroll.0 = code_view::reveal_offset(top, bottom, offset.y, view.y);
+        // In the scrolled content the text starts `cover` down.
+        editor.pending_scroll.0 =
+            code_view::reveal_offset(top + cover, bottom + cover, offset.y, view.y, cover);
         let x = scrolled.inner + x;
         if !wrap && (x < offset.x + FILE_TEXT_PAD || x > offset.x + view.x - 40.0) {
             editor.pending_scroll.1 = Some((x - view.x * 0.4).max(0.0));

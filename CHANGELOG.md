@@ -82,6 +82,12 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   for the branch checked out; on a detached HEAD it is greyed out and says why.
 
 ### Changed
+- **The ✕ of the repository open in the Repositories view closes its tab too**, asking first when
+  it holds work not saved; the last one goes back to the first screen. Its tab stayed open but
+  was no longer reopened at the next start.
+- ***Sign every commit* in *Settings → Git & Identity* takes effect when switched**, as the other
+  switches: it writes `commit.gpgSign` in the repository open (globally with none open). The
+  *Apply Signing* buttons still write it with the format and the key.
 - **A click on a repository in the Repositories view opens it in a new tab**, at once: it
   replaced the repository shown, after the time of a double click. *Open* in the row's menu still
   opens it in the current tab.
@@ -130,6 +136,42 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   file, with denser rows, a gutter that scrolled away sideways and scroll bars of its own.
 
 ### Fixed
+- **Azure DevOps' default pull request template stays offered beside the target branch's.** With
+  `.azuredevops/pull_request_template/branches/main.md`, *Create Pull Request* into `main`
+  starts from it, as Azure DevOps does, and `.azuredevops/pull_request_template.md` comes right
+  after it in *Template*, where it had vanished. The template's tooltip says where it comes
+  from (*For pull requests into main, from …*).
+- **A dialog opened while a background read runs is no longer replaced by the read's own.**
+  *Edit Commit Message…*, a merge's parent, a restore's question, Git LFS locks, a tag's details,
+  a refused push and the rest of the dialogs opened by an answer wait for the dialog on screen
+  and come once it is answered, one after the other, instead of taking its place with what was
+  typed in it.
+- **`Esc` in a dialog opened over Settings closes the dialog**, not Settings behind it.
+- **Two categories can no longer have the same name.** Renaming or creating one with the name of
+  another (whatever its case and spaces) is refused in the row, which says so and stays open;
+  every action reached the first of the two.
+- **The headers of the categories scrolled out of the Repositories list stay in it**: they were
+  drawn, and clicked, over the filter field and the status bar.
+- ***Create Pull Request* keeps its buttons on the screen with a long refusal of the server**, at
+  the smallest window and a 125% zoom: the status under the description scrolls.
+- **The errors of PULL REQUESTS say the right remedy.** *Run 'gh auth login'* only when CtrlGit
+  has no token for the server and the server refused to answer without one; with a token, or on
+  a server error, the server's own answer. The error, the hint and *Retry* are each on a row of
+  their own: they were drawn over each other.
+- **Ctrl+C in Compare copies the selection of a diff scrolled out of view**; it copied nothing.
+- **Find in the editor searches the text as it is written**: a space no longer finds the columns
+  of a tab, and `\t` with *Regular expression* finds the tabs. A match is shown where it is
+  drawn, as before.
+- **The editor's find bar no longer covers the match it stops on** in a small window: while it
+  is open the text gets room above its first line, as VS Code does, and a match is shown below
+  the bar. The diff, blame and merge views show a match below their bar too.
+- **The editor's find bar never says "2 of 1"** after an edit made with it open: the count
+  follows the text, and the caret stays where it is.
+- **Turning the AI off stops a conflict resolution under way**: the requests not sent yet stay on
+  the machine, and the one under way is let go. A confirmation answered after the AI was turned
+  off sends nothing, for commit messages too.
+- **The external merge tool closing on one file no longer frees the merge editor of another**,
+  whose own tool still runs.
 - **The Markdown preview in use.** A wide table keeps its columns readable and scrolls sideways,
   all its rows together (`Shift` and the wheel, a trackpad, the bar under its last row): it was
   squeezed to a few letters a line, and at a small window its last columns could not be reached.

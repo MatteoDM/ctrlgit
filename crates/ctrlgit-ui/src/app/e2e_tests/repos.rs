@@ -1499,3 +1499,187 @@ fn e2e_a_repository_dragged_onto_another_category_moves_there() {
         }
     );
 }
+
+/// Review 2026-11-18, M26: renaming a category to the name of another (in another case, with
+/// spaces) is refused in the row: the field stays open with what was typed and says why, and the
+/// two categories keep their names on screen and on disk.
+#[test]
+fn flowb_renaming_a_category_to_a_name_in_use_does_not_make_two() {
+    run_isolated!(
+        "flowb_renaming_a_category_to_a_name_in_use_does_not_make_two",
+        |area| {
+            let (mut d, ..) = repositories_in_categories(area, true);
+            d.click_label("Category Options: Work");
+            d.click_label("\u{E3B4} Rename Category");
+            assert_eq!(d.app.sidebar_state.editing_group.as_deref(), Some("Work"));
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text(" repositories ");
+            d.settle();
+            assert!(
+                d.has("A category named 'repositories' exists"),
+                "the row says why: {:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            let names: Vec<String> = d
+                .app
+                .config
+                .repo_groups
+                .iter()
+                .map(|g| g.name.clone())
+                .collect();
+            assert_eq!(
+                names,
+                ["Repositories", "Work"],
+                "two categories with one name"
+            );
+            assert_eq!(
+                d.app.sidebar_state.editing_group.as_deref(),
+                Some("Work"),
+                "the field stays open"
+            );
+            assert_eq!(d.app.sidebar_state.edit_group_buffer, " repositories ");
+            // Another name goes through.
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("Clients");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            let saved = ctrlgit_core::config::load_config();
+            let names: Vec<&str> = saved.repo_groups.iter().map(|g| g.name.as_str()).collect();
+            assert_eq!(names, ["Repositories", "Clients"]);
+            assert_eq!(d.app.sidebar_state.editing_group, None);
+        }
+    );
+}
+
+/// Review 2026-11-18, M27: the headers of the categories scrolled out of the Repositories list
+/// are clipped to it (`shrink_clip_rect`, where `set_clip_rect` replaced the list's clip): none is
+/// drawn over the filter field, and a click on the field never folds one.
+#[test]
+fn flowb_category_headers_scrolled_away_stay_inside_the_list() {
+    run_isolated!(
+        "flowb_category_headers_scrolled_away_stay_inside_the_list",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let mut groups = Vec::new();
+            for c in 0..30 {
+                groups.push(ctrlgit_core::config::RepoGroup {
+                    name: format!("Category {c:02}"),
+                    repos: (0..3)
+                        .map(|r| {
+                            area.join(format!("p{c}-{r}"))
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect(),
+                });
+            }
+            groups[0].repos.insert(0, d.app.repo_root.clone());
+            d.app.config.repo_groups = groups;
+            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            d.app.sidebar_state.show_repo_manager = true;
+            d.viewport = vec2(1280.0, 820.0);
+            d.settle_until_still();
+            let filter = text_rect(&d, "Filter repos...");
+            let at = pos2(d.app.config.sidebar_width.clamp(140.0, 600.0) / 2.0, 500.0);
+            d.step(vec![Event::PointerMoved(at)]);
+            let mut overlaps = Vec::new();
+            for step in 0..60 {
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -7.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }]);
+                d.settle();
+                for t in &d.texts {
+                    let shown = t.rect.intersect(t.clip);
+                    if t.text.starts_with("Category ")
+                        && shown.height() > 1.0
+                        && shown.top() < filter.bottom() + 4.0
+                    {
+                        overlaps.push(format!(
+                            "step {step}: `{}` drawn at {shown:?}, filter at {filter:?}",
+                            t.text
+                        ));
+                    }
+                }
+                // A header under the filter field: a click on the field is the field's.
+                if let Some(t) = d.texts.iter().find(|t| {
+                    t.text.starts_with("Category ")
+                        && t.rect
+                            .intersect(t.clip)
+                            .contains(pos2(t.rect.center().x, filter.center().y))
+                }) {
+                    let name = t.text.clone();
+                    let collapsed = d.app.sidebar_state.collapsed_repo_groups.clone();
+                    d.click(pos2(t.rect.center().x, filter.center().y));
+                    assert_eq!(
+                        d.app.sidebar_state.collapsed_repo_groups, collapsed,
+                        "a click on the filter field folded `{name}`, a category scrolled under it"
+                    );
+                }
+            }
+            assert!(
+                overlaps.is_empty(),
+                "{} overlaps: {:#?}",
+                overlaps.len(),
+                &overlaps[..overlaps.len().min(4)]
+            );
+        }
+    );
+}
+
+/// Review 2026-11-18, B14 (Matteo, 2026-11-18: the ✕ closes the tab too): removing the open
+/// repository from the list with the ✕ of its row closes its tab, and the tabs saved for the
+/// next start are the ones on screen; the last one goes back to the first screen.
+#[test]
+fn flowb_remove_the_open_repository_with_its_x() {
+    run_isolated!("flowb_remove_the_open_repository_with_its_x", |area| {
+        let (mut d, root, other, _third) = repositories_in_categories(area, true);
+        d.click_with(repo_row(&d, "other"), PointerButton::Middle);
+        d.settle();
+        assert_eq!(d.app.open_repo_tabs, [root.clone(), other.clone()]);
+        let listed = |config: &CtrlGitConfig, path: &str| {
+            config
+                .repo_groups
+                .iter()
+                .any(|g| g.repos.iter().any(|p| p == path))
+        };
+
+        let row = repo_row(&d, "repo");
+        hover(&mut d, row);
+        d.click_label("Remove repo from CtrlGit");
+        d.run_until("the other tab to open", |app| app.repo_root == other);
+        assert!(!listed(&d.app.config, &root), "removed from the list");
+        assert_eq!(
+            d.app.open_repo_tabs,
+            std::slice::from_ref(&other),
+            "its tab is closed"
+        );
+        let disk = ctrlgit_core::config::load_config();
+        assert_eq!(
+            disk.open_repo_tabs,
+            std::slice::from_ref(&other),
+            "the tabs of the next start"
+        );
+        assert!(!listed(&disk, &root));
+
+        // The last tab: the window goes back to the first screen, and nothing reopens.
+        d.settle_until_still();
+        let row = repo_row(&d, "other");
+        hover(&mut d, row);
+        d.click_label("Remove other from CtrlGit");
+        d.settle();
+        assert!(d.app.open_repo_tabs.is_empty());
+        assert!(d.app.repo_root.is_empty() && d.app.repo_state.is_none());
+        assert!(d.has("No repository open"), "{:?}", d.visible_labels());
+        let disk = ctrlgit_core::config::load_config();
+        assert!(disk.open_repo_tabs.is_empty(), "{:?}", disk.open_repo_tabs);
+        assert_ne!(disk.last_opened_repo.as_deref(), Some(other.as_str()));
+        assert_eq!(d.layout_problems(), Vec::<String>::new());
+    });
+}

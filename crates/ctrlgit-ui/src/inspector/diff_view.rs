@@ -351,7 +351,8 @@ pub struct EmbeddedSelection<'a> {
     pub state: &'a mut DiffSelectionState,
     /// Select all of this diff (Ctrl+A over it, or with its selection).
     pub select_all: bool,
-    /// Ctrl+C copies the selection of this diff: it holds the stream's selection.
+    /// Ctrl+C copies the selection of this diff here; the Compare stream copies its own once a
+    /// frame instead ([`embedded_copy`]), drawn or not.
     pub copy: bool,
 }
 
@@ -3115,7 +3116,13 @@ fn render_scrolled_diff(
             .selection
             .and_then(|s| layout.line_span(s.caret.line))
     {
-        scroll_to = reveal_offset(top, bottom, offset, view_h);
+        let cover = crate::inspector::code_view::find_bar_cover(
+            ui.ctx(),
+            ui.make_persistent_id(("diff_find", file_path)),
+            scroll_rect,
+            state.view.find.open,
+        );
+        scroll_to = reveal_offset(top, bottom, offset, view_h, cover);
     }
     if state.view.dragging.is_some()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
@@ -3441,6 +3448,45 @@ pub fn embedded_file_line_top(
 }
 
 /// The cache id of the Compare stream's layout of `text`, unified or side by side.
+/// Ctrl+C in the Compare stream, once a frame whatever is drawn: the text selected in `state`,
+/// a diff of the stream, from the layout it was drawn with (kept in the cache, or laid out
+/// again for this copy when the cache let it go). The diff holding the selection may be
+/// scrolled out of view (review 2026-11-18, M22: Ctrl+C then copied nothing).
+pub fn embedded_copy(
+    ui: &Ui,
+    text: &Arc<str>,
+    mode: DiffMode,
+    options: DiffViewOptions,
+    state: &DiffSelectionState,
+) -> Option<String> {
+    // Nothing looked up, let alone laid out, on the frames without a Ctrl+C.
+    let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+    if !copy || state.view.selection.is_none() {
+        return None;
+    }
+    let split = mode == DiffMode::SideBySide;
+    let layout =
+        peek_cached::<DiffLayout>(ui.ctx(), EMBEDDED_SLOT, embedded_layout_id(text, split))
+            .filter(|layout| layout.is_for_text(text))
+            .unwrap_or_else(|| {
+                let row_h = editor_row_height();
+                let key = LayoutKey {
+                    split,
+                    wrap: (0, 0),
+                    row_h: row_h.to_bits(),
+                    tab: editor_tab_size(),
+                    ignore_trim_whitespace: options.ignore_trim_whitespace,
+                };
+                Arc::new(DiffLayout::build(text, key, row_h))
+            });
+    let doc = DiffDoc {
+        text,
+        layout: &layout,
+        split,
+    };
+    state.view.copy_keys(ui, &doc)
+}
+
 fn embedded_layout_id(text: &Arc<str>, split: bool) -> Id {
     Id::unique((
         "embedded_diff_layout",

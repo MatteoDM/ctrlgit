@@ -351,6 +351,36 @@ fn default_history_ignores_private_refs_but_keeps_user_history() {
     );
 }
 
+/// Review 2026-11-18, M26: a category is never renamed or created with a name another has
+/// (without the spaces at its ends, in any case): every action would reach the first of the two.
+#[test]
+fn a_category_name_in_use_is_refused() {
+    let mut config = AppConfig::default();
+    config.ensure_repo_in_group("/repo/a", Some("Repositories"));
+    config.ensure_repo_in_group("/repo/b", Some("Work"));
+    assert!(!config.rename_group("Work", "Repositories"));
+    assert!(!config.rename_group("Work", "  repositories "));
+    assert!(!config.rename_group("Work", "   "));
+    let names: Vec<&str> = config.repo_groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Repositories", "Work"], "nothing renamed");
+    assert!(config.group_name_taken(" WORK ", None));
+    assert!(
+        !config.group_name_taken("work", Some("Work")),
+        "its own name is free"
+    );
+    assert!(
+        config.rename_group("Work", "work"),
+        "a change of case of its own name"
+    );
+    config.add_group("REPOSITORIES");
+    assert_eq!(
+        config.repo_groups.len(),
+        2,
+        "no second category of that name"
+    );
+    assert_eq!(config.repo_groups[1].repos, ["/repo/b"]);
+}
+
 #[test]
 fn repository_groups_keep_recent_and_group_membership_consistent() {
     let mut config = AppConfig::default();

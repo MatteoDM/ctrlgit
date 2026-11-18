@@ -1826,6 +1826,7 @@ impl CtrlGitApp {
         stream_ui.spacing_mut().scroll.kinetic.rubber_band = false;
         let output = area.show_viewport(&mut stream_ui, |ui, viewport| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            self.copy_stream_selection(ui, mode);
             let files = self
                 .compare_stream
                 .files_in(viewport.top(), viewport.bottom());
@@ -1992,6 +1993,27 @@ impl CtrlGitApp {
         self.trim_compare_previews();
     }
 
+    /// Ctrl+C: the text selected in a diff of the stream, whether that diff is drawn this frame
+    /// or scrolled out of view (review 2026-11-18, M22).
+    fn copy_stream_selection(&self, ui: &egui::Ui, mode: DiffMode) {
+        let Some((path, state)) = &self.compare_stream.selection else {
+            return;
+        };
+        let Some(diff) = self.compare_diff_cache.get(path.as_str()) else {
+            return;
+        };
+        let options = DiffViewOptions {
+            word_wrap: self.config.diff_word_wrap,
+            ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
+            whitespace_only_hidden: self.compare_whitespace_only.contains(path.as_str()),
+        };
+        if let Some(text) =
+            crate::inspector::diff_view::embedded_copy(ui, diff, mode, options, state)
+        {
+            ui.ctx().copy_text(text);
+        }
+    }
+
     /// One file of the stream: its header and, unless collapsed, its diff.
     fn render_compare_file(&mut self, ui: &mut egui::Ui, idx: usize, mode: DiffMode) {
         let file = self.compare_files[idx].clone();
@@ -2041,7 +2063,8 @@ impl CtrlGitApp {
                     let selection = EmbeddedSelection {
                         state: held.unwrap_or(&mut blank),
                         select_all,
-                        copy: holds,
+                        // Copied once a frame by the stream (`copy_stream_selection`).
+                        copy: false,
                     };
                     let top = ui.cursor().min.y;
                     self.compare_stream.diff_starts.insert(idx, top - file_top);

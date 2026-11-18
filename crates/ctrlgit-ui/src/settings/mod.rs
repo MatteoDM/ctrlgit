@@ -354,6 +354,8 @@ pub struct SettingsState {
     pub sign_commits_input: bool,
     /// *Apply* of the signing settings clicked, for the app to queue (`git config` writes).
     pub request_signing_apply: Option<IdentityScope>,
+    /// *Sign every commit* switched: `commit.gpgSign` to write (review 2026-11-18, B15).
+    pub request_sign_commits: Option<bool>,
     /// *Browse…* for an SSH public key: the app opens the system's dialog, whose answer comes
     /// back on `signing_key_pick`.
     pub request_signing_key_picker: bool,
@@ -457,6 +459,7 @@ impl Default for SettingsState {
             signing_key_input: String::new(),
             sign_commits_input: false,
             request_signing_apply: None,
+            request_sign_commits: None,
             request_signing_key_picker: false,
             signing_key_pick: None,
             commit_template_input: String::new(),

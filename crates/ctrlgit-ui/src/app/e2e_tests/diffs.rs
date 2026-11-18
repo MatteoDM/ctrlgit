@@ -3042,6 +3042,131 @@ fn find_in_the_editor(d: &mut Driver, path: &str) {
     );
 }
 
+/// Review 2026-11-18, B7: an edit made while the find bar is open (a line with a match deleted)
+/// gives the count of what is in the text, never "2 of 1", and does not move the caret.
+#[test]
+fn e2e_inspector_find_count_follows_an_edit_made_while_the_bar_is_open() {
+    run_isolated!(
+        "e2e_inspector_find_count_follows_an_edit_made_while_the_bar_is_open",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee\nbee\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.app.open_file_in_editor("dir/b.txt".into());
+            d.settle_until_still();
+            d.key(Key::F, Modifiers::COMMAND);
+            d.settle();
+            assert!(d.has("Aa"), "the find bar: {:?}", d.visible_labels());
+            d.type_text("bee");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.has("2 of 2"), "{:?}", d.visible_labels());
+            // The first line deleted in the text, the bar still open.
+            d.app.editors.get_mut("dir/b.txt").expect("the editor").text = "bee\n".into();
+            d.settle();
+            assert!(
+                d.has("1 of 1"),
+                "the count names what is in the text: {:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("2 of 1"));
+        }
+    );
+}
+
+/// Review 2026-11-18, M25: the find bar floats over the editor's text, and at every window size
+/// (800x500 is the smallest, `apps/ctrlgit/src/main.rs`) the match it stepped to, on the first
+/// line, is drawn below it, as VS Code adds space above the first line.
+#[test]
+fn flowd_the_find_bar_fits_small_windows() {
+    run_isolated!("flowd_the_find_bar_fits_small_windows", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("dir/b.txt"), "bee changed\nbumblebee\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.app.open_file_in_editor("dir/b.txt".into());
+        d.settle_until_still();
+        let text = d.app.editors["dir/b.txt"].text.clone();
+        let at = d
+            .texts
+            .iter()
+            .find(|hit| hit.text == text)
+            .map(|hit| pos2(hit.rect.left() + 4.0, hit.rect.top() + 4.0))
+            .expect("the editor's text");
+        d.click(at);
+        d.settle();
+        d.key(Key::F, Modifiers::COMMAND);
+        d.type_text("bee");
+        let mut problems = Vec::new();
+        for size in [vec2(1280.0, 820.0), vec2(800.0, 500.0)] {
+            d.viewport = size;
+            d.settle_until_still();
+            let window = Rect::from_min_size(Pos2::ZERO, size);
+            for label in [
+                "Close (Esc)",
+                "Next Match (Enter)",
+                "Previous Match (Shift+Enter)",
+            ] {
+                match d.widgets.iter().find(|w| w.label == label) {
+                    Some(w) if window.contains_rect(w.rect) => {}
+                    Some(w) => {
+                        problems.push(format!("{size:?}: `{label}` at {:?} outside", w.rect))
+                    }
+                    None => problems.push(format!("{size:?}: no `{label}`")),
+                }
+            }
+            let galley = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == text)
+                .map(|hit| hit.rect)
+                .expect("the editor's text");
+            let row = crate::theme::file_row_height();
+            let matched = Rect::from_min_size(galley.min, vec2(galley.width().min(30.0), row));
+            let close = d
+                .widgets
+                .iter()
+                .find(|w| w.label == "Close (Esc)")
+                .map(|w| w.rect);
+            let query = d
+                .texts
+                .iter()
+                .find(|t| t.text == "bee" && t.rect.min != galley.min)
+                .map(|t| t.rect);
+            match (close, query) {
+                (Some(close), Some(query)) => {
+                    let bar = Rect::from_min_max(
+                        pos2(query.left() - 6.0, close.top() - 4.0),
+                        pos2(close.right() + 6.0, close.bottom() + 4.0),
+                    );
+                    if bar.intersects(matched) {
+                        problems.push(format!(
+                            "{size:?}: the match stepped to ({matched:?}) is under the find bar ({bar:?})"
+                        ));
+                    }
+                }
+                _ => problems.push(format!("{size:?}: no find bar")),
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+        // Closed, the text goes back to the top of the view.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle_until_still();
+        let galley = d
+            .texts
+            .iter()
+            .find(|hit| hit.text == text)
+            .map(|hit| hit.rect)
+            .expect("the editor's text");
+        let row = crate::theme::file_row_height();
+        assert!(
+            d.texts
+                .iter()
+                .any(|t| t.text == "1" && (t.rect.center().y - galley.top()).abs() < row),
+            "line 1's number beside the first line"
+        );
+    });
+}
+
 #[test]
 fn e2e_ctrl_f_finds_in_the_file_being_edited() {
     run_isolated!("e2e_ctrl_f_finds_in_the_file_being_edited", |area| {

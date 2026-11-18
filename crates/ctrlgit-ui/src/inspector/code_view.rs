@@ -937,6 +937,12 @@ pub trait CodeDocument {
     fn line_range(&self, _line: u32) -> Range<usize> {
         0..0
     }
+    /// Whether a search looks in the lines as written (`raw`) rather than as drawn: the file
+    /// editor, where a space never matches a tab and `\t` finds the tabs (review 2026-11-18,
+    /// M23). The matches are still placed in the lines as drawn.
+    fn searches_as_written(&self) -> bool {
+        false
+    }
 }
 
 /// `query` as a line as written holds it when the line with its tabs expanded does: each run
@@ -1318,8 +1324,17 @@ impl CodeViewState {
         let selection = self
             .selection
             .filter(|s| !s.is_empty() && s.anchor.line == s.caret.line)?;
-        let text = doc.text(selection.caret.line);
-        let range = selection.start().col.min(text.len())..selection.end().col.min(text.len());
+        // The text a search of this document looks in: as written, or as drawn.
+        let (text, range) = if doc.searches_as_written() {
+            let raw = doc.raw(selection.caret.line);
+            let range =
+                raw_offset(raw, selection.start().col)..raw_offset(raw, selection.end().col);
+            (Cow::Borrowed(raw), range)
+        } else {
+            let text = doc.text(selection.caret.line);
+            let range = selection.start().col.min(text.len())..selection.end().col.min(text.len());
+            (text, range)
+        };
         let needle = text.get(range.clone())?;
         if needle.trim().is_empty() || needle.len() > 300 {
             return None;
@@ -1446,11 +1461,16 @@ pub fn find_all(
     // A plain query is in a line with its tabs expanded only where the line as written has
     // it with each run of spaces as spaces or tabs (a tab only turns into spaces): only the
     // lines with that are searched, so the others aren't copied to expand their tabs.
-    let needle = (!key.regex && !key.query.is_empty())
+    let as_written = doc.searches_as_written();
+    let needle = (!as_written && !key.regex && !key.query.is_empty())
         .then(|| written_form(&key.query, key.match_case))
         .flatten();
     let whole_query = needle.is_some() && !key.query.contains(char::is_whitespace);
-    if whole_query && let Some(text) = doc.source() {
+    // As written, a plain query (one line, typed) is the same in the source as in its lines.
+    let plain_as_written = as_written && !key.regex && !key.query.is_empty();
+    if (whole_query || plain_as_written)
+        && let Some(text) = doc.source()
+    {
         find_in_source(doc, text, key, &pattern, span, kind, &mut list);
         return list;
     }
@@ -1466,7 +1486,11 @@ pub fn find_all(
         {
             continue;
         }
-        let text = doc.text(line);
+        let text = if as_written {
+            Cow::Borrowed(doc.raw(line))
+        } else {
+            doc.text(line)
+        };
         let mut found = false;
         for hit in pattern.find_iter(&text) {
             let range = hit.range();
@@ -1482,6 +1506,12 @@ pub fn find_all(
             {
                 continue;
             }
+            // Placed in the line as drawn, where the views and the ruler count.
+            let range = if as_written {
+                expanded_offset(&text, range.start)..expanded_offset(&text, range.end)
+            } else {
+                range
+            };
             if let Some(scope) = key.scope
                 && !(scope.start() <= TextPos::new(line, range.start)
                     && TextPos::new(line, range.end) <= scope.end())
@@ -1674,6 +1704,16 @@ pub(crate) fn find_toggle(ui: &mut Ui, label: egui::RichText, active: bool, tool
     .clicked()
 }
 
+/// How far down the view of `area` the find bar with this `id` reaches, when it is `open`: 0
+/// before its first frame and when closed.
+pub fn find_bar_cover(ctx: &egui::Context, id: Id, area: Rect, open: bool) -> f32 {
+    if !open {
+        return 0.0;
+    }
+    ctx.memory(|m| m.area_rect(id))
+        .map_or(0.0, |bar| (bar.bottom() - area.top() + 2.0).max(0.0))
+}
+
 /// The query's text field in the find bar with this `id`.
 pub fn find_query_id(id: Id) -> Id {
     id.with("query")
@@ -1832,10 +1872,13 @@ pub fn find_bar(
 
 /// Scrolls `pending` so that the content from `top` to `bottom` is in a view `view_h` tall
 /// scrolled to `offset`.
-pub fn reveal_offset(top: f32, bottom: f32, offset: f32, view_h: f32) -> Option<f32> {
+///
+/// `cover` is the height the find bar takes at the top of the view ([`find_bar_cover`]): a
+/// match is shown below it, never under it (review 2026-11-18, M25).
+pub fn reveal_offset(top: f32, bottom: f32, offset: f32, view_h: f32, cover: f32) -> Option<f32> {
     let margin = 2.0 * editor_row_height();
-    if top < offset {
-        Some((top - margin).max(0.0))
+    if top < offset + cover {
+        Some((top - cover - margin).max(0.0))
     } else if bottom > offset + view_h {
         Some(bottom - view_h + margin)
     } else {

@@ -1444,6 +1444,35 @@ fn gitlab_request(
     }
 }
 
+/// Why a service's REST API gave no list: its HTTP status (0 when no answer came) and the
+/// sentence to show.
+#[derive(Debug)]
+struct RestFailure {
+    status: u16,
+    message: String,
+}
+
+impl From<String> for RestFailure {
+    fn from(message: String) -> Self {
+        Self { status: 0, message }
+    }
+}
+
+/// What the PULL REQUESTS section says when the CLI (`cli`, its error, if it ran) and then the
+/// REST API both failed. The CLI's sign-in matters only when CtrlGit has no token for the server
+/// and the server refused to answer without one (401, 403): then its error comes first, with
+/// its `gh auth login`. Otherwise the server's own answer alone, since signing in to the CLI
+/// would change nothing (review 2026-11-18, M29: "gh auth login" with a token, or on a 500).
+fn list_failure(cli: Option<String>, has_token: bool, rest: RestFailure) -> String {
+    match cli {
+        Some(cli) if !has_token && matches!(rest.status, 401 | 403) => {
+            let first_line = cli.lines().next().unwrap_or(&cli);
+            format!("{first_line} ({})", rest.message)
+        }
+        _ => rest.message,
+    }
+}
+
 /// The pull requests of `project_path` on the GitHub server `host`, from its REST API, with
 /// `token` if there is one: without it if the server refuses it (a public repository).
 fn fetch_github_prs_via_rest(
@@ -1451,7 +1480,7 @@ fn fetch_github_prs_via_rest(
     project_path: &str,
     state_filter: &str,
     token: Option<String>,
-) -> Result<Vec<PullRequestItem>, String> {
+) -> Result<Vec<PullRequestItem>, RestFailure> {
     let rest_state = match state_filter.to_lowercase().as_str() {
         "all" => "all",
         "closed" | "merged" => "closed",
@@ -1487,10 +1516,13 @@ fn fetch_github_prs_via_rest(
     };
 
     if is_html_response(&body) || status >= 400 {
-        return Err(format_http_or_html_error("GitHub", status, &eff_url, &body));
+        return Err(RestFailure {
+            status,
+            message: format_http_or_html_error("GitHub", status, &eff_url, &body),
+        });
     }
 
-    parse_github_rest_pr_list(&body, state_filter)
+    Ok(parse_github_rest_pr_list(&body, state_filter)?)
 }
 
 /// The merge requests of `project_path` on the GitLab server `host`, from its REST API, with
@@ -1500,7 +1532,7 @@ fn fetch_gitlab_mrs_via_rest(
     project_path: &str,
     state_filter: &str,
     token: Option<String>,
-) -> Result<Vec<PullRequestItem>, String> {
+) -> Result<Vec<PullRequestItem>, RestFailure> {
     let glab_state = match state_filter.to_lowercase().as_str() {
         "all" => "all",
         "closed" => "closed",
@@ -1533,7 +1565,10 @@ fn fetch_gitlab_mrs_via_rest(
     };
 
     if is_html_response(&body) || status >= 400 {
-        return Err(format_http_or_html_error("GitLab", status, &eff_url, &body));
+        return Err(RestFailure {
+            status,
+            message: format_http_or_html_error("GitLab", status, &eff_url, &body),
+        });
     }
 
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
@@ -1542,10 +1577,10 @@ fn fetch_gitlab_mrs_via_rest(
             .or_else(|| v.get("error"))
             .and_then(|m| m.as_str())
     {
-        return Err(format!("GitLab ({host}): {msg}"));
+        return Err(format!("GitLab ({host}): {msg}").into());
     }
 
-    parse_glab_mr_list(&body)
+    Ok(parse_glab_mr_list(&body)?)
 }
 
 pub fn test_forge_connection(
@@ -1939,17 +1974,14 @@ pub fn list_pull_requests(
 
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitHub) {
                 let token = get_saved_forge_token(ForgeProvider::GitHub, &info.host);
-                match fetch_github_prs_via_rest(&info.host, &info.project_path, state_filter, token)
-                {
-                    Ok(items) => return Ok(items),
-                    Err(rest_err) => {
-                        if let Some(gh_e) = cli_err {
-                            let first_line = gh_e.lines().next().unwrap_or(&gh_e);
-                            return Err(format!("{first_line} ({rest_err})"));
-                        }
-                        return Err(rest_err);
-                    }
-                }
+                let has_token = token.is_some();
+                return fetch_github_prs_via_rest(
+                    &info.host,
+                    &info.project_path,
+                    state_filter,
+                    token,
+                )
+                .map_err(|rest| list_failure(cli_err, has_token, rest));
             }
 
             Err(cli_err.unwrap_or_else(|| {
@@ -1996,17 +2028,14 @@ pub fn list_pull_requests(
 
             if let Some(info) = remote_info.filter(|i| i.provider == ForgeProvider::GitLab) {
                 let token = get_saved_forge_token(ForgeProvider::GitLab, &info.host);
-                match fetch_gitlab_mrs_via_rest(&info.host, &info.project_path, state_filter, token)
-                {
-                    Ok(items) => return Ok(items),
-                    Err(rest_err) => {
-                        if let Some(gl_e) = cli_err {
-                            let first_line = gl_e.lines().next().unwrap_or(&gl_e);
-                            return Err(format!("{first_line} ({rest_err})"));
-                        }
-                        return Err(rest_err);
-                    }
-                }
+                let has_token = token.is_some();
+                return fetch_gitlab_mrs_via_rest(
+                    &info.host,
+                    &info.project_path,
+                    state_filter,
+                    token,
+                )
+                .map_err(|rest| list_failure(cli_err, has_token, rest));
             }
 
             Err(cli_err.unwrap_or_else(|| {
@@ -3810,7 +3839,9 @@ mod rest_tests {
             fetch_github_prs_via_rest(&server.base, "o/r", "closed", Some("old".to_string()))
                 .unwrap();
         assert_eq!(numbers(closed), [6]);
-        let error = fetch_github_prs_via_rest(&server.base, "o/r", "open", None).unwrap_err();
+        let error = fetch_github_prs_via_rest(&server.base, "o/r", "open", None)
+            .unwrap_err()
+            .message;
         assert!(error.contains("Endpoint not found (HTTP 404)"), "{error}");
 
         let closed_path = "GET /api/v3/repos/o/r/pulls?state=closed&per_page=50 HTTP/1.1";
@@ -3844,10 +3875,14 @@ mod rest_tests {
             fetch_gitlab_mrs_via_rest(&server.base, "group/sub proj", "merged", None).unwrap();
         assert_eq!(items[0].number, 9);
         assert_eq!(
-            fetch_gitlab_mrs_via_rest(&server.base, "g/p", "closed", None).unwrap_err(),
+            fetch_gitlab_mrs_via_rest(&server.base, "g/p", "closed", None)
+                .unwrap_err()
+                .message,
             format!("GitLab ({}): 404 Project Not Found", server.base)
         );
-        let error = fetch_gitlab_mrs_via_rest(&server.base, "g/p", "all", None).unwrap_err();
+        let error = fetch_gitlab_mrs_via_rest(&server.base, "g/p", "all", None)
+            .unwrap_err()
+            .message;
         assert!(error.contains("('Oops') [HTTP 500]"), "{error}");
         assert_eq!(
             server.paths(),
@@ -3856,6 +3891,36 @@ mod rest_tests {
                 "/api/v4/projects/g%2Fp/merge_requests?state=closed&per_page=50",
                 "/api/v4/projects/g%2Fp/merge_requests?state=all&per_page=50",
             ]
+        );
+    }
+
+    /// Review 2026-11-18, M29: the CLI's sign-in is offered only when it would help: no token
+    /// in CtrlGit and a server that refused to answer without one.
+    #[test]
+    fn a_pull_request_list_error_names_the_cli_only_when_signing_in_to_it_would_help() {
+        let gh = || Some("To get started with GitHub CLI, please run:  gh auth login".to_string());
+        let refused = |status| RestFailure {
+            status,
+            message: format!("GitHub: Authentication failed (HTTP {status})"),
+        };
+        assert_eq!(
+            list_failure(gh(), false, refused(401)),
+            "To get started with GitHub CLI, please run:  gh auth login (GitHub: Authentication failed (HTTP 401))"
+        );
+        assert!(list_failure(gh(), false, refused(403)).contains("gh auth login"));
+        assert_eq!(
+            list_failure(gh(), true, refused(401)),
+            "GitHub: Authentication failed (HTTP 401)",
+            "a token CtrlGit has was refused: the account of Settings is the remedy"
+        );
+        assert_eq!(
+            list_failure(gh(), false, refused(500)),
+            "GitHub: Authentication failed (HTTP 500)",
+            "a server error: signing in changes nothing"
+        );
+        assert_eq!(
+            list_failure(None, false, refused(401)),
+            "GitHub: Authentication failed (HTTP 401)"
         );
     }
 

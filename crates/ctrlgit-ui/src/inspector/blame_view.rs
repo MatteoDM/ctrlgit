@@ -811,7 +811,13 @@ pub fn render_clean_code(
     if std::mem::take(&mut state.reveal)
         && let Some((top, bottom)) = state.selection.and_then(|s| layout.line_span(s.caret.line))
     {
-        scroll_to = reveal_offset(top, bottom, offset, view_h);
+        let cover = crate::inspector::code_view::find_bar_cover(
+            ui.ctx(),
+            ui.make_persistent_id(("file_find", file_path)),
+            scroll_rect,
+            state.find.open,
+        );
+        scroll_to = reveal_offset(top, bottom, offset, view_h, cover);
     }
     if state.dragging.is_some()
         && let Some(pos) = ui.input(|i| i.pointer.hover_pos())

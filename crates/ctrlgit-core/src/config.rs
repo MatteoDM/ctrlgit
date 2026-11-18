@@ -1313,9 +1313,19 @@ impl AppConfig {
         }
     }
 
+    /// Whether `name`, without the spaces at its ends and in any case, is the name of a category
+    /// other than `except`: two categories with one name would be one for every action.
+    pub fn group_name_taken(&self, name: &str, except: Option<&str>) -> bool {
+        let name = name.trim().to_lowercase();
+        self.repo_groups
+            .iter()
+            .filter(|g| Some(g.name.as_str()) != except)
+            .any(|g| g.name.trim().to_lowercase() == name)
+    }
+
     pub fn add_group(&mut self, group_name: &str) {
         let name = group_name.trim();
-        if !name.is_empty() && !self.repo_groups.iter().any(|g| g.name == name) {
+        if !name.is_empty() && !self.group_name_taken(name, None) {
             self.repo_groups.push(RepoGroup {
                 name: name.to_string(),
                 repos: Vec::new(),
@@ -1344,12 +1354,19 @@ impl AppConfig {
         }
     }
 
-    pub fn rename_group(&mut self, old_name: &str, new_name: &str) {
+    /// Renames the category `old_name`; a name another category has (see
+    /// [`Self::group_name_taken`]) or an empty one is refused, and returns false.
+    pub fn rename_group(&mut self, old_name: &str, new_name: &str) -> bool {
         let trimmed = new_name.trim();
-        if !trimmed.is_empty()
-            && let Some(group) = self.repo_groups.iter_mut().find(|g| g.name == old_name)
-        {
-            group.name = trimmed.to_string();
+        if trimmed.is_empty() || self.group_name_taken(trimmed, Some(old_name)) {
+            return false;
+        }
+        match self.repo_groups.iter_mut().find(|g| g.name == old_name) {
+            Some(group) => {
+                group.name = trimmed.to_string();
+                true
+            }
+            None => false,
         }
     }
 

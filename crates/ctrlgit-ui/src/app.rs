@@ -601,9 +601,9 @@ pub struct CtrlGitApp {
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
-    /// A dialog a background read opened while another was on screen: shown once that one is
-    /// answered, never in its place (`offer_modal`).
-    pub(crate) pending_modal: Option<PromptModal>,
+    /// The dialogs background answers opened while another was on screen: each shown once the
+    /// one before is answered, in the order they came, never in its place (`offer_modal`).
+    pub(crate) pending_modal: std::collections::VecDeque<PromptModal>,
     /// The menu opened where a branch was dropped on another one.
     pub branch_drop_menu: Option<BranchDropMenu>,
 
@@ -1225,7 +1225,7 @@ impl CtrlGitApp {
             hide_tags: false,
             hide_stashes: false,
             prompt_modal: None,
-            pending_modal: None,
+            pending_modal: std::collections::VecDeque::new(),
             branch_drop_menu: None,
             askpass,
             askpass_dialog: None,
@@ -1590,6 +1590,15 @@ impl CtrlGitApp {
         root: String,
         send: Box<ctrlgit_core::ai::AiCommitSend>,
     ) {
+        // Turned off since it was asked (in Settings, behind the confirmation): nothing goes.
+        if let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
+        {
+            self.set_status(format!("Nothing was sent: {off}"));
+            return;
+        }
         if self.ai_generating {
             self.set_status("AI commit generation already in progress...");
             return;
@@ -3142,6 +3151,40 @@ impl CtrlGitApp {
 
     /// Writes the signing settings typed on the Settings page with `git config`, in the
     /// repository's queue; the page says what git answered.
+    /// *Sign every commit* switched: `commit.gpgSign` written at once, as the other switches
+    /// take effect, in the repository open (`git config` with no scope writes there too) or,
+    /// with none, globally. The *Apply Signing* buttons still write it with the format and key.
+    fn apply_sign_commits(&mut self, sign: bool) {
+        let global = self.repo_root.is_empty();
+        let label = if sign {
+            "Turning on commit signing"
+        } else {
+            "Turning off commit signing"
+        };
+        let queued =
+            self.queue_local_job(label, Some(JobFollowUp::IdentitySettings), move |root| {
+                let dir = if root.is_empty() {
+                    std::env::temp_dir().to_string_lossy().into_owned()
+                } else {
+                    root.to_string()
+                };
+                ctrlgit_core::ops::set_sign_commits(&dir, global, sign)
+                    .map_err(|e| format!("Could not set commit.gpgSign: {e}"))?;
+                Ok(format!(
+                    "commit.gpgSign set to {sign} {}",
+                    if global {
+                        "globally"
+                    } else {
+                        "in this repository"
+                    }
+                ))
+            });
+        if !queued {
+            self.settings_state
+                .identity_applied(&Err(format!("Could not start {label}")));
+        }
+    }
+
     fn apply_signing(&mut self, scope: crate::settings::IdentityScope) {
         let settings = ctrlgit_core::ops::SigningSettings {
             format: self.settings_state.signing_format_input.clone(),
@@ -3636,58 +3679,6 @@ impl CtrlGitApp {
         self.inspector_state.diff_selection.clear();
         self.inspector_state.is_working_tree = false;
         self.inspector_state.is_staged = false;
-    }
-
-    /// Opens the forge's page to create a pull request from `head` into `base` (either may be a
-    /// remote branch, `origin/feature`). The forge is the one of `base`'s remote, then `head`'s,
-    /// then the repository's first forge remote: a fork's pull request goes to `upstream`.
-    pub fn create_pull_request_web(&mut self, head: &str, base: &str) {
-        let Some(repo) = &self.repo_state else {
-            return;
-        };
-        let split = |name: &str| ctrlgit_core::ops::split_remote_branch(&repo.remotes, name);
-        let (base_remote, clean_base) =
-            split(base).map_or((None, base.to_string()), |(r, b)| (Some(r), b));
-        let (head_remote, clean_head) =
-            split(head).map_or((None, head.to_string()), |(r, b)| (Some(r), b));
-        let forge_of = |remote: &ctrlgit_core::types::RemoteDetail| {
-            [&remote.fetch_url, &remote.push_url]
-                .into_iter()
-                .flatten()
-                .find_map(|url| ctrlgit_core::forge::parse_forge_url(url))
-        };
-        let forge_info = [
-            base_remote.as_deref(),
-            head_remote.as_deref(),
-            Some("origin"),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|name| {
-            repo.remote_details
-                .iter()
-                .find(|d| d.name == name)
-                .and_then(forge_of)
-        })
-        .or_else(|| repo.remote_details.iter().find_map(forge_of));
-        let Some((provider, host, project)) = forge_info else {
-            self.set_status(format!("No GitHub, GitLab, Bitbucket or Azure DevOps remote to open a pull request {clean_head} → {clean_base}"));
-            return;
-        };
-        let pr_url = ctrlgit_core::forge::create_pull_request_url(
-            provider,
-            &host,
-            &project,
-            &clean_head,
-            &clean_base,
-        );
-        self.set_status(format!(
-            "Opened the browser to create a pull request: {clean_head} → {clean_base}"
-        ));
-        let shown = pr_url.clone();
-        crate::external::open(&self.repaint, pr_url, move |e| {
-            format!("Could not open the browser for {shown}: {e}")
-        });
     }
 
     /// Deletes a local branch, asking before discarding unmerged commits.
@@ -4217,6 +4208,7 @@ impl eframe::App for CtrlGitApp {
             self.pull_requests_settings_seen = pull_requests;
             self.set_pull_requests_enabled(pull_requests.0);
         }
+        self.stop_ai_turned_off();
         crate::external_editor::publish_tools(
             &ctx,
             &self.repo_root,
@@ -4635,6 +4627,12 @@ impl eframe::App for CtrlGitApp {
                 self.close_repo_tab_confirmed(index);
             }
             Some(DialogRun::Leave {
+                target: LeaveTarget::RemoveRepository(path),
+                ..
+            }) => {
+                self.remove_repository_confirmed(path);
+            }
+            Some(DialogRun::Leave {
                 target: LeaveTarget::Quit,
                 wait,
             }) => {
@@ -4821,6 +4819,9 @@ impl eframe::App for CtrlGitApp {
         }
         if let Some(scope) = self.settings_state.request_signing_apply.take() {
             self.apply_signing(scope);
+        }
+        if let Some(sign) = self.settings_state.request_sign_commits.take() {
+            self.apply_sign_commits(sign);
         }
         if let Some(scope) = self.settings_state.request_commit_template_apply.take() {
             self.apply_commit_template(scope);

@@ -708,6 +708,18 @@ pub fn set_signing_settings(root: &str, global: bool, settings: &SigningSettings
     Ok(())
 }
 
+/// Writes `commit.gpgSign` alone, in the repository (`root`) or for every repository of the
+/// user (`global`): the *Sign every commit* switch of Settings, which takes effect when switched
+/// as the other switches do. `root` may be any folder when `global`.
+pub fn set_sign_commits(root: &str, global: bool, sign: bool) -> AppResult<()> {
+    let mut args = vec!["config"];
+    if global {
+        args.push("--global");
+    }
+    args.extend(["--", "commit.gpgsign", if sign { "true" } else { "false" }]);
+    git_exec(root, &args).map(|_| ())
+}
+
 /// The value of `key` in one configuration file (`--global`, or the repository's own with no
 /// scope): `None` when that file doesn't set it.
 pub fn config_value(root: &str, scope: &[&str], key: &str) -> Option<String> {

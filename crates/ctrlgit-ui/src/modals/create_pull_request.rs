@@ -22,6 +22,17 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// The name of a row of the form, at the left of a column `width` wide, as "Description" is.
+/// The tallest the status under the description gets before it scrolls: about three lines.
+const STATUS_MAX_H: f32 = 54.0;
+
+/// Where a template comes from, for its tooltip: its file, and the target branch it is for.
+fn template_origin(template: &PullRequestTemplate) -> String {
+    match &template.for_branch {
+        Some(base) => format!("For pull requests into {base}, from {}", template.path),
+        None => format!("From {}", template.path),
+    }
+}
+
 fn field_label(ui: &mut egui::Ui, width: f32, text: &str) {
     ui.allocate_ui_with_layout(
         vec2(width, ui.spacing().interact_size.y),
@@ -638,7 +649,7 @@ impl CreatePullRequestWindow {
                             for (i, template) in self.templates.iter().enumerate() {
                                 if ui
                                     .selectable_label(self.template == Some(i), &template.name)
-                                    .on_hover_text(&template.path)
+                                    .on_hover_text(template_origin(template))
                                     .clicked()
                                 {
                                     chosen = Some(i);
@@ -646,6 +657,9 @@ impl CreatePullRequestWindow {
                             }
                         });
                     crate::icons::name_field(ui, &list.response, "Template");
+                    if let Some(t) = self.template.and_then(|i| self.templates.get(i)) {
+                        list.response.on_hover_text(template_origin(t));
+                    }
                     if let Some(i) = chosen {
                         // A description written by hand is kept, the template under it; one
                         // that is still a template (or empty) is replaced.
@@ -666,7 +680,8 @@ impl CreatePullRequestWindow {
                 });
             }
             ui.label("Description");
-            let footer = ui_px(118.0);
+            // Under it: Draft, the band of the status (at most `STATUS_MAX_H`) and the buttons.
+            let footer = ui_px(64.0 + STATUS_MAX_H);
             let editor_h = (ui.available_height() - footer).max(ui_px(60.0));
             egui::ScrollArea::vertical()
                 .id_salt("create_pr_body")
@@ -715,76 +730,74 @@ impl CreatePullRequestWindow {
         // What stops it, or what it will do.
         let blocker = self.blocker();
         ui.add_space(4.0);
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                let what = match self.phase {
-                    CreatePrPhase::Publishing => format!(
-                        "Publishing '{}' to '{}'…",
-                        self.head.label(),
-                        self.head.remote
-                    ),
-                    _ => format!("Creating the {}…", self.item_name().to_lowercase()),
-                };
-                ui.label(egui::RichText::new(what).color(text_secondary()));
-            });
-        } else if let Some(error) = &self.error {
-            ui.add(egui::Label::new(egui::RichText::new(error).color(danger())).wrap());
-        } else if self.reading {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    egui::RichText::new("Reading the commits and the account…")
+        // In a band of its own, scrolled when the sentence is long (a server's refusal can
+        // take many lines): the buttons under it stay in the window at any size and zoom
+        // (review 2026-11-18, M28).
+        egui::ScrollArea::vertical()
+            .id_salt("create_pr_status")
+            .max_height(ui_px(STATUS_MAX_H))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        let what = match self.phase {
+                            CreatePrPhase::Publishing => format!(
+                                "Publishing '{}' to '{}'…",
+                                self.head.label(),
+                                self.head.remote
+                            ),
+                            _ => format!("Creating the {}…", self.item_name().to_lowercase()),
+                        };
+                        ui.label(egui::RichText::new(what).color(text_secondary()));
+                    });
+                } else if let Some(error) = &self.error {
+                    ui.add(egui::Label::new(egui::RichText::new(error).color(danger())).wrap());
+                } else if self.reading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Reading the commits and the account…")
+                                .font(font_small())
+                                .color(text_muted()),
+                        );
+                    });
+                } else if let Some(error) = &self.reading_error {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Could not read the commits: {error}"))
+                                .font(font_small())
+                                .color(warning()),
+                        )
+                        .wrap(),
+                    );
+                }
+                if !busy && let Some(blocker) = &blocker {
+                    // The sentence may take a few lines: the button that fixes it is in the
+                    // row of the buttons, never scrolled out of view with it.
+                    ui.add(egui::Label::new(egui::RichText::new(blocker).color(warning())).wrap());
+                } else if !busy && let Some((commits, more)) = self.commits {
+                    let count = if more {
+                        format!("more than {commits} commits")
+                    } else if commits == 1 {
+                        "1 commit".to_string()
+                    } else {
+                        format!("{commits} commits")
+                    };
+                    let base = self
+                        .chosen_base()
+                        .map(BaseChoice::label)
+                        .unwrap_or_default();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{count} of '{}' into '{base}'",
+                            self.head.label()
+                        ))
                         .font(font_small())
-                        .color(text_muted()),
-                );
-            });
-        } else if let Some(error) = &self.reading_error {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("Could not read the commits: {error}"))
-                        .font(font_small())
-                        .color(warning()),
-                )
-                .wrap(),
-            );
-        }
-        if !busy && let Some(blocker) = &blocker {
-            // The sentence may take a few lines: the button that fixes it goes below.
-            ui.add(egui::Label::new(egui::RichText::new(blocker).color(warning())).wrap());
-            ui.horizontal(|ui| {
-                if matches!(
-                    self.problem,
-                    Some(
-                        CreatePullRequestError::NeedsAccount(_)
-                            | CreatePullRequestError::NoPermission(_)
-                    )
-                ) && ui
-                    .small_button("Add Account…")
-                    .on_hover_text("Settings → Cloud & Forge Integrations")
-                    .clicked()
-                {
-                    *action = Some(CreatePrAction::OpenAccounts);
+                        .color(text_dim()),
+                    );
                 }
             });
-        } else if !busy && let Some((commits, more)) = self.commits {
-            let count = if more {
-                format!("more than {commits} commits")
-            } else if commits == 1 {
-                "1 commit".to_string()
-            } else {
-                format!("{commits} commits")
-            };
-            let base = self
-                .chosen_base()
-                .map(BaseChoice::label)
-                .unwrap_or_default();
-            ui.label(
-                egui::RichText::new(format!("{count} of '{}' into '{base}'", self.head.label()))
-                    .font(font_small())
-                    .color(text_dim()),
-            );
-        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if busy {
@@ -809,6 +822,21 @@ impl CreatePullRequestWindow {
                 .clicked()
             {
                 *action = Some(CreatePrAction::OpenOnWeb);
+            }
+            if blocker.is_some()
+                && matches!(
+                    self.problem,
+                    Some(
+                        CreatePullRequestError::NeedsAccount(_)
+                            | CreatePullRequestError::NoPermission(_)
+                    )
+                )
+                && ui
+                    .button("Add Account…")
+                    .on_hover_text("Settings → Cloud & Forge Integrations")
+                    .clicked()
+            {
+                *action = Some(CreatePrAction::OpenAccounts);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ready = blocker.is_none() && !self.reading;

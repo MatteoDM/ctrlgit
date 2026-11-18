@@ -39,6 +39,9 @@ pub struct PullRequestTemplate {
     /// Its file name without the extension, to choose it by: `pull_request_template`, `bug`.
     pub name: String,
     pub text: String,
+    /// The target branch it is for: Azure DevOps'
+    /// `pull_request_template/branches/<base>.md`, which the window says it comes from.
+    pub for_branch: Option<String>,
 }
 
 /// The title and description a new pull request starts with.
@@ -401,7 +404,8 @@ fn has_extension(path: &str, extensions: &[&str]) -> bool {
 /// - Azure DevOps: a `pull_request_template/branches/<base>.md` (or `.txt`) for the target
 ///   branch first, then `pull_request_template.md` (or `.txt`), in `.azuredevops/`, `.vsts/`,
 ///   `docs/`, then the root (any case); the other files of the `pull_request_template/` folders
-///   are the others.
+///   are the others. With a template for the target branch, the default it replaces is offered
+///   right after it.
 /// - Bitbucket Cloud: `.bitbucket/pull_request_template.md`.
 fn find_templates(
     root: &str,
@@ -471,6 +475,10 @@ fn find_templates(
             _ => {}
         }
     }
+    // How many of the default's candidates are offered: the default, and with a template for the
+    // target branch the default it takes the place of.
+    let mut offered = 1;
+    let mut branch_path: Option<String> = None;
     if !folders.is_empty() {
         let mut dirs: Vec<String> = folders.clone();
         if provider == ForgeProvider::AzureDevOps {
@@ -498,13 +506,17 @@ fn find_templates(
                 others.push(entry.path.clone());
             }
         }
-        // Azure DevOps: a template for the target branch comes before the default one.
+        // Azure DevOps: a template for the target branch comes before the default one, which
+        // stays among the templates offered, right after it.
         if let Some(first) = branch_template.into_iter().next() {
+            branch_path = Some(first.clone());
             defaults.insert(0, first);
+            offered = 2;
         }
     }
+    defaults.truncate(offered);
     let default_path = defaults.first().cloned();
-    let mut paths: Vec<String> = default_path.iter().cloned().collect();
+    let mut paths: Vec<String> = defaults;
     others.sort();
     for path in others {
         if !paths.contains(&path) {
@@ -528,10 +540,12 @@ fn find_templates(
             .rsplit_once('.')
             .map_or(name, |(stem, _)| stem)
             .to_string();
+        let for_branch = (Some(&path) == branch_path.as_ref()).then(|| base_branch.to_string());
         templates.push(PullRequestTemplate {
             path,
             name,
             text: text.trim_end().to_string(),
+            for_branch,
         });
     }
     Ok((default, templates))

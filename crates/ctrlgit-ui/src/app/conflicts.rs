@@ -64,8 +64,37 @@ impl CtrlGitApp {
         }
     }
 
+    /// AI turned off in Settings (all of it, or for conflicts) while a file's conflicts are
+    /// being resolved: the requests not sent yet stay here, and the one under way is stopped
+    /// (review 2026-11-18, M8). A comparison a frame.
+    pub(super) fn stop_ai_turned_off(&mut self) {
+        let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
+        else {
+            return;
+        };
+        if let Some(editor) = self.inspector_state.conflict_editor.as_mut()
+            && editor.ai_cancel()
+        {
+            self.set_status(format!(
+                "AI resolution stopped, the rest was not sent: {off}"
+            ));
+        }
+    }
+
     /// Sends what the user agreed to on a thread of its own, if that file is still open.
     pub(super) fn send_conflicts_to_ai(&mut self, send: Box<ctrlgit_core::ai::AiConflictSend>) {
+        // Turned off since it was asked (in Settings, behind the confirmation): nothing goes.
+        if let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
+        {
+            self.set_status(format!("Nothing was sent: {off}"));
+            return;
+        }
         let Some(editor) = self
             .inspector_state
             .conflict_editor
@@ -455,6 +484,7 @@ impl CtrlGitApp {
         let root = self.repo_root.clone();
         let tx = self.merge_tool_tx.clone();
         let ctx = self.repaint.clone();
+        let asked = path.clone();
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-merge-tool".into())
             .spawn(move || {
@@ -465,9 +495,21 @@ impl CtrlGitApp {
             });
         if spawned.is_err() {
             self.set_status(format!("Could not start {tool}"));
-            if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
-                editor.external_running = false;
-            }
+            self.merge_tool_closed(&asked);
+        }
+    }
+
+    /// The merge tool of `path` is no longer running: the merge editor stops waiting, only if it
+    /// shows that file (review 2026-11-18, B8: a tool closed on one file freed another's editor,
+    /// the same filter as when it starts).
+    fn merge_tool_closed(&mut self, path: &str) {
+        if let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .filter(|editor| editor.path == path)
+        {
+            editor.external_running = false;
         }
     }
 
@@ -514,9 +556,7 @@ impl CtrlGitApp {
             .conflict_editor
             .as_ref()
             .is_some_and(|editor| editor.path == path);
-        if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
-            editor.external_running = false;
-        }
+        self.merge_tool_closed(&path);
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {

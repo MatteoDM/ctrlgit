@@ -143,7 +143,7 @@ impl CtrlGitApp {
                                 "\u{E6A2} Nothing sent yet: the changes may hold a password or a key."
                             });
                             let text = send.text().lines().map(str::to_string).collect();
-                            self.prompt_modal = Some(PromptModal::SendCommitToAi {
+                            self.offer_modal(PromptModal::SendCommitToAi {
                                 root,
                                 send,
                                 text,
@@ -255,7 +255,7 @@ impl CtrlGitApp {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
-                    self.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                    self.offer_modal(PromptModal::DeleteBranchConfirm {
                         name,
                         unmerged: true,
                     });
@@ -478,7 +478,7 @@ impl CtrlGitApp {
             match res {
                 Ok(locks) => {
                     self.set_status(format!("{} Git LFS lock(s)", locks.len()));
-                    self.prompt_modal = Some(PromptModal::LfsLocks { locks });
+                    self.offer_modal(PromptModal::LfsLocks { locks });
                 }
                 Err(e) => self.set_status(format!("Could not read Git LFS locks: {e}")),
             }
@@ -489,12 +489,21 @@ impl CtrlGitApp {
             self.set_status(failure);
         }
         while let Ok((root, asked, found)) = self.reword_impact_rx.try_recv() {
-            if let Some(PromptModal::RewordCommit { hash, impact, .. }) = self.prompt_modal.as_mut()
-                && root == self.repo_root
-                && *hash == asked
-                && *impact == RewordScope::Reading
+            if root != self.repo_root {
+                continue;
+            }
+            // The dialog on screen, or one waiting behind another (`offer_modal`).
+            for modal in self
+                .prompt_modal
+                .iter_mut()
+                .chain(self.pending_modal.iter_mut())
             {
-                *impact = RewordScope::Older(found);
+                if let PromptModal::RewordCommit { hash, impact, .. } = modal
+                    && *hash == asked
+                    && *impact == RewordScope::Reading
+                {
+                    *impact = RewordScope::Older(found);
+                }
             }
         }
 
@@ -505,7 +514,7 @@ impl CtrlGitApp {
             match res {
                 Ok(detail) => {
                     self.set_status(format!("Read tag '{name}'"));
-                    self.prompt_modal = Some(PromptModal::TagDetail(detail));
+                    self.offer_modal(PromptModal::TagDetail(detail));
                 }
                 Err(e) => self.set_status(format!("Failed to read tag details: {e}")),
             }
@@ -791,7 +800,7 @@ impl CtrlGitApp {
                         .as_ref()
                         .and_then(|repo| repo.branch.clone())
                         .unwrap_or_else(|| "HEAD".to_string());
-                    self.prompt_modal = Some(PromptModal::PushRejected {
+                    self.offer_modal(PromptModal::PushRejected {
                         branch,
                         pull: self.configured_pull(),
                     });

@@ -281,3 +281,162 @@ fn e2e_a_branch_name_clashing_with_a_folder_of_branches_is_said_in_the_dialog() 
         },
     );
 }
+
+/// Review 2026-11-18, M37: `Esc` in a dialog opened over Settings (from the palette) closes the
+/// dialog, not Settings behind it.
+#[test]
+fn adv_esc_in_a_dialog_over_settings_leaves_settings_open() {
+    run_isolated!(
+        "adv_esc_in_a_dialog_over_settings_leaves_settings_open",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let ctrl = Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            d.key(Key::Comma, ctrl);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            d.key(
+                Key::P,
+                Modifiers {
+                    shift: true,
+                    ..ctrl
+                },
+            );
+            assert!(
+                d.app.command_palette.is_open,
+                "the palette opens in Settings"
+            );
+            d.type_text("create branch");
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.app.prompt_modal.is_some(),
+                "the dialog opens over Settings"
+            );
+            d.type_text("typed");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "Esc closes the dialog");
+            assert_eq!(
+                d.app.active_tab,
+                AppTab::Settings,
+                "Esc in the dialog left Settings open behind it"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                d.app.active_tab,
+                AppTab::Graph,
+                "a second Esc leaves Settings"
+            );
+        }
+    );
+}
+
+/// Review 2026-11-18, B24: *Edit Commit Message…* reads the message on a thread; a dialog
+/// opened before the answer arrives stays with what was typed in it, and the reword dialog comes
+/// once that one is closed.
+#[test]
+fn adv_the_reword_dialog_waits_for_the_dialog_opened_meanwhile() {
+    run_isolated!(
+        "adv_the_reword_dialog_waits_for_the_dialog_opened_meanwhile",
+        |area| {
+            let repo = fixture_repo(area);
+            let head = head_hash(&repo);
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            d.app.open_reword_prompt(head.clone());
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::CreateBranch);
+            d.settle();
+            d.type_text("my-branch");
+            d.run_until("the commit message to be read", |app| {
+                app.reads_pending == 0
+            });
+            d.settle();
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(PromptModal::CreateBranch { name, .. }) if name == "my-branch"
+                ),
+                "the Create Branch dialog and its text were replaced by {:?}",
+                d.app.prompt_modal
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("the reword dialog to come next", |app| {
+                matches!(&app.prompt_modal, Some(PromptModal::RewordCommit { hash, .. }) if *hash == head)
+            });
+        }
+    );
+}
+
+/// Review 2026-11-18, B24, the guardrail: whatever a background read's answer opens, and however
+/// it opens it, waits behind the dialog on screen; two such answers come one after the other.
+#[test]
+fn e2e_every_background_answer_waits_for_the_dialog_on_screen() {
+    run_isolated!(
+        "e2e_every_background_answer_waits_for_the_dialog_on_screen",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::CreateBranch);
+            d.settle();
+            d.type_text("kept");
+            // One answer opens its dialog by hand, the other through a function that does.
+            d.app.read_then(
+                "first",
+                |_| (),
+                |app, ()| app.prompt_modal = Some(PromptModal::LfsLocks { locks: Vec::new() }),
+            );
+            d.app.read_then(
+                "second",
+                |_| (),
+                |app, ()| app.request_destructive(DestructiveAction::ClearStashes),
+            );
+            d.run_until("both answers", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                matches!(&d.app.prompt_modal, Some(PromptModal::CreateBranch { name, .. }) if name == "kept"),
+                "the dialog on screen was replaced by {:?}",
+                d.dialog_title()
+            );
+            assert_eq!(d.app.pending_modal.len(), 2, "both wait, neither is lost");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("the first answer's dialog", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::LfsLocks { .. }))
+            });
+            d.app.prompt_modal = None;
+            d.run_until("then the second's", |app| {
+                matches!(
+                    app.prompt_modal,
+                    Some(PromptModal::DestructiveConfirm { .. })
+                )
+            });
+        }
+    );
+}
+
+/// Review 2026-11-18, B24, the guardrail for the answers taken from the channels each frame
+/// (`messages.rs`): they open a dialog only through `offer_modal`, never in place of the one on
+/// screen. The answers of `read_then` go through `apply_answer`, which holds the same rule.
+#[test]
+fn background_answers_open_dialogs_only_through_offer_modal() {
+    let source = include_str!("../messages.rs");
+    let direct: Vec<(usize, &str)> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("prompt_modal = Some("))
+        .map(|(i, line)| (i + 1, line.trim()))
+        .collect();
+    assert!(
+        direct.is_empty(),
+        "messages.rs opens a dialog in place of the one on screen; use offer_modal: {direct:?}"
+    );
+}

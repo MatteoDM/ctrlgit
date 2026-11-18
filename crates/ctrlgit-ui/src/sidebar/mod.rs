@@ -101,6 +101,9 @@ pub enum SidebarAction {
     OpenRepoHere(String),
     /// Add a repository as a tab without leaving the current one.
     OpenRepoInBackground(String),
+    /// Remove a repository from CtrlGit's list (the ✕ of its row, *Remove from CtrlGit*); one
+    /// open in a tab is closed too.
+    RemoveRepo(String),
     /// Move a repository of the Repositories view to another category.
     MoveRepoToCategory {
         path: String,
@@ -1142,6 +1145,19 @@ fn repo_menu(ui: &mut Ui, path: &str, others: &[&str]) -> Option<RepoMenuChoice>
 /// A name typed beside two buttons, *confirm* and *Cancel*: the buttons are laid out first,
 /// from the right, and the field takes the width left, so the row never runs past its column.
 /// Returns whether each button was clicked, and the field.
+/// The line under a category's name field when another category has that name (review
+/// 2026-11-18, M26).
+fn category_name_taken_note(ui: &mut Ui, name: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!("A category named '{}' exists", name.trim()))
+                .font(font_small())
+                .color(crate::theme::danger()),
+        )
+        .truncate(),
+    );
+}
+
 fn name_field_row(
     ui: &mut Ui,
     text: &mut String,
@@ -1218,7 +1234,7 @@ pub fn render_sidebar(
             vec2(title_w, ui_px(24.0)),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_clip_rect(ui.max_rect());
+                ui.shrink_clip_rect(ui.max_rect());
                 let title_label = if state.show_repo_manager {
                     egui::RichText::new(if compact { "Repos" } else { "Repositories" })
                         .font(font_heading())
@@ -1317,7 +1333,14 @@ pub fn render_sidebar(
                 }
                 let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if (create || (enter_pressed && (r.has_focus() || r.lost_focus())))
+                let taken = config.group_name_taken(&state.new_group_buffer, None);
+                if taken {
+                    category_name_taken_note(ui, &state.new_group_buffer);
+                }
+                if (create || (enter_pressed && (r.has_focus() || r.lost_focus()))) && taken {
+                    // The field stays open, with what was typed, to choose another name.
+                    r.request_focus();
+                } else if (create || (enter_pressed && (r.has_focus() || r.lost_focus())))
                     && !state.new_group_buffer.trim().is_empty()
                 {
                     let name = state.new_group_buffer.trim().to_string();
@@ -1362,6 +1385,8 @@ pub fn render_sidebar(
 
             for group in &config.repo_groups {
                 let is_editing = state.editing_group.as_deref() == Some(&group.name);
+                let rename_taken = is_editing
+                    && config.group_name_taken(&state.edit_group_buffer, Some(&group.name));
                 let mut is_collapsed = state.collapsed_repo_groups.contains(&group.name);
                 let mut dropped_repo = None;
                 let mut toggle_group = false;
@@ -1382,13 +1407,19 @@ pub fn render_sidebar(
                         let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                         if rename || (enter_pressed && (r.has_focus() || r.lost_focus())) {
-                            if !state.edit_group_buffer.trim().is_empty() {
-                                group_rename = Some((
-                                    group.name.clone(),
-                                    state.edit_group_buffer.trim().to_string(),
-                                ));
+                            if rename_taken {
+                                // The field stays open, with what was typed, to choose
+                                // another name.
+                                r.request_focus();
+                            } else {
+                                if !state.edit_group_buffer.trim().is_empty() {
+                                    group_rename = Some((
+                                        group.name.clone(),
+                                        state.edit_group_buffer.trim().to_string(),
+                                    ));
+                                }
+                                state.editing_group = None;
                             }
-                            state.editing_group = None;
                         }
                         if cancel || (esc_pressed && (r.has_focus() || r.lost_focus())) {
                             state.editing_group = None;
@@ -1403,7 +1434,7 @@ pub fn render_sidebar(
                                 vec2(left_w, ui_px(20.0)),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.set_clip_rect(ui.max_rect());
+                                    ui.shrink_clip_rect(ui.max_rect());
                                     let drop_response = ui.interact(
                                         ui.max_rect(),
                                         ui.scope_id().with(("repo_group_drop", group.name.clone())),
@@ -1520,6 +1551,9 @@ pub fn render_sidebar(
                         });
                     }
                 });
+                if rename_taken && state.editing_group.is_some() {
+                    category_name_taken_note(ui, &state.edit_group_buffer);
+                }
 
                 if is_collapsed {
                     continue;
@@ -1757,8 +1791,7 @@ pub fn render_sidebar(
             state.repo_drop_group = drop_group_now;
 
             if let Some(r) = repo_to_remove {
-                config.remove_repo(&r);
-                let _ = ctrlgit_core::config::save_config(config);
+                requested_action = Some(SidebarAction::RemoveRepo(r));
             }
             if let Some((path, category)) = repo_to_move {
                 requested_action = Some(SidebarAction::MoveRepoToCategory { path, category });
@@ -3002,20 +3035,24 @@ Push:  {push}"));
                     } else {
                         None
                     };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add_space(6.0);
-                        ui.add(egui::Label::new(egui::RichText::new(format!("\u{E4E0} {err_short}")).font(font_small()).color(danger())).wrap())
-                            .on_hover_text(format!("Error loading pull requests:
-{err}
-
-Tip: Check network, the account in Settings → Cloud & Forge Integrations, or run 'gh auth login' / 'glab auth login' for private repos."));
-                        if let Some(hint) = hint {
-                            ui.add(egui::Label::new(egui::RichText::new(hint).font(font_small()).color(text_dim())).wrap());
-                        }
-                        if ui.small_button("\u{E094} Retry").clicked() {
-                            requested_action = Some(SidebarAction::RefreshPullRequests);
-                        }
-                    });
+                    // One piece a row, each wrapped in the sidebar's width: wrapped labels side
+                    // by side in a wrapping row were drawn over each other (review 2026-11-18,
+                    // M29).
+                    let tip = hint.unwrap_or(
+                        "Check the network and the account in Settings → Cloud & Forge Integrations, then Retry.",
+                    );
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin { left: 6, ..Default::default() })
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(format!("\u{E4E0} {err_short}")).font(font_small()).color(danger())).wrap())
+                                .on_hover_text(format!("Error loading {item_label}:\n{err}\n\n{tip}"));
+                            if let Some(hint) = hint {
+                                ui.add(egui::Label::new(egui::RichText::new(hint).font(font_small()).color(text_dim())).wrap());
+                            }
+                            if ui.small_button("\u{E094} Retry").clicked() {
+                                requested_action = Some(SidebarAction::RefreshPullRequests);
+                            }
+                        });
                 } else if state.pull_requests.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(format!("  (No {item_label})")).font(font_small()).color(text_dim()));

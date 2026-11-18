@@ -755,3 +755,135 @@ fn e2e_a_template_replaces_a_template_and_keeps_a_written_description() {
         }
     );
 }
+
+const LONG_REFUSAL: &str = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"The base branch release is protected by an organization rule that requires every pull request opened against it to reference an approved change ticket in its title, to be opened from a branch of this repository and not from a fork, and to have a linked issue in the same project before it can be created."}]}"#;
+
+/// Review 2026-11-18, M28: a long refusal of the server is said in a band that scrolls, so the
+/// window and its buttons stay on the screen at every size, down to the smallest window at a
+/// 125% zoom (800x500 pixels, 640x420 points).
+#[test]
+fn flowb_pull_request_window_at_three_sizes_with_a_refusal() {
+    run_isolated!(
+        "flowb_pull_request_window_at_three_sizes_with_a_refusal",
+        |area| {
+            let server = FakeForge::start(|line, _| {
+                if line.starts_with("POST /api/v3/repos/acme/app/pulls") {
+                    return (422, LONG_REFUSAL.to_string(), 0);
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (_origin, me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            git(&me, &["checkout", "-q", "-b", "feature"]);
+            fs::write(me.join("one.txt"), "one").unwrap();
+            git(&me, &["add", "one.txt"]);
+            git(&me, &["commit", "-qm", "One step"]);
+            git(&me, &["push", "-q", "-u", "origin", "feature"]);
+            d.app.refresh_state();
+            d.run_until("feature checked out", current_branch_is("feature"));
+            wait_for_the_pull_request_list(&mut d);
+            let title = "Create Pull Request";
+            for viewport in [vec2(1280.0, 820.0), vec2(800.0, 500.0), vec2(640.0, 420.0)] {
+                d.viewport = viewport;
+                d.app.console_state.is_open = false;
+                d.settle_until_still();
+                d.app.execute_palette_command(
+                    crate::modals::command_palette::PaletteCommand::CreatePullRequest,
+                );
+                wait_for_proposal(&mut d);
+                d.settle_until_still();
+                d.click_label("Create Pull Request");
+                wait_until_done(&mut d);
+                let error = d.app.create_pr.as_ref().and_then(|w| w.error.clone());
+                assert!(
+                    error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("protected by an organization rule")),
+                    "{viewport:?}: the server's message is said: {error:?}"
+                );
+                d.settle_until_still();
+                let screen = Rect::from_min_size(Pos2::ZERO, viewport);
+                let (rect, inside) = d
+                    .window(title)
+                    .unwrap_or_else(|| panic!("{viewport:?}: no window: {:?}", d.visible_labels()));
+                assert!(
+                    screen.expand(1.0).contains_rect(rect),
+                    "{viewport:?}: the window {rect:?} is outside the screen"
+                );
+                for label in [
+                    "Cancel (Esc)",
+                    "Create Pull Request",
+                    "Open on Web",
+                    "Draft",
+                ] {
+                    let widget = inside
+                        .iter()
+                        .find(|w| w.label == label)
+                        .unwrap_or_else(|| panic!("{viewport:?}: no `{label}` in the window"));
+                    assert!(
+                        rect.expand(1.0).contains_rect(widget.rect),
+                        "{viewport:?}: `{label}` {:?} is outside the window {rect:?}",
+                        widget.rect
+                    );
+                }
+                d.click_label("Cancel (Esc)");
+                assert!(d.app.create_pr.is_none());
+                d.settle_until_still();
+            }
+        }
+    );
+}
+
+/// Review 2026-11-18, M29: a server error while CtrlGit has a token is said as the server gave
+/// it, without sending to `gh auth login` (which would change nothing), and the error, its hint
+/// and *Retry* are each on a row of their own, in a narrow sidebar too.
+#[test]
+fn flowb_pull_request_header_refresh_against_a_server() {
+    run_isolated!(
+        "flowb_pull_request_header_refresh_against_a_server",
+        |area| {
+            let server = FakeForge::start(|line, _| {
+                if line.contains("/pulls") {
+                    return (500, r#"{"message":"Server Error"}"#.to_string(), 0);
+                }
+                (200, "[]".to_string(), 0)
+            });
+            let (_origin, _me, mut d) = repo_on_service(
+                area,
+                &server.base,
+                "acme/app",
+                ctrlgit_core::hosting::HostingKind::GitHubEnterprise,
+            );
+            wait_for_the_pull_request_list(&mut d);
+            let error = d.app.sidebar_state.pull_requests_error.clone();
+            let error = error.expect("the list failed");
+            assert!(error.contains("500"), "the server's answer: {error}");
+            assert!(
+                !error.contains("gh auth"),
+                "a token is there and the server failed: {error}"
+            );
+            // The longest the section shows, beside a hint, in a narrow sidebar.
+            d.app.sidebar_state.pull_requests_error = Some(format!(
+                "To get started with GitHub CLI, please run:  gh auth login ({})",
+                "x".repeat(150)
+            ));
+            for width in [320.0, 200.0] {
+                d.app.config.sidebar_width = width;
+                d.settle_until_still();
+                assert!(d.has("Run 'gh auth login' in a terminal, then Retry."));
+                let problems: Vec<String> = d
+                    .layout_problems()
+                    .into_iter()
+                    .filter(|p| {
+                        p.contains("Retry") || p.contains("gh auth") || p.contains('\u{E4E0}')
+                    })
+                    .collect();
+                assert!(problems.is_empty(), "{width}: {problems:#?}");
+            }
+        }
+    );
+}

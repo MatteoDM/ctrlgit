@@ -32,6 +32,9 @@ pub struct EditorFind {
     occurrences: Option<(MatchKey, Arc<str>, Arc<MatchList>)>,
     /// The bar was closed: the keyboard goes back to the text, the match stepped to selected.
     refocus: bool,
+    /// The text changed since the matches were followed: the match the count names is found
+    /// again from the caret (review 2026-11-18, B7: "2 of 1" after a line was deleted).
+    recount: bool,
 }
 
 /// The editor's text as the search sees it: a line per line, its tabs expanded as drawn.
@@ -67,6 +70,10 @@ impl CodeDocument for EditorDocument<'_> {
 
     fn line_range(&self, line: u32) -> Range<usize> {
         self.lines.get(line as usize).cloned().unwrap_or(0..0)
+    }
+
+    fn searches_as_written(&self) -> bool {
+        true
     }
 }
 
@@ -110,6 +117,7 @@ impl EditorFind {
             chars += line.chars().count() + 1;
         }
         self.text = Some(text.clone());
+        self.recount = true;
         let doc = EditorDocument {
             text,
             lines: &self.lines,
@@ -236,6 +244,17 @@ impl EditorFind {
             text: &text,
             lines: &self.lines,
         };
+        if std::mem::take(&mut self.recount) && self.view.find.seen.as_ref() == Some(&key) {
+            // An edit under the open bar: the count names the match at or after the caret,
+            // and neither the caret nor the view moves.
+            let from = self.view.selection.map(|s| s.start()).unwrap_or_default();
+            self.view.find.current = (!found.hits.is_empty()).then(|| {
+                found
+                    .hits
+                    .partition_point(|(line, range)| TextPos::new(*line, range.start) < from)
+                    % found.hits.len()
+            });
+        }
         self.view.follow_matches(&doc, &found, &key, step);
         if !std::mem::take(&mut self.view.reveal) {
             return None;
@@ -309,6 +328,42 @@ mod tests {
             let pos = find.pos_of_char(&text, at);
             assert_eq!(find.char_of_pos(&text, pos), at, "{pos:?}");
         }
+    }
+
+    fn matches_of(text: &str, query: &str, regex: bool) -> Vec<(u32, Range<usize>)> {
+        let (mut find, _) = find(text);
+        find.view.find.open = true;
+        find.view.find.query = query.into();
+        find.view.find.regex = regex;
+        find.matches().map_or(Vec::new(), |list| list.hits.clone())
+    }
+
+    /// Review 2026-11-18, M23: the editor searches its text as written. A space finds no tab,
+    /// `\t` finds the tabs, and a match is placed where it is drawn (tabs expanded).
+    #[test]
+    fn editor_find_counts_no_space_where_the_file_has_a_tab() {
+        assert!(matches_of("\tone\n\ttwo\n", " ", false).is_empty());
+        assert!(matches_of("\tone\n\ttwo\n", "    one", false).is_empty());
+        assert_eq!(matches_of("a b\n", " ", false).len(), 1, "a real space");
+    }
+
+    #[test]
+    fn editor_find_finds_the_tabs_of_the_file_with_a_regex() {
+        let tab = crate::theme::expanded_len("\t");
+        assert_eq!(
+            matches_of("\tone\n\ttwo\n", r"\t", true),
+            [(0, 0..tab), (1, 0..tab)]
+        );
+        assert_eq!(
+            matches_of("\tone\n", "one", false),
+            [(0, tab..tab + 3)],
+            "placed after the tab as drawn"
+        );
+        assert_eq!(
+            matches_of("\tone two\n", "one two", false),
+            [(0, tab..tab + 7)],
+            "a query with a space, as written"
+        );
     }
 
     #[test]

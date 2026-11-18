@@ -262,6 +262,8 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     if !std::mem::take(&mut find.view.reveal) {
         return;
     }
+    // The bar is over the zone searched: a match is shown below it.
+    let cover = crate::inspector::code_view::find_bar_cover(ui.ctx(), id, area, true);
     let Some((line, range)) = find
         .view
         .find
@@ -307,6 +309,7 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
                 top(row_height) + row_height,
                 state.pane_scroll_y,
                 sync.pane_view.y,
+                cover,
             );
             state.needs_pane_sync = y.or(state.needs_pane_sync);
             state.needs_pane_sync_x =
@@ -319,6 +322,7 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
                 top(height) + height,
                 sync.output_y,
                 sync.output_view.y,
+                cover,
             );
             sync.output_reveal = (
                 y,

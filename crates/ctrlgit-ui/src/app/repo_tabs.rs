@@ -70,6 +70,51 @@ impl CtrlGitApp {
         self.close_repo_tab_confirmed(index);
     }
 
+    /// Removes `path` from CtrlGit's list (the ✕ of its row, *Remove from CtrlGit*). A
+    /// repository open in a tab has its tab closed too, asked first when it holds work not
+    /// saved, so the list, the tabs and the tabs reopened at the next start agree (review
+    /// 2026-11-18, B14: the tab stayed, but was not reopened).
+    pub(crate) fn remove_repository_from_list(&mut self, path: String) {
+        if path == self.repo_root {
+            let reasons = self.unsaved_work(false);
+            if !reasons.is_empty() {
+                self.prompt_modal = Some(PromptModal::LeaveConfirm {
+                    target: LeaveTarget::RemoveRepository(path),
+                    reasons,
+                    running: false,
+                });
+                return;
+            }
+        }
+        self.remove_repository_confirmed(path);
+    }
+
+    pub(super) fn remove_repository_confirmed(&mut self, path: String) {
+        if let Some(index) = self.open_repo_tabs.iter().position(|tab| *tab == path) {
+            if self.open_repo_tabs.len() > 1 {
+                self.close_repo_tab_confirmed(index);
+            } else {
+                // Its only tab: the window goes back to the first screen.
+                self.open_repo_tabs.clear();
+                self.repo_cache.retain(|c| c.root != path);
+                self.repo_work.forget(&path);
+                ctrlgit_core::git::inproc::forget_repository(&path);
+                self.repo_views.remove(&path);
+                if self.repo_root == path {
+                    self.repo_root.clear();
+                    self.repo_state = None;
+                }
+            }
+        }
+        self.config.remove_repo(&path);
+        self.remember_open_tabs();
+        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.set_status(format!(
+            "Removed {} from CtrlGit (the folder stays on disk)",
+            repo_display_name(&path)
+        ));
+    }
+
     pub fn close_repo_tab_confirmed(&mut self, index: usize) {
         if index >= self.open_repo_tabs.len() {
             return;
@@ -307,7 +352,8 @@ impl CtrlGitApp {
         let Some((path, age)) = stale_lock_file(&self.repo_root) else {
             return false;
         };
-        self.prompt_modal = Some(PromptModal::RemoveStaleLock {
+        // Asked after a git command failed: it waits for a dialog opened meanwhile.
+        self.offer_modal(PromptModal::RemoveStaleLock {
             path: path.display().to_string(),
             minutes: age.as_secs() / 60,
         });
@@ -383,7 +429,7 @@ impl CtrlGitApp {
                 self.open_repository_now(path);
             }
         } else {
-            self.prompt_modal = Some(PromptModal::TrustRepository {
+            self.offer_modal(PromptModal::TrustRepository {
                 path,
                 key,
                 commands,
@@ -631,7 +677,7 @@ impl CtrlGitApp {
                 self.prompt_modal = None;
             }
             // A dialog a read of the repository left was going to open is for that one.
-            self.pending_modal = None;
+            self.pending_modal.clear();
             (commit_limit, selection) = self.swap_repo_view(&path, top);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.

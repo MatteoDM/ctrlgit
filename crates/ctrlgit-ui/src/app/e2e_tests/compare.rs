@@ -1595,3 +1595,79 @@ fn e2e_compare_edit_mode_keeps_the_line_at_the_top() {
         );
     },);
 }
+
+/// Review 2026-11-18, M22: Ctrl+C in Compare copies the text selected in a diff, also once that
+/// diff has scrolled out of view (the stream copies it once a frame, from the layout it keeps).
+#[test]
+fn e2e_inspector_compare_copies_a_selection_scrolled_out_of_view() {
+    run_isolated!(
+        "e2e_inspector_compare_copies_a_selection_scrolled_out_of_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let big: String = (1..=400).map(|l| format!("row {l}\n")).collect();
+            fs::write(repo.join("a.txt"), "one\ntwo\n").expect("write a.txt");
+            fs::write(repo.join("big.txt"), &big).expect("write big.txt");
+            git(&repo, &["add", "a.txt", "big.txt"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            fs::write(repo.join("a.txt"), "one\nTWO\n").expect("edit a.txt");
+            fs::write(repo.join("big.txt"), big.replace("row", "ROW")).expect("edit big.txt");
+            git(&repo, &["add", "a.txt", "big.txt"]);
+            git(&repo, &["commit", "-qm", "edits"]);
+
+            let mut d = Driver::open(&repo);
+            d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            open_compare(&mut d);
+            let two = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == "TWO")
+                .map(|hit| hit.rect)
+                .unwrap_or_else(|| panic!("no TWO drawn: {:?}", d.visible_labels()));
+            d.double_click(two.center());
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("TWO"), "copied while in view");
+
+            // The stream scrolled down to big.txt's rows: a.txt is no longer drawn.
+            d.step(vec![Event::PointerMoved(two.center())]);
+            d.step(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -3000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            d.settle_until_still();
+            let a = d
+                .app
+                .compare_files
+                .iter()
+                .position(|f| f.path == "a.txt")
+                .expect("a.txt compared");
+            assert!(
+                !d.app.compare_stream.shown.contains(&a),
+                "a.txt scrolled out of view: {:?}",
+                d.app.compare_stream.shown
+            );
+            assert_eq!(
+                d.app
+                    .compare_stream
+                    .selection
+                    .as_ref()
+                    .map(|(path, _)| path.as_str()),
+                Some("a.txt"),
+                "the selection is kept"
+            );
+            d.copied = None;
+            d.step(vec![Event::Copy]);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some("TWO"),
+                "Ctrl+C copies the selection kept, wherever the view is"
+            );
+        }
+    );
+}

@@ -10,7 +10,7 @@ impl CtrlGitApp {
     /// replaces (with what was typed or ticked in it).
     pub(super) fn offer_modal(&mut self, modal: PromptModal) {
         if self.something_on_top(&self.repaint.clone()) {
-            self.pending_modal = Some(modal);
+            self.pending_modal.push_back(modal);
         } else {
             self.prompt_modal = Some(modal);
         }
@@ -18,8 +18,20 @@ impl CtrlGitApp {
 
     /// Each frame: a dialog waiting for the one on screen to close.
     pub(super) fn show_pending_modal(&mut self, ctx: &egui::Context) {
-        if self.pending_modal.is_some() && !self.something_on_top(ctx) {
-            self.prompt_modal = self.pending_modal.take();
+        if !self.pending_modal.is_empty() && !self.something_on_top(ctx) {
+            self.prompt_modal = self.pending_modal.pop_front();
+        }
+    }
+
+    /// Applies the answer of a background thread so that a dialog it opens never takes the place
+    /// of one opened meanwhile (review 2026-11-18, B24): the dialog on screen stays, and the
+    /// answer's waits for it through [`Self::offer_modal`], however the answer opened it.
+    pub(super) fn apply_answer(&mut self, answer: impl FnOnce(&mut Self)) {
+        let shown = self.prompt_modal.take();
+        answer(self);
+        let opened = std::mem::replace(&mut self.prompt_modal, shown);
+        if let Some(modal) = opened {
+            self.offer_modal(modal);
         }
     }
 
@@ -424,12 +436,13 @@ impl CtrlGitApp {
             } else if self.code_search.is_some() || self.range_diff.is_some() {
                 // Each closes on its own Esc; what is behind it (the diff open, the graph's
                 // search, Settings) stays.
-            } else if self.active_tab == AppTab::Settings {
-                self.active_tab = AppTab::Graph;
             } else if self.clone_repo_modal.is_open && !self.clone_repo_modal.is_cloning {
                 self.clone_repo_modal.close();
             } else if self.prompt_modal.is_some() {
+                // A dialog opened over Settings closes first; Settings stays behind it.
                 self.prompt_modal = None;
+            } else if self.active_tab == AppTab::Settings {
+                self.active_tab = AppTab::Graph;
             } else if let Some(editor) = crate::inspector::code_editor::shown_editor(&ctx)
                 .and_then(|path| self.editors.get_mut(&path))
                 .filter(|editor| editor.find.view.find.open)

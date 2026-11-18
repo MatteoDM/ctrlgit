@@ -43,7 +43,7 @@ impl CtrlGitApp {
         while let Ok((root, apply)) = self.read_answers_rx.try_recv() {
             self.reads_pending = self.reads_pending.saturating_sub(1);
             if root == self.repo_root {
-                apply(self);
+                self.apply_answer(apply);
             }
         }
     }

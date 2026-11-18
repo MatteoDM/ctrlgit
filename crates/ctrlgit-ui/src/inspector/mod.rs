@@ -611,7 +611,7 @@ pub fn render_inspector(
                     vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_clip_rect(ui.max_rect());
+                        ui.shrink_clip_rect(ui.max_rect());
                         let title = if md.pair {
                             "Comparing 2 Commits".to_string()
                         } else {
@@ -705,7 +705,7 @@ pub fn render_inspector(
                     vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_clip_rect(ui.max_rect());
+                        ui.shrink_clip_rect(ui.max_rect());
                         let label_text = if left_w < 100.0 {
                             format!("Files ({})", md.files.len())
                         } else {
@@ -1074,7 +1074,7 @@ pub fn render_inspector(
                     vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_clip_rect(ui.max_rect());
+                        ui.shrink_clip_rect(ui.max_rect());
                         // A stash's untracked files count too: a stash of only those has no
                         // changed files.
                         let count =
@@ -1253,7 +1253,7 @@ pub fn render_inspector(
                     vec2(left_w, ui_px(24.0)),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.set_clip_rect(ui.max_rect());
+                        ui.shrink_clip_rect(ui.max_rect());
                         let (badge_rect, _) =
                             ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                         ui.painter().rect_filled(

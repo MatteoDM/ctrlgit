@@ -377,6 +377,8 @@ pub(super) enum DialogRun {
 pub enum LeaveTarget {
     OpenRepository(String),
     CloseTab(usize),
+    /// Remove the repository from CtrlGit's list, closing its tab.
+    RemoveRepository(String),
     Quit,
 }
 
@@ -986,6 +988,10 @@ pub(super) fn render_prompt_modal(
                 target: LeaveTarget::CloseTab(_),
                 ..
             } => "Close Repository Tab?",
+            PromptModal::LeaveConfirm {
+                target: LeaveTarget::RemoveRepository(_),
+                ..
+            } => "Remove Repository from CtrlGit?",
             PromptModal::LeaveConfirm { .. } => "Leave This Repository?",
         };
         let focus_now = ctx.data(|d| d.get_temp::<&'static str>(focus_key)) != Some(title);
@@ -3419,7 +3425,9 @@ Commits on your local branches will not be affected."
                                 let leave_label = match target {
                                     LeaveTarget::Quit if *running => "Quit now",
                                     LeaveTarget::Quit => "Quit anyway",
-                                    LeaveTarget::OpenRepository(_) | LeaveTarget::CloseTab(_) => "Leave anyway",
+                                    LeaveTarget::OpenRepository(_)
+                                    | LeaveTarget::CloseTab(_)
+                                    | LeaveTarget::RemoveRepository(_) => "Leave anyway",
                                 };
                                 if ui.add(solid_button(leave_label, Tone::Danger)).clicked() {
                                     *run = Some(DialogRun::Leave { target: target.clone(), wait: false });

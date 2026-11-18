@@ -118,7 +118,8 @@ force push). Tests: `e2e_commit_and_push_pushes_once_the_commit_is_made`,
 **Signing.** *Sign* in the commit box follows `commit.gpgSign` until ticked by hand, and only
 then passes `-S` / `--no-gpg-sign`. Settings write `gpg.format`, `user.signingKey` and
 `commit.gpgSign` (`ops::set_signing_settings`), refusing an unknown format and SSH without a
-key before writing anything. Tests: `tests/commit_signing.rs`,
+key before writing anything; the *Sign every commit* switch writes `commit.gpgSign` alone when
+switched (`ops::set_sign_commits`), in the repository open, globally with none. Tests: `tests/commit_signing.rs`,
 `e2e_commit_signing_is_set_up_in_settings_and_followed_by_the_commit_box`.
 
 **Merge commits.** `git revert` and `git cherry-pick` of a merge need `-m <parent>`: the UI asks

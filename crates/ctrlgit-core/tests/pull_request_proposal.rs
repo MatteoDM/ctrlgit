@@ -347,8 +347,10 @@ fn azure_devops_takes_the_target_branchs_template_then_the_default_in_its_order(
         paths,
         [
             ".azuredevops/pull_request_template/branches/main.md",
+            ".vsts/pull_request_template.md",
             ".azuredevops/pull_request_template/hotfix.md"
-        ]
+        ],
+        "the default the branch's template replaces is still offered (review 2026-11-18, M39)"
     );
     let repo = repo_with(&[
         (".vsts/pull_request_template.md", "from vsts"),
@@ -459,4 +461,57 @@ fn a_branch_must_be_published_when_it_has_no_upstream_or_is_ahead() {
         PublishState::UpstreamGone
     );
     assert!(branch_publication(repo.root(), "missing").is_err());
+}
+
+/// Review 2026-11-18, M39: with a template for the target branch
+/// (`pull_request_template/branches/main.md`), Azure DevOps starts the description from it, and
+/// `.azuredevops/pull_request_template.md` stays among the templates, right after it.
+#[test]
+fn azure_devops_lists_its_default_template_beside_the_target_branch_s() {
+    let repo = repo_with(&[
+        (".azuredevops/pull_request_template.md", "default"),
+        (".azuredevops/pull_request_template/bug.md", "bug"),
+        (
+            ".azuredevops/pull_request_template/branches/main.md",
+            "for main",
+        ),
+    ]);
+    let proposal = propose(&repo, ForgeProvider::AzureDevOps);
+    assert_eq!(
+        proposal.body, "for main",
+        "the target branch's template starts it"
+    );
+    let paths: Vec<&str> = proposal.templates.iter().map(|t| t.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            ".azuredevops/pull_request_template/branches/main.md",
+            ".azuredevops/pull_request_template.md",
+            ".azuredevops/pull_request_template/bug.md",
+        ],
+        "the branch's template first, then the default, then the others"
+    );
+    assert_eq!(
+        proposal.template.as_deref(),
+        Some(".azuredevops/pull_request_template/branches/main.md")
+    );
+    assert_eq!(proposal.templates[0].for_branch.as_deref(), Some("main"));
+    assert!(
+        proposal.templates[1..]
+            .iter()
+            .all(|t| t.for_branch.is_none())
+    );
+
+    // Without a template for the target branch, only the default is a candidate, as before.
+    let repo = repo_with(&[
+        (".azuredevops/pull_request_template.md", "default"),
+        (
+            ".azuredevops/pull_request_template/branches/develop.md",
+            "for develop",
+        ),
+    ]);
+    let proposal = propose(&repo, ForgeProvider::AzureDevOps);
+    assert_eq!(proposal.body, "default");
+    let paths: Vec<&str> = proposal.templates.iter().map(|t| t.path.as_str()).collect();
+    assert_eq!(paths, [".azuredevops/pull_request_template.md"]);
 }

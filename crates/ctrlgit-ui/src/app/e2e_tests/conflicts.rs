@@ -1798,3 +1798,165 @@ fn e2e_discard_all_during_a_merge_says_it_ends_the_merge() {
         },
     );
 }
+
+/// Review 2026-11-18, B8: the merge tool of one file closing does not tell the merge editor of
+/// another file, whose own tool is still open, that it may edit again.
+#[test]
+fn e2e_a_merge_tool_closing_frees_only_its_own_file() {
+    run_isolated!("e2e_a_merge_tool_closing_frees_only_its_own_file", |area| {
+        let repo = two_file_merge_conflict_repo(area);
+        let mut d = Driver::open(&repo);
+        d.run_until("the merge tool", |app| {
+            app.inspector_state.conflict_editor.is_some()
+        });
+        d.settle();
+        d.click_label(&crate::keys::Shortcut::NextFile.hint("Next conflicted file"));
+        d.settle();
+        let editor = d
+            .app
+            .inspector_state
+            .conflict_editor
+            .as_mut()
+            .expect("the editor");
+        assert_eq!(editor.path, "b.txt");
+        // b.txt's own tool runs; a.txt's, started before, closes.
+        editor.external_running = true;
+        let root = d.app.repo_root.clone();
+        d.app
+            .finish_merge_tool(root, "a.txt".into(), Err("sh exited with 1".into()));
+        assert!(
+            d.app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.path == "b.txt" && editor.external_running),
+            "b.txt's editor still waits for its own tool"
+        );
+        let root = d.app.repo_root.clone();
+        d.app
+            .finish_merge_tool(root, "b.txt".into(), Err("sh exited with 1".into()));
+        assert!(
+            d.app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| !editor.external_running)
+        );
+    });
+}
+
+/// A slow stand-in for Ollama: counts the requests and answers each after `delay`.
+fn slow_ollama_stub(delay: Duration) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let counter = counter.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+                let mut length = 0usize;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(delay);
+                let answer = r#"{"response":"not an answer"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            });
+        }
+    });
+    (base, asked)
+}
+
+/// Review 2026-11-18, M8: AI turned off in Settings while the conflicts of a file go out in
+/// several requests stops them: the one under way is let go, and the ones left are never sent.
+#[test]
+fn e2e_turning_the_ai_off_stops_a_conflict_resolution_under_way() {
+    run_isolated!(
+        "e2e_turning_the_ai_off_stops_a_conflict_resolution_under_way",
+        |area| {
+            use std::sync::atomic::Ordering;
+            // Three conflicts of some 14 KB each: one request each (20 KB a request).
+            let section = |tag: &str, n: usize| -> String {
+                (0..200)
+                    .map(|l| format!("{tag} {n} line {l:03} {}\n", "x".repeat(24)))
+                    .collect()
+            };
+            let version = |tag: &str| -> String {
+                (0..3)
+                    .map(|n| format!("separator {n}\n{}", section(tag, n)))
+                    .collect::<String>()
+                    + "end\n"
+            };
+            let repo = merge_conflict_repo_with(
+                area,
+                &version("base"),
+                &version("ours"),
+                &version("theirs"),
+            );
+            let (endpoint, asked) = slow_ollama_stub(Duration::from_millis(1500));
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "stub-model".into();
+                app.config.ai.endpoint = endpoint.clone();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            d.click_label("Auto-resolve with AI");
+            d.settle();
+            let Some(PromptModal::ResolveWithAi { send, .. }) = &d.app.prompt_modal else {
+                panic!("a confirmation: {:?}", d.visible_labels())
+            };
+            assert!(send.batches.len() >= 3, "{} requests", send.batches.len());
+            d.click_label("Send to AI");
+            d.run_until("the first request to arrive", |_| {
+                asked.load(Ordering::SeqCst) == 1
+            });
+
+            d.app.config.ai.enabled = false;
+            d.settle();
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.ai_running()),
+                "the merge tool no longer waits"
+            );
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default();
+            assert!(status.contains("AI resolution stopped"), "{status}");
+            // The first answer comes and goes; nothing more leaves.
+            let until = std::time::Instant::now() + Duration::from_millis(3500);
+            while std::time::Instant::now() < until {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "no request after the AI was turned off"
+            );
+        }
+    );
+}
