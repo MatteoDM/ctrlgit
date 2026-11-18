@@ -1,0 +1,104 @@
+# Piano: correzioni piccole e test instabili (2026-11-18)
+
+Stato: **da iniziare** (scritto il 18 novembre 2026). Si parte **dopo la release** che chiude la review del
+2026-11-18. Una fase = un commit su `main`.
+
+| Fase | Contenuto | Stato |
+|------|-----------|-------|
+| 1 | Core: sicurezza e risorse (punti 1–4) | da fare |
+| 2 | Interfaccia (punti 5–9) | da fare |
+| 3 | Test instabili e test che dipendono dalla macchina (punti 10–16) | da fare |
+| 4 | Suite Linux su omarchy e chiusura | da fare |
+
+## Perché
+
+Dopo la quarta review la roadmap (`docs/ROADMAP.md`) ha molte voci piccole e certe, sparse tra sezione 1 e
+sezione 4: difetti già riprodotti o letti nel codice, con la correzione quasi scritta. Matteo ha scelto il
+18/11/2026 di farle prima delle funzionalità medie (una sola finestra, storia molto lunga), insieme ai test
+instabili, perché ogni `verify` rosso per caso costa tempo a tutte le fasi dopo.
+
+## Come si lavora
+
+1. Una fase alla volta, nell'ordine. Per ogni punto **prima si riproduce** (un test che fallisce sul codice di
+   adesso, o l'app di prova con la skill `run-app`, `CTRLGIT_CONFIG_DIR` in una cartella scratch e un repository
+   usa e getta); un punto che non si riproduce si annota nella sua riga e non si tocca.
+2. Skill: `verify` sempre, con i numeri; `write-tests` per i test di regressione; `git-semantics` per i punti 1 e
+   3; `performance` per ciò che gira a ogni frame (punti 5 e 9); `feature-completeness` per il punto 8.
+3. `CHANGELOG.md` sotto `## [Unreleased]` e i documenti utente (`docs/USER_GUIDE.md`) nello stesso commit, per
+   ciò che l'utente vede. La voce chiusa si toglie da `docs/ROADMAP.md` nello stesso commit.
+4. Commit solo quando Matteo lo chiede; niente push senza che lo chieda. Un test che fallisce si riporta, non si
+   ritenta fino al verde.
+5. Le fasi 1–3 girano su questo PC Windows (i punti 3 e 4 sono proprio di Windows); la fase 4 su omarchy, dopo
+   il push.
+
+## Punti
+
+### Fase 1: core, sicurezza e risorse
+
+| # | Punto | Dove | Stato |
+| :-: | :--- | :--- | :--- |
+| 1 | **Token come nome utente nell'URL** nella traccia della console: `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/git/exec.rs:110` | da fare |
+| 2 | **Portachiavi che non risponde**: su Linux senza Secret Service *Create Pull Request* resta su "Reading the commits and the account…" e PULL REQUESTS non risponde mai (`ctrlgit-read-pu`, `ctrlgit-pull-re`, `ctrlgit-ci-stat` aspettano `ctrlgit-secrets`). Un limite di tempo sulla lettura, poi "senza token", detto nella riga di stato (review 2026-11-18, fase 10) | `ctrlgit-core/src/secrets.rs` (thread a :122, `secret` a :302) | da fare |
+| 3 | **Diff tool di git che è un file batch**: un `difftool.<nome>.path` o `.cmd` che punta a un `.bat`/`.cmd` parte dalla shell di git senza virgolette per `cmd.exe`, quindi un nome di file con `&` diventa un comando. W1 ha corretto solo gli strumenti di *Settings* (launcher `ctrlgit --launch-diff-tool`) (review 2026-11-18, fase 12) | `ctrlgit-core/src/difftool.rs` (`DiffTool::Git` a :255 e :400) | da fare |
+| 4 | **`ctrlgit-no-hooks-*` in `%TEMP%`**: su Windows `no_hooks_dir()` crea una cartella vuota per processo e non la toglie (una per sessione dell'app, due per suite) (review 2026-11-18, fase 12) | `ctrlgit-core/src/git/exec.rs:1292` | da fare |
+
+### Fase 2: interfaccia
+
+| # | Punto | Dove | Stato |
+| :-: | :--- | :--- | :--- |
+| 5 | **Sonde che falliscono contate come errori**: aprire *Settings → Cloud & Forge Integrations* lancia `git credential-manager --version`, e il suo fallimento atteso accende "⚠ 1" sul pulsante *Git Console* (review 2026-11-18, fuori ambito) | `ctrlgit-core/src/hosting/gcm.rs`, il contatore degli errori della console | da fare |
+| 6 | **Conferma di *Reset (Defaults)*** che resta aperta uscendo da *Settings* con `Esc` e si ritrova al ritorno (review 2026-11-18, fase 12) | `ctrlgit-ui/src/settings/mod.rs` (`confirm_reset`, :337 e :819) | da fare |
+| 7 | **Conteggio di *Restore Folder*** con un rename: il menu dice 3 file, la conferma 4 (review 2026-11-16, B38) | `ctrlgit-ui/src/app/compare_view.rs:2379` | da fare |
+| 8 | ***Edit: Find* nella palette**: la ricerca nel file mostrato (diff, editor, blame), con il quando-si-può e la scorciatoia dalla fonte unica (review 2026-11-18, B6) | `ctrlgit-ui/src/modals/command_palette.rs` | da fare |
+| 9 | **Barra di ricerca nelle viste in sola lettura**: in diff, blame e merge tool un'occorrenza sulla prima riga, in una vista stretta, resta sotto la barra; lo spazio sopra la prima riga c'è solo nell'editor (M25) (review 2026-11-18, fase 10) | la barra di ricerca condivisa e il reveal di diff, blame e merge tool | da fare |
+
+### Fase 3: test instabili e test che dipendono dalla macchina
+
+Per ognuno: la causa, non un limite di tempo più largo, salvo dove la causa è proprio il limite (punto 15).
+Prova: la suite intera **tre volte di fila** senza quel fallimento, più una con un carico in parallelo (per
+esempio un `cargo build --release` di un'altra cartella).
+
+| # | Punto | Stato |
+| :-: | :--- | :--- |
+| 10 | `Driver::open` usa la configurazione di default: l'editor `code` (con VS Code installato la barra ha *Editor* e va a capo a 800 px) e gli avatar (forse `curl` verso Gravatar con gli indirizzi `@example.invalid`). Una configurazione dei test con editor e avatar fissati; cercare gli altri test che ne dipendevano | da fare |
+| 11 | `e2e_repository_management_connects_a_server_and_lists_its_groups`: timeout di `wait_until` (30 s) sotto carico, da solo 10 s | da fare |
+| 12 | `e2e_compare_keeps_the_change_stepped_to_through_the_whole_file`: dipende dai tempi dei frame sotto carico | da fare |
+| 13 | `e2e_every_background_answer_waits_for_the_dialog_on_screen` (una volta su cinque suite, dopo 30 s) e `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name` (sotto carico) | da fare |
+| 14 | `inproc_setting`: in un giro su tre, sotto carico, la lista dei ref passa a `git for-each-ref`; il test dice il motivo nel messaggio | da fare |
+| 15 | `adversarial_markdown_is_read_in_bounded_time`, caso "unterminated fence": 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o un limite suo per quel caso | da fare |
+| 16 | `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back` fallisce quando il percorso della chiave passa i 100 byte: una cartella dal nome più corto e una guardia che la cancella anche se il test fallisce | da fare |
+
+### Fase 4: Linux e chiusura
+
+- Push (su richiesta di Matteo), poi la suite nativa su omarchy (sessione con il preset `omarchy_headless`):
+  il punto 2 va provato lì, con una sessione D-Bus senza Secret Service, come l'ha visto la review.
+- Le voci fatte tolte da `docs/ROADMAP.md`, quelle non fatte lasciate con il motivo; la riga di
+  `docs/reviews/README.md`; lo stato di questo piano *concluso il <data>*.
+
+## Fuori dal piano
+
+Restano nella roadmap: i test casuali nel container Linux, `exercise_window` con i controlli di AccessKit, la
+copertura di `forge.rs` e `app.rs`, la finestra che non ridisegna dopo un `MoveWindow` enorme (non riprodotto con
+dimensioni realistiche), il layout a 150% e *Conflict Preview* sotto la dimensione minima (servono le prove di
+Windows a scala vera), i rami impilati detti prima del rebase (un processo git in più a ogni rebase), l'anteprima
+Markdown (tabelle larghe, file grandi) e tutte le funzionalità.
+
+## Da chiedere a Matteo
+
+- **Punto 1**: quale parte utente nascondere. Proposta: i prefissi noti dei token (`ghp_`, `gho_`, `ghu_`,
+  `ghs_`, `ghr_`, `github_pat_`, `glpat-`) e un nome utente lungo senza password; non `git@` né un nome normale,
+  che servono a leggere la traccia.
+- **Punto 2**: quanto aspettare il portachiavi prima di andare avanti senza token (proposta: 5 s), e se dirlo
+  anche in *Settings*.
+- **Punto 3**: far passare anche gli strumenti di git dal launcher (leggendo `difftool.<nome>.path`/`.cmd`), o
+  rifiutare un file batch con il motivo e indicare *Settings*.
+- **Punto 4**: togliere la cartella all'uscita e, all'avvio, quelle vuote dei processi che non ci sono più.
+  Mai quella di un processo vivo: è la difesa contro hook messi lì da altri.
+
+## Decisioni prese per la fase 1
+
+## Decisioni prese per la fase 2
+
+## Decisioni prese per la fase 3
+
+## Decisioni prese per la fase 4

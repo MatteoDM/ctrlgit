@@ -9,6 +9,10 @@ nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifi
 2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
 2026-11-18, con la sua fase 13).
 
+Sedici voci piccole delle sezioni 1 e 4 sono nel piano
+[`reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md`](reviews/PIANO_CORREZIONI_PICCOLE_2026-11-18.md), da fare dopo
+la release: restano qui finché la loro fase non le chiude.
+
 ## 1. Funzionalità
 
 **Come è stato fatto l'elenco** (2026-11-14, su v0.21.0): l'inventario di ciò che CtrlGit ha
