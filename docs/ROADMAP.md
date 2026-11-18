@@ -6,7 +6,8 @@ revisioni e i piani chiusi, con il dettaglio di ogni correzione, sono in
 
 Come si tiene: una voce fatta si toglie da qui e va nel `CHANGELOG.md`; una voce nuova entra
 nella sezione giusta, in ordine di utilità. Aggiornata al 2026-11-18 (le verifiche della review
-2026-11-16 mai fatte, rimaste solo nella sua sezione 13).
+2026-11-16 mai fatte, rimaste solo nella sua sezione 13; i punti rimasti aperti della review
+2026-11-18, con la sua fase 13).
 
 ## 1. Funzionalità
 
@@ -30,9 +31,9 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
 [`reviews/PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md). Quello che ha lasciato aperto:
 - [ ] **Prova dal vivo su Windows e macOS** delle sette fasi: lì sono passati solo clippy e i test di Linux (scala
   dello schermo 125%/150% per l'edit mode e le icone; antivirus per il rilevamento degli strumenti esterni).
-- [ ] **Due test instabili sotto carico**, che da soli passano: `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`
-  (fase 2) ed `e2e_ci_statuses_survive_a_first_visit_to_another_repository` (fase 4, `remove_dir_all` della
-  cartella temporanea mentre un processo ci scrive).
+- [ ] **Un test instabile sotto carico**, che da solo passa: `e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`
+  (fase 2). L'altro, `e2e_ci_statuses_survive_a_first_visit_to_another_repository`, falliva perché il `gh` vero
+  scriveva nella cartella del test dopo la fine: corretto con B20 della review 2026-11-18 (fase 11).
 - [ ] **Anteprima Markdown**: un file di diversi MB compare dopo circa 430 ms (5 MB, letto in background): mostrare
   subito l'inizio e colorare i blocchi di codice solo quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in
   Compare; le immagini remote a richiesta (oggi mai scaricate). Solo se servono davvero.
@@ -66,12 +67,22 @@ Pull request e CI (dallo stesso piano):
   senza porta né path, che dall'URL SSH non si sanno.
 - [ ] Aprire la build esterna (Jenkins, Bamboo) dal segno della CI invece della pagina del commit:
   scelta da fare per tutti i servizi insieme.
+- [ ] **Un portachiavi che non risponde** (review 2026-11-18, fase 10): su Linux senza Secret
+  Service *Create Pull Request* resta su "Reading the commits and the account…" e la sezione PULL
+  REQUESTS non risponde mai (`ctrlgit-read-pu`, `ctrlgit-pull-re` e `ctrlgit-ci-stat` aspettano
+  `ctrlgit-secrets`). Un limite di tempo sulla lettura del token, poi "senza token".
 
 Sicurezza e flusso:
 - [ ] **Una sola finestra**: `ctrlgit <cartella>` (e *Open in CtrlGit* di Esplora risorse) con
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Fork e GitKraken aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
+- [ ] **Diff tool di git che è un file batch** (review 2026-11-18, fase 12): un
+  `difftool.<nome>.path` o `.cmd` che punta a un `.bat`/`.cmd` parte ancora dalla shell di git,
+  che non mette le virgolette per `cmd.exe`: un nome di file con `&` diventa un comando, come da
+  riga di comando. Corretto (W1) solo per gli strumenti di *Settings*, che passano dal launcher
+  `ctrlgit --launch-diff-tool`. Il `vscode` di git usa lo script `code` (sh), non `code.cmd`:
+  dedotto sicuro, non provato.
 
 ### Bassa priorità
 
@@ -91,6 +102,29 @@ Sicurezza e flusso:
 - [ ] Token usato come nome utente nell'URL (review 2026-11-18, fuori ambito):
   `without_url_password` nasconde `user:pass@` ma non `https://ghp_…@github.com/…` nella traccia
   della console.
+- [ ] *Edit: Find* nella palette (review 2026-11-18, B6): la fase 6 ha aggiunto i comandi `File:`
+  per *Edit in CtrlGit* e *Open in \<editor\>*, non quello della ricerca nel file mostrato.
+- [ ] Anteprima Markdown (review 2026-11-18, fase 9): la barra orizzontale di una tabella larga è
+  sotto la sua ultima riga, e in una tabella più alta della vista si scorre di lato solo con
+  `Shift` e la rotella o un trackpad; `Space` / `Shift+Space` e `←` / `→` per una tabella larga
+  non ci sono (non chiesti).
+- [ ] Barra di ricerca nelle viste in sola lettura (review 2026-11-18, fase 10): in diff, blame e
+  merge tool un'occorrenza sulla prima riga, in una vista stretta, resta sotto la barra; lo spazio
+  sopra la prima riga c'è solo nell'editor (M25).
+- [ ] Prestazioni (review 2026-11-18, sezione 9): una riga di tabella larga dell'anteprima
+  impagina tutte le sue celle al primo frame in cui entra in vista (salto a un titolo 2,1 ms di
+  mediana su 60 tabelle da 24 colonne, contro 0,7): impaginare solo le colonne vicine alla vista.
+  L'editor dei conflitti resta 0,15–0,2 ms sopra `a5881d7`, metà non attribuita; l'`interact` delle
+  diff incorporate in Compare costa 0,03–0,05 ms a frame (da guardare solo se Compare cresce).
+- [ ] `ctrlgit-no-hooks-*` in `%TEMP%` (review 2026-11-18, fase 12): su Windows `no_hooks_dir()`
+  crea una cartella vuota per processo e non la toglie: una per sessione dell'app, due per suite.
+  Toglierla all'uscita, o pulire quelle dei processi che non ci sono più.
+- [ ] La conferma in linea di *Reset (Defaults)* resta aperta uscendo da *Settings* con `Esc` e
+  si ritrova al ritorno (review 2026-11-18, fase 12; nessun reset fatto).
+- [ ] Dopo un `MoveWindow` con un'altezza enorme (1,6 milioni di px, per errore in una prova) la
+  finestra non disegna più, anche ridimensionata, e il processo risponde (review 2026-11-18, fase
+  12). Nessun panic: il limite della superficie di A10 regge. Non riprodotto con dimensioni
+  realistiche.
 - [ ] Scorciatoie personalizzabili: oggi *Settings → Shortcuts* è solo un promemoria.
 - [ ] Dividere un commit in più commit (GitKraken, lazygit): oggi solo a mano, con *Edit*
   nell'editor del rebase.
@@ -171,6 +205,37 @@ sistemi che mancavano. I passi dettagliati sono in
   quel repository non più eseguita. Registra attività di sistema: chiedere a Matteo prima.
 - [ ] **macOS, *Discard* nel Cestino** (review 2026-11-16, W19, M16): nessun dialogo
   Automazione, anche con migliaia di file.
+- [ ] **Windows con l'antivirus aziendale** (review 2026-11-18, W6, W12): scrivere un comando nel
+  campo dell'editor di *Settings → External Tools* non ferma la UI (ricerca su un thread), e
+  riaprire *Settings* rifà le sonde; refresh completo e status su un repository grande con un file
+  aperto nell'editor, tempi contro `a5881d7` (`first_page_kept` della fase 8, un controllo del
+  file su disco per refresh della fase 4). Sul PC di sviluppo, senza quell'antivirus, la UI non si
+  ferma.
+- [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
+  file e cartelle nitide e allineate, anteprima nitida dopo un passo di zoom, *Create Pull
+  Request* alla finestra minima con un rifiuto lungo del server, tutto nello schermo (M28).
+  Provato solo con lo zoom dell'app al 120%.
+- [ ] **Windows, `Shift` + rotella** su una tabella larga dell'anteprima, con un mouse vero
+  (review 2026-11-18, W14, M16): con lo `Shift` iniettato da computer-use non si muoveva nulla;
+  la rotella orizzontale fa scorrere la tabella.
+- [ ] **Windows, `Esc` in un dialogo modale sopra *Settings*** nella finestra vera (review
+  2026-11-18, W15, M37): chiude solo il dialogo. Il test e2e passa su Windows; i dialoghi modali
+  di *Settings* che si possono aprire senza rischi toccano il portachiavi vero.
+- [ ] **Windows, Gestione credenziali** (review 2026-11-18, W16): *Create Pull Request* e la
+  sezione PULL REQUESTS rispondono, anche con il portachiavi lento o bloccato. Serve un account
+  di prova: `CTRLGIT_CONFIG_DIR` non isola il portachiavi.
+- [ ] **Windows, `diff.guitool` con `--gui`** su WinMerge o Beyond Compare (review 2026-11-18,
+  W7): gli argomenti sono coperti dai test, gli strumenti non erano installati.
+- [ ] **`gh` installato e non autenticato su un host** (review 2026-11-18, M29): l'intestazione
+  delle pull request suggerisce `gh auth login` solo senza token e con un 401/403, e mostra
+  l'errore REST da solo altrimenti; lo stesso con `glab` vero.
+- [ ] **Storia a pagine, casi non provati** (review 2026-11-18, sezione 11): `Reachable` e
+  `Ancestry` contro `git merge-base --is-ancestor` su storie lette a pagine; cloni shallow o con
+  graft con il lookahead (ogni pagina legge 2 000–10 000 commit in più via `git log`); il
+  trascinamento della barra di scorrimento del grafo; reword e rebase di un commit fuori dal
+  branch di HEAD (B16) rifiutati in modo pulito.
+- [ ] **Altri casi non provati** (review 2026-11-18, sezione 11): una bomba di decodifica vera
+  nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
 
 ## 3. Limiti noti
 
@@ -216,4 +281,26 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   vista) il 15/11/2026; da solo passa in 1–8 s. Dipende dai tempi dei frame sotto carico.
 - [ ] **Test casuali nel container Linux**: test di indice, conflitti e patch falliscono a caso,
   diversi a ogni giro (anche prima delle fasi Clone/SSH/Init).
+- [ ] **Limite di tempo di `adversarial_markdown_is_read_in_bounded_time`** (review 2026-11-18,
+  fase 12): il caso "unterminated fence" colora 488 KB di Rust con syntect, 1,4 s da solo in debug
+  e 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o
+  alzare il limite per quel caso.
+- [ ] **Test e2e e la macchina** (review 2026-11-18, fase 12): `Driver::open` usa l'editor di
+  default `code`, quindi con VS Code installato la barra ha il pulsante *Editor* e va a capo a
+  800 px; due test sono stati corretti, gli altri non sono stati cercati. Su Windows
+  `CTRLGIT_CONFIG_DIR` non isola il portachiavi (Gestione credenziali).
+- [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
+  conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
+  provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit.
+- [ ] **Test della passphrase con un percorso lungo** (review 2026-11-18, fase 11):
+  `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back` fallisce
+  quando il percorso della chiave del test passa i 100 byte (ssh lo taglia nella domanda); su
+  Windows passa con `C:\Users\white\AppData\Local\Temp`, un nome utente lungo ci arriva. Una
+  cartella dal nome più corto, e una guardia che la cancella anche se fallisce.
+- [ ] **Test instabile `e2e_every_background_answer_waits_for_the_dialog_on_screen`** (review
+  2026-11-18, fase 11): fallito una volta su cinque suite, sotto carico, dopo 30 s; da solo passa
+  in 0,3 s.
+- [ ] **Avatar nei test e2e** (review 2026-11-18, fase 11): `Driver::open` usa la configurazione
+  di default, che scarica gli avatar; non verificato se una suite fa partire `curl` verso
+  Gravatar con gli indirizzi `@example.invalid` dei fixture.
 - [ ] **Copertura**: `forge.rs` è il file del core più scoperto, `app.rs` in assoluto.
