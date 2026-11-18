@@ -24,6 +24,11 @@ pub(super) struct RepoView {
     graph_top: Option<(String, f32)>,
     /// The commits the graph had loaded: as many are read again on the return.
     commit_limit: usize,
+    /// The commits selected in the graph (or the uncommitted changes), and the one clicked
+    /// last, which Shift+click extends from: selected again on the return, as other GUIs with
+    /// tabs keep them (review 2026-11-18, B17).
+    selection: HashSet<String>,
+    last_clicked: Option<String>,
     commit_message: String,
     commit_description: String,
     amend: bool,
@@ -58,6 +63,8 @@ impl Default for RepoView {
             graph_scroll_y: 0.0,
             graph_top: None,
             commit_limit: 0,
+            selection: HashSet::new(),
+            last_clicked: None,
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
@@ -88,15 +95,90 @@ impl CtrlGitApp {
     /// Keeps how the open repository looks for the return to it, with `top`, the commit at the
     /// top of its graph, then shows `next` as it was left. Runs while switching, before the
     /// new repository is read: the read depends on the filters restored here, and on the
-    /// commits to read, which it returns (0 for a repository not seen yet).
-    pub(super) fn swap_repo_view(&mut self, next: &str, top: Option<(String, f32)>) -> usize {
+    /// commits to read, which it returns (0 for a repository not seen yet), and the selection
+    /// it was left with, to give back once the switch has cleared the one of the repository
+    /// left ([`Self::restore_selection`]).
+    pub(super) fn swap_repo_view(
+        &mut self,
+        next: &str,
+        top: Option<(String, f32)>,
+    ) -> (usize, (HashSet<String>, Option<String>)) {
         let mut left = self.take_repo_view();
         left.graph_top = top;
         self.repo_views.insert(self.repo_root.clone(), left);
-        let view = self.repo_views.remove(next).unwrap_or_default();
+        let mut view = self.repo_views.remove(next).unwrap_or_default();
         let commit_limit = view.commit_limit;
+        let selection = (
+            std::mem::take(&mut view.selection),
+            view.last_clicked.take(),
+        );
         self.put_repo_view(view);
-        commit_limit
+        (commit_limit, selection)
+    }
+
+    /// Selects again what was selected when the repository was left, without moving the graph:
+    /// one commit's details are read at once; the uncommitted changes are listed; several
+    /// commits, which are shown from their rows, and whether any of them went meanwhile wait
+    /// for the repository's state ([`Self::settle_restored_selection`]).
+    pub(super) fn restore_selection(
+        &mut self,
+        (selection, last_clicked): (HashSet<String>, Option<String>),
+    ) {
+        if selection.is_empty() {
+            return;
+        }
+        self.selected_hashes = selection;
+        self.graph_state.last_clicked_hash = last_clicked;
+        self.restored_selection_pending = true;
+        if self.selected_hashes.len() == 1 {
+            let hash = self
+                .selected_hashes
+                .iter()
+                .next()
+                .cloned()
+                .unwrap_or_default();
+            if hash == "WORKTREE" {
+                self.inspector_state.is_working_tree = true;
+            } else {
+                self.load_commit_detail_view(&hash);
+            }
+        }
+    }
+
+    /// The selection given back on the return, once the repository's state is in: what is
+    /// gone from it is dropped (a commit not in the rows when every commit is loaded, a stash
+    /// dropped, the changes committed meanwhile), and several commits are shown together.
+    /// A commit past the rows loaded stays selected, as it does on a refresh.
+    pub(super) fn settle_restored_selection(&mut self) {
+        if !std::mem::take(&mut self.restored_selection_pending) {
+            return;
+        }
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let before = self.selected_hashes.len();
+        let stashes: HashSet<&str> = repo.stashes.iter().map(|s| s.hash.as_str()).collect();
+        // The rows are looked through only for a commit that may be gone.
+        let rows: HashSet<&str> = if self
+            .selected_hashes
+            .iter()
+            .any(|hash| hash != "WORKTREE" && !stashes.contains(hash.as_str()))
+        {
+            repo.rows.iter().map(|row| row.hash.as_str()).collect()
+        } else {
+            HashSet::new()
+        };
+        let changes = repo.changes > 0 || repo.operation.is_some();
+        self.selected_hashes.retain(|hash| match hash.as_str() {
+            "WORKTREE" => changes,
+            hash => stashes.contains(hash) || rows.contains(hash) || repo.has_more,
+        });
+        if self.selected_hashes.len() != before || self.selected_hashes.len() > 1 {
+            if self.selected_hashes.is_empty() {
+                self.graph_state.last_clicked_hash = None;
+            }
+            self.update_commit_selection_details();
+        }
     }
 
     fn take_repo_view(&mut self) -> RepoView {
@@ -117,6 +199,8 @@ impl CtrlGitApp {
             graph_scroll_y: self.graph_state.current_scroll_y,
             graph_top: None,
             commit_limit: self.commit_limit,
+            selection: std::mem::take(&mut self.selected_hashes),
+            last_clicked: self.graph_state.last_clicked_hash.take(),
             commit_message: std::mem::take(&mut inspector.commit_message),
             commit_description: std::mem::take(&mut inspector.commit_description),
             amend: inspector.amend,

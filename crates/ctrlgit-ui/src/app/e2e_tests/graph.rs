@@ -3510,3 +3510,55 @@ fn e2e_the_menu_of_a_deep_row_knows_whether_it_is_on_head() {
         }
     );
 }
+
+/// Review 2026-11-18, B17: switching to another repository and back, scrolled past the first
+/// 1 000 rows with a commit selected: the same commit at the top, the rows git log, and the
+/// commit still selected with its details, as GUIs with tabs keep it (Matteo's choice). The
+/// switch cleared the selection, which `RepoView` did not keep.
+#[test]
+fn e2e_back_on_a_repository_deep_in_its_history_the_same_commit_is_selected() {
+    run_isolated!(
+        "e2e_back_on_a_repository_deep_in_its_history_the_same_commit_is_selected",
+        |area| {
+            let repo = line_repo(area, 4000, &[]);
+            let other_area = area.join("b");
+            fs::create_dir_all(&other_area).unwrap();
+            let other = fixture_repo(&other_area);
+            let mut d = Driver::open_with_config(&repo, config_with(1000));
+            d.run_until("settled", settled);
+            let expected = git_log_rows(&repo, &[]);
+            let target = expected[1700].0.clone();
+            let at = scroll_to_row(&mut d, &target);
+            d.click(at);
+            wait_detail(&mut d, &target);
+            d.run_until("settled", settled);
+            d.settle_until_still();
+            let top = d.app.graph_state.current_scroll_y;
+            let canonical = |p: &Path| canonical_path(p).unwrap().to_string_lossy().into_owned();
+            d.app.open_repository(canonical(&other));
+            d.run_until("other", |app| {
+                app.repo_root == canonical(&other) && app.repo_state.is_some()
+            });
+            d.settle_until_still();
+            d.app.open_repository(canonical(&repo));
+            d.run_until("back", |app| {
+                app.repo_root == canonical(&repo) && settled(app)
+            });
+            d.settle_until_still();
+            assert_prefix_of_git(&d, &expected, "back");
+            assert_eq!(d.app.graph_state.current_scroll_y, top, "the same place");
+            assert!(
+                d.commit_row(&target[..7], &subject_of(&d, &target))
+                    .is_some(),
+                "the commit selected is in view again"
+            );
+            // What a tab in other GUIs keeps too: the selection and its details.
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([target.clone()]),
+                "the selection left there"
+            );
+            wait_detail(&mut d, &target);
+        }
+    );
+}

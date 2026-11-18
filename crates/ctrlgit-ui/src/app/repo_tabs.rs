@@ -621,6 +621,7 @@ impl CtrlGitApp {
             }
         }
         let mut commit_limit = initial_limit;
+        let mut selection = (HashSet::new(), None);
         if path != self.repo_root {
             // A confirmation asked about the repository left would act on this one.
             if matches!(
@@ -631,7 +632,7 @@ impl CtrlGitApp {
             }
             // A dialog a read of the repository left was going to open is for that one.
             self.pending_modal = None;
-            commit_limit = self.swap_repo_view(&path, top);
+            (commit_limit, selection) = self.swap_repo_view(&path, top);
             // What the in-process reads keep of the repository left (open handles with up to
             // 96 MB of caches each, cached diffs): nothing shows it any more.
             if !self.repo_root.is_empty() {
@@ -705,6 +706,9 @@ impl CtrlGitApp {
         self.commit_limit = commit_limit.max(initial_limit);
         // The commit left at the top is looked for one page past them, no further.
         self.graph_state.pending_top_rows = self.commit_limit + MORE_COMMITS_PAGE;
+        // What was selected there, as it was left.
+        self.restored_selection_pending = false;
+        self.restore_selection(selection);
 
         // Invalidate previous in-flight refreshes
         self.refresh_epoch += 1;
@@ -731,6 +735,8 @@ impl CtrlGitApp {
             let detected_forge =
                 ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
             self.repo_state = Some(natural_order(cached.state));
+            // The selection given back shows with it; the refresh then follows what moved.
+            self.settle_restored_selection();
             self.refresh_cursor = Some(cached.cursor);
             self.is_refreshing = false;
             self.sidebar_state.forge_provider = detected_forge;

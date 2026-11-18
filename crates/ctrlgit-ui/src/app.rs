@@ -555,6 +555,9 @@ pub struct CtrlGitApp {
     pub commit_limit: usize,
     pub config: CtrlGitConfig,
     pub selected_hashes: HashSet<String>,
+    /// The selection a repository had when it was left, given back on the return: its
+    /// details (and what of it is gone) are settled when the first state of it arrives.
+    pub(crate) restored_selection_pending: bool,
     pub commit_detail: Option<CommitDetail>,
     pub multi_commit_detail: Option<MultiCommitDetail>,
 
@@ -1197,6 +1200,7 @@ impl CtrlGitApp {
             commit_limit: limit,
             config,
             selected_hashes: HashSet::new(),
+            restored_selection_pending: false,
             commit_detail: None,
             multi_commit_detail: None,
 

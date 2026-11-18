@@ -684,6 +684,7 @@ impl CtrlGitApp {
                 // The rows replaced are freed on a thread: up to 90 ms on 280 000 rows.
                 let replaced = self.repo_state.replace(natural_order(new_state));
                 crate::worker::free_on_thread(replaced);
+                self.settle_restored_selection();
                 // The remotes just read and the settings in memory: what the pull requests
                 // miss without an account.
                 self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();

@@ -146,6 +146,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - ***Edit commit message...* and *Interactive rebase from here...* are offered only for commits
   of the checked-out branch**, also far down a long history, where they were offered for any
   commit and then refused.
+- **Coming back to a repository keeps what was selected in its graph**, with its details, as
+  it keeps where the graph was scrolled; the selection was lost at each switch.
 - **Selecting a commit that changes thousands of files no longer stutters**: its files are laid
   out as a tree where they are read, not on the frame they arrive.
 - **A repository's settings can no longer run a command through a push or the diff tool.** A
