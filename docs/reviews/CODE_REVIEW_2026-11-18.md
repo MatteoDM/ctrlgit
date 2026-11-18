@@ -207,6 +207,7 @@ perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, 
 | M35 | Le righe di *Locally Ignored Files* non sono virtualizzate | `inspector/mod.rs:2280-2340` | Riprodotto |
 | M36 | `Ctrl+Z` nel messaggio di commit del repository B riporta il messaggio scritto in A (passata avversaria) | `inspector/panel_kit.rs:118`, `:141`, `app/repo_view.rs:108-196` | Riprodotto, ricontrollato |
 | M37 | `Esc` in un dialogo aperto sopra Settings chiude Settings e lascia il dialogo (passata avversaria) | `app/shortcuts.rs:425-430` | Riprodotto, ricontrollato |
+| M39 | Azure DevOps: con un template per il branch di destinazione (`pull_request_template/branches/<base>.md`) il `pull_request_template.md` di `.azuredevops/` sparisce dai template di *Create Pull Request* (segnalato da Matteo dopo la review) | `forge/proposal.rs:500-510` | Riprodotto |
 | M38 | *Show History of Selected Lines* nella diff della *File History* è offerta e non fa nulla; dalla palette dice "Select lines…" con le righe selezionate (segnalato da Matteo dopo la review) | `inspector/history_view.rs:563`, `app/line_history.rs:37` | Riprodotto |
 
 ### Bassi
@@ -239,7 +240,7 @@ perché sono i *vicini* di un punto corretto dalla terza review. Dove è così, 
 | B24 | La correzione di M38 (terza review) non copre le altre risposte in background che aprono un dialogo: *Reword Commit* sostituisce il dialogo aperto nel frattempo (passata avversaria) | `app.rs:2562-2599`, `:2641`, `app/restore_file.rs:67` | Riprodotto |
 
 Più i 18 punti della documentazione (sezione 10: 1 medio, 17 bassi). In tutto: 2 critici, 13
-alti, 38 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
+alti, 39 medi, 24 bassi, e 8 verifiche da fare su Windows (sezione 13).
 
 ## 3. Critici e alti, nel dettaglio
 
@@ -678,6 +679,30 @@ Per ognuno: la correzione e il test che lo riproduce (file in `docs/reviews/CODE
   la voce non va offerta lì. Test `e2e_the_history_of_lines_selected_in_a_file_history_s_diff`
   (`flows_history.rs`): `left: None, right: Some((2, 2))`, stato "Repository refreshed".
 
+**Create Pull Request**
+
+- **M39** (segnalato da Matteo il 2026-11-18, dopo la review: in un repository con
+  `.azuredevops/` il primo Markdown della cartella non è visto come template, quelli annidati
+  sì). Riprodotto con cinque disposizioni (`flows_azure_templates_core.rs`): il default
+  `.azuredevops/pull_request_template.md` (anche scritto in maiuscolo) è trovato e usato, con o
+  senza altri template in `pull_request_template/`, e anche con un template per un altro branch.
+  Sparisce in un caso solo: quando c'è un template per il branch di destinazione
+  (`pull_request_template/branches/main.md` puntando a `main`). `find_templates` mette quello in
+  testa ai candidati per il default e tiene solo il primo (`defaults.insert(0, …)`, poi
+  `defaults.first()`): il `pull_request_template.md` non è più né il default né tra gli altri.
+  Che il template del branch parta per primo è giusto (Azure DevOps fa così); che il default
+  non si possa più scegliere no, anche se nemmeno il menu *Add a template* di Azure DevOps lo
+  elenca (mostra solo la cartella `pull_request_template/`): il punto è lato CtrlGit, ma in un
+  repository così anche Azure DevOps userebbe il template del branch.
+  Da controllare sul repository di Matteo, se non ha un `branches/<base>.md`: CtrlGit legge i
+  template dal branch di destinazione com'è in locale (`origin/<base>` o `<base>`), Azure DevOps
+  dal branch di default sul server; un template aggiunto solo sul branch della pull request, o
+  arrivato sul server dopo l'ultimo fetch, non si vede (`git ls-tree -r --name-only
+  <base> .azuredevops` dice cosa legge CtrlGit).
+  Correzione: tenere il default tra i template offerti dopo quello del branch; e nella finestra
+  dire da dove vengono i template (il tooltip del campo: "from `<base>`"). Test
+  `azure_devops_lists_its_default_template_beside_the_target_branch_s`.
+
 **Sidebar, dialoghi, impostazioni**
 
 - **M26**: rifiutare un nome già usato da un'altra categoria (senza spazi ai bordi e senza
@@ -821,6 +846,7 @@ test del suo punto come test di regressione.
 | `flows_flowa.rs` … `flows_flowe.rs` | percorsi dell'utente A–E | 79 | 34 |
 | `flows_adv.rs` | passata avversaria | 7 | 6 |
 | `flows_history.rs` | M38, segnalato da Matteo dopo la review | 1 | 1 |
+| `flows_azure_templates_core.rs` | M39, segnalato da Matteo dopo la review (core) | 1 + 1 sonda | 1 |
 
 I file del core avevano lo stesso nome di quelli della UI (`flows_<nome>.rs` in
 `crates/ctrlgit-core/tests/`): spostandoli hanno preso il suffisso `_core`. Per rilanciarne uno:
@@ -1017,7 +1043,7 @@ Nessuna correzione prima della risposta di Matteo.
 | 7 | M9, M11, M33, M38, B16, B18 (B17 se Matteo lo vuole) | **Grafo e storia dei file**: `pending_top` che si ferma, selezione profonda, corsie fuori dalla colonna, voci di riscrittura, costi all'arrivo di un dettaglio; *Show History of Selected Lines* nella *File History* | da fare |
 | 8 | M31, M32, M35 | **Prestazioni**: lookahead senza decodifica (o righe riusate), icone in una sola mesh, *Locally Ignored Files* virtualizzata; numeri prima e dopo nel commit | da fare |
 | 9 | M12, M13, M15, M16, M17, B19, B23 | **Anteprima Markdown, uso**: risposta in ritardo, *Preview* al primo click, colori del tema e zoom, tabelle larghe, tastiera, pulsante *Copy* | da fare |
-| 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | da fare |
+| 10 | M8, M22, M23, M25, M26, M27, M28, M29, M37, M39, B7, B8, B13, B14, B15, B24 | **Sidebar, dialoghi, ricerca, AI**: `Esc` sopra Settings, template di Azure DevOps in *Create Pull Request*, dialoghi aperti da risposte in ritardo, categorie con lo stesso nome, clip delle intestazioni, *Create Pull Request* a zoom alto, errori delle pull request, copia in Compare, ricerca con i tab, AI spenta a richiesta in corso | da fare |
 | 11 | B2, B20, B21, B22, D1–D18 | **Test, benchmark e documentazione**: test senza CLI vere e senza residui in `/tmp`, benchmark senza rete, `Driver::exercise_window` che controlla i bordi dello schermo, i 18 punti della sezione 10 | da fare |
 | 12 | sezione 13 | **Verifiche su Windows**, alla fine, come nella terza review | da fare |
 
