@@ -12,6 +12,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Fixed
+- The file and folder icons by type were missing everywhere on a system with a Nerd Font
+  installed (Omarchy and many Linux and terminal setups): the font's own icons took their place
+  and the rows showed none.
+
 ## [0.23.0] - 2026-11-19
 
 ### Added

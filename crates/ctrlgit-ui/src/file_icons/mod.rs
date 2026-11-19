@@ -5,7 +5,7 @@
 //! names, extensions and folder names: `scripts/material_icons.py` writes both (`table.rs`).
 //!
 //! An icon is a glyph of the font atlas, the texture all text is drawn from: a character of the
-//! Supplementary Private Use Area that no font has, which egui asks [`rasterizer`] to draw (with
+//! Supplementary Private Use Area-B that no font has, which egui asks [`rasterizer`] to draw (with
 //! `resvg`, once per icon and pixel size, again after egui empties the atlas). A row's icon is
 //! then drawn in the same mesh as its text and background: an icon in a texture of its own made
 //! epaint start a new mesh before it and after it, two more draw calls for every row with an icon
@@ -45,9 +45,12 @@ impl Icon {
     }
 }
 
-/// Where the icons' characters start: the Supplementary Private Use Area-A, which no font fills
-/// (the icon font's glyphs are in the Basic Multilingual Plane's).
-const GLYPH_BASE: u32 = 0xF_0000;
+/// Where the icons' characters start: the Supplementary Private Use Area-B (plane 16), which no
+/// font in common use fills. Not plane 15: the Nerd Fonts put their Material Design icons at
+/// U+F0001-U+F1AF0, eframe falls back to the system fonts, and a font that has the character
+/// keeps the fallback [`rasterizer`] from being asked (no icons on a Linux with a Nerd Font).
+/// The icon font's glyphs are in the Basic Multilingual Plane's area.
+const GLYPH_BASE: u32 = 0x10_0000;
 
 /// How many icons are embedded.
 pub fn count() -> usize {
@@ -411,6 +414,118 @@ mod tests {
     fn a_list_of_icons_and_names_is_one_mesh_and_each_icon_its_picture() {
         let ctx = egui::Context::default();
         crate::icons::install_icon_font(&ctx);
+        assert_each_row_shows_its_picture(&ctx);
+    }
+
+    /// The Nerd Fonts (Omarchy's JetBrainsMono Nerd Font, a common terminal font) fill
+    /// U+F0001-U+F1AF0 of the Supplementary Private Use Area-A with Material Design icons, and
+    /// eframe falls back to the system fonts: with the icons' characters there, the fallback
+    /// rasterizer was never asked and every row showed no icon at all.
+    #[test]
+    fn a_system_font_filling_the_nerd_fonts_icon_range_does_not_hide_the_icons() {
+        let ctx = egui::Context::default();
+        crate::icons::install_icon_font(&ctx);
+        let nerd = font_covering(0xF_0001, 0xF_1AF0);
+        ctx.add_font_provider(std::sync::Arc::new(
+            move |request: &egui::epaint::text::FallbackRequest<'_>| {
+                let c = u32::from(request.cluster.chars().next()?);
+                (0xF_0001..=0xF_1AF0).contains(&c).then(|| {
+                    egui::epaint::text::FontInsert::new(
+                        "nerd",
+                        egui::FontData::from_owned(nerd.clone()),
+                        vec![],
+                    )
+                })
+            },
+        ));
+        assert_each_row_shows_its_picture(&ctx);
+        // Not by chance: the stand-in font is the one a character of its range comes from.
+        let discovered = ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(
+                "\u{F0100}".to_owned(),
+                FontId::proportional(16.0),
+                Color32::WHITE,
+            );
+            fonts
+                .discovered_fonts()
+                .iter()
+                .any(|font| font.name == "nerd")
+        });
+        assert!(discovered, "the stand-in for the Nerd Font is used");
+    }
+
+    /// A TrueType font whose characters `first..=last` all have a glyph (an empty one), like a
+    /// system font that fills a range of the Private Use Area.
+    fn font_covering(first: u32, last: u32) -> Vec<u8> {
+        let glyphs = u16::try_from(last - first + 2).expect("a range a font can hold");
+        let be16 = |v: u16| v.to_be_bytes().to_vec();
+        let be32 = |v: u32| v.to_be_bytes().to_vec();
+        let mut cmap = [be16(0), be16(1), be16(3), be16(10), be32(12)].concat();
+        cmap.extend([be16(12), be16(0), be32(28), be32(0), be32(1)].concat());
+        cmap.extend([be32(first), be32(last), be32(1)].concat());
+        let mut head = [
+            be32(0x0001_0000),
+            be32(0x0001_0000),
+            be32(0),
+            be32(0x5F0F_3CF5),
+        ]
+        .concat();
+        head.extend([be16(0), be16(1000)].concat());
+        head.extend([0; 16]);
+        head.extend([be16(0), be16(0), be16(1000), be16(1000), be16(0), be16(8)].concat());
+        head.extend([be16(2), be16(0), be16(0)].concat());
+        let mut hhea = [
+            be32(0x0001_0000),
+            be16(800),
+            be16((-200i16) as u16),
+            be16(0),
+        ]
+        .concat();
+        hhea.extend(
+            [
+                be16(1000),
+                be16(0),
+                be16(0),
+                be16(1000),
+                be16(1),
+                be16(0),
+                be16(0),
+            ]
+            .concat(),
+        );
+        hhea.extend([0; 10]);
+        hhea.extend(be16(1));
+        let mut hmtx = [be16(1000), be16(0)].concat();
+        hmtx.extend(vec![0; 2 * usize::from(glyphs - 1)]);
+        let loca = vec![0; 2 * (usize::from(glyphs) + 1)];
+        let mut maxp = [be32(0x0001_0000), be16(glyphs)].concat();
+        maxp.extend([0; 26]);
+        let tables: [(&[u8; 4], Vec<u8>); 7] = [
+            (b"cmap", cmap),
+            (b"glyf", vec![0; 4]),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+        ];
+        let mut font = [be32(0x0001_0000), be16(7), be16(64), be16(2), be16(48)].concat();
+        let mut offset = 12 + 16 * tables.len();
+        let mut data = Vec::new();
+        for (tag, table) in &tables {
+            font.extend(tag.as_slice());
+            font.extend([be32(0), be32(offset as u32), be32(table.len() as u32)].concat());
+            data.extend(table);
+            data.resize(data.len().next_multiple_of(4), 0);
+            offset = 12 + 16 * tables.len() + data.len();
+        }
+        font.extend(data);
+        font
+    }
+
+    /// Draws rows with icons twice (the rasterizer takes over from the next frame) at 1x, 1.5x
+    /// and 2x, and checks they are one mesh and each row's icon is its picture.
+    fn assert_each_row_shows_its_picture(ctx: &egui::Context) {
         let icons = [
             for_file("main.rs"),
             for_file("Cargo.toml"),
@@ -418,10 +533,9 @@ mod tests {
             for_file("README.md"),
             for_file("main.rs"),
         ];
-        // The rasterizer takes over from the next frame.
-        draw_rows(&ctx, 1.0, &icons);
+        draw_rows(ctx, 1.0, &icons);
         for ppp in [1.0, 1.5, 2.0] {
-            let primitives = draw_rows(&ctx, ppp, &icons);
+            let primitives = draw_rows(ctx, ppp, &icons);
             assert_eq!(primitives.len(), 1, "one mesh at {ppp}x");
             let egui::epaint::Primitive::Mesh(mesh) = &primitives[0].primitive else {
                 panic!("a mesh");
