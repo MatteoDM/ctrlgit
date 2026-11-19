@@ -722,22 +722,46 @@ mod tests {
                 .collect();
             let head = format!("h{}", rng.below(30));
             let cases = [
-                ("plain", None, false, false, false),
-                ("working tree", Some(head.as_str()), true, false, false),
+                ("plain", None, false, false, false, false),
+                (
+                    "working tree",
+                    Some(head.as_str()),
+                    true,
+                    false,
+                    false,
+                    false,
+                ),
                 (
                     "working tree waiting for HEAD",
                     Some("h999999"),
                     true,
                     false,
                     false,
+                    false,
                 ),
-                ("path", Some(head.as_str()), true, true, false),
-                ("first parent", Some(head.as_str()), true, false, true),
+                ("path", Some(head.as_str()), true, true, false, false),
+                (
+                    "first parent",
+                    Some(head.as_str()),
+                    true,
+                    false,
+                    true,
+                    false,
+                ),
+                (
+                    "search results",
+                    Some(head.as_str()),
+                    true,
+                    false,
+                    false,
+                    true,
+                ),
             ];
-            for (what, head, wip, path_filtered, first_parent) in cases {
+            for (what, head, wip, path_filtered, first_parent, search_results) in cases {
                 let options = LaneOptions {
                     path_filtered,
                     first_parent,
+                    search_results,
                 };
                 let (_, layouts) =
                     GraphLanes::lay_out_with_options(&rows, head, wip, &stashes, options);
@@ -757,8 +781,11 @@ mod tests {
                             + (l.top.len() + l.bottom.len()) * std::mem::size_of::<GraphLine>()
                     })
                     .sum();
+                // Rows without lines (the dots of search results) leave little to compact:
+                // kept smaller all the same.
+                let ratio = if search_results { 1 } else { 3 };
                 assert!(
-                    store.heap_bytes() * 3 < whole,
+                    store.heap_bytes() * ratio < whole,
                     "{what}: {} bytes kept for {whole} laid out",
                     store.heap_bytes()
                 );

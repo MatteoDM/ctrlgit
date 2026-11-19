@@ -33,6 +33,10 @@ pub struct GraphLayout {
     /// The rows follow only first parents (`git log --first-parent`): a merge's other parents
     /// are not among them, so no line goes to them (the merge is still drawn as one).
     pub first_parent: bool,
+    /// The rows are the commits a search found, not the commits between them: each is a dot in
+    /// the first lane, with no line to its parents. Those are rarely among the rows, and a lane
+    /// waiting for each of them would stay open to the bottom of the graph, one more per row.
+    pub dots_only: bool,
 }
 
 /// How the rows given to [`GraphLanes`] were read.
@@ -42,6 +46,8 @@ pub struct LaneOptions {
     pub path_filtered: bool,
     /// `--first-parent`: see [`GraphLayout::first_parent`].
     pub first_parent: bool,
+    /// The commits a search found: see [`GraphLayout::dots_only`].
+    pub search_results: bool,
 }
 
 impl Default for GraphLayout {
@@ -64,6 +70,7 @@ impl GraphLayout {
             next_color: 0,
             is_path_filtered,
             first_parent: false,
+            dots_only: false,
         }
     }
 
@@ -129,8 +136,9 @@ impl GraphLayout {
         }
         self.lanes[col] = None;
 
-        // Process parents
-        for (index, parent) in parents.iter().enumerate() {
+        // Process parents (none drawn between the commits a search found)
+        let linked = if self.dots_only { &[][..] } else { parents };
+        for (index, parent) in linked.iter().enumerate() {
             if (is_stash || self.first_parent) && index > 0 {
                 // Stash commits branch solely off their base commit (parent 0); a first-parent
                 // history never walks the other parents.
@@ -188,7 +196,8 @@ impl GraphLayout {
     /// the lane it continues, through every row until HEAD.
     pub fn next_working_tree(&mut self, parents: &[String]) -> GraphRowLayout {
         let mut layout = self.next("WORKTREE", parents, false);
-        if !parents.is_empty() {
+        // Among the commits a search found, the working tree's row is a dot of its own too.
+        if !parents.is_empty() && !self.dots_only {
             self.wip_lanes[layout.col] = true;
             for line in &mut layout.bottom {
                 line.is_dashed = true;
@@ -215,7 +224,10 @@ impl GraphLayout {
                 idx
             }
         };
-        self.next_color += 1;
+        // The commits a search found are drawn as one line's dots, in one colour.
+        if !self.dots_only {
+            self.next_color += 1;
+        }
         lane
     }
 }
@@ -261,7 +273,7 @@ impl GraphLanes {
     ) -> (Self, Vec<GraphRowLayout>) {
         let options = LaneOptions {
             path_filtered: is_path_filtered,
-            first_parent: false,
+            ..LaneOptions::default()
         };
         Self::lay_out_with_options(rows, head, has_wip, stash_hashes, options)
     }
@@ -294,6 +306,7 @@ impl GraphLanes {
     ) -> Self {
         let mut layout = GraphLayout::with_options(options.path_filtered);
         layout.first_parent = options.first_parent;
+        layout.dots_only = options.search_results;
         let mut lanes = Self {
             layout,
             wip_waits_for: None,
@@ -599,8 +612,8 @@ mod tests {
         // `git log --first-parent`: the merge m lists f1 as its second parent, never walked.
         let rows = vec![row("m", &["b", "f1"]), row("b", &["a"]), row("a", &[])];
         let options = LaneOptions {
-            path_filtered: false,
             first_parent: true,
+            ..LaneOptions::default()
         };
         let (_lanes, layouts) =
             GraphLanes::lay_out_with_options(&rows, None, false, &HashSet::new(), options);
@@ -618,5 +631,53 @@ mod tests {
             LaneOptions::default(),
         );
         assert_eq!(max_lane_count(&layouts), 2);
+    }
+
+    #[test]
+    fn the_commits_a_search_found_are_dots_in_one_lane_without_lines() {
+        // Their parents are not among them (a cherry-pick and its source, a merge, commits of
+        // other branches): no lane waits for any of them.
+        let rows = vec![
+            row("p2", &["x2"]),
+            row("p1", &["x1"]),
+            row("m", &["x3", "x4"]),
+            row("c2", &["c1"]),
+            row("c1", &[]),
+        ];
+        let options = LaneOptions {
+            search_results: true,
+            ..LaneOptions::default()
+        };
+        for has_wip in [false, true] {
+            let (_lanes, layouts) = GraphLanes::lay_out_with_options(
+                &rows,
+                Some("p1"),
+                has_wip,
+                &HashSet::new(),
+                options,
+            );
+            assert_eq!(layouts.len(), rows.len() + usize::from(has_wip));
+            assert_eq!(max_lane_count(&layouts), 1, "wip {has_wip}: {layouts:?}");
+            for layout in &layouts {
+                assert_eq!((layout.col, layout.color), (0, 0), "{layout:?}");
+                assert!(
+                    layout.top.is_empty() && layout.bottom.is_empty(),
+                    "{layout:?}"
+                );
+            }
+            // A merge is still drawn as one.
+            let merge = usize::from(has_wip) + 2;
+            assert!(layouts[merge].is_merge);
+        }
+
+        // Without the option, each of them opens a lane that stays open to the bottom.
+        let (_lanes, layouts) = GraphLanes::lay_out_with_options(
+            &rows,
+            None,
+            false,
+            &HashSet::new(),
+            LaneOptions::default(),
+        );
+        assert!(max_lane_count(&layouts) > 3);
     }
 }

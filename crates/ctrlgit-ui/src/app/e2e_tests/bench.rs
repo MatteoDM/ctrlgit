@@ -426,6 +426,7 @@ fn bench_graph_navigation() {
         crate::graph::lanes::LaneOptions {
             path_filtered: matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. })),
             first_parent: repo.first_parent,
+            search_results: crate::graph::full_layout::search_results(repo),
         },
         |layout| {
             if windows.iter().any(|w| (*w..*w + 40).contains(&index)) {

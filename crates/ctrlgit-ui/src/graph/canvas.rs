@@ -1500,6 +1500,9 @@ pub struct GraphCanvasState {
     pub last_filter_path: Option<String>,
     /// The rows laid out were read with `--first-parent` ([`RepoState::first_parent`]).
     pub last_first_parent: bool,
+    /// The rows laid out were the commits a search found
+    /// ([`crate::graph::full_layout::search_results`]).
+    pub last_search_results: bool,
     /// Signatures of the commits checked so far, by hash, for `signatures_root`.
     pub signatures: HashMap<String, ctrlgit_core::types::SignatureStatus>,
     pub signatures_root: String,
@@ -1612,6 +1615,7 @@ impl Default for GraphCanvasState {
             last_has_wip: false,
             last_filter_path: None,
             last_first_parent: false,
+            last_search_results: false,
             signatures: HashMap::new(),
             signatures_root: String::new(),
             signatures_wanted: Vec::new(),
@@ -1711,6 +1715,7 @@ impl GraphCanvasState {
         self.last_has_wip = false;
         self.last_filter_path = None;
         self.last_first_parent = false;
+        self.last_search_results = false;
         self.last_refs_hash = 0;
         self.detached_head = None;
         self.branches_by_hash.clear();
@@ -1822,12 +1827,14 @@ impl GraphCanvasState {
         let head_hash = repo.head.as_deref().unwrap_or("");
         let filter_path = crate::graph::full_layout::filter_path(repo);
         let has_wip = crate::graph::full_layout::has_wip(repo);
+        let search_results = crate::graph::full_layout::search_results(repo);
         let same_top = self.last_repo_root == repo.root
             && self.last_head == head_hash
             && self.last_first_hash == first_hash
             && self.last_has_wip == has_wip
             && self.last_filter_path == filter_path
-            && self.last_first_parent == repo.first_parent;
+            && self.last_first_parent == repo.first_parent
+            && self.last_search_results == search_results;
         if !same_top || self.last_rows_len != repo.rows.len() {
             // Taken now, used or not: a layout ahead is for the first layout of its state, a
             // page ahead for the rows that come with it.
@@ -1915,6 +1922,7 @@ impl GraphCanvasState {
             self.last_has_wip = has_wip;
             self.last_filter_path = filter_path;
             self.last_first_parent = repo.first_parent;
+            self.last_search_results = search_results;
         }
 
         // Fast fingerprint over all references to immediately detect new, renamed, or checked-out branches/tags

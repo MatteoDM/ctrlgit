@@ -33,6 +33,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   font the SVG names.
 - A large image fitted to the Markdown preview or to the Image Diff Viewer is drawn smooth: its
   thin lines and small text came out jagged once shrunk to half its size or less.
+- The graph filtered by a search (the funnel button of Ctrl+F) draws the commits it found as
+  dots in one column, with no lines between them. It drew a line from each commit down to its
+  parent, which is rarely among the commits found, so every row opened a lane of its own that
+  stayed open to the bottom: a widening staircase of parallel branches that did not exist.
 
 ## [0.23.0] - 2026-11-18
 

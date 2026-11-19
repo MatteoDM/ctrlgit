@@ -30,6 +30,8 @@ pub struct LayoutInputs {
     /// The history of this path ([`Filter::Path`]): every line dashed.
     pub filter_path: Option<String>,
     pub first_parent: bool,
+    /// The rows are the commits a search found ([`search_results`]).
+    pub search_results: bool,
     /// The stashes drawn, the muted ones left out.
     pub stash_hashes: HashSet<String>,
     /// Which rows: where their buffer is (moving a state keeps it, reading the history again
@@ -51,6 +53,7 @@ impl LayoutInputs {
             has_wip: has_wip(repo),
             filter_path: filter_path(repo),
             first_parent: repo.first_parent,
+            search_results: search_results(repo),
             stash_hashes: drawn_stashes(repo),
             rows_at: repo.rows.as_ptr() as usize,
             rows_len: repo.rows.len(),
@@ -75,6 +78,13 @@ pub fn filter_path(repo: &RepoState) -> Option<String> {
         Some(Filter::Path { path, .. }) => Some(path.clone()),
         _ => None,
     }
+}
+
+/// Whether the rows are the commits a search found ([`Filter::Message`]), without the commits
+/// between them: the graph draws them as dots, with no line between them
+/// ([`LaneOptions::search_results`]).
+pub fn search_results(repo: &RepoState) -> bool {
+    matches!(repo.filter, Some(Filter::Message { .. }))
 }
 
 /// Whether the graph has the working-tree row on top: there are changes, under the path
@@ -151,6 +161,7 @@ impl FullLayout {
             LaneOptions {
                 path_filtered: inputs.filter_path.is_some(),
                 first_parent: inputs.first_parent,
+                search_results: inputs.search_results,
             },
             |layout| {
                 max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
@@ -334,6 +345,11 @@ mod tests {
         });
         let mut first_parent = state();
         first_parent.first_parent = true;
+        let mut search = state();
+        search.filter = Some(Filter::Message {
+            query: "fix".into(),
+        });
+        search.changes = 1;
         vec![
             ("plain", state()),
             ("working-tree row", wip),
@@ -341,6 +357,7 @@ mod tests {
             ("stash muted", muted),
             ("path filter", path),
             ("first parent", first_parent),
+            ("search results", search),
         ]
     }
 

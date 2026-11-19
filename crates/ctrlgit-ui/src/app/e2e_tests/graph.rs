@@ -723,6 +723,16 @@ fn e2e_graph_search_highlights_matching_commits_and_steps_through_them() {
                         .as_ref()
                         .is_some_and(|repo| repo.rows.iter().all(|r| r.subject != "base"))
             });
+            // What it found is drawn as dots, with no line down to the parents left out.
+            d.settle();
+            let layouts = d.app.graph_state.layouts.to_vec();
+            assert!(!layouts.is_empty());
+            assert!(
+                layouts
+                    .iter()
+                    .all(|l| l.col == 0 && l.top.is_empty() && l.bottom.is_empty()),
+                "{layouts:?}"
+            );
             d.key(Key::Escape, Modifiers::NONE);
             assert!(!d.app.graph_search_open);
             d.run_until("every commit again", |app| {
