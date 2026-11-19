@@ -2,6 +2,7 @@
 //! our own code with the theme's colours ([`render`]), its links decided before anything opens
 //! ([`links`]), the repository's images read at the same revision ([`images`]).
 
+pub mod html;
 pub mod images;
 pub mod links;
 pub mod mermaid;

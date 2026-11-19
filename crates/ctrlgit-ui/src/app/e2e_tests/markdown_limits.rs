@@ -83,6 +83,61 @@ fn a_wide_svg_image_never_becomes_a_texture_wider_than_the_gpu_allows() {
     }
 }
 
+/// An SVG is drawn at the screen's density, again when it changes (a zoom, another screen), and
+/// shown as it was meanwhile: dropped while it was drawn again, it blinked to a "Loading" box
+/// and the page jumped at each step of a zoom.
+#[test]
+fn an_svg_is_drawn_again_for_a_new_density_and_shown_meanwhile() {
+    let dir = scratch("svg_density");
+    fs::write(
+        dir.join("logo.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="red"/></svg>"#,
+    )
+    .unwrap();
+    let root = dir.to_str().unwrap().to_string();
+    let source = Source {
+        root: &root,
+        rev: None,
+        path: "README.md",
+    };
+    let ctx = egui::Context::default();
+    let mut cache = ImageCache::default();
+    let texture_at =
+        |cache: &mut ImageCache, ctx: &egui::Context, every_frame: &mut dyn FnMut(&ImageState)| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut last = None;
+            while Instant::now() < deadline {
+                frame(ctx, vec2(800.0, 600.0), 8192, |ui| {
+                    let state = cache.request(ui.ctx(), &source, "logo.svg");
+                    every_frame(state);
+                    if let ImageState::Ready { texture, size } = state {
+                        last = Some((texture.size(), *size));
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(5));
+                if cache.state(&source, "logo.svg").is_some() && !cache.is_drawing("logo.svg") {
+                    break;
+                }
+            }
+            last.expect("drawn")
+        };
+    let (pixels, size) = texture_at(&mut cache, &ctx, &mut |_| {});
+    assert_eq!((pixels, size), ([100, 50], vec2(100.0, 50.0)));
+
+    ctx.set_pixels_per_point(2.0);
+    let mut blinked = false;
+    let (pixels, size) = texture_at(&mut cache, &ctx, &mut |state| {
+        blinked |= !matches!(state, ImageState::Ready { .. });
+    });
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (pixels, size),
+        ([200, 100], vec2(100.0, 50.0)),
+        "sharp, same size"
+    );
+    assert!(!blinked, "shown as it was while drawn again");
+}
+
 // Review 2026-11-18: a Mermaid diagram's texture is bounded in area (16 M pixels), not in side: a long
 // left-to-right flowchart becomes a texture wider than any GPU allows, and the app panics.
 #[test]

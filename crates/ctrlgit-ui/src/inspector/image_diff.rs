@@ -41,18 +41,66 @@ pub fn is_raster_image_path(path: &str) -> bool {
     is_image_path(path) && !is_svg_path(path)
 }
 
+/// How an image of the repository is kept on the GPU. Mipmapped: an image drawn at half its size
+/// or less (a large screenshot or graph fitted to the column) skipped texels and its thin lines
+/// and small text came out jagged.
+pub const IMAGE_TEXTURE: TextureOptions = TextureOptions {
+    mipmap_mode: Some(egui::TextureFilter::Linear),
+    ..TextureOptions::LINEAR
+};
+
 /// How every SVG of a repository is read: an `<image href>` naming a file or a URL is left out,
 /// only images inside the SVG (`data:` URLs) are drawn. usvg's default reads any path it is
 /// given (`fs::read`), so an SVG of a cloned repository would draw a file from anywhere on the
 /// disk, and on Windows a `\\host\share\x.png` connects to that host with the user's credentials.
+///
+/// Its text is drawn with the interface's fonts. usvg's default has no font at all and leaves
+/// every `<text>` out: a Graphviz graph in a README showed its nodes without a label.
 pub fn svg_options() -> resvg::usvg::Options<'static> {
+    let fonts = svg_fonts();
     resvg::usvg::Options {
         image_href_resolver: resvg::usvg::ImageHrefResolver {
             resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),
         },
+        fontdb: fonts.db.clone(),
+        font_family: fonts.family.clone(),
         ..Default::default()
     }
+}
+
+/// The fonts an SVG's text is drawn with: the interface's own, already in memory, standing for
+/// every generic family (`serif`, `monospace`, ...) and any family the SVG names. The system's
+/// fonts are not read: on Windows with an antivirus that is hundreds of file opens.
+pub struct SvgFonts {
+    pub db: std::sync::Arc<resvg::usvg::fontdb::Database>,
+    /// The family drawn when an SVG names none, or none of the fonts here.
+    pub family: String,
+}
+
+pub fn svg_fonts() -> &'static SvgFonts {
+    static FONTS: std::sync::OnceLock<SvgFonts> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
+        db.load_font_data(epaint_default_fonts::HACK_REGULAR.to_vec());
+        let family_of = |index: usize, fallback: &str| {
+            db.faces()
+                .nth(index)
+                .and_then(|face| face.families.first().map(|(name, _)| name.clone()))
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let (family, mono) = (family_of(0, "Ubuntu"), family_of(1, "Hack"));
+        db.set_sans_serif_family(family.clone());
+        db.set_serif_family(family.clone());
+        db.set_cursive_family(family.clone());
+        db.set_fantasy_family(family.clone());
+        db.set_monospace_family(mono);
+        SvgFonts {
+            db: std::sync::Arc::new(db),
+            family,
+        }
+    })
 }
 
 /// Draws an SVG into pixels at its own size, or smaller so that no side is longer than
@@ -60,12 +108,23 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
 /// a texture wider than any GPU takes (wgpu stops the app), and `100000` square asked for 40 GB
 /// (review 2026-11-18, A10).
 pub fn rasterize_svg(bytes: &[u8], max_side: u32) -> Result<ColorImage, String> {
+    rasterize_svg_at(bytes, 1.0, max_side).map(|(image, _)| image)
+}
+
+/// Draws an SVG at `scale` pixels to each of its own (the screen's pixels per point, to be
+/// sharp on a high-density screen), or smaller so that no side is longer than `max_side`; with
+/// the size it declares, in its own pixels.
+pub fn rasterize_svg_at(
+    bytes: &[u8],
+    scale: f32,
+    max_side: u32,
+) -> Result<(ColorImage, [f32; 2]), String> {
     let tree = resvg::usvg::Tree::from_data(bytes, &svg_options()).map_err(|e| e.to_string())?;
     let size = tree.size();
     let (width, height) = (size.width().max(1.0), size.height().max(1.0));
     let scale = (max_side as f32 / width)
         .min(max_side as f32 / height)
-        .min(1.0);
+        .min(scale.max(0.1));
     let pixels = |side: f32| ((side * scale).ceil() as u32).clamp(1, max_side);
     let (w, h) = (pixels(width), pixels(height));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
@@ -75,9 +134,9 @@ pub fn rasterize_svg(bytes: &[u8], max_side: u32) -> Result<ColorImage, String> 
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    Ok(ColorImage::from_rgba_premultiplied(
-        [w as usize, h as usize],
-        pixmap.data(),
+    Ok((
+        ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixmap.data()),
+        [width, height],
     ))
 }
 
@@ -214,7 +273,7 @@ impl ImagePreview {
                     width: decoded.width,
                     height: decoded.height,
                     byte_size: decoded.byte_size,
-                    texture: ctx.load_texture(name, decoded.image, TextureOptions::LINEAR),
+                    texture: ctx.load_texture(name, decoded.image, IMAGE_TEXTURE),
                 })
             })
         };
@@ -312,7 +371,7 @@ fn upload(ctx: &egui::Context, name: &str, decoded: Decoded) -> Option<Result<Im
                 width: size[0],
                 height: size[1],
                 byte_size,
-                texture: ctx.load_texture(name, color_img, TextureOptions::LINEAR),
+                texture: ctx.load_texture(name, color_img, IMAGE_TEXTURE),
             }
         })
     })
@@ -1088,12 +1147,13 @@ mod tests {
         let read_by_default =
             egui_extras::image::load_svg_bytes(svg.as_bytes(), &Default::default()).unwrap();
         let shown = decode_image(svg.as_bytes(), true).unwrap();
-        let in_markdown = crate::markdown::images::decode_for_tests("logo.svg", svg.as_bytes());
+        let in_markdown =
+            crate::markdown::images::decode_for_tests("logo.svg", svg.as_bytes(), 1.0);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(red(&read_by_default) > 0, "usvg's default reads the file");
         assert_eq!(red(&shown), 0, "the image diff drew the file outside");
         assert_eq!(
-            red(&in_markdown.unwrap()),
+            red(&in_markdown.unwrap().0),
             0,
             "the Markdown preview drew the file outside"
         );
@@ -1204,6 +1264,24 @@ mod tests {
         let img = decode_image(svg, true).expect("should decode valid svg");
         assert_eq!(img.size[0], 20);
         assert_eq!(img.size[1], 20);
+    }
+
+    /// A Graphviz graph (gimp's `devel-docs/README.md`) names `Times,serif`, a code listing
+    /// `monospace`, an icon a font nobody has: each label is drawn, not left out.
+    #[test]
+    fn svg_text_is_drawn_whatever_font_it_names() {
+        let inked = |family: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
+                <text x="4" y="28" font-family="{family}" font-size="24" fill="black">app:core</text>
+                </svg>"#
+            );
+            let image = rasterize_svg(svg.as_bytes(), 512).expect("drawn");
+            image.pixels.iter().filter(|p| p.a() > 0).count()
+        };
+        for family in ["Times,serif", "sans-serif", "monospace", "No Such Font", ""] {
+            assert!(inked(family) > 50, "no text drawn for {family:?}");
+        }
     }
 
     #[test]

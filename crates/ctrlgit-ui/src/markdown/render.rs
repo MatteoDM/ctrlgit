@@ -22,8 +22,6 @@ const LIST_INDENT: f32 = 24.0;
 const QUOTE_INDENT: f32 = 16.0;
 const CODE_PAD: f32 = 10.0;
 const CELL_PAD: f32 = 8.0;
-/// The tallest an image is drawn, before the width allows less.
-const MAX_IMAGE_HEIGHT: f32 = 640.0;
 /// Laid-out blocks kept beyond those on screen, to scroll back without laying them out again.
 const KEPT_LAYOUTS: usize = 400;
 
@@ -313,7 +311,7 @@ fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) ->
                 + 2.0 * CELL_PAD
         }
         Kind::Rule => 1.0,
-        Kind::Image { .. } => m.row_h * 2.0,
+        Kind::Image { width, height, .. } => image_size(None, *width, *height, avail, m.row_h).y,
     };
     margin_above(block, previous) + content
 }
@@ -519,8 +517,8 @@ fn lay_out(
             let h = galley.size().y + if *level <= 2 { 9.0 } else { 0.0 };
             (
                 Laid::Text {
+                    at: vec2(centered(block, left, avail, galley.size().x), 0.0),
                     galley,
-                    at: vec2(left, 0.0),
                     marker: None,
                 },
                 h,
@@ -536,8 +534,8 @@ fn lay_out(
             let h = galley.size().y;
             (
                 Laid::Text {
+                    at: vec2(centered(block, left, avail, galley.size().x), 0.0),
                     galley,
-                    at: vec2(left, 0.0),
                     marker: None,
                 },
                 h,
@@ -673,18 +671,14 @@ fn lay_out(
             )
         }
         Kind::Rule => (Laid::Rule, 9.0),
-        Kind::Image { url, .. } => {
-            let size = match images.state(source, url) {
-                Some(ImageState::Ready { size, .. }) => {
-                    let mut size = *size;
-                    let fit = (avail / size.x)
-                        .min(MAX_IMAGE_HEIGHT * ui_font_scale() / size.y)
-                        .min(1.0);
-                    size *= fit;
-                    size
-                }
-                _ => vec2(avail.min(320.0), m.row_h * 2.0),
+        Kind::Image {
+            url, width, height, ..
+        } => {
+            let own = match images.state(source, url) {
+                Some(ImageState::Ready { size, .. }) => Some(*size),
+                _ => None,
             };
+            let size = image_size(own, *width, *height, avail, m.row_h);
             (Laid::Image { size }, size.y)
         }
     };
@@ -1150,8 +1144,10 @@ pub fn show(
                     );
                 }
                 Laid::Image { size } => {
-                    if let Kind::Image { url, alt, link } = &block.kind {
-                        let rect = Rect::from_min_size(pos2(left, block_top), *size);
+                    if let Kind::Image { url, alt, link, .. } = &block.kind {
+                        let avail = width - block_left(block);
+                        let x = content_left + centered(block, block_left(block), avail, size.x);
+                        let rect = Rect::from_min_size(pos2(x, block_top), *size);
                         if let Some(found) =
                             image_block(ui, images, source, url, alt, link.as_deref(), rect)
                         {
@@ -1485,6 +1481,49 @@ pub(super) fn copy_button_size(ui: &Ui) -> egui::Vec2 {
     )
 }
 
+/// Where a block `content_w` wide starts, from the column's left: in the middle of the room
+/// when HTML centers it. A text of several lines keeps its lines to the left of its box.
+fn centered(block: &Block, left: f32, avail: f32, content_w: f32) -> f32 {
+    if block.center {
+        left + ((avail - content_w) / 2.0).max(0.0)
+    } else {
+        left
+    }
+}
+
+/// The size an image is drawn at, as a browser draws an `<img>`: the size its `width` and
+/// `height` ask for (one of them keeps its proportions), else its own; never wider than the
+/// column, and only as tall as that width makes it, however tall. A box for its alt text while
+/// it is read, or when it can't be.
+fn image_size(
+    own: Option<egui::Vec2>,
+    width: Option<Dim>,
+    height: Option<Dim>,
+    avail: f32,
+    row_h: f32,
+) -> egui::Vec2 {
+    let width = width.map(|w| w.resolve(avail));
+    // A height in % of a column that grows with its content means nothing (as in a browser).
+    let height = height.and_then(|h| match h {
+        Dim::Points(points) => Some(points as f32),
+        Dim::Percent(_) => None,
+    });
+    let ratio = own
+        .filter(|own| own.x >= 1.0 && own.y >= 1.0)
+        .map(|own| own.y / own.x);
+    let size = match (width, height, ratio) {
+        (Some(w), Some(h), _) => vec2(w, h),
+        (Some(w), None, Some(ratio)) => vec2(w, w * ratio),
+        (None, Some(h), Some(ratio)) => vec2(h / ratio, h),
+        (None, None, Some(_)) => own.unwrap_or_default(),
+        (Some(w), None, None) => vec2(w, row_h * 2.0),
+        (None, Some(h), None) => vec2(avail.min(320.0), h),
+        (None, None, None) => vec2(avail.min(320.0), row_h * 2.0),
+    };
+    let size = vec2(size.x.max(1.0), size.y.max(1.0));
+    size * (avail / size.x).min(1.0)
+}
+
 /// An image of the repository: drawn once read, its alt text until then or if it can't be.
 fn image_block(
     ui: &mut Ui,
@@ -1552,4 +1591,71 @@ fn image_block(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     response.clicked().then_some(PreviewAction::Open(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_sized_as_a_browser_sizes_an_img() {
+        let own = Some(vec2(1149.0, 1344.0));
+        // Its own size when it fits; narrowed to the column, never cut to a height.
+        assert_eq!(
+            image_size(Some(vec2(200.0, 100.0)), None, None, 800.0, 20.0),
+            vec2(200.0, 100.0)
+        );
+        let fitted = image_size(own, None, None, 800.0, 20.0);
+        assert_eq!(fitted.x, 800.0);
+        assert!(
+            (fitted.y - 1344.0 * 800.0 / 1149.0).abs() < 0.01,
+            "{fitted:?}"
+        );
+        // One length keeps the proportions; both are taken as given.
+        assert_eq!(
+            image_size(own, Some(Dim::Points(383)), None, 800.0, 20.0).round(),
+            vec2(383.0, 448.0)
+        );
+        assert_eq!(
+            image_size(own, None, Some(Dim::Points(448)), 800.0, 20.0).round(),
+            vec2(383.0, 448.0)
+        );
+        assert_eq!(
+            image_size(
+                own,
+                Some(Dim::Points(100)),
+                Some(Dim::Points(50)),
+                800.0,
+                20.0
+            ),
+            vec2(100.0, 50.0)
+        );
+        assert_eq!(
+            image_size(own, Some(Dim::Percent(50)), None, 800.0, 20.0).x,
+            400.0
+        );
+        // Larger than the column even when asked for: narrowed, proportions kept.
+        assert_eq!(
+            image_size(
+                own,
+                Some(Dim::Points(1600)),
+                Some(Dim::Points(400)),
+                800.0,
+                20.0
+            ),
+            vec2(800.0, 200.0)
+        );
+        // While it is read, the box takes the size asked for, so nothing jumps once it is.
+        assert_eq!(
+            image_size(
+                None,
+                Some(Dim::Points(100)),
+                Some(Dim::Points(50)),
+                800.0,
+                20.0
+            ),
+            vec2(100.0, 50.0)
+        );
+        assert_eq!(image_size(None, None, None, 800.0, 20.0), vec2(320.0, 40.0));
+    }
 }

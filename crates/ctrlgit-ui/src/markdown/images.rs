@@ -4,13 +4,20 @@
 
 use super::links::{LinkTarget, classify};
 use super::render::Source;
+use crate::inspector::image_diff::is_svg_path;
 use crossbeam_channel::Receiver;
 use std::collections::HashMap;
 
 /// Files larger than this are not read as images.
 pub const MAX_IMAGE_BYTES: u64 = 20 << 20;
-/// The longest side an image is kept at, in pixels.
+/// The longest side an image is kept at, in pixels; a bitmap much longer than wide (a long
+/// screenshot, a tall graph) keeps as many pixels as a square of this side, up to
+/// [`MAX_LONG_SIDE`] on its long side, so drawn as wide as the column it stays readable.
 const MAX_SIDE: u32 = 2048;
+const MAX_LONG_SIDE: u32 = 8192;
+/// The longest side an SVG is drawn at: [`MAX_SIDE`] at the screen's density (two of its pixels
+/// to one on a 200 % screen), never more than this.
+const MAX_SVG_SIDE: u32 = 4096;
 /// Images kept at once, and the bytes of their pixels; the oldest go first, never one asked
 /// for on this frame: with more images in view than the cache holds, each request evicted
 /// another, which was read and decoded again on the next frame, forever (review 2026-11-18,
@@ -28,7 +35,9 @@ pub enum ImageState {
     Loading,
     Ready {
         texture: egui::TextureHandle,
-        /// Its size in points at the window's scale.
+        /// The size it is shown at, in points, before the column narrows it: its own size in
+        /// pixels, as a browser shows it (one CSS pixel to one point), whatever the screen's
+        /// density. A 512-pixel logo took 341 points on a 150 % screen.
         size: egui::Vec2,
     },
     Failed(String),
@@ -36,16 +45,32 @@ pub enum ImageState {
 
 type Key = (Option<String>, String);
 
+/// A decoded image: its pixels, and its own size in points.
+type Decoded = Result<(egui::ColorImage, egui::Vec2), String>;
+
 enum Slot {
-    Loading(Receiver<Result<egui::ColorImage, String>>),
+    /// Being read, with what is shown meanwhile: an SVG drawn again for another density keeps
+    /// showing as it was, so the page neither blinks nor jumps at each step of a zoom.
+    Loading {
+        rx: Receiver<Decoded>,
+        shown: Option<ImageState>,
+    },
     Done(ImageState),
 }
 
 impl Slot {
+    /// What is shown for it, if anything.
+    fn shown(&self) -> Option<&ImageState> {
+        match self {
+            Slot::Done(state) => Some(state),
+            Slot::Loading { shown, .. } => shown.as_ref(),
+        }
+    }
+
     /// The bytes of the pixels it keeps.
     fn bytes(&self) -> usize {
-        match self {
-            Slot::Done(ImageState::Ready { texture, .. }) => {
+        match self.shown() {
+            Some(ImageState::Ready { texture, .. }) => {
                 let [w, h] = texture.size();
                 w * h * 4
             }
@@ -59,6 +84,8 @@ struct Kept {
     slot: Slot,
     used: u64,
     frame: u64,
+    /// The screen's pixels per point an SVG was drawn for; 0 for a bitmap, the same at any.
+    ppp: f32,
 }
 
 /// The images read for the preview, by revision and path.
@@ -80,10 +107,7 @@ fn key(source: &Source, url: &str) -> Option<Key> {
 impl ImageCache {
     /// The image's state, without asking for it.
     pub fn state(&self, source: &Source, url: &str) -> Option<&ImageState> {
-        match &self.slots.get(&key(source, url)?)?.slot {
-            Slot::Done(state) => Some(state),
-            Slot::Loading(_) => None,
-        }
+        self.slots.get(&key(source, url)?)?.slot.shown()
     }
 
     /// The image's state, its read started if it hasn't been.
@@ -98,27 +122,46 @@ impl ImageCache {
         let clock = self.clock;
         let frame = ctx.cumulative_frame_nr();
         self.collect(ctx, frame);
-        if !self.slots.contains_key(&key) {
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let svg = is_svg_path(&key.1);
+        // An SVG drawn for another density (the window moved to another screen, the zoom
+        // changed) is drawn again, sharp, shown as it was until then.
+        let redraw = svg
+            && self.slots.get(&key).is_some_and(|kept| {
+                (kept.ppp - ppp).abs() > 0.01 && matches!(kept.slot, Slot::Done(_))
+            });
+        if redraw || !self.slots.contains_key(&key) {
             let decoding = self
                 .slots
                 .values()
-                .filter(|kept| matches!(kept.slot, Slot::Loading(_)))
+                .filter(|kept| matches!(kept.slot, Slot::Loading { .. }))
                 .count();
             if decoding >= MAX_DECODES {
                 // Asked again on a later frame, when a decode is done (it repaints).
-                return &LOADING;
+                return match self.slots.get(&key).and_then(|kept| kept.slot.shown()) {
+                    Some(shown) => shown,
+                    None => &LOADING,
+                };
             }
             let root = source.root.to_string();
             let (rev, path) = key.clone();
             let rx = crate::worker::on_thread(ctx, "ctrlgit-md-image", move || {
-                read_image(&root, rev.as_deref(), &path)
+                read_image(&root, rev.as_deref(), &path, ppp)
             });
+            let shown = match self.slots.remove(&key) {
+                Some(Kept {
+                    slot: Slot::Done(state),
+                    ..
+                }) => Some(state),
+                _ => None,
+            };
             self.slots.insert(
                 key.clone(),
                 Kept {
-                    slot: Slot::Loading(rx),
+                    slot: Slot::Loading { rx, shown },
                     used: clock,
                     frame,
+                    ppp: if svg { ppp } else { 0.0 },
                 },
             );
             self.evict(frame);
@@ -127,16 +170,16 @@ impl ImageCache {
         kept.used = clock;
         kept.frame = frame;
         let slot = &mut kept.slot;
-        if let Slot::Loading(rx) = slot
+        if let Slot::Loading { rx, .. } = slot
             && let Some(answer) =
                 crate::worker::answer_or(rx, || Err(crate::worker::LOST.to_string()))
         {
             *slot = Slot::Done(ready(ctx, &key.1, answer));
             self.evict(frame);
         }
-        match &self.slots.get(&key).expect("kept").slot {
-            Slot::Done(state) => state,
-            Slot::Loading(_) => &LOADING,
+        match self.slots.get(&key).expect("kept").slot.shown() {
+            Some(state) => state,
+            None => &LOADING,
         }
     }
 
@@ -149,7 +192,7 @@ impl ImageCache {
         }
         self.collected = frame;
         for (key, kept) in self.slots.iter_mut() {
-            if let Slot::Loading(rx) = &kept.slot
+            if let Slot::Loading { rx, .. } = &kept.slot
                 && let Some(answer) =
                     crate::worker::answer_or(rx, || Err(crate::worker::LOST.to_string()))
             {
@@ -179,6 +222,14 @@ impl ImageCache {
         }
     }
 
+    /// Whether an image of this path is being read or drawn.
+    #[cfg(test)]
+    pub fn is_drawing(&self, path: &str) -> bool {
+        self.slots
+            .iter()
+            .any(|((_, at), kept)| at == path && matches!(kept.slot, Slot::Loading { .. }))
+    }
+
     /// Lets every image go (the preview closed).
     pub fn clear(&mut self) {
         self.slots.clear();
@@ -194,27 +245,22 @@ impl ImageCache {
 }
 
 /// The state of an image read: its texture, or why it is not shown.
-fn ready(ctx: &egui::Context, path: &str, answer: Result<egui::ColorImage, String>) -> ImageState {
+fn ready(ctx: &egui::Context, path: &str, answer: Decoded) -> ImageState {
     match answer {
-        Ok(image) => {
-            let pixels = image.size;
+        Ok((image, size)) => {
             let texture = ctx.load_texture(
                 format!("markdown-image:{path}"),
                 image,
-                egui::TextureOptions::LINEAR,
+                crate::inspector::image_diff::IMAGE_TEXTURE,
             );
-            let ppp = ctx.pixels_per_point().max(0.5);
-            ImageState::Ready {
-                texture,
-                size: egui::vec2(pixels[0] as f32, pixels[1] as f32) / ppp,
-            }
+            ImageState::Ready { texture, size }
         }
         Err(reason) => ImageState::Failed(reason),
     }
 }
 
 /// Reads and decodes an image of the repository, on a worker.
-fn read_image(root: &str, rev: Option<&str>, path: &str) -> Result<egui::ColorImage, String> {
+fn read_image(root: &str, rev: Option<&str>, path: &str, ppp: f32) -> Decoded {
     if rev.is_none() {
         let full = std::path::Path::new(root).join(path);
         let meta =
@@ -241,17 +287,21 @@ fn read_image(root: &str, rev: Option<&str>, path: &str) -> Result<egui::ColorIm
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(format!("{path} is too large to show"));
     }
-    decode(path, &bytes)
+    decode(path, &bytes, ppp)
 }
 
 #[cfg(test)]
-pub(crate) fn decode_for_tests(path: &str, bytes: &[u8]) -> Result<egui::ColorImage, String> {
-    decode(path, bytes)
+pub(crate) fn decode_for_tests(path: &str, bytes: &[u8], ppp: f32) -> Decoded {
+    decode(path, bytes, ppp)
 }
 
-fn decode(path: &str, bytes: &[u8]) -> Result<egui::ColorImage, String> {
-    if path.to_ascii_lowercase().ends_with(".svg") {
-        return crate::inspector::image_diff::rasterize_svg(bytes, MAX_SIDE)
+/// The image's pixels, at most [`MAX_SIDE`] on a side or as many pixels on a longer one (an SVG
+/// drawn at `ppp` pixels to each of its own), and its own size in points.
+fn decode(path: &str, bytes: &[u8], ppp: f32) -> Decoded {
+    if is_svg_path(path) {
+        let max_side = ((MAX_SIDE as f32 * ppp.max(1.0)).round() as u32).min(MAX_SVG_SIDE);
+        return crate::inspector::image_diff::rasterize_svg_at(bytes, ppp, max_side)
+            .map(|(image, [w, h])| (image, egui::vec2(w, h)))
             .map_err(|e| format!("{path} could not be drawn: {e}"));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -265,14 +315,69 @@ fn decode(path: &str, bytes: &[u8]) -> Result<egui::ColorImage, String> {
     let image = reader
         .decode()
         .map_err(|e| format!("{path} is not an image this preview reads: {e}"))?;
-    let image = if image.width() > MAX_SIDE || image.height() > MAX_SIDE {
-        image.thumbnail(MAX_SIDE, MAX_SIDE)
+    let size = egui::vec2(image.width() as f32, image.height() as f32);
+    let (w, h) = (image.width() as f64, image.height() as f64);
+    let max_pixels = f64::from(MAX_SIDE) * f64::from(MAX_SIDE);
+    let scale = (max_pixels / (w * h))
+        .sqrt()
+        .min(f64::from(MAX_LONG_SIDE) / w.max(h))
+        .min(1.0);
+    let image = if scale < 1.0 {
+        let side = |side: f64| ((side * scale).round() as u32).max(1);
+        image.thumbnail(side(w), side(h))
     } else {
         image
     };
     let rgba = image.to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
-        [rgba.width() as usize, rgba.height() as usize],
-        rgba.as_raw(),
+    Ok((
+        egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        ),
+        size,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One pixel of an image is one point, as in a browser, at any screen density; an SVG is
+    /// drawn at the screen's pixels, sharp.
+    #[test]
+    fn an_image_keeps_its_own_size_in_points_and_an_svg_is_drawn_at_the_screens_density() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><rect width="300" height="100" fill="red"/></svg>"#;
+        for ppp in [1.0, 1.5, 2.0] {
+            let (image, size) = decode("logo.svg", svg, ppp).expect("drawn");
+            assert_eq!(size, egui::vec2(300.0, 100.0));
+            assert_eq!(image.size, [(300.0 * ppp) as usize, (100.0 * ppp) as usize]);
+        }
+        let png = |w: u32, h: u32| {
+            let mut png = Vec::new();
+            image::RgbaImage::new(w, h)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            png
+        };
+        let (image, size) = decode("big.png", &png(3000, 3000), 2.0).expect("decoded");
+        assert_eq!(
+            size,
+            egui::vec2(3000.0, 3000.0),
+            "its own size, not the kept one"
+        );
+        assert_eq!(image.size, [MAX_SIDE as usize; 2]);
+        // A long screenshot keeps the pixels of a square, not 2048 on its long side: drawn as
+        // wide as the column, it was magnified ten times.
+        let (image, _) = decode("long.png", &png(800, 16_000), 1.0).expect("decoded");
+        assert_eq!(image.size, [410, MAX_LONG_SIDE as usize]);
+        let (image, _) = decode("strip.png", &png(3000, 10), 1.0).expect("decoded");
+        assert_eq!(image.size, [3000, 10], "small enough as it is");
+        // A large SVG is drawn at the screen's density, bounded on the GPU.
+        let big = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#;
+        let (image, size) = decode("big.svg", big, 1.0).expect("drawn");
+        assert_eq!(size, egui::vec2(3000.0, 3000.0));
+        assert_eq!(image.size, [MAX_SIDE as usize; 2], "as a bitmap at 100 %");
+        let (image, _) = decode("big.svg", big, 2.0).expect("drawn");
+        assert_eq!(image.size, [MAX_SVG_SIDE as usize; 2]);
+    }
 }

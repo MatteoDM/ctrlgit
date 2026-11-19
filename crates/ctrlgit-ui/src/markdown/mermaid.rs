@@ -9,7 +9,7 @@ use crossbeam_channel::Receiver;
 use egui::{Color32, CornerRadius, Rect, Stroke, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Diagrams with a longer source are not drawn.
@@ -272,35 +272,6 @@ impl MermaidCache {
     }
 }
 
-/// The interface's font, for the diagrams' text: measured by merman and drawn by resvg with the
-/// same face, so labels fit their boxes.
-struct Font {
-    db: Arc<resvg::usvg::fontdb::Database>,
-    family: String,
-}
-
-fn font() -> &'static Font {
-    static FONT: OnceLock<Font> = OnceLock::new();
-    FONT.get_or_init(|| {
-        let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
-        db.load_font_data(epaint_default_fonts::HACK_REGULAR.to_vec());
-        let family = db
-            .faces()
-            .next()
-            .and_then(|face| face.families.first().map(|(name, _)| name.clone()))
-            .unwrap_or_else(|| "Ubuntu".to_string());
-        db.set_sans_serif_family(family.clone());
-        db.set_serif_family(family.clone());
-        db.set_cursive_family(family.clone());
-        db.set_fantasy_family(family.clone());
-        Font {
-            db: Arc::new(db),
-            family,
-        }
-    })
-}
-
 /// The width of `text` in the interface's font at `size` pixels: each character's advance.
 fn text_width(text: &str, size: f64, bold: bool) -> f64 {
     use ab_glyph::{Font as _, ScaleFont as _};
@@ -327,12 +298,9 @@ fn draw(
     max_side: u32,
 ) -> Result<(egui::ColorImage, egui::Vec2), String> {
     let svg = svg_of(source, colors)?;
-    let options = resvg::usvg::Options {
-        fontdb: font().db.clone(),
-        font_family: font().family.clone(),
-        // merman refuses external images; a label that slipped one through reads nothing.
-        ..crate::inspector::image_diff::svg_options()
-    };
+    // The interface's font, the one merman measured the labels with. merman refuses external
+    // images; a label that slipped one through reads nothing.
+    let options = crate::inspector::image_diff::svg_options();
     let tree = resvg::usvg::Tree::from_str(&svg, &options)
         .map_err(|e| format!("The diagram's drawing could not be read: {e}"))?;
     let size = tree.size();

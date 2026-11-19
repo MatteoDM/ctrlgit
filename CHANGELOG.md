@@ -12,6 +12,28 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **HTML in the Markdown preview, as GitHub draws it.** The header most READMEs open with —
+  `<p align="center"><img src="logo.png" width="200"></p>`, `<h1 align="center">`, `<a href>`,
+  `<br>`, `<b>`, `<kbd>`, `<sub>`, `<picture>` — shows its images at the size it asks for, its
+  titles, links and text, centered where it says; a `<div align="center">` also centers the
+  Markdown inside it, and comments are left out. It was shown as its source. Any other HTML (a
+  `<table>`, a `<details>`) is still shown as its text, and none is ever run.
+
+### Changed
+- An image in the Markdown preview is shown at its own size, as a browser shows it, whatever the
+  screen's scaling: on a 150 % screen a 512-pixel logo took two thirds of its room. An SVG is
+  drawn at the screen's density, sharp. A tall image is no longer cut to 640 points high: it is
+  as wide as the page allows, like a long graph on GitHub, so its text stays readable.
+
+### Fixed
+- **An SVG's text is drawn.** An SVG in the Markdown preview, in **Files**, in Compare or in the
+  Image Diff Viewer showed its shapes without any of its text: a Graphviz graph in a README had
+  its nodes and no label. The text is drawn with the interface's fonts, which stand for any
+  font the SVG names.
+- A large image fitted to the Markdown preview or to the Image Diff Viewer is drawn smooth: its
+  thin lines and small text came out jagged once shrunk to half its size or less.
+
 ## [0.23.0] - 2026-11-18
 
 ### Added
