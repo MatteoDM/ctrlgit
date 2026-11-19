@@ -67,6 +67,7 @@ esempio un `cargo build --release` di un'altra cartella).
 | 14 | `inproc_setting`: in un giro su tre, sotto carico, la lista dei ref passa a `git for-each-ref`; il test dice il motivo nel messaggio | da fare |
 | 15 | `adversarial_markdown_is_read_in_bounded_time`, caso "unterminated fence": 5,4 s con la suite intera su Windows (limite 5 s). Misurare il parser senza linguaggio, o un limite suo per quel caso | da fare |
 | 16 | `a_passphrase_in_the_keychain_is_checked_before_it_is_saved_and_when_it_is_read_back` fallisce quando il percorso della chiave passa i 100 byte: una cartella dal nome più corto e una guardia che la cancella anche se il test fallisce | da fare |
+| 17 | `e2e_markdown_preview_switches_and_follows_links_at_the_same_revision` (fallito nella suite della v0.23.0 rifatta il 2026-11-19, da solo passa 3 su 3): dopo il click su *the guide* controlla `Installation` subito dopo `settle()`, ma la guida si legge su un thread come il README di W8; deve aspettare il titolo con la stessa scadenza | da fare |
 
 ### Fase 4: Linux e chiusura
 
