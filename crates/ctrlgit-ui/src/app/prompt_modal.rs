@@ -16,6 +16,9 @@ pub enum DestructiveAction {
     /// which the question names: the reset that discards ends a merge, a cherry-pick or a revert.
     DiscardAll {
         operation: Option<String>,
+        /// The nested repositories the list showed on the click (`nested/`), which stay: the
+        /// question names them.
+        repositories: Vec<String>,
     },
     DiscardSelectedPatch {
         file: FileChange,
@@ -486,6 +489,58 @@ impl DialogRun {
     }
 }
 
+/// What a discard of files will not do, said before it runs, from the list as it was on the
+/// click (no git): a folder that is a Git repository of its own is never deleted. A discard
+/// of files naming one is refused (`ops::discard_unstaged_files`); a *Discard all* keeps it.
+pub(super) fn destructive_note(action: &DestructiveAction) -> Option<String> {
+    // In a list of every untracked file, a folder is a repository of its own.
+    let (repositories, refused): (Vec<&str>, bool) = match action {
+        DestructiveAction::DiscardFiles(paths) => (
+            paths
+                .iter()
+                .map(String::as_str)
+                .filter(|path| path.ends_with('/'))
+                .collect(),
+            true,
+        ),
+        DestructiveAction::DiscardUnstaged(files) => (
+            files
+                .iter()
+                .filter(|file| file.status == "?" && file.path.ends_with('/'))
+                .map(|file| file.path.as_str())
+                .collect(),
+            false,
+        ),
+        DestructiveAction::DiscardAll { repositories, .. } => {
+            (repositories.iter().map(String::as_str).collect(), false)
+        }
+        _ => return None,
+    };
+    let first = repositories.first()?;
+    let (names, is, it) = match repositories.len() {
+        1 => (format!("'{first}'"), "is a Git repository", "it"),
+        _ => (
+            listed_names(
+                &repositories
+                    .iter()
+                    .map(|r| format!("'{r}'"))
+                    .collect::<Vec<_>>(),
+            ),
+            "are Git repositories",
+            "them",
+        ),
+    };
+    Some(if refused {
+        format!(
+            "{names} {is}: CtrlGit does not delete repositories, so this discard will be refused. Leave {it} out, or delete {it} from the file manager."
+        )
+    } else {
+        format!(
+            "{names} {is} and will be kept: CtrlGit does not delete repositories. Delete {it} from the file manager if you mean to."
+        )
+    })
+}
+
 /// Explains what a destructive action will do, and names its confirm button.
 pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
     match action {
@@ -515,7 +570,7 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             ),
             "Discard unstaged changes",
         ),
-        DestructiveAction::DiscardAll { operation } => match operation.as_deref() {
+        DestructiveAction::DiscardAll { operation, .. } => match operation.as_deref() {
             // `git reset` removes MERGE_HEAD, CHERRY_PICK_HEAD and REVERT_HEAD: git forgets the
             // operation, as its `--abort` would, with the files resolved so far.
             Some(op @ ("merge" | "cherry-pick" | "revert")) => (
@@ -718,12 +773,17 @@ fn stash_index(stash_ref: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Runs a confirmed destructive action and returns the status message to show.
-pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> String {
-    match action {
+/// Runs a confirmed destructive action and returns the status message to show. A discard of
+/// files that failed is an error, so what it expected is not checked (`action_check`); the
+/// other actions say how they went in the message.
+pub(super) fn run_destructive(
+    action: &DestructiveAction,
+    repo_root: &str,
+) -> Result<String, String> {
+    Ok(match action {
         DestructiveAction::DiscardFiles(paths) => match discard_unstaged_files(repo_root, paths) {
             Ok(()) => format!("Discarded {} file(s){}", paths.len(), in_the_bin()),
-            Err(e) => format!("Discard failed: {}", e),
+            Err(e) => return Err(format!("Discard failed: {}", e)),
         },
         DestructiveAction::DiscardUnstaged(files) => {
             match ctrlgit_core::ops::discard_unstaged_changes(repo_root, files) {
@@ -732,12 +792,12 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
                     files.len(),
                     in_the_bin()
                 ),
-                Err(e) => format!("Discard failed: {}", e),
+                Err(e) => return Err(format!("Discard failed: {}", e)),
             }
         }
         DestructiveAction::DiscardAll { .. } => match discard_all(repo_root) {
             Ok(()) => format!("Discarded all working tree changes{}", in_the_bin()),
-            Err(e) => format!("Discard all failed: {}", e),
+            Err(e) => return Err(format!("Discard all failed: {}", e)),
         },
         DestructiveAction::HardReset { hash } => match reset(repo_root, hash, "hard") {
             Ok(()) => format!("Reset (hard) to {}", &hash[..7.min(hash.len())]),
@@ -831,7 +891,7 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
                 Err(e) => format!("Restore of {} files failed: {e}", paths.len()),
             }
         }
-    }
+    })
 }
 
 /// Whether Enter means "do it" this frame: pressed while a text field has the keyboard (or had
@@ -1128,6 +1188,10 @@ pub(super) fn render_prompt_modal(
                     PromptModal::DestructiveConfirm { action } => {
                         let (question, confirm_label) = destructive_question(action);
                         ui.label(egui::RichText::new(question).color(text_secondary()));
+                        if let Some(note) = destructive_note(action) {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(note).color(warning()));
+                        }
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel", focus_now) {

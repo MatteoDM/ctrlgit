@@ -2967,3 +2967,203 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
         }
     );
 }
+
+/// A repository of its own in the folder (`?? nested/`): Discard of it is refused before git
+/// runs, saying why; *Discard all*, of the unstaged list and of the graph, discards the rest and
+/// says the repository stayed. It used to say "Discarded" with the folder still there
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 40 and 41).
+#[test]
+fn e2e_a_nested_repository_is_never_said_discarded() {
+    run_isolated!("e2e_a_nested_repository_is_never_said_discarded", |area| {
+        let repo = fixture_repo(area);
+        let nested = repo.join("nested");
+        fs::create_dir_all(&nested).expect("create nested");
+        git(&nested, &["init", "-q", "-b", "main"]);
+        fs::write(nested.join("inner.txt"), "inner\n").expect("write inner");
+        let mut d = Driver::open(&repo);
+        d.run_until("nested/ listed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "nested/"))
+        });
+        d.click_label("Changes");
+        d.settle();
+
+        // The question says it before git runs, from the list.
+        d.click_label("Discard changes… nested/");
+        d.settle();
+        assert!(
+            d.has_text_starting_with(
+                "'nested/' is a Git repository: CtrlGit does not delete repositories, so this \
+                 discard will be refused. Leave it out, or delete it from the file manager."
+            ),
+            "{:?}",
+            d.visible_labels()
+        );
+        d.click_label("Discard changes");
+        d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+        // CtrlGit's refusal, not git's error.
+        assert_eq!(
+            status_text(&d.app),
+            "Discard failed: 'nested/' is a Git repository: CtrlGit does not delete repositories. \
+             Delete it from the file manager if you mean to."
+        );
+        assert!(nested.join(".git").exists() && nested.join("inner.txt").exists());
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+            "bee changed\n"
+        );
+
+        // Discard all of the unstaged list: the rest goes, the repository stays and is named.
+        let files = d
+            .app
+            .repo_state
+            .as_ref()
+            .map(|r| r.working.unstaged.clone())
+            .unwrap_or_default();
+        assert_eq!(files.len(), 2, "{files:?}");
+        d.app
+            .request_destructive(DestructiveAction::DiscardUnstaged(files));
+        d.settle();
+        let kept = "'nested/' is a Git repository and will be kept: CtrlGit does not delete \
+                    repositories. Delete it from the file manager if you mean to.";
+        assert!(d.has_text_starting_with(kept), "{:?}", d.visible_labels());
+        d.click_label("Discard unstaged changes");
+        d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+        let status = status_text(&d.app);
+        assert!(
+            status.starts_with("Discarded the unstaged changes of 2 file(s)")
+                && status.ends_with(
+                    ", but 'nested/' is a Git repository, which CtrlGit does not delete: delete \
+                     it from the file manager if you mean to"
+                ),
+            "{status}"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+            "bee\n"
+        );
+        assert!(nested.join("inner.txt").exists());
+
+        // The graph's Discard all changes, staged ones too.
+        fs::write(repo.join("a.txt"), "staged\n").expect("edit");
+        git(&repo, &["add", "a.txt"]);
+        d.run_until("a.txt staged", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.staged.iter().any(|f| f.path == "a.txt"))
+        });
+        let discard_all = d.app.discard_all_action();
+        d.app.request_destructive(discard_all);
+        d.settle();
+        assert!(d.has_text_starting_with(kept), "{:?}", d.visible_labels());
+        d.click_label("Discard all changes");
+        d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+        let status = status_text(&d.app);
+        assert!(
+            status.starts_with("Discarded all working tree changes")
+                && status.contains(", but 'nested/' is a Git repository"),
+            "{status}"
+        );
+        assert_eq!(
+            git_stdout(&repo, &["status", "--porcelain"]),
+            "?? nested/\n"
+        );
+    });
+}
+
+/// Stage of a file a clean filter makes equal to the index (C1): git adds nothing and the file
+/// leaves the list, as `git add` does from a terminal. No warning: the check is about the
+/// list, not the index (docs/reviews/REVISIONE_VISTA_GIT_2026-11-20.md, section 2).
+#[test]
+fn e2e_staging_a_file_a_filter_makes_equal_to_the_index_is_no_alarm() {
+    run_isolated!(
+        "e2e_staging_a_file_a_filter_makes_equal_to_the_index_is_no_alarm",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &["config", "filter.nodebug.clean", "sed -e '/^debug$/d'"],
+            );
+            git(&repo, &["config", "filter.nodebug.smudge", "cat"]);
+            fs::write(repo.join(".gitattributes"), "*.log filter=nodebug\n").expect("write");
+            fs::write(repo.join("run.log"), "started\n").expect("write");
+            git(&repo, &["add", ".gitattributes", "run.log"]);
+            git(&repo, &["commit", "-qm", "log"]);
+            fs::write(repo.join("run.log"), "started\ndebug\n").expect("edit");
+            let blob = git_stdout(&repo, &["rev-parse", ":run.log"]);
+            // The filter runs a command: trusted, or the repository waits for the user.
+            let mut d = Driver::open_trusted(&repo);
+            d.run_until("run.log listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "run.log"))
+            });
+
+            d.app.stage_paths(vec!["run.log".into()]);
+            d.run_until("the stage and its refresh", jobs_and_their_refresh_done);
+            assert_eq!(status_text(&d.app), "Staged 1 file(s)");
+            // As from a terminal: the index is the same, the file is listed nowhere.
+            assert_eq!(git_stdout(&repo, &["rev-parse", ":run.log"]), blob);
+            assert_eq!(
+                git_stdout(&repo, &["status", "--porcelain", "--", "run.log"]),
+                ""
+            );
+        }
+    );
+}
+
+/// Stage, Unstage, Stage All, Unstage All and Discard that git did keep their message: the
+/// check after them raises no false alarm.
+#[test]
+fn e2e_actions_git_did_keep_their_message() {
+    run_isolated!("e2e_actions_git_did_keep_their_message", |area| {
+        let repo = fixture_repo(area);
+        fs::write(repo.join("new.txt"), "new\n").expect("write");
+        let mut d = Driver::open(&repo);
+        d.run_until("both files listed", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.unstaged.len() == 2)
+        });
+        let done = |d: &mut Driver, what: &str, message: &str| {
+            d.run_until(what, jobs_and_their_refresh_done);
+            assert_eq!(status_text(&d.app), message, "{what}");
+        };
+
+        d.app.stage_paths(vec!["dir/b.txt".into()]);
+        done(&mut d, "stage", "Staged 1 file(s)");
+        assert_eq!(staged_names(&repo), "dir/b.txt");
+        d.app.unstage_paths(vec!["dir/b.txt".into()]);
+        done(&mut d, "unstage", "Unstaged 1 file(s)");
+        assert_eq!(staged_names(&repo), "");
+        // Unstaging what is not staged: git does nothing, and nothing was to be done.
+        d.app.unstage_paths(vec!["dir/b.txt".into()]);
+        done(&mut d, "unstage of nothing", "Unstaged 1 file(s)");
+
+        d.app.stage_all_changes();
+        done(&mut d, "stage all", "Staged all changes");
+        assert_eq!(staged_names(&repo), "dir/b.txt new.txt");
+        d.app.unstage_all_changes();
+        done(&mut d, "unstage all", "Unstaged all changes");
+        assert_eq!(staged_names(&repo), "");
+
+        // Two jobs in a row, the second undoing the first: no alarm for the first.
+        d.app.stage_paths(vec!["new.txt".into()]);
+        d.app.unstage_paths(vec!["new.txt".into()]);
+        done(&mut d, "stage then unstage", "Unstaged 1 file(s)");
+
+        d.app
+            .queue_destructive(DestructiveAction::DiscardFiles(vec!["dir/b.txt".into()]));
+        d.run_until("discard", jobs_and_their_refresh_done);
+        assert!(
+            status_text(&d.app).starts_with("Discarded 1 file(s)"),
+            "{}",
+            status_text(&d.app)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("dir/b.txt")).expect("read"),
+            "bee\n"
+        );
+    });
+}

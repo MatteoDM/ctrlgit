@@ -502,6 +502,10 @@ impl CtrlGitApp {
     }
 
     pub(super) fn refresh_after_git_action(&mut self) {
+        // A pull, a stash, a checkout may bring back what a Stage or Discard took away: the
+        // check of those would be a false alarm.
+        self.expectations.clear();
+        self.expectations_due = false;
         if self.status_after_refresh.is_none() {
             self.status_after_refresh = self
                 .status_message

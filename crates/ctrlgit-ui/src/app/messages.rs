@@ -265,6 +265,7 @@ impl CtrlGitApp {
                     });
                 }
                 (Ok(message), follow_up) => {
+                    self.expect_after_job(&root, &message, follow_up.as_ref());
                     self.set_status(message);
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
@@ -302,6 +303,8 @@ impl CtrlGitApp {
             if self.repo_work.pending_in(&root) == 0 {
                 self.status_after_refresh = self.status_message.as_ref().map(|(m, _)| m.clone());
                 self.drop_refresh_in_flight();
+                // The refresh that starts now reads what every job of the queue left.
+                self.expectations_due = !self.expectations.is_empty();
                 self.refresh_state();
             }
             ctx.request_repaint();
@@ -640,6 +643,7 @@ impl CtrlGitApp {
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         self.repo_state = Some(natural_order(repo));
                         self.maybe_auto_open_conflict_view();
+                        self.settle_expectations();
                         if let Some(status) = self.status_after_refresh.take() {
                             self.set_status(status);
                         } else if let Some(error) = selected_diff_error {
@@ -653,6 +657,9 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Unchanged, cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // Nothing changed since the last read: what the jobs expected is checked
+                    // against the state shown.
+                    self.settle_expectations();
                     if let Some(status) = self.status_after_refresh.take() {
                         self.set_status(status);
                     }
@@ -712,6 +719,7 @@ impl CtrlGitApp {
                     self.auto_load_pull_requests();
                 }
                 self.maybe_auto_open_conflict_view();
+                self.settle_expectations();
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(status);
                 } else if let Some(error) = selected_diff_error {
@@ -723,6 +731,9 @@ impl CtrlGitApp {
                     self.select_commit(h);
                 }
             } else {
+                // Nothing read to check against.
+                self.expectations.clear();
+                self.expectations_due = false;
                 if let Some(status) = self.status_after_refresh.take() {
                     self.set_status(format!("{} (repository refresh failed)", status));
                 } else {

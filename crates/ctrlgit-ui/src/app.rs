@@ -160,6 +160,12 @@ pub enum JobFollowUp {
     /// The sparse checkout or a speed-up of a large repository changed: its health and the
     /// files list are read again.
     RepoLayout,
+    /// Stage, Unstage or Discard: the state read next must no longer list `paths` where the
+    /// action took them from, or the status says what git left (`action_check`).
+    Expect {
+        kind: action_check::Expected,
+        paths: Vec<String>,
+    },
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -956,6 +962,12 @@ pub struct CtrlGitApp {
     /// The UI zoom factor last applied, kept in sync with `config.ui_zoom_factor` and `ctx.zoom_factor()`.
     applied_zoom: f32,
     pub status_after_refresh: Option<String>,
+    /// Stage, Unstage and Discard jobs git reported done, compared with the state the refresh
+    /// after them reads (`action_check`).
+    expectations: Vec<action_check::Expectation>,
+    /// Set when the queue of jobs drained and its refresh started: the next state read comes
+    /// after every job of `expectations`.
+    expectations_due: bool,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
@@ -1433,6 +1445,8 @@ impl CtrlGitApp {
             applied_accounts: None,
             applied_zoom: initial_zoom,
             status_after_refresh: None,
+            expectations: Vec::new(),
+            expectations_due: false,
 
             folder_pick_tx,
             folder_pick_rx,
@@ -2164,13 +2178,20 @@ impl CtrlGitApp {
         paths
     }
 
-    /// *Discard All Changes*, with the operation in progress it would end.
+    /// *Discard All Changes*, with the operation in progress it would end and the nested
+    /// repositories it keeps.
     fn discard_all_action(&self) -> DestructiveAction {
+        let repo = self.repo_state.as_ref();
         DestructiveAction::DiscardAll {
-            operation: self
-                .repo_state
-                .as_ref()
-                .and_then(|repo| repo.operation.clone()),
+            operation: repo.and_then(|repo| repo.operation.clone()),
+            repositories: repo.map_or_else(Vec::new, |repo| {
+                repo.working
+                    .unstaged
+                    .iter()
+                    .filter(|file| file.status == "?" && file.path.ends_with('/'))
+                    .map(|file| file.path.clone())
+                    .collect()
+            }),
         }
     }
 
@@ -2179,8 +2200,12 @@ impl CtrlGitApp {
         let confirm = match &action {
             // Ending a merge, a cherry-pick or a revert is asked whatever the setting: turning
             // off the question of a discard doesn't say yes to that.
-            DestructiveAction::DiscardAll { operation: Some(_) } => true,
-            DestructiveAction::DiscardAll { operation: None }
+            DestructiveAction::DiscardAll {
+                operation: Some(_), ..
+            } => true,
+            DestructiveAction::DiscardAll {
+                operation: None, ..
+            }
             | DestructiveAction::DiscardUnstaged(_) => self.config.confirm_discard_all,
             DestructiveAction::DiscardFiles(_) | DestructiveAction::RestoreFile { .. } => {
                 self.config.confirm_discard_files
@@ -2227,13 +2252,33 @@ impl CtrlGitApp {
                 self.inspector_state.diff_content = None;
                 self.inspector_state.clear_file_selection();
                 self.inspector_state.diff_selection.clear();
-                None
+                // A discard of files is checked against the state read after it.
+                let expect = |kind, paths| Some(JobFollowUp::Expect { kind, paths });
+                match &action {
+                    DestructiveAction::DiscardFiles(paths) => {
+                        expect(action_check::Expected::Discarded, paths.clone())
+                    }
+                    DestructiveAction::DiscardUnstaged(files) => expect(
+                        action_check::Expected::Discarded,
+                        files.iter().map(|file| file.path.clone()).collect(),
+                    ),
+                    DestructiveAction::DiscardAll { .. } => {
+                        let paths = self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
+                            let working = &repo.working;
+                            [&working.staged, &working.unstaged, &working.conflicts]
+                                .into_iter()
+                                .flatten()
+                                .map(|file| file.path.clone())
+                                .collect()
+                        });
+                        expect(action_check::Expected::DiscardedAll, paths)
+                    }
+                    _ => None,
+                }
             }
         };
         let label = destructive_question(&action).1;
-        self.queue_local_job(label, follow_up, move |root| {
-            Ok(run_destructive(&action, root))
-        });
+        self.queue_local_job(label, follow_up, move |root| run_destructive(&action, root));
     }
 
     fn render_git_action_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -3412,6 +3457,8 @@ impl CtrlGitApp {
             JobFollowUp::Undone => self.redo_available = true,
             JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
+            // Taken with the job's message where its result arrives.
+            JobFollowUp::Expect { .. } => {}
             JobFollowUp::Commit {
                 push: then_push, ..
             } => {
@@ -5203,6 +5250,10 @@ fn is_failure_status(message: &str) -> bool {
         || first.contains(" stopped short: ")
         || first.ends_with(" is not a Git repository")
         || first.starts_with("Not opened: ")
+        // Stage, Unstage or Discard that git reported done and left the file (`action_check`).
+        || ["Not staged: ", "Not unstaged: ", "Not discarded: "]
+            .iter()
+            .any(|start| first.starts_with(start))
         || (first.starts_with("Created the worktree at ") && first.contains(", but "))
         // Done, then a step after it failed: "Resolved 'a.txt', but could not load ...".
         || first.contains(", but could not ")
@@ -6141,6 +6192,7 @@ mod tests {
     }
 }
 
+mod action_check;
 mod actions;
 mod bisect;
 mod branch_tools;

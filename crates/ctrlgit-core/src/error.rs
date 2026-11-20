@@ -13,6 +13,11 @@ pub enum AppError {
 
     #[error("Error: {0}")]
     General(String),
+
+    /// CtrlGit refuses the action before git runs, and the message says why and what to do (a
+    /// nested repository is never discarded): shown as it is, since it is not git's error.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<AppError> for String {
@@ -41,6 +46,10 @@ mod tests {
                 "JSON serialization error: expected value at line 1 column 1",
             ),
             (AppError::General("unexpected".into()), "Error: unexpected"),
+            (
+                AppError::Refused("'nested/' is a Git repository: …".into()),
+                "'nested/' is a Git repository: …",
+            ),
         ];
 
         for (error, expected) in errors {

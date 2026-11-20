@@ -200,6 +200,7 @@ pub fn discard_files(root: &str, paths: &[String]) -> AppResult<()> {
     // A path removed from the index but still in `HEAD` (the old name of a staged rename)
     // counts as tracked: it is restored.
     let (tracked, untracked) = split_tracked(root, paths, has_head)?;
+    refuse_nested_repositories(root, paths.len(), &untracked)?;
     if crate::trash::discards_go_to_trash() {
         let changed = if has_head {
             changed_files(root, Some("HEAD"), &tracked)?
@@ -273,6 +274,42 @@ fn split_tracked(
     Ok((tracked, untracked))
 }
 
+/// Refuses a discard whose `untracked` pathspecs (out of `selected` paths) name a repository of
+/// its own (`?? nested/`): `git clean -fd` keeps it and exits 0, so the discard would say it
+/// was done while the folder stays. Asking `-ff` would delete its history, which no GUI does
+/// (GitHub Desktop and VS Code leave nested repositories alone). One `stat` per untracked path,
+/// on the job's thread.
+fn refuse_nested_repositories(root: &str, selected: usize, untracked: &[String]) -> AppResult<()> {
+    let repositories: Vec<String> = untracked
+        .iter()
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
+        .filter(|path| is_a_repository(&Path::new(root).join(path)))
+        .map(|path| format!("'{}/'", path.trim_end_matches('/')))
+        .collect();
+    let Some(first) = repositories.first() else {
+        return Ok(());
+    };
+    let (names, is, it) = match repositories.len() {
+        1 => (first.clone(), "is a Git repository", "it"),
+        _ => (repositories.join(", "), "are Git repositories", "them"),
+    };
+    let rest = if selected > repositories.len() {
+        format!(" Nothing was discarded: leave {it} out to discard the rest.")
+    } else {
+        String::new()
+    };
+    Err(AppError::Refused(format!(
+        "{names} {is}: CtrlGit does not delete repositories. Delete {it} from the file \
+         manager if you mean to.{rest}"
+    )))
+}
+
+/// Whether `dir` is a repository's working tree: it has a `.git` folder or file (a worktree, a
+/// submodule's).
+fn is_a_repository(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok()
+}
+
 /// Throws away the unstaged changes to `paths`, as Discard does in the list of unstaged files:
 /// tracked files go back to their staged version (`git restore --worktree`, the index is left
 /// as it is) and untracked ones are deleted. A file both staged and changed again keeps what was
@@ -282,6 +319,7 @@ pub fn discard_unstaged_files(root: &str, paths: &[String]) -> AppResult<()> {
         return Ok(());
     }
     let (tracked, untracked) = split_tracked(root, paths, false)?;
+    refuse_nested_repositories(root, paths.len(), &untracked)?;
     if crate::trash::discards_go_to_trash() {
         let changed = changed_files(root, None, &tracked)?;
         trash_before_discarding(root, changed, &untracked)?;

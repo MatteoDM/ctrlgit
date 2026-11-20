@@ -1580,6 +1580,12 @@ fn status_text(app: &CtrlGitApp) -> String {
         .unwrap_or_default()
 }
 
+/// The local jobs queued are done and the refresh after them has been read: the status says
+/// how they went, after the check of what they left (`action_check`).
+fn jobs_and_their_refresh_done(app: &CtrlGitApp) -> bool {
+    app.local_jobs_pending == 0 && !app.is_refreshing && app.status_after_refresh.is_none()
+}
+
 fn has_unmerged_files(repo: &Path) -> bool {
     !git_stdout(repo, &["ls-files", "--unmerged"])
         .trim()
