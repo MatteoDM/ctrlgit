@@ -1908,6 +1908,7 @@ mod rewrite;
 mod settings;
 mod ssh;
 mod stash;
+mod submodules;
 mod tools;
 mod updates;
 mod windows;

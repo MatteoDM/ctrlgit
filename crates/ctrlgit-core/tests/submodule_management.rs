@@ -1,0 +1,791 @@
+//! Submodule management against real git: the state the sidebar shows (uncommitted work inside,
+//! commits ahead and behind the recorded one, not checked out, recorded commit not fetched),
+//! how a refresh notices it, and the actions of the submodule's menu and *Edit Submodule*
+//! (discard, URL, branch, path, delete), plus removing a worktree with its branch.
+//! The bin is left off here (`trash::set_discard_to_trash` is global): the discard reuses
+//! `discard_all`'s, whose files going to the bin `tests/discard_to_trash.rs` checks.
+
+use ctrlgit_core::config::AppConfig;
+use ctrlgit_core::git::parse::{
+    SubmoduleLook, detect_submodules, read_submodules, submodule_worktree_status,
+};
+use ctrlgit_core::ops::{
+    delete_submodule, discard_submodule_changes, move_submodule, remove_worktree_and_branch,
+    set_submodule_branch, set_submodule_url, submodule_discard_preview,
+    update_submodule_from_remote, update_submodules, worktree_add,
+};
+use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome, refresh_repo_state};
+use ctrlgit_core::types::{RepoState, Submodule, WorkingState};
+use ctrlgit_core::{GitCommandLogEntry, get_git_command_log};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestArea(PathBuf);
+
+/// Lets git clone and fetch local submodules (`protocol.file.allow`) for every git of this test
+/// binary: a submodule's clone doesn't read the superproject's configuration, so only the
+/// environment reaches it.
+fn allow_local_submodules() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: every test calls this before it starts any process, and `call_once` holds the
+    // others until the variables are set; nothing reads the environment meanwhile.
+    ONCE.call_once(|| unsafe {
+        std::env::set_var("GIT_CONFIG_COUNT", "1");
+        std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
+        std::env::set_var("GIT_CONFIG_VALUE_0", "always");
+    });
+}
+
+impl TestArea {
+    fn new(name: &str) -> Self {
+        allow_local_submodules();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock is after Unix epoch")
+            .as_nanos();
+        let nonce = format!("{nanos}_{}", NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_submodules_{name}_{}_{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary area");
+        Self(root)
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        let repo = self.0.join(name);
+        std::fs::create_dir_all(&repo).expect("create repository directory");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        configure(&repo);
+        repo
+    }
+}
+
+impl Drop for TestArea {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn configure(repo: &Path) {
+    git(repo, &["config", "user.name", "CtrlGit Test"]);
+    git(repo, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(repo, &["config", "core.autocrlf", "false"]);
+    git(repo, &["config", "protocol.file.allow", "always"]);
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("start git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn commit_file(repo: &Path, path: &str, content: &str, message: &str) {
+    std::fs::write(repo.join(path), content).expect("write file");
+    git(repo, &["add", path]);
+    git(repo, &["commit", "-qm", message]);
+}
+
+fn head(repo: &Path) -> String {
+    git(repo, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn root(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 temp path")
+}
+
+/// A library with two commits on `main` and a parent recording its first one at `deps/lib`.
+struct Fixture {
+    area: TestArea,
+    source: PathBuf,
+    parent: PathBuf,
+    first: String,
+    second: String,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let area = TestArea::new(name);
+        let source = area.repo("source");
+        commit_file(&source, "lib.txt", "v1\n", "lib v1");
+        let first = head(&source);
+        commit_file(&source, "lib.txt", "v2\n", "lib v2");
+        let second = head(&source);
+        let parent = area.repo("parent");
+        commit_file(&parent, "root.txt", "root\n", "root");
+        git(
+            &parent,
+            &["submodule", "add", "-q", root(&source), "deps/lib"],
+        );
+        let sub = parent.join("deps/lib");
+        configure(&sub);
+        git(&sub, &["checkout", "-q", &first]);
+        git(&parent, &["add", "deps/lib"]);
+        git(&parent, &["commit", "-qm", "add submodule at v1"]);
+        Self {
+            area,
+            source,
+            parent,
+            first,
+            second,
+        }
+    }
+
+    fn sub(&self) -> PathBuf {
+        self.parent.join("deps/lib")
+    }
+
+    fn state(&self) -> Submodule {
+        only(detect_submodules(root(&self.parent)))
+    }
+}
+
+fn only(mut submodules: Vec<Submodule>) -> Submodule {
+    assert_eq!(submodules.len(), 1, "{submodules:?}");
+    submodules.remove(0)
+}
+
+fn refresh(repo: &Path, cursor: Option<&RefreshCursor>) -> (RefreshOutcome, RefreshCursor) {
+    refresh_repo_state(root(repo), 200, None, None, &AppConfig::default(), cursor)
+        .expect("refresh repository")
+}
+
+fn full_state(repo: &Path) -> (RepoState, RefreshCursor) {
+    match refresh(repo, None) {
+        (RefreshOutcome::Full(state), cursor) => (*state, cursor),
+        (other, _) => panic!("a refresh without cursor must be full, got {other:?}"),
+    }
+}
+
+fn commands_under(repo: &Path, after: u64) -> Vec<GitCommandLogEntry> {
+    get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && Path::new(&entry.repo_path).starts_with(repo))
+        .collect()
+}
+
+fn last_command_id() -> u64 {
+    get_git_command_log().last().map_or(0, |entry| entry.id)
+}
+
+#[test]
+fn a_submodule_at_its_recorded_commit_with_nothing_inside_is_clean() {
+    let f = Fixture::new("clean");
+    let s = f.state();
+    assert!(s.initialized);
+    assert_eq!(s.recorded.as_deref(), Some(f.first.as_str()));
+    assert_eq!(s.head, s.recorded);
+    assert_eq!((s.ahead, s.behind), (Some(0), Some(0)));
+    assert_eq!((s.changes, s.untracked), (Some(0), Some(0)));
+    assert!(!s.is_dirty() && !s.is_moved() && !s.recorded_missing);
+}
+
+#[test]
+fn uncommitted_work_inside_a_submodule_is_counted_without_moving_it() {
+    let f = Fixture::new("dirty");
+    let sub = f.sub();
+    std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+    // Staged and then edited again: one file, counted once.
+    std::fs::write(sub.join("staged.txt"), "a\n").unwrap();
+    git(&sub, &["add", "staged.txt"]);
+    std::fs::write(sub.join("staged.txt"), "b\n").unwrap();
+    std::fs::create_dir_all(sub.join("notes")).unwrap();
+    std::fs::write(sub.join("notes/todo.txt"), "x\n").unwrap();
+    std::fs::write(sub.join("scratch.txt"), "y\n").unwrap();
+
+    let s = f.state();
+    assert_eq!(s.changes, Some(2), "lib.txt and staged.txt: {s:?}");
+    assert_eq!(s.untracked, Some(2), "as `git status -uall` lists them");
+    assert_eq!((s.ahead, s.behind), (Some(0), Some(0)));
+    assert!(s.is_dirty());
+    assert!(!s.is_moved(), "its HEAD is still the recorded commit");
+}
+
+#[test]
+fn commits_ahead_behind_and_both_are_counted_against_the_recorded_commit() {
+    let f = Fixture::new("ahead_behind");
+    let sub = f.sub();
+
+    git(&sub, &["checkout", "-q", &f.second]);
+    let s = f.state();
+    assert_eq!((s.ahead, s.behind), (Some(1), Some(0)));
+    assert!(s.is_moved() && !s.is_dirty());
+
+    // Recorded at the second, checked out at the first: one behind.
+    git(&f.parent, &["add", "deps/lib"]);
+    git(&f.parent, &["commit", "-qm", "lib v2"]);
+    git(&sub, &["checkout", "-q", &f.first]);
+    let s = f.state();
+    assert_eq!((s.ahead, s.behind), (Some(0), Some(1)));
+
+    // A commit of its own on top of the first: one ahead and one behind.
+    commit_file(&sub, "local.txt", "local\n", "local work");
+    let s = f.state();
+    assert_eq!((s.ahead, s.behind), (Some(1), Some(1)));
+    assert_eq!(s.head.as_deref(), Some(head(&sub).as_str()));
+}
+
+#[test]
+fn a_staged_pointer_is_what_the_submodule_goes_back_to() {
+    let f = Fixture::new("staged_pointer");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", &f.second]);
+    git(&f.parent, &["add", "deps/lib"]);
+    let s = f.state();
+    assert_eq!(s.staged.as_deref(), Some(f.second.as_str()));
+    assert_eq!(s.target(), Some(f.second.as_str()));
+    assert_eq!(
+        (s.ahead, s.behind),
+        (Some(1), Some(0)),
+        "against HEAD's commit"
+    );
+    assert!(!s.is_moved(), "checked out where the index says");
+
+    std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+    discard_submodule_changes(root(&f.parent), "deps/lib", true).expect("discard");
+    assert_eq!(head(&sub), f.second, "kept at the staged pointer");
+    let status = git(&f.parent, &["diff", "--cached", "--name-only"]);
+    assert_eq!(status.trim(), "deps/lib", "the parent's staging is kept");
+}
+
+#[test]
+fn the_ignore_setting_of_a_submodule_is_followed_as_git_status_does() {
+    let f = Fixture::new("ignore");
+    let sub = f.sub();
+    std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+    std::fs::write(sub.join("new.txt"), "new\n").unwrap();
+
+    git(
+        &f.parent,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.deps/lib.ignore",
+            "untracked",
+        ],
+    );
+    let s = f.state();
+    assert_eq!(s.ignore.as_deref(), Some("untracked"));
+    assert_eq!((s.changes, s.untracked), (Some(1), None));
+
+    // The parent's own configuration wins over `.gitmodules`.
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "dirty"]);
+    let s = f.state();
+    assert_eq!(s.ignore.as_deref(), Some("dirty"));
+    assert_eq!((s.changes, s.untracked), (None, None));
+    assert!(!s.is_dirty());
+
+    git(&f.parent, &["config", "submodule.deps/lib.ignore", "none"]);
+    let s = f.state();
+    assert_eq!((s.changes, s.untracked), (Some(1), Some(1)));
+}
+
+#[test]
+fn without_looking_inside_nothing_is_read_in_the_submodule() {
+    let f = Fixture::new("no_look");
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let before = last_command_id();
+    let s = only(read_submodules(
+        root(&f.parent),
+        &WorkingState::default(),
+        false,
+        None,
+    ));
+    assert_eq!((s.changes, s.untracked), (None, None));
+    assert!(
+        commands_under(&f.sub(), before).is_empty(),
+        "no git ran inside the submodule"
+    );
+}
+
+#[test]
+fn the_status_of_a_submodule_read_in_process_is_what_git_prints() {
+    let f = Fixture::new("inproc_status");
+    let sub = f.sub();
+    std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+    std::fs::write(sub.join("new.txt"), "new\n").unwrap();
+    let in_process = submodule_worktree_status(root(&f.parent), "deps/lib", SubmoduleLook::All)
+        .expect("status read");
+    let by_git = git(
+        &sub,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+    );
+    let sorted = |text: &str| {
+        let mut entries: Vec<String> = text
+            .split('\0')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect();
+        entries.sort();
+        entries
+    };
+    assert_eq!(sorted(&in_process), sorted(&by_git));
+}
+
+#[test]
+fn a_refresh_notices_an_edit_inside_a_submodule_and_its_undo_without_git_processes() {
+    let f = Fixture::new("refresh");
+    let (state, cursor) = full_state(&f.parent);
+    assert!(!state.submodules[0].is_dirty());
+    // What the window coming back asks: read them on the next refresh.
+    let due = |cursor: &RefreshCursor| {
+        let mut cursor = cursor.clone();
+        cursor.read_submodules_next_time();
+        cursor
+    };
+
+    // Idle and due: the submodule's working tree is read in process, no git started anywhere.
+    let before = last_command_id();
+    let (outcome, cursor) = refresh(&f.parent, Some(&due(&cursor)));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    let commands = commands_under(&f.area.0, before);
+    assert!(commands.is_empty(), "idle refresh ran {commands:?}");
+
+    // Within the interval (30 s by default) a tick doesn't read it.
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (outcome, cursor) = refresh(&f.parent, Some(&cursor));
+    assert!(
+        matches!(outcome, RefreshOutcome::Unchanged),
+        "not read before its time: {outcome:?}"
+    );
+
+    let (outcome, cursor) = refresh(&f.parent, Some(&due(&cursor)));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("an edit inside a submodule is a working-tree change, got {outcome:?}");
+    };
+    let s = only(snapshot.submodules.expect("the submodules are read again"));
+    assert_eq!(s.changes, Some(1));
+
+    // Edited again: still one changed file, nothing new to show.
+    std::fs::write(f.sub().join("lib.txt"), "edited twice\n").unwrap();
+    let (outcome, cursor) = refresh(&f.parent, Some(&due(&cursor)));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+
+    git(&f.sub(), &["checkout", "--", "lib.txt"]);
+    let (outcome, _) = refresh(&f.parent, Some(&due(&cursor)));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("the edit undone is noticed, got {outcome:?}");
+    };
+    assert_eq!(only(snapshot.submodules.unwrap()).changes, Some(0));
+}
+
+#[test]
+fn the_interval_of_the_submodules_status_is_followed() {
+    let f = Fixture::new("interval");
+    let config = AppConfig {
+        submodules_status_interval_seconds: 5,
+        ..AppConfig::default()
+    };
+    let tick = |cursor: Option<&RefreshCursor>| {
+        refresh_repo_state(root(&f.parent), 200, None, None, &config, cursor).unwrap()
+    };
+    let (_, cursor) = tick(None);
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let (outcome, cursor) = tick(Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    std::thread::sleep(std::time::Duration::from_millis(5100));
+    let (outcome, _) = tick(Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("read once the interval passed, got {outcome:?}");
+    };
+    assert_eq!(only(snapshot.submodules.unwrap()).changes, Some(1));
+}
+
+#[test]
+fn with_the_setting_off_a_refresh_never_looks_inside() {
+    let f = Fixture::new("setting_off");
+    let config = AppConfig {
+        submodules_show_status_badges: false,
+        ..AppConfig::default()
+    };
+    let (outcome, cursor) =
+        refresh_repo_state(root(&f.parent), 200, None, None, &config, None).unwrap();
+    let RefreshOutcome::Full(state) = outcome else {
+        panic!("full")
+    };
+    assert_eq!(state.submodules[0].changes, None);
+    std::fs::write(f.sub().join("lib.txt"), "edited\n").unwrap();
+    let before = last_command_id();
+    let (outcome, _) =
+        refresh_repo_state(root(&f.parent), 200, None, None, &config, Some(&cursor)).unwrap();
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    assert!(commands_under(&f.sub(), before).is_empty());
+}
+
+#[test]
+fn a_submodule_not_checked_out_is_said_so_and_initialized_on_request() {
+    let f = Fixture::new("uninitialized");
+    let clone = f.area.0.join("clone");
+    git(&f.area.0, &["clone", "-q", root(&f.parent), "clone"]);
+    configure(&clone);
+    let s = only(detect_submodules(root(&clone)));
+    assert!(!s.initialized);
+    assert_eq!(s.head, None);
+    assert_eq!((s.changes, s.untracked), (None, None));
+    assert!(!s.is_dirty() && !s.is_moved());
+
+    update_submodules(root(&clone), Some(&["deps/lib".to_string()]), true).expect("init");
+    let s = only(detect_submodules(root(&clone)));
+    assert!(s.initialized);
+    assert_eq!(s.head.as_deref(), Some(f.first.as_str()));
+}
+
+#[test]
+fn a_recorded_commit_not_fetched_yet_is_reported_as_missing() {
+    let f = Fixture::new("missing");
+    let clone = f.area.0.join("clone");
+    git(
+        &f.area.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            root(&f.parent),
+            "clone",
+        ],
+    );
+    configure(&clone);
+    // A commit made in the parent's submodule only, never pushed to the library.
+    let sub = f.sub();
+    commit_file(&sub, "only-here.txt", "x\n", "unpublished");
+    git(&f.parent, &["add", "deps/lib"]);
+    git(
+        &f.parent,
+        &["commit", "-qm", "record an unpublished commit"],
+    );
+    git(&clone, &["pull", "-q", "--no-recurse-submodules"]);
+
+    let s = only(detect_submodules(root(&clone)));
+    assert!(s.recorded_missing, "{s:?}");
+    assert_eq!((s.ahead, s.behind), (None, None));
+    assert!(s.is_moved());
+}
+
+#[test]
+fn discard_puts_the_submodule_back_and_says_first_what_it_throws_away() {
+    let f = Fixture::new("discard");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", "--detach"]);
+    commit_file(&sub, "orphan.txt", "o\n", "on no branch");
+    std::fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+    std::fs::write(sub.join("keep.txt"), "untracked\n").unwrap();
+
+    let preview = submodule_discard_preview(root(&f.parent), "deps/lib").expect("preview");
+    assert_eq!(preview.refusal, None);
+    assert_eq!(preview.changed, vec!["lib.txt".to_string()]);
+    assert_eq!(preview.untracked, vec!["keep.txt".to_string()]);
+    assert_eq!(preview.target.as_deref(), Some(f.first.as_str()));
+    assert!(preview.moves_head());
+    assert_eq!(preview.branch, None);
+    assert_eq!(preview.unreachable_commits, 1, "the commit on no branch");
+
+    discard_submodule_changes(root(&f.parent), "deps/lib", false).expect("discard");
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(
+        std::fs::read_to_string(sub.join("lib.txt")).unwrap(),
+        "v1\n"
+    );
+    assert!(sub.join("keep.txt").exists(), "untracked kept unless asked");
+    let s = f.state();
+    assert!(!s.is_moved());
+    assert_eq!((s.changes, s.untracked), (Some(0), Some(1)));
+    let status = git(
+        &f.parent,
+        &["status", "--porcelain", "--ignore-submodules=untracked"],
+    );
+    assert!(
+        status.trim().is_empty(),
+        "only the untracked file is left: {status}"
+    );
+
+    discard_submodule_changes(root(&f.parent), "deps/lib", true).expect("discard untracked");
+    assert!(!sub.join("keep.txt").exists());
+    let status = git(&f.parent, &["status", "--porcelain"]);
+    assert!(status.trim().is_empty(), "nothing left: {status}");
+    let status = git(&f.parent, &["status", "--porcelain"]);
+    assert!(status.trim().is_empty(), "nothing left: {status}");
+}
+
+#[test]
+fn discard_on_a_branch_leaves_the_branch_where_it_is() {
+    let f = Fixture::new("discard_branch");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", "-B", "work"]);
+    commit_file(&sub, "work.txt", "w\n", "work");
+    let work = head(&sub);
+    let preview = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
+    assert_eq!(preview.branch.as_deref(), Some("work"));
+    assert_eq!(preview.unreachable_commits, 0, "the branch keeps them");
+    discard_submodule_changes(root(&f.parent), "deps/lib", false).unwrap();
+    assert_eq!(head(&sub), f.first);
+    assert_eq!(git(&sub, &["rev-parse", "work"]).trim(), work);
+}
+
+#[test]
+fn discard_is_refused_while_an_operation_runs_inside_the_submodule() {
+    let f = Fixture::new("discard_operation");
+    let sub = f.sub();
+    git(&sub, &["checkout", "-q", "-b", "side"]);
+    commit_file(&sub, "lib.txt", "side\n", "side");
+    let side = head(&sub);
+    git(&sub, &["checkout", "-q", "-B", "other", &f.first]);
+    commit_file(&sub, "lib.txt", "other\n", "other");
+    let output = Command::new("git")
+        .args(["cherry-pick", &side])
+        .current_dir(&sub)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "the cherry-pick stops on a conflict"
+    );
+
+    let preview = submodule_discard_preview(root(&f.parent), "deps/lib").unwrap();
+    let refusal = preview.refusal.expect("refused");
+    assert!(refusal.contains("cherry-pick"), "{refusal}");
+    let err = discard_submodule_changes(root(&f.parent), "deps/lib", true).unwrap_err();
+    assert!(err.to_string().contains("cherry-pick"), "{err}");
+    assert!(sub.join(".git").exists());
+    assert!(
+        git(&sub, &["status", "--porcelain"]).contains("lib.txt"),
+        "nothing was touched"
+    );
+}
+
+#[test]
+fn a_new_url_and_branch_are_written_and_followed() {
+    let f = Fixture::new("url_branch");
+    // A copy of the library with a branch of its own.
+    let mirror = f.area.0.join("mirror");
+    git(&f.area.0, &["clone", "-q", root(&f.source), "mirror"]);
+    configure(&mirror);
+    git(&mirror, &["checkout", "-q", "-b", "stable"]);
+    commit_file(&mirror, "stable.txt", "s\n", "stable");
+    let stable = head(&mirror);
+
+    set_submodule_url(root(&f.parent), "deps/lib", root(&mirror)).expect("set url");
+    let s = f.state();
+    assert_eq!(s.url, root(&mirror));
+    assert_eq!(
+        git(&f.sub(), &["remote", "get-url", "origin"]).trim(),
+        root(&mirror),
+        "the submodule's remote follows"
+    );
+    assert_eq!(
+        git(&f.parent, &["config", "--get", "submodule.deps/lib.url"]).trim(),
+        root(&mirror),
+        "the parent's own configuration follows"
+    );
+    assert_eq!(
+        git(
+            &f.parent,
+            &[
+                "config",
+                "-f",
+                ".gitmodules",
+                "--get",
+                "submodule.deps/lib.url"
+            ]
+        )
+        .trim(),
+        root(&mirror),
+        ".gitmodules, to commit"
+    );
+    // The new URL works: a fetch in the submodule reaches the mirror's branch.
+    git(&f.sub(), &["fetch", "-q", "origin"]);
+    assert_eq!(
+        git(&f.sub(), &["rev-parse", "origin/stable"]).trim(),
+        stable,
+        "fetched from the new URL"
+    );
+    assert!(git(&f.parent, &["status", "--porcelain"]).contains(".gitmodules"));
+
+    set_submodule_branch(root(&f.parent), "deps/lib", Some("stable")).expect("set branch");
+    assert_eq!(f.state().branch.as_deref(), Some("stable"));
+    update_submodule_from_remote(root(&f.parent), "deps/lib", true).expect("update --remote");
+    assert_eq!(head(&f.sub()), stable);
+    let s = f.state();
+    assert_eq!(s.ahead, Some(2), "v2 and stable, over the recorded v1");
+
+    set_submodule_branch(root(&f.parent), "deps/lib", None).expect("default branch");
+    assert_eq!(f.state().branch, None);
+    assert!(set_submodule_url(root(&f.parent), "deps/lib", "  ").is_err());
+}
+
+#[test]
+fn a_submodule_moves_to_a_new_folder_and_keeps_working() {
+    let f = Fixture::new("move");
+    move_submodule(root(&f.parent), "deps/lib", "third_party/libs/lib").expect("move");
+    let s = only(detect_submodules(root(&f.parent)));
+    assert_eq!(s.path, "third_party/libs/lib");
+    assert_eq!(s.name, "deps/lib", "git keeps its name");
+    assert!(s.initialized);
+    assert_eq!(s.head.as_deref(), Some(f.first.as_str()));
+    assert!(!f.parent.join("deps/lib").exists());
+    git(&f.parent.join("third_party/libs/lib"), &["status"]);
+
+    let err = move_submodule(root(&f.parent), "third_party/libs/lib", "root.txt").unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert!(move_submodule(root(&f.parent), "third_party/libs/lib", "../out").is_err());
+}
+
+#[test]
+fn delete_removes_the_submodule_and_its_clone_only_when_asked() {
+    let f = Fixture::new("delete");
+    let modules = f.parent.join(".git/modules/deps/lib");
+    assert!(modules.is_dir());
+    std::fs::write(f.sub().join("lib.txt"), "dirty\n").unwrap();
+
+    delete_submodule(root(&f.parent), "deps/lib", "deps/lib", false).expect("delete");
+    assert!(!f.parent.join("deps/lib").exists());
+    assert!(detect_submodules(root(&f.parent)).is_empty());
+    let staged = git(&f.parent, &["diff", "--cached", "--name-status"]);
+    assert!(staged.contains("D\tdeps/lib"), "{staged}");
+    assert!(staged.contains(".gitmodules"), "{staged}");
+    assert!(modules.is_dir(), "git keeps the clone");
+    git(&f.parent, &["commit", "-qm", "remove lib"]);
+
+    // Back, and deleted with its clone: adding it again needs no --force.
+    git(
+        &f.parent,
+        &[
+            "submodule",
+            "add",
+            "--force",
+            "-q",
+            root(&f.source),
+            "deps/lib",
+        ],
+    );
+    git(&f.parent, &["commit", "-qm", "lib again"]);
+    delete_submodule(root(&f.parent), "deps/lib", "deps/lib", true).expect("delete all");
+    assert!(!modules.exists(), "the clone went too");
+    git(&f.parent, &["commit", "-qm", "remove lib again"]);
+    git(
+        &f.parent,
+        &["submodule", "add", "-q", root(&f.source), "deps/lib"],
+    );
+}
+
+#[test]
+fn a_submodule_never_checked_out_is_deleted_too() {
+    let f = Fixture::new("delete_uninit");
+    let clone = f.area.0.join("clone");
+    git(&f.area.0, &["clone", "-q", root(&f.parent), "clone"]);
+    configure(&clone);
+    delete_submodule(root(&clone), "deps/lib", "deps/lib", true).expect("delete");
+    assert!(detect_submodules(root(&clone)).is_empty());
+}
+
+#[test]
+fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
+    let area = TestArea::new("worktree_branch");
+    let remote = area.0.join("origin.git");
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "a\n", "a");
+    git(&repo, &["remote", "add", "origin", root(&remote)]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+    // Merged: everything goes.
+    let merged = area.0.join("wt-merged");
+    worktree_add(root(&repo), root(&merged), "main", Some("merged")).expect("add");
+    git(&repo, &["push", "-q", "-u", "origin", "merged"]);
+    let done = remove_worktree_and_branch(
+        root(&repo),
+        root(&merged),
+        false,
+        Some("merged"),
+        Some(("origin", "merged")),
+    )
+    .expect("remove all");
+    assert!(done.contains("origin/merged"), "{done}");
+    assert!(!merged.exists());
+    assert!(
+        git(&repo, &["branch", "--list", "merged"])
+            .trim()
+            .is_empty()
+    );
+    assert!(
+        git(&repo, &["ls-remote", "origin", "merged"])
+            .trim()
+            .is_empty()
+    );
+
+    // Pushed but merged nowhere else: `git branch -d` takes it (its upstream has it), but its
+    // remote branch, then the only one with its commits, is kept.
+    let pushed = area.0.join("wt-pushed");
+    worktree_add(root(&repo), root(&pushed), "main", Some("pushed")).expect("add");
+    configure(&pushed);
+    commit_file(&pushed, "p.txt", "p\n", "pushed work");
+    git(&repo, &["push", "-q", "-u", "origin", "pushed"]);
+    let err = remove_worktree_and_branch(
+        root(&repo),
+        root(&pushed),
+        false,
+        Some("pushed"),
+        Some(("origin", "pushed")),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("Could not delete 'origin/pushed' on the remote"),
+        "{err}"
+    );
+    assert!(!pushed.exists());
+    assert!(
+        !git(&repo, &["ls-remote", "origin", "pushed"])
+            .trim()
+            .is_empty(),
+        "its commits are still on the remote"
+    );
+
+    // Not merged and not pushed: the worktree goes, the branch stays.
+    let topic = area.0.join("wt-topic");
+    worktree_add(root(&repo), root(&topic), "main", Some("topic")).expect("add");
+    configure(&topic);
+    commit_file(&topic, "t.txt", "t\n", "topic work");
+    let err = remove_worktree_and_branch(root(&repo), root(&topic), false, Some("topic"), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Could not delete branch 'topic'"), "{err}");
+    assert!(!topic.exists());
+    assert!(!git(&repo, &["branch", "--list", "topic"]).trim().is_empty());
+
+    // With uncommitted work and no force: nothing at all happens.
+    let busy = area.0.join("wt-busy");
+    worktree_add(root(&repo), root(&busy), "main", Some("busy")).expect("add");
+    std::fs::write(busy.join("a.txt"), "changed\n").unwrap();
+    assert!(
+        remove_worktree_and_branch(root(&repo), root(&busy), false, Some("busy"), None).is_err()
+    );
+    assert!(busy.exists());
+    assert!(!git(&repo, &["branch", "--list", "busy"]).trim().is_empty());
+    remove_worktree_and_branch(root(&repo), root(&busy), true, Some("busy"), None).expect("forced");
+    assert!(!busy.exists());
+}

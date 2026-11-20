@@ -211,7 +211,7 @@ pub struct Worktree {
     pub operation: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Submodule {
     pub path: String,
     pub parent: String,
@@ -223,14 +223,52 @@ pub struct Submodule {
     pub head: Option<String>,
     #[serde(rename = "headBranch")]
     pub head_branch: Option<String>,
+    /// Commits the submodule's HEAD has that the commit recorded in the parent's HEAD has not.
     pub ahead: Option<i32>,
+    /// Commits the recorded commit has that the submodule's HEAD has not.
     pub behind: Option<i32>,
+    /// Tracked files changed inside the submodule (staged or not), `None` when its working
+    /// tree is not looked at (not checked out, `submodule.<name>.ignore`, or the setting off).
     pub changes: Option<i32>,
+    /// Untracked files inside the submodule, `None` when not looked at (also with
+    /// `submodule.<name>.ignore=untracked`).
+    #[serde(default)]
+    pub untracked: Option<i32>,
+    /// Checked out: the submodule has its own repository in its folder.
+    #[serde(default)]
+    pub initialized: bool,
+    /// The commit the parent records is not in the submodule's repository (a fetch there
+    /// brings it): ahead and behind can't be counted.
+    #[serde(default, rename = "recordedMissing")]
+    pub recorded_missing: bool,
+    /// `submodule.<name>.ignore`, from the parent's `.git/config` or else `.gitmodules`.
+    #[serde(default)]
+    pub ignore: Option<String>,
     #[serde(default)]
     pub conflicted: bool,
     /// A merge, rebase, cherry-pick or revert in progress inside the submodule.
     #[serde(default)]
     pub operation: Option<String>,
+}
+
+impl Submodule {
+    /// Uncommitted work inside the submodule: changed or untracked files.
+    pub fn is_dirty(&self) -> bool {
+        self.changes.unwrap_or(0) > 0 || self.untracked.unwrap_or(0) > 0
+    }
+
+    /// The commit `git submodule update` checks out: the one staged in the parent's index,
+    /// or else the one its HEAD records.
+    pub fn target(&self) -> Option<&str> {
+        self.staged.as_deref().or(self.recorded.as_deref())
+    }
+
+    /// The submodule's HEAD is not the commit the parent's index records.
+    pub fn is_moved(&self) -> bool {
+        self.initialized
+            && (self.recorded_missing
+                || matches!((self.head.as_deref(), self.target()), (Some(head), Some(target)) if head != target))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

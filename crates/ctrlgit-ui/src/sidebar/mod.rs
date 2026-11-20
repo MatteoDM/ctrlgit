@@ -76,6 +76,14 @@ pub enum SidebarAction {
     UpdateAllSubmodules,
     DeinitSubmodulePrompt(String),
     OpenSubmodule(String),
+    /// *Edit Submodule…*: its URL, branch and path, and its actions, in a dialog.
+    EditSubmodule(String),
+    /// *Discard Submodule Changes…*: what goes is read first, then asked.
+    DiscardSubmodulePrompt(String),
+    /// *Delete Submodule…*: `deinit` and `git rm`, asked first.
+    DeleteSubmodulePrompt(String),
+    /// `git submodule update --init --remote` of one submodule.
+    UpdateSubmoduleFromRemote(String),
     RevealPath(String),
     TerminalPath(String),
     EditorPath(String),
@@ -113,12 +121,20 @@ pub enum SidebarAction {
     CloneRepoPrompt,
     // Worktree Actions
     OpenWorktree(String),
+    /// Open a worktree in the current tab, in place of the repository shown.
+    OpenWorktreeHere(String),
+    /// Add a worktree as a tab without leaving the current one.
+    OpenWorktreeInBackground(String),
+    /// *Remove Worktree…*, with its branch (`delete_branch`) and that branch on its remote
+    /// (`delete_remote`) ticked as the menu entry chosen says.
+    RemoveWorktreePrompt {
+        path: String,
+        delete_branch: bool,
+        delete_remote: bool,
+    },
+    PruneWorktrees,
     /// Add a worktree checking out this reference (the current branch when `None`).
     AddWorktreePrompt(Option<String>),
-    RemoveWorktree {
-        path: String,
-        force: bool,
-    },
     LockWorktreePrompt(String),
     UnlockWorktree(String),
     // Forge / Pull Request Actions
@@ -3296,7 +3312,7 @@ Right-click for options",
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Folder, "SUBMODULES", Some(repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
+                let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", Some(repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
                 add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
@@ -3314,140 +3330,99 @@ Right-click for options",
                     if !filter_lower.is_empty() && !sub.path.to_lowercase().contains(&filter_lower) {
                         continue;
                     }
-
-                    let is_uninitialized = sub.head.is_none();
-                    let is_diverged = sub.ahead.unwrap_or(0) != 0 || sub.behind.unwrap_or(0) != 0 || sub.changes.unwrap_or(0) > 0;
-                    let badge_color = if sub.conflicted || sub.operation.is_some() {
-                        warning()
-                    } else if is_uninitialized {
-                        text_muted()
-                    } else if is_diverged {
-                        warning()
-                    } else {
-                        success()
-                    };
-                    let badge_text = if let Some(operation) = &sub.operation {
-                        format!("\u{E4E0} {operation}")
-                    } else if sub.conflicted {
-                        "\u{E4E0} conflict".to_string()
-                    } else if is_uninitialized {
-                        "uninitialized".to_string()
-                    } else if is_diverged {
-                        match (sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
-                            (ahead, behind) if ahead > 0 && behind > 0 => {
-                                format!("↑{ahead} ↓{behind}")
-                            }
-                            (ahead, _) if ahead > 0 => format!("↑{ahead}"),
-                            (_, behind) if behind > 0 => format!("↓{behind}"),
-                            _ => "modified".to_string(),
-                        }
-                    } else {
-                        "synced".to_string()
-                    };
-                    let badge_compact = if sub.conflicted || sub.operation.is_some() {
-                        "\u{E4E0}".to_string()
-                    } else if is_uninitialized {
-                        "–".to_string()
-                    } else if is_diverged {
-                        match (sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
-                            (0, 0) => "M".to_string(),
-                            (ahead, behind) if ahead > 0 && behind > 0 => format!("↑{ahead}↓{behind}"),
-                            _ => badge_text.clone(),
-                        }
-                    } else {
-                        "\u{E182}".to_string()
-                    };
-
-                    let badge = RowBadge::new(badge_text, badge_compact, badge_color).outlined();
-                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
-                    let tooltip = if let Some(operation) = &sub.operation {
-                        format!(
-                            "A {operation} is in progress in {}: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent.",
-                            sub.path
-                        )
-                    } else if sub.conflicted {
-                        format!("{} has an unresolved gitlink conflict in the parent repository", sub.path)
-                    } else if let (Some(ahead), Some(behind)) = (sub.ahead, sub.behind) {
-                        format!(
-                            "{}\n{} commit(s) ahead of the recorded commit\n{} commit(s) behind the recorded commit",
-                            sub.path, ahead, behind
-                        )
-                    } else {
-                        format!("Submodule: {}", sub.path)
-                    };
-                    let resp = resp.on_hover_text(tooltip);
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-
+                    let show_status = config.submodules_show_status_badges;
                     let sub_full_path = std::path::Path::new(&repo.root).join(&sub.path).to_string_lossy().to_string();
-                    if resp.double_clicked() || resp.clicked() {
+                    let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
+                    let resp = crate::icons::accessible(
+                        resp,
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Submodule {}", sub.path),
+                    )
+                    // Built only while hovered: a few strings per submodule, not every frame.
+                    .on_hover_ui(|ui| {
+                        ui.label(submodule_tooltip(sub, show_status));
+                    });
+
+                    // The row's own menu button, as a right click: the same entries.
+                    let size = crate::theme::icon_px() + 4.0;
+                    let menu_btn_rect = Rect::from_min_size(
+                        pos2(row_rect.right() - size - 2.0, row_rect.center().y - size / 2.0),
+                        vec2(size, size),
+                    );
+                    let menu_btn = crate::icons::accessible(
+                        ui.interact(menu_btn_rect, ui.scope_id().with(("submodule_row_menu", &sub.path)), Sense::click()),
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Submodule actions: {}", sub.path),
+                    )
+                    .on_hover_text("Submodule actions");
+                    let menu_id = menu_btn.id.with("submodule_menu");
+                    let mut chosen = None;
+                    egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
+                        chosen = submodule_menu(ui, sub, &sub_full_path, config);
+                    });
+                    crate::popup::context_menu(&resp, ("submodule", &sub.path), |ui| {
+                        chosen = submodule_menu(ui, sub, &sub_full_path, config);
+                    });
+                    let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                        || crate::popup::context_menu_open(ui.ctx(), ("submodule", &sub.path));
+
+                    if resp.hovered() || menu_open {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                    }
+                    if resp.clicked() || resp.double_clicked() {
+                        requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
+                    }
+                    if let Some(keys::RowAsk::Activate) = state.keys.row(ui, egui::Id::unique(("sidebar-submodule", sub.path.as_str())), &resp) {
                         requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
                     }
 
                     let painter = ui.painter();
-                    let icon_rect = Rect::from_min_size(
-                        pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
+                    let icon_px = crate::theme::icon_px();
+                    let icon_rect = |x: f32| Rect::from_min_size(
+                        pos2(row_rect.left() + x, row_rect.center().y - icon_px / 2.0),
                         crate::theme::icon_size(),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::Folder, accent());
-
-                    paint_row_label_and_badges(
+                    let mut label_x = ROW_LABEL_X;
+                    if show_status {
+                        let (icon, color) = submodule_status_icon(sub);
+                        paint_codicon(painter, icon_rect(4.0), icon, color);
+                        paint_codicon(painter, icon_rect(4.0 + icon_px + 4.0), Codicon::Stack, text_secondary());
+                        label_x += icon_px + 4.0;
+                    } else {
+                        paint_codicon(painter, icon_rect(4.0), Codicon::Stack, accent());
+                    }
+                    let show_button = menu_open || ui.rect_contains_pointer(row_rect);
+                    if show_button {
+                        if menu_btn.hovered() {
+                            painter.rect_filled(menu_btn_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
+                        }
+                        paint_codicon(
+                            painter,
+                            menu_btn_rect.shrink(2.0),
+                            Codicon::DotsVertical,
+                            if menu_btn.hovered() { text_bright() } else { text_muted() },
+                        );
+                    }
+                    let badges = if show_status { submodule_badges(sub) } else { Vec::new() };
+                    paint_row_label_and_badges_from(
                         painter,
                         row_rect,
-                        0.0,
-                        &sub.name,
+                        label_x,
+                        // The button's room, kept when it is hidden: the badges don't move.
+                        size + 2.0,
+                        (&sub.path, None),
                         font_body(),
-                        text_primary(),
-                        if config.submodules_show_status_badges {
-                            std::slice::from_ref(&badge)
-                        } else {
-                            &[]
-                        },
+                        if sub.initialized { text_primary() } else { text_muted() },
+                        &badges,
                     );
-
-                    let sub_path = sub.path.clone();
-                    crate::popup::context_menu(&resp, ("submodule", &sub.path), |ui| {
-                        ui.set_min_width(220.0);
-                        if ui.button("Open Submodule in CtrlGit").clicked() {
-                            requested_action = Some(SidebarAction::OpenSubmodule(sub_full_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Update Submodule (Recursive)").clicked() {
-                            requested_action = Some(SidebarAction::UpdateSubmodule { path: sub_path.clone(), recursive: true });
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Sync Submodule (git submodule sync)").clicked() {
-                            requested_action = Some(SidebarAction::SyncSubmodule(sub_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Deinitialize Submodule...").clicked() {
-                            requested_action = Some(SidebarAction::DeinitSubmodulePrompt(sub_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        ui.separator();
-                        if ui.button("Show in File Manager").clicked() {
-                            requested_action = Some(SidebarAction::RevealPath(sub_full_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Open in Terminal").clicked() {
-                            requested_action = Some(SidebarAction::TerminalPath(sub_full_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
-                            if ui.button(format!("Open in {}", ed_name)).clicked() {
-                                requested_action = Some(SidebarAction::EditorPath(sub_full_path.clone()));
-                                crate::popup::close(ui);
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Copy Relative Path").clicked() {
-                            requested_action = Some(SidebarAction::CopyBranchName(sub_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                    });
+                    if let Some(action) = chosen {
+                        requested_action = Some(action);
+                    }
                 }
                 if !repo.submodules.is_empty() {
                     ui.add_space(2.0);
@@ -3792,7 +3767,7 @@ Right-click for options",
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::GitFork, "WORKTREES", Some(repo.worktrees.len()), &[HeaderButton::add("Add worktree...")], None);
+                let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", Some(repo.worktrees.len()), &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
             });
@@ -3804,13 +3779,16 @@ Right-click for options",
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
                 for wt in &repo.worktrees {
-                    let display_name = wt.branch.clone().unwrap_or_else(|| {
-                        std::path::Path::new(&wt.path)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(&wt.path)
-                            .to_string()
-                    });
+                    let folder = std::path::Path::new(&wt.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&wt.path)
+                        .to_string();
+                    let display_name = match &wt.branch {
+                        Some(branch) => branch.clone(),
+                        None if wt.hash.is_empty() => folder.clone(),
+                        None => format!("detached at {}", short(&wt.hash)),
+                    };
 
                     if !filter_lower.is_empty()
                         && !display_name.to_lowercase().contains(&filter_lower)
@@ -3820,15 +3798,57 @@ Right-click for options",
                     }
 
                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click());
-                    let resp = match &wt.operation {
-                        Some(operation) => resp.on_hover_text(format!(
-                            "A {operation} is in progress in this worktree: open it to continue or abort it"
-                        )),
-                        None => resp,
+                    let resp = crate::icons::accessible(
+                        resp,
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Worktree {display_name}"),
+                    );
+                    let resp = resp.on_hover_ui(|ui| {
+                        ui.label(worktree_tooltip(wt));
+                    });
+
+                    let size = crate::theme::icon_px() + 4.0;
+                    let menu_btn_rect = Rect::from_min_size(
+                        pos2(row_rect.right() - size - 2.0, row_rect.center().y - size / 2.0),
+                        vec2(size, size),
+                    );
+                    let menu_btn = crate::icons::accessible(
+                        ui.interact(menu_btn_rect, ui.scope_id().with(("worktree_row_menu", &wt.path)), Sense::click()),
+                        egui::accesskit::Role::Button,
+                        None,
+                        &format!("Worktree actions: {display_name}"),
+                    )
+                    .on_hover_text("Worktree actions");
+                    // Looked up only while a menu is open: a pass over the branches.
+                    let has_upstream = || {
+                        wt.branch.as_ref().is_some_and(|name| {
+                            repo.branches
+                                .iter()
+                                .find(|b| &b.name == name)
+                                .and_then(|b| b.upstream.as_ref())
+                                .is_some_and(|u| !u.gone && !u.remote.is_empty() && !u.branch.is_empty())
+                        })
                     };
-                    if resp.hovered() {
+                    let menu_id = menu_btn.id.with("worktree_menu");
+                    let mut chosen = None;
+                    egui::Popup::menu(&menu_btn).id(menu_id).show(|ui| {
+                        chosen = worktree_menu(ui, wt, has_upstream(), config);
+                    });
+                    crate::popup::context_menu(&resp, ("worktree", &wt.path), |ui| {
+                        chosen = worktree_menu(ui, wt, has_upstream(), config);
+                    });
+                    let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id)
+                        || crate::popup::context_menu_open(ui.ctx(), ("worktree", &wt.path));
+
+                    if wt.current {
+                        ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), success().linear_multiply(0.18));
+                    }
+                    if resp.hovered() || menu_open {
                         ui.painter().rect_filled(row_rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
                     }
 
                     if resp.clicked()
@@ -3836,14 +3856,14 @@ Right-click for options",
                             requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
                         }
 
-                    if resp.double_clicked() {
+                    if resp.double_clicked() && !wt.current {
                         requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
                     }
                     match state.keys.row(ui, egui::Id::unique(("sidebar-worktree", wt.path.as_str())), &resp) {
                         Some(keys::RowAsk::Select) if !wt.hash.is_empty() => {
                             requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
                         }
-                        Some(keys::RowAsk::Activate) => {
+                        Some(keys::RowAsk::Activate) if !wt.current => {
                             requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
                         }
                         _ => {}
@@ -3854,90 +3874,52 @@ Right-click for options",
                         pos2(row_rect.left() + 4.0, row_rect.center().y - crate::theme::icon_px() / 2.0),
                         crate::theme::icon_size(),
                     );
-                    paint_codicon(painter, icon_rect, Codicon::GitFork, info());
+                    let icon_color = if wt.current {
+                        success()
+                    } else if wt.prunable {
+                        text_muted()
+                    } else {
+                        info()
+                    };
+                    paint_codicon(painter, icon_rect, if wt.main { Codicon::House } else { Codicon::Tree }, icon_color);
+                    if menu_open || ui.rect_contains_pointer(row_rect) {
+                        if menu_btn.hovered() {
+                            painter.rect_filled(menu_btn_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_active());
+                        }
+                        paint_codicon(
+                            painter,
+                            menu_btn_rect.shrink(2.0),
+                            Codicon::DotsVertical,
+                            if menu_btn.hovered() { text_bright() } else { text_muted() },
+                        );
+                    }
 
                     let mut badges = Vec::new();
                     if let Some(operation) = &wt.operation {
                         badges.push(RowBadge::new(format!("\u{E4E0} {operation}"), "\u{E4E0}", warning()).outlined());
                     }
+                    if wt.prunable {
+                        badges.push(RowBadge::new("missing", "?", warning()));
+                    }
                     if wt.locked.is_some() {
                         badges.push(RowBadge::new("locked", "\u{E308}", warning()));
                     }
                     if wt.current {
-                        badges.push(RowBadge::new("current", "●", success()));
-                    } else if wt.main {
-                        badges.push(
-                            RowBadge::new("main", "M", text_muted()).fill(bg_tertiary()),
-                        );
+                        badges.push(RowBadge::new("current", "\u{25CF}", success()));
                     }
-                    paint_row_label_and_badges(
+                    paint_row_label_and_badges_from(
                         painter,
                         row_rect,
-                        0.0,
-                        &display_name,
+                        ROW_LABEL_X,
+                        size + 2.0,
+                        (&display_name, (folder != display_name).then_some(folder.as_str())),
                         font_small(),
                         if wt.current { success() } else { text_primary() },
                         &badges,
                     );
-
-                    let wt_path = wt.path.clone();
-                    let wt_hash = wt.hash.clone();
-                    let is_main = wt.main;
-                    let is_locked = wt.locked.is_some();
-                    crate::popup::context_menu(&resp, ("worktree", &wt.path), |ui| {
-                        ui.set_min_width(200.0);
-                        if ui.button("\u{E256} Open Worktree in CtrlGit").clicked() {
-                            requested_action = Some(SidebarAction::OpenWorktree(wt_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if !wt_hash.is_empty()
-                            && ui.button("● Select Commit in Graph").clicked() {
-                                requested_action = Some(SidebarAction::SelectCommit(wt_hash.clone()));
-                                crate::popup::close(ui);
-                            }
-                        ui.separator();
-                        if is_locked {
-                            if ui.button("\u{E306} Unlock Worktree").clicked() {
-                                requested_action = Some(SidebarAction::UnlockWorktree(wt_path.clone()));
-                                crate::popup::close(ui);
-                            }
-                        } else {
-                            if ui.button("\u{E308} Lock Worktree...").clicked() {
-                                requested_action = Some(SidebarAction::LockWorktreePrompt(wt_path.clone()));
-                                crate::popup::close(ui);
-                            }
-                        }
-                        if !is_main {
-                            if ui.button("\u{E4A6} Remove Worktree").clicked() {
-                                requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: false });
-                                crate::popup::close(ui);
-                            }
-                            if ui.button("\u{E4E0} Force Remove Worktree").clicked() {
-                                requested_action = Some(SidebarAction::RemoveWorktree { path: wt_path.clone(), force: true });
-                                crate::popup::close(ui);
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("\u{E24A} Reveal in File Manager").clicked() {
-                            requested_action = Some(SidebarAction::RevealPath(wt_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("\u{EAE8} Open in Terminal").clicked() {
-                            requested_action = Some(SidebarAction::TerminalPath(wt_path.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ctrlgit_core::is_editor_available(&config.editor_command) {
-                            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
-                            if ui.button(format!("\u{E34C} Open in {}", ed_name)).clicked() {
-                                requested_action = Some(SidebarAction::EditorPath(wt_path.clone()));
-                                crate::popup::close(ui);
-                            }
-                        }
-                        if ui.button("\u{E1CA} Copy Worktree Path").clicked() {
-                            ui.ctx().copy_text(wt_path.clone());
-                            crate::popup::close(ui);
-                        }
-                    });
+                    if let Some(action) = chosen {
+                        requested_action = Some(action);
+                    }
                 }
             });
             state.worktrees_open = body_opt.is_some();
@@ -4145,6 +4127,413 @@ Right-click for options",
 }
 
 // ---------------------------------------------------------------------------
+// Submodule rows: status, badges, tooltip and menu.
+// ---------------------------------------------------------------------------
+
+/// The icon before a submodule's own: what needs attention first. Not checked out, its
+/// recorded commit not fetched, or an operation or conflict: a warning; uncommitted work
+/// inside: the orange arrows; else a green check.
+pub(crate) fn submodule_status_icon(sub: &ctrlgit_core::types::Submodule) -> (Codicon, Color32) {
+    if sub.conflicted || sub.operation.is_some() {
+        (Codicon::Warning, danger())
+    } else if !sub.initialized || sub.recorded_missing {
+        (Codicon::Warning, warning())
+    } else if sub.is_dirty() {
+        (Codicon::Refresh, warning())
+    } else {
+        (Codicon::Check, success())
+    }
+}
+
+/// The badges at the right of a submodule's row: an operation or conflict in progress, then
+/// how far its HEAD is from the recorded commit (`1↑`, `2↓`, `1↑ 2↓`, `?` when that commit is
+/// not fetched).
+pub(crate) fn submodule_badges(sub: &ctrlgit_core::types::Submodule) -> Vec<RowBadge> {
+    let mut badges = Vec::new();
+    if let Some(operation) = &sub.operation {
+        badges
+            .push(RowBadge::new(format!("\u{E4E0} {operation}"), "\u{E4E0}", warning()).outlined());
+    } else if sub.conflicted {
+        badges.push(RowBadge::new("\u{E4E0} conflict", "\u{E4E0}", danger()).outlined());
+    }
+    if sub.recorded_missing {
+        badges.push(RowBadge::new("? not fetched", "?", warning()));
+    } else if let Some(text) = ahead_behind_text(sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
+        badges.push(RowBadge::new(text.clone(), text, warning()));
+    }
+    badges
+}
+
+/// `1↑`, `2↓` or `1↑ 2↓`; nothing at 0 and 0.
+pub(crate) fn ahead_behind_text(ahead: i32, behind: i32) -> Option<String> {
+    match (ahead, behind) {
+        (0, 0) => None,
+        (ahead, 0) => Some(format!("{ahead}\u{2191}")),
+        (0, behind) => Some(format!("{behind}\u{2193}")),
+        (ahead, behind) => Some(format!("{ahead}\u{2191} {behind}\u{2193}")),
+    }
+}
+
+/// A commit's short form.
+fn short(hash: &str) -> &str {
+    &hash[..7.min(hash.len())]
+}
+
+/// What a submodule's row tells on hover: where it is, against what, and what to do.
+pub(crate) fn submodule_tooltip(sub: &ctrlgit_core::types::Submodule, show_status: bool) -> String {
+    let mut lines = vec![format!("Submodule {}", sub.path)];
+    if sub.name != sub.path {
+        lines.push(format!("Name: {}", sub.name));
+    }
+    if !sub.url.is_empty() {
+        lines.push(format!("URL: {}", sub.url));
+    }
+    if let Some(operation) = &sub.operation {
+        lines.push(format!(
+            "A {operation} is in progress in it: open it to continue or abort it. Until then its HEAD is an unfinished commit; don't commit it in the parent."
+        ));
+    } else if sub.conflicted {
+        lines.push("Its commit is in conflict in this repository: pick one and stage it.".into());
+    }
+    if !sub.initialized {
+        lines.push("Not checked out yet: Initialize clones it at the recorded commit.".into());
+        return lines.join("\n");
+    }
+    match (sub.recorded.as_deref(), sub.head.as_deref()) {
+        (Some(recorded), Some(head)) if recorded == head => {
+            lines.push(format!("At the recorded commit {}", short(recorded)));
+        }
+        (recorded, head) => {
+            if let Some(recorded) = recorded {
+                lines.push(format!("Recorded: {}", short(recorded)));
+            }
+            if let Some(staged) = sub.staged.as_deref() {
+                lines.push(format!("Staged: {}", short(staged)));
+            }
+            if let Some(head) = head {
+                lines.push(format!(
+                    "Checked out: {}{}",
+                    short(head),
+                    sub.head_branch
+                        .as_deref()
+                        .map(|b| format!(" ({b})"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
+    if sub.recorded_missing {
+        lines.push("The recorded commit is not in the submodule: fetch in it, then update.".into());
+    } else {
+        match (sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0)) {
+            (0, 0) => {}
+            (ahead, behind) => lines.push(format!(
+                "{ahead} commit(s) ahead and {behind} behind the recorded commit"
+            )),
+        }
+    }
+    if show_status {
+        match (sub.changes, sub.untracked) {
+            (None, _) => lines.push(match sub.ignore.as_deref() {
+                Some(ignore) => format!(
+                    "Uncommitted changes not checked (submodule.{}.ignore = {ignore})",
+                    sub.name
+                ),
+                None => "Uncommitted changes could not be read".into(),
+            }),
+            (Some(0), None | Some(0)) => lines.push("No uncommitted changes".into()),
+            (Some(changes), untracked) => {
+                let mut text = format!("{changes} changed file(s)");
+                if let Some(untracked) = untracked.filter(|u| *u > 0) {
+                    text.push_str(&format!(", {untracked} untracked"));
+                }
+                lines.push(format!("Uncommitted: {text}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// The entries of a submodule's menu (its right click and its `⋮` button), GitKraken's order
+/// first: discard, update, edit, open, delete.
+fn submodule_menu(
+    ui: &mut egui::Ui,
+    sub: &ctrlgit_core::types::Submodule,
+    full_path: &str,
+    config: &ctrlgit_core::config::CtrlGitConfig,
+) -> Option<SidebarAction> {
+    ui.set_min_width(240.0);
+    let mut chosen = None;
+    let mut entry = |ui: &mut egui::Ui,
+                     enabled: bool,
+                     label: &str,
+                     why: Option<&str>,
+                     action: SidebarAction| {
+        let button = ui.add_enabled(enabled, egui::Button::new(label));
+        let button = match why {
+            Some(why) => button.on_disabled_hover_text(why),
+            None => button,
+        };
+        if button.clicked() {
+            chosen = Some(action);
+            crate::popup::close(ui);
+        }
+    };
+    let name = &sub.path;
+    let has_changes = sub.initialized && (sub.is_dirty() || sub.is_moved());
+    entry(
+        ui,
+        has_changes,
+        "\u{E08A} Discard Submodule Changes\u{2026}",
+        Some(if sub.initialized {
+            "Nothing to discard: it is at the recorded commit with no uncommitted changes"
+        } else {
+            "Not checked out"
+        }),
+        SidebarAction::DiscardSubmodulePrompt(sub.path.clone()),
+    );
+    ui.separator();
+    let update_label = if sub.initialized {
+        format!("\u{E094} Update {name}")
+    } else {
+        format!("\u{E20C} Initialize {name}")
+    };
+    entry(
+        ui,
+        true,
+        &update_label,
+        None,
+        SidebarAction::UpdateSubmodule {
+            path: sub.path.clone(),
+            recursive: config.submodules_recurse,
+        },
+    );
+    entry(
+        ui,
+        true,
+        &format!("\u{E1AC} Update {name} from Its Remote Branch"),
+        None,
+        SidebarAction::UpdateSubmoduleFromRemote(sub.path.clone()),
+    );
+    ui.separator();
+    entry(
+        ui,
+        true,
+        &format!("\u{E3B4} Edit {name}\u{2026}"),
+        None,
+        SidebarAction::EditSubmodule(sub.path.clone()),
+    );
+    entry(
+        ui,
+        true,
+        "\u{E256} Open This Submodule",
+        None,
+        SidebarAction::OpenSubmodule(full_path.to_string()),
+    );
+    entry(
+        ui,
+        true,
+        "\u{E094} Sync URL (git submodule sync)",
+        None,
+        SidebarAction::SyncSubmodule(sub.path.clone()),
+    );
+    ui.separator();
+    entry(
+        ui,
+        sub.initialized,
+        "Deinitialize Submodule\u{2026}",
+        Some("Not checked out"),
+        SidebarAction::DeinitSubmodulePrompt(sub.path.clone()),
+    );
+    entry(
+        ui,
+        true,
+        "\u{E4A6} Delete This Submodule\u{2026}",
+        None,
+        SidebarAction::DeleteSubmodulePrompt(sub.path.clone()),
+    );
+    ui.separator();
+    entry(
+        ui,
+        sub.initialized,
+        "Show in File Manager",
+        Some("Not checked out"),
+        SidebarAction::RevealPath(full_path.to_string()),
+    );
+    entry(
+        ui,
+        sub.initialized,
+        "Open in Terminal",
+        Some("Not checked out"),
+        SidebarAction::TerminalPath(full_path.to_string()),
+    );
+    if ctrlgit_core::is_editor_available(&config.editor_command) {
+        let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
+        entry(
+            ui,
+            sub.initialized,
+            &format!("Open in {ed_name}"),
+            Some("Not checked out"),
+            SidebarAction::EditorPath(full_path.to_string()),
+        );
+    }
+    entry(
+        ui,
+        true,
+        "\u{E1CA} Copy Relative Path",
+        None,
+        SidebarAction::CopyBranchName(sub.path.clone()),
+    );
+    chosen
+}
+
+/// What a worktree's row tells on hover.
+fn worktree_tooltip(wt: &ctrlgit_core::types::Worktree) -> String {
+    let mut lines = vec![wt.path.clone()];
+    if wt.main {
+        lines.push("The main worktree".into());
+    }
+    if wt.current {
+        lines.push("Open here".into());
+    }
+    if let Some(operation) = &wt.operation {
+        lines.push(format!(
+            "A {operation} is in progress in this worktree: open it to continue or abort it"
+        ));
+    }
+    if let Some(reason) = &wt.locked {
+        lines.push(if reason.is_empty() {
+            "Locked".to_string()
+        } else {
+            format!("Locked: {reason}")
+        });
+    }
+    if wt.prunable {
+        lines.push("Its folder is gone: Prune Worktrees forgets it".into());
+    }
+    lines.join("\n")
+}
+
+/// The entries of a worktree's menu (its right click and its `⋮` button): open, remove (alone,
+/// with its branch, with its branch here and on its remote), lock, then the folder's. The one
+/// open here and the main one can't be removed.
+fn worktree_menu(
+    ui: &mut egui::Ui,
+    wt: &ctrlgit_core::types::Worktree,
+    has_upstream: bool,
+    config: &ctrlgit_core::config::CtrlGitConfig,
+) -> Option<SidebarAction> {
+    ui.set_min_width(260.0);
+    let mut chosen = None;
+    let mut entry = |ui: &mut egui::Ui, label: &str, action: SidebarAction| {
+        if ui.button(label).clicked() {
+            chosen = Some(action);
+            crate::popup::close(ui);
+        }
+    };
+    let path = || wt.path.clone();
+    if wt.prunable {
+        entry(
+            ui,
+            "\u{E4A6} Prune Worktrees",
+            SidebarAction::PruneWorktrees,
+        );
+    } else if !wt.current {
+        entry(
+            ui,
+            "\u{E256} Open This Worktree",
+            SidebarAction::OpenWorktreeHere(path()),
+        );
+        entry(
+            ui,
+            "\u{E3D4} Open Worktree in New Tab",
+            SidebarAction::OpenWorktree(path()),
+        );
+        entry(
+            ui,
+            "\u{E0E4} Open in Background Tab",
+            SidebarAction::OpenWorktreeInBackground(path()),
+        );
+    }
+    if !wt.main && !wt.current && !wt.prunable {
+        ui.separator();
+        let remove = |delete_branch, delete_remote| SidebarAction::RemoveWorktreePrompt {
+            path: path(),
+            delete_branch,
+            delete_remote,
+        };
+        entry(
+            ui,
+            "\u{E4A6} Remove This Worktree\u{2026}",
+            remove(false, false),
+        );
+        if let Some(branch) = &wt.branch {
+            entry(
+                ui,
+                &format!("Remove Worktree and Delete '{branch}'\u{2026}"),
+                remove(true, false),
+            );
+            if has_upstream {
+                entry(
+                    ui,
+                    &format!("Remove Worktree and Delete '{branch}' (Local & Remote)\u{2026}"),
+                    remove(true, true),
+                );
+            }
+        }
+    }
+    if !wt.main && !wt.prunable {
+        ui.separator();
+        if wt.locked.is_some() {
+            entry(
+                ui,
+                "\u{E306} Unlock This Worktree",
+                SidebarAction::UnlockWorktree(path()),
+            );
+        } else {
+            entry(
+                ui,
+                "\u{E308} Lock This Worktree\u{2026}",
+                SidebarAction::LockWorktreePrompt(path()),
+            );
+        }
+    }
+    if !wt.prunable {
+        ui.separator();
+        if !wt.hash.is_empty() {
+            entry(
+                ui,
+                "\u{25CF} Select Commit in Graph",
+                SidebarAction::SelectCommit(wt.hash.clone()),
+            );
+        }
+        entry(
+            ui,
+            "\u{E24A} Reveal in File Manager",
+            SidebarAction::RevealPath(path()),
+        );
+        entry(
+            ui,
+            "\u{EAE8} Open in Terminal",
+            SidebarAction::TerminalPath(path()),
+        );
+        if ctrlgit_core::is_editor_available(&config.editor_command) {
+            let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
+            entry(
+                ui,
+                &format!("\u{E34C} Open in {ed_name}"),
+                SidebarAction::EditorPath(path()),
+            );
+        }
+    }
+    if ui.button("\u{E1CA} Copy Worktree Path").clicked() {
+        ui.ctx().copy_text(wt.path.clone());
+        crate::popup::close(ui);
+    }
+    chosen
+}
+
+// ---------------------------------------------------------------------------
 // Row layout: icon on the left, badges pinned to the right, label in between.
 // ---------------------------------------------------------------------------
 
@@ -4217,7 +4606,33 @@ pub(crate) fn paint_row_label_and_badges(
     label_color: Color32,
     badges: &[RowBadge],
 ) {
-    let left = row_rect.left() + ROW_LABEL_X;
+    paint_row_label_and_badges_from(
+        painter,
+        row_rect,
+        ROW_LABEL_X,
+        right_reserved,
+        (label, None),
+        label_font,
+        label_color,
+        badges,
+    );
+}
+
+/// [`paint_row_label_and_badges`] with the label starting `label_x` px into the row (after two
+/// icons: a submodule's status and its own), and a dimmed detail after it (a worktree's folder),
+/// shortened together with it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_row_label_and_badges_from(
+    painter: &egui::Painter,
+    row_rect: Rect,
+    label_x: f32,
+    right_reserved: f32,
+    (label, detail): (&str, Option<&str>),
+    label_font: egui::FontId,
+    label_color: Color32,
+    badges: &[RowBadge],
+) {
+    let left = row_rect.left() + label_x;
     let right = row_rect.right() - 4.0 - right_reserved;
     let available = (right - left).max(0.0);
     let measure = |text: &str| {
@@ -4272,6 +4687,13 @@ pub(crate) fn paint_row_label_and_badges(
             label.to_owned(),
             egui::TextFormat::simple(label_font, label_color),
         );
+        if let Some(detail) = detail {
+            job.append(
+                &format!("  {} {detail}", Codicon::Folder.glyph()),
+                0.0,
+                egui::TextFormat::simple(font_small(), text_muted()),
+            );
+        }
         job.wrap = egui::text::TextWrapping {
             max_width: label_width,
             max_rows: 1,

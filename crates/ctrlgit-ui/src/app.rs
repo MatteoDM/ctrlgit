@@ -874,6 +874,9 @@ pub struct CtrlGitApp {
     /// "Collapse unchanged regions" as the diffs on screen were read.
     diff_collapse_unchanged: bool,
     pub window_focused: bool,
+    /// The next incremental refresh reads the submodules' working trees whatever their
+    /// interval (`ctrlgit.submodules.statusIntervalSeconds`): set when the window comes back.
+    pub(crate) read_submodules_next: bool,
 
     /// Results of the external merge tool: the repository, the file and what happened once the
     /// tool closed.
@@ -1391,6 +1394,7 @@ impl CtrlGitApp {
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
             window_focused: true,
+            read_submodules_next: false,
             auto_fetch_tx,
             auto_fetch_rx,
             merge_tool_tx,
@@ -2178,7 +2182,6 @@ impl CtrlGitApp {
             | DestructiveAction::DeleteTags { .. }
             | DestructiveAction::DeleteRemoteBranches { .. }
             | DestructiveAction::ForceUnlockLfs { .. }
-            | DestructiveAction::ForceRemoveWorktree { .. }
             | DestructiveAction::RestoreFiles { .. } => true,
         };
         if confirm {
@@ -4577,6 +4580,7 @@ impl eframe::App for CtrlGitApp {
                 }
             }
             Some(DialogRun::Checkout(branch)) => self.checkout_branch(&branch),
+            Some(DialogRun::Sidebar(action)) => self.handle_sidebar_action(&ctx, action),
             Some(DialogRun::Branch(action)) => self.handle_branch_action(&ctx, action),
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(paths),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
@@ -6116,6 +6120,7 @@ mod repo_tabs;
 mod repo_view;
 mod repo_work;
 mod restore_file;
+mod submodules;
 pub(crate) use repo_work::run_caught;
 mod code_search;
 mod line_history;

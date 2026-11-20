@@ -402,6 +402,8 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.pull.autostash": true,
   "ctrlgit.checkout.autostash": true,
   "ctrlgit.submodules.updateAfterCheckout": false,
+  "ctrlgit.submodules.showStatusBadges": true,
+  "ctrlgit.submodules.statusIntervalSeconds": 30,
   "ctrlgit.editor.command": "code",
   "ctrlgit.editor.fontSize": 14,
   "ctrlgit.editor.tabSize": 4,

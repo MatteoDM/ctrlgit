@@ -711,6 +711,9 @@ pub(super) fn render_submodules_worktrees_section(
             "recurse",
             "checkout",
             "background",
+            "status",
+            "uncommitted",
+            "dirty",
         ],
     ) {
         card_frame(
@@ -732,10 +735,21 @@ pub(super) fn render_submodules_worktrees_section(
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Show submodule status badges",
-                    "Display dirty / modified status badges next to submodules in the sidebar",
+                    "Show submodule status",
+                    "In the sidebar, a submodule with uncommitted changes, and its commits ahead of or behind the recorded one. Its working tree is read in process, following submodule.<name>.ignore; turn it off for very large submodules",
                     &mut config.submodules_show_status_badges,
                 );
+                if config.submodules_show_status_badges {
+                    changed |= setting_u32_slider_row_scaled(
+                        ui,
+                        "Check submodules for changes every",
+                        "How often an idle refresh reads the submodules' working trees (ctrlgit.submodules.statusIntervalSeconds). They are read anyway after every git action and when the window comes back",
+                        &mut config.submodules_status_interval_seconds,
+                        5..=3600,
+                        " s",
+                        true,
+                    );
+                }
             },
         );
     }

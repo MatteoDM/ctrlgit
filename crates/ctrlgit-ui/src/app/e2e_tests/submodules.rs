@@ -1,0 +1,512 @@
+//! Submodules and worktrees managed from their sidebar rows: the state each submodule row shows
+//! (uncommitted changes, commits ahead and behind, not checked out), the row's `⋮` menu, *Edit
+//! Submodule*, *Discard Submodule Changes*, *Delete Submodule*, the palette's second steps, and
+//! a worktree removed with its branch.
+
+use super::*;
+use crate::modals::command_palette::{PaletteCommand, PaletteMode, PickKind};
+
+/// A library with two commits on `main` and a parent recording its first one at `deps/lib`,
+/// with a change in the parent's working tree (the driver waits for one). Local submodules are
+/// allowed for every git of the test (its `HOME` is the area).
+struct Fixture {
+    library: PathBuf,
+    parent: PathBuf,
+    first: String,
+    second: String,
+}
+
+fn fixture(area: &Path) -> Fixture {
+    git(
+        area,
+        &["config", "--global", "protocol.file.allow", "always"],
+    );
+    git(
+        area,
+        &["config", "--global", "user.name", "CtrlGit Submodule E2E"],
+    );
+    git(
+        area,
+        &["config", "--global", "user.email", "ui-e2e@example.invalid"],
+    );
+    git(area, &["config", "--global", "core.autocrlf", "false"]);
+    let library = area.join("library");
+    fs::create_dir_all(&library).unwrap();
+    git(&library, &["init", "-q", "-b", "main"]);
+    fs::write(library.join("lib.txt"), "v1\n").unwrap();
+    git(&library, &["add", "lib.txt"]);
+    git(&library, &["commit", "-qm", "lib v1"]);
+    let first = head_hash(&library);
+    fs::write(library.join("lib.txt"), "v2\n").unwrap();
+    git(&library, &["commit", "-qam", "lib v2"]);
+    let second = head_hash(&library);
+
+    let parent = area.join("parent");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    fs::write(parent.join("README.md"), "# parent\n").unwrap();
+    git(&parent, &["add", "README.md"]);
+    git(&parent, &["commit", "-qm", "parent"]);
+    git(
+        &parent,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().unwrap(),
+            "deps/lib",
+        ],
+    );
+    git(&parent.join("deps/lib"), &["checkout", "-q", &first]);
+    git(&parent, &["add", "deps/lib"]);
+    git(&parent, &["commit", "-qm", "add lib at v1"]);
+    fs::write(parent.join("working.txt"), "a change\n").unwrap();
+    Fixture {
+        library,
+        parent,
+        first,
+        second,
+    }
+}
+
+fn submodule<'a>(app: &'a CtrlGitApp, path: &str) -> Option<&'a ctrlgit_core::types::Submodule> {
+    app.repo_state
+        .as_ref()?
+        .submodules
+        .iter()
+        .find(|s| s.path == path)
+}
+
+/// The part of a submodule's row left of its middle, where its two icons are.
+fn row_icons_area(d: &Driver, path: &str) -> Rect {
+    let row = d
+        .widget_matches(&format!("Submodule {path}"))
+        .first()
+        .map(|w| w.rect)
+        .unwrap_or_else(|| panic!("no row for {path}: {:?}", d.visible_labels()));
+    Rect::from_min_max(row.min, pos2(row.min.x + 40.0, row.max.y))
+}
+
+/// The window loses the focus and gets it back, as after editing in another program: the
+/// refresh that follows reads the submodules whatever their interval.
+fn refocused_until(d: &mut Driver, what: &str, done: impl Fn(&CtrlGitApp) -> bool) {
+    d.step_with(Vec::new(), |raw| raw.focused = false);
+    d.step_with(Vec::new(), |raw| raw.focused = true);
+    d.run_until(what, done);
+    d.settle();
+}
+
+#[test]
+fn e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind() {
+    run_isolated!(
+        "e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            let mut d = Driver::open(&f.parent);
+            d.settle();
+            assert!(d.has("SUBMODULES"));
+            let check = Codicon::Check.glyph();
+            let dirty = Codicon::Refresh.glyph();
+            let warning = Codicon::Warning.glyph();
+            assert!(
+                d.icon_in(check, row_icons_area(&d, "deps/lib")),
+                "a clean submodule has its check"
+            );
+            assert!(d.icon_in(Codicon::Stack.glyph(), row_icons_area(&d, "deps/lib")));
+
+            // Uncommitted work inside: not read by an idle refresh before its interval (30 s)...
+            fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+            fs::write(sub.join("new.txt"), "new\n").unwrap();
+            d.app.refresh_incremental();
+            d.run_until("the idle refresh", |app| !app.is_refreshing);
+            d.settle();
+            assert_eq!(submodule(&d.app, "deps/lib").unwrap().changes, Some(0));
+            // ...but when the window comes back: the orange arrows, no commit moved.
+            refocused_until(&mut d, "the submodule's changes", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.changes == Some(1))
+            });
+            assert!(d.icon_in(dirty, row_icons_area(&d, "deps/lib")));
+            assert!(!d.icon_in(check, row_icons_area(&d, "deps/lib")));
+            let s = submodule(&d.app, "deps/lib").unwrap().clone();
+            assert_eq!(s.untracked, Some(1));
+            let tip = crate::sidebar::submodule_tooltip(&s, true);
+            assert!(tip.contains("1 changed file(s), 1 untracked"), "{tip}");
+
+            // One commit ahead.
+            git(&sub, &["checkout", "--", "lib.txt"]);
+            fs::remove_file(sub.join("new.txt")).unwrap();
+            git(&sub, &["checkout", "-q", &f.second]);
+            refocused_until(&mut d, "one commit ahead", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.ahead == Some(1) && !s.is_dirty())
+            });
+            assert!(d.has("1\u{2191}"), "{:?}", d.visible_labels());
+            assert!(d.icon_in(check, row_icons_area(&d, "deps/lib")));
+
+            // Recorded at the second, checked out at the first with a commit of its own: one
+            // ahead and one behind.
+            git(&f.parent, &["add", "deps/lib"]);
+            git(&f.parent, &["commit", "-qm", "lib v2"]);
+            git(&sub, &["checkout", "-q", &f.first]);
+            fs::write(sub.join("local.txt"), "local\n").unwrap();
+            git(&sub, &["add", "local.txt"]);
+            git(
+                &sub,
+                &[
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e.invalid",
+                    "commit",
+                    "-qm",
+                    "local",
+                ],
+            );
+            d.app.refresh_state();
+            d.run_until("ahead and behind", |app| {
+                submodule(app, "deps/lib")
+                    .is_some_and(|s| s.ahead == Some(1) && s.behind == Some(1))
+            });
+            d.settle();
+            assert!(d.has("1\u{2191} 1\u{2193}"), "{:?}", d.visible_labels());
+
+            // Not checked out: a clone without its submodules.
+            let clone = area.join("clone");
+            git(area, &["clone", "-q", f.parent.to_str().unwrap(), "clone"]);
+            fs::write(clone.join("working.txt"), "x\n").unwrap();
+            let mut d = Driver::open(&clone);
+            d.settle();
+            assert!(d.icon_in(warning, row_icons_area(&d, "deps/lib")));
+            assert!(submodule(&d.app, "deps/lib").is_some_and(|s| !s.initialized));
+            assert!(d.layout_problems().is_empty(), "{:?}", d.layout_problems());
+
+            // How often it is read is set in Settings, reached from the palette.
+            d.app
+                .execute_palette_command(PaletteCommand::OpenSubmodulesSettings);
+            d.settle();
+            assert!(d.has("Show submodule status"), "{:?}", d.visible_labels());
+            assert!(d.has("Check submodules for changes every"));
+        }
+    );
+}
+
+#[test]
+fn e2e_the_submodule_menu_button_discards_its_changes_after_saying_what_goes() {
+    run_isolated!(
+        "e2e_the_submodule_menu_button_discards_its_changes_after_saying_what_goes",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", &f.second]);
+            fs::write(sub.join("lib.txt"), "edited\n").unwrap();
+            fs::write(sub.join("scratch.txt"), "untracked\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.settle();
+            d.run_until("the submodule's state", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.is_dirty() && s.is_moved())
+            });
+            d.settle();
+
+            // The palette offers the discard now, and lists the submodule.
+            assert_eq!(
+                PaletteCommand::DiscardSubmoduleChanges.unavailable(&d.app.palette_context()),
+                None
+            );
+
+            d.click_label("Submodule actions: deps/lib");
+            d.settle();
+            for entry in [
+                "\u{E08A} Discard Submodule Changes\u{2026}",
+                "\u{E094} Update deps/lib",
+                "\u{E3B4} Edit deps/lib\u{2026}",
+                "\u{E256} Open This Submodule",
+                "\u{E4A6} Delete This Submodule\u{2026}",
+            ] {
+                assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
+            }
+            d.click_label("\u{E08A} Discard Submodule Changes\u{2026}");
+            d.settle();
+            d.run_until("what would be discarded", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+                )
+            });
+            d.settle();
+            assert!(d.has("Put submodule 'deps/lib' back as this repository records it?"));
+            assert!(d.has("    lib.txt"), "{:?}", d.visible_labels());
+            assert!(d.has("    scratch.txt"));
+            let short_second = &f.second[..7];
+            let short_first = &f.first[..7];
+            assert!(d.has_text_starting_with(&format!(
+                "Its HEAD goes from {short_second} back to {short_first}"
+            )));
+            let untracked = "Also delete its 1 untracked file(s) and folder(s)";
+            assert_eq!(
+                d.toggled(untracked),
+                Some(false),
+                "untracked files are kept by default"
+            );
+
+            // Cancel touches nothing.
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(head_hash(&sub), f.second);
+
+            // Again, this time with the untracked file.
+            d.context_click_label("Submodule deps/lib");
+            d.settle();
+            d.click_label("\u{E08A} Discard Submodule Changes\u{2026}");
+            d.run_until("what would be discarded", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some()
+                )
+            });
+            d.settle();
+            d.click_label(untracked);
+            d.settle();
+            d.click_label("Discard Submodule Changes");
+            d.run_until("the submodule back at its recorded commit", |app| {
+                submodule(app, "deps/lib")
+                    .is_some_and(|s| !s.is_dirty() && !s.is_moved() && s.untracked == Some(0))
+            });
+            assert_eq!(head_hash(&sub), f.first);
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "v1\n");
+            assert!(!sub.join("scratch.txt").exists());
+            assert_eq!(
+                PaletteCommand::DiscardSubmoduleChanges.unavailable(&d.app.palette_context()),
+                Some("Every submodule is at its recorded commit with no uncommitted changes")
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_edit_submodule_saves_its_url_branch_and_path() {
+    run_isolated!("e2e_edit_submodule_saves_its_url_branch_and_path", |area| {
+        let f = fixture(area);
+        let mirror = area.join("mirror");
+        git(
+            area,
+            &["clone", "-q", f.library.to_str().unwrap(), "mirror"],
+        );
+        let mut d = Driver::open(&f.parent);
+        d.settle();
+
+        d.context_click_label("Submodule deps/lib");
+        d.settle();
+        d.click_label("\u{E3B4} Edit deps/lib\u{2026}");
+        d.settle();
+        assert_eq!(d.dialog_title().as_deref(), Some("Edit Submodule"));
+        assert!(d.has("Save Changes"));
+        let short_first = &f.first[..7];
+        assert!(
+            d.has_text_starting_with(&format!("At the recorded commit {short_first}")),
+            "{:?}",
+            d.visible_labels()
+        );
+
+        // The URL field has the keys when the dialog opens: replace it.
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text(mirror.to_str().unwrap());
+        d.click_label("Branch to follow (blank: the remote's default)");
+        d.type_text("main");
+        d.click_label("Path");
+        d.key(Key::A, Modifiers::COMMAND);
+        d.type_text("third_party/lib");
+        d.settle();
+        assert!(d.has("Saved to .gitmodules (a move is staged with it): commit it to share it."));
+        d.click_label("Save Changes");
+        d.run_until("the submodule moved, with its URL and branch", |app| {
+            submodule(app, "third_party/lib").is_some_and(|s| {
+                s.url == mirror.to_str().unwrap() && s.branch.as_deref() == Some("main")
+            })
+        });
+        let gitmodules = fs::read_to_string(f.parent.join(".gitmodules")).unwrap();
+        assert!(
+            gitmodules.contains("path = third_party/lib"),
+            "{gitmodules}"
+        );
+        assert!(gitmodules.contains("branch = main"), "{gitmodules}");
+        assert!(f.parent.join("third_party/lib/lib.txt").exists());
+        assert_eq!(
+            git_stdout(
+                &f.parent.join("third_party/lib"),
+                &["remote", "get-url", "origin"]
+            )
+            .trim(),
+            mirror.to_str().unwrap()
+        );
+
+        // An empty URL or a path taken can't be saved, and say why.
+        d.app.open_edit_submodule("third_party/lib");
+        d.settle();
+        d.key(Key::A, Modifiers::COMMAND);
+        d.key(Key::Delete, Modifiers::NONE);
+        d.settle();
+        assert!(d.has("The URL can't be empty"), "{:?}", d.visible_labels());
+        d.click_label("Close");
+        d.settle();
+        assert!(d.app.prompt_modal.is_none());
+    });
+}
+
+#[test]
+fn e2e_a_submodule_not_checked_out_is_initialized_from_the_palette_and_edit() {
+    run_isolated!(
+        "e2e_a_submodule_not_checked_out_is_initialized_from_the_palette_and_edit",
+        |area| {
+            let f = fixture(area);
+            let clone = area.join("clone");
+            git(area, &["clone", "-q", f.parent.to_str().unwrap(), "clone"]);
+            fs::write(clone.join("working.txt"), "x\n").unwrap();
+            let mut d = Driver::open(&clone);
+            d.settle();
+
+            d.app.execute_palette_command(PaletteCommand::EditSubmodule);
+            d.settle();
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::EditSubmodule)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Edit Submodule"));
+            assert!(d.has_text_starting_with(&format!(
+                "{} This submodule is not checked out yet.",
+                Codicon::Warning.glyph()
+            )));
+            d.click_label("Initialize");
+            d.run_until("the submodule checked out", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.initialized && !s.is_moved())
+            });
+            assert_eq!(head_hash(&clone.join("deps/lib")), f.first);
+        }
+    );
+}
+
+#[test]
+fn e2e_delete_submodule_takes_it_out_and_stages_the_change() {
+    run_isolated!(
+        "e2e_delete_submodule_takes_it_out_and_stages_the_change",
+        |area| {
+            let f = fixture(area);
+            fs::write(f.parent.join("deps/lib/lib.txt"), "dirty\n").unwrap();
+            let mut d = Driver::open(&f.parent);
+            d.settle();
+            d.run_until("the submodule's changes", |app| {
+                submodule(app, "deps/lib").is_some_and(|s| s.is_dirty())
+            });
+            d.app
+                .execute_palette_command(PaletteCommand::DeleteSubmodule);
+            d.settle();
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Delete Submodule"));
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "{} Its uncommitted work is lost: 1 changed",
+                    Codicon::Warning.glyph()
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                d.toggled("Also delete its clone (commits found only there are lost)"),
+                Some(false)
+            );
+            d.click_label("Delete Submodule");
+            d.run_until("the submodule gone", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.submodules.is_empty())
+            });
+            let staged = git_stdout(&f.parent, &["diff", "--cached", "--name-status"]);
+            assert!(staged.contains("D\tdeps/lib"), "{staged}");
+            assert!(
+                f.parent.join(".git/modules/deps/lib").is_dir(),
+                "the clone is kept"
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_a_worktree_is_removed_with_its_branch_from_its_menu_button() {
+    run_isolated!(
+        "e2e_a_worktree_is_removed_with_its_branch_from_its_menu_button",
+        |area| {
+            let repo = fixture_repo(area);
+            let linked = area.join("wt-feature");
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "feature",
+                    linked.to_str().unwrap(),
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert!(d.has("WORKTREES"));
+            assert!(d.has("Worktree feature"), "{:?}", d.visible_labels());
+            assert!(d.has_text_starting_with("feature  \u{E24A} wt-feature"));
+            assert!(d.icon_in(
+                Codicon::House.glyph(),
+                d.widget_matches("Worktree main")[0].rect
+            ));
+            assert!(d.icon_in(
+                Codicon::Tree.glyph(),
+                d.widget_matches("Worktree feature")[0].rect
+            ));
+
+            // The one open here can't be removed from its menu.
+            d.context_click_label("Worktree main");
+            d.settle();
+            assert!(!d.has("\u{E4A6} Remove This Worktree\u{2026}"));
+            assert!(d.has("\u{E24A} Reveal in File Manager"));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.click_label("Worktree actions: feature");
+            d.settle();
+            for entry in [
+                "\u{E256} Open This Worktree",
+                "\u{E3D4} Open Worktree in New Tab",
+                "\u{E4A6} Remove This Worktree\u{2026}",
+                "Remove Worktree and Delete 'feature'\u{2026}",
+                "\u{E308} Lock This Worktree\u{2026}",
+            ] {
+                assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
+            }
+            assert!(
+                !d.has("Remove Worktree and Delete 'feature' (Local & Remote)\u{2026}"),
+                "no upstream, no remote deletion"
+            );
+            d.click_label("Remove Worktree and Delete 'feature'\u{2026}");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Remove Worktree"));
+            assert_eq!(
+                d.toggled("Also delete branch 'feature' (only if merged, as git branch -d)"),
+                Some(true)
+            );
+            d.click_label("Remove Worktree and Branch");
+            d.run_until("the worktree and its branch gone", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.worktrees.len() == 1 && !r.branches.iter().any(|b| b.name == "feature")
+                })
+            });
+            assert!(!linked.exists());
+            assert_eq!(
+                PaletteCommand::RemoveWorktree.unavailable(&d.app.palette_context()),
+                Some("No linked worktree other than the one open")
+            );
+        }
+    );
+}

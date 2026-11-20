@@ -17,6 +17,45 @@ pub struct RefreshCursor {
     submodules: u64,
     operation: Option<String>,
     submodule_paths: Vec<String>,
+    /// What is read of each checked-out submodule's own working tree on a refresh.
+    submodule_looks: Vec<(String, SubmoduleLook)>,
+    /// The uncommitted work found in those submodules: `(changed, untracked)` by path.
+    submodule_dirt: Vec<(String, Option<(i32, Option<i32>)>)>,
+    /// Whether the submodules' working trees were looked at (the setting when read).
+    submodule_look_inside: bool,
+    /// When those working trees were last read.
+    submodules_read_at: ReadAt,
+}
+
+/// When the submodules' working trees were last read (`None`: on the next refresh). Not part of
+/// what a refresh compares: reading them again finds the repository unchanged when nothing
+/// moved.
+#[derive(Debug, Clone, Copy, Default)]
+struct ReadAt(Option<std::time::Instant>);
+
+impl PartialEq for ReadAt {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReadAt {}
+
+impl RefreshCursor {
+    /// Reads the submodules' working trees on the next refresh, whatever the interval says:
+    /// when the window comes back, where they were probably edited.
+    pub fn read_submodules_next_time(&mut self) {
+        self.submodules_read_at = ReadAt(None);
+    }
+}
+
+/// How often an idle refresh reads the submodules' own working trees
+/// (`ctrlgit.submodules.statusIntervalSeconds`, 5 s to an hour). A full refresh, which follows
+/// every git action, and the window coming back read them anyway.
+fn submodule_read_interval(config: &CtrlGitConfig) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::from(
+        config.submodules_status_interval_seconds.clamp(5, 3600),
+    ))
 }
 
 /// The part of [`RepoState`] that changes when files are edited, staged or conflicted.
@@ -99,6 +138,10 @@ fn refresh(
             submodules: submodule_digest(root_path, &submodule_paths, &state.working),
             operation: state.operation.clone(),
             submodule_paths,
+            submodule_looks: submodule_looks(&state.submodules, config),
+            submodule_dirt: dirt_of(&state.submodules),
+            submodule_look_inside: config.submodules_show_status_badges,
+            submodules_read_at: ReadAt(Some(std::time::Instant::now())),
         };
         return Ok((RefreshOutcome::Full(Box::new(state)), next));
     };
@@ -114,23 +157,73 @@ fn refresh(
         }
     }
     let operation = crate::git::gitdir::detect_operation(root_path);
+    // The submodules' own working trees, read once the interval has passed (or when asked,
+    // `read_submodules_next_time`), and only in process: with git it would be a process per
+    // submodule. Otherwise they are read again when something else about the submodules
+    // changed. A submodule that can't be read in process keeps what was found before.
+    let due = previous
+        .submodules_read_at
+        .0
+        .is_none_or(|at| at.elapsed() >= submodule_read_interval(config));
+    let statuses = (due && !previous.submodule_looks.is_empty() && crate::git::inproc::enabled())
+        .then(|| submodule_worktree_statuses(root, &previous.submodule_looks));
+    let submodule_dirt = match &statuses {
+        Some(statuses) => previous
+            .submodule_dirt
+            .iter()
+            .map(|(path, before)| {
+                let look = previous
+                    .submodule_looks
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map(|(_, look)| *look);
+                let now = match (statuses.get(path), look) {
+                    (Some(status), Some(look)) => submodule_dirt(Some(status), look),
+                    _ => *before,
+                };
+                (path.clone(), now)
+            })
+            .collect(),
+        None => previous.submodule_dirt.clone(),
+    };
     let mut next = RefreshCursor {
         history,
         status: working_digest(root_path, &status_out, &working),
         submodules: submodule_digest(root_path, &previous.submodule_paths, &working),
         operation: operation.clone(),
         submodule_paths: previous.submodule_paths.clone(),
+        submodule_looks: previous.submodule_looks.clone(),
+        submodule_dirt,
+        submodule_look_inside: config.submodules_show_status_badges,
+        submodules_read_at: if statuses.is_some() {
+            ReadAt(Some(std::time::Instant::now()))
+        } else {
+            previous.submodules_read_at
+        },
     };
     if &next == previous {
         return Ok((RefreshOutcome::Unchanged, next));
     }
 
-    let submodules = (next.submodules != previous.submodules).then(|| {
-        let submodules = detect_submodules_with_status(root, &working);
-        next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
-        next.submodules = submodule_digest(root_path, &next.submodule_paths, &working);
-        submodules
-    });
+    let submodules = (next.submodules != previous.submodules
+        || next.submodule_dirt != previous.submodule_dirt
+        || next.submodule_look_inside != previous.submodule_look_inside)
+        .then(|| {
+            let submodules = read_submodules(
+                root,
+                &working,
+                config.submodules_show_status_badges,
+                statuses.as_ref(),
+            );
+            next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
+            next.submodules = submodule_digest(root_path, &next.submodule_paths, &working);
+            next.submodule_looks = submodule_looks(&submodules, config);
+            next.submodule_dirt = dirt_of(&submodules);
+            if config.submodules_show_status_badges {
+                next.submodules_read_at = ReadAt(Some(std::time::Instant::now()));
+            }
+            submodules
+        });
     let operation_detail = operation
         .as_deref()
         .and_then(|kind| crate::ops::operation_detail(root, kind));
@@ -186,6 +279,41 @@ fn submodule_digest(root: &Path, paths: &[String], working: &WorkingState) -> u6
         }
     }
     hasher.finish()
+}
+
+/// What of each checked-out submodule's working tree a refresh reads: nothing with the
+/// setting off, else what `submodule.<name>.ignore` lets `git status` look at.
+fn submodule_looks(
+    submodules: &[Submodule],
+    config: &CtrlGitConfig,
+) -> Vec<(String, SubmoduleLook)> {
+    if !config.submodules_show_status_badges {
+        return Vec::new();
+    }
+    submodules
+        .iter()
+        .filter(|s| s.initialized)
+        .map(|s| {
+            (
+                s.path.clone(),
+                SubmoduleLook::from_ignore(s.ignore.as_deref()),
+            )
+        })
+        .filter(|(_, look)| *look != SubmoduleLook::Nothing)
+        .collect()
+}
+
+/// The `(changes, untracked)` found in each submodule, by path: what a tick compares.
+fn dirt_of(submodules: &[Submodule]) -> Vec<(String, Option<(i32, Option<i32>)>)> {
+    submodules
+        .iter()
+        .map(|s| {
+            (
+                s.path.clone(),
+                s.changes.map(|changes| (changes, s.untracked)),
+            )
+        })
+        .collect()
 }
 
 fn change_count(working: &WorkingState) -> usize {
@@ -553,7 +681,7 @@ fn assemble_repo_state_with_status(
         .collect();
 
     let conflict_files = conflict_files_from(&working);
-    let submodules = detect_submodules_with_status(root, &working);
+    let submodules = read_submodules(root, &working, config.submodules_show_status_badges, None);
 
     let changes_count = change_count(&working);
 

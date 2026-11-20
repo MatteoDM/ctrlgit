@@ -12,6 +12,37 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Submodule status in the sidebar**, as in GitKraken: orange circling arrows before a submodule
+  with uncommitted changes inside (changed or untracked files, read in process on every refresh,
+  following `submodule.<name>.ignore`), a green check when it is clean at the recorded commit, a ⚠
+  when it is not checked out or the recorded commit is not fetched; `1↑`, `2↓` or `1↑ 2↓` for its
+  commits ahead of and behind the commit this repository records. The changes inside are read
+  after every git action, when the window comes back, and otherwise every 30 seconds (*Check
+  submodules for changes every*, `ctrlgit.submodules.statusIntervalSeconds`); *Show submodule
+  status* in *Settings → Submodules & Worktrees* turns it off. *Preferences: Submodules &
+  Worktrees* in the palette opens that page.
+- **A `⋮` menu button on submodule and worktree rows**, with the right click's entries.
+- **Discard Submodule Changes…**: the submodule back at the recorded commit, its changed files
+  restored (to the Recycle Bin first, as other discards) and its untracked files deleted when
+  ticked, after a dialog that lists what goes and names commits left on no branch.
+- **Edit Submodule…**: its URL (`git submodule set-url`), the branch it follows
+  (`git submodule set-branch`) and its path (`git mv`), with Initialize, Update, Update from
+  Remote, Discard, Open and Delete. **Update from Its Remote Branch** (`git submodule update
+  --remote`) and **Delete This Submodule…** (`deinit` and `git rm`, its clone kept unless asked)
+  in its menu.
+- **Remove Worktree and Delete Branch…** and **…(Local & Remote)…** in a worktree's menu, and
+  *Open This Worktree* / *Open in New Tab* / *Open in Background Tab*. The local branch goes with
+  `git branch -d` only, and the remote one only when its commits are on another branch too.
+- *Git: Edit Submodule…*, *Git: Discard Submodule Changes…*, *Git: Delete Submodule…* and
+  *Git: Remove Worktree…* in the command palette.
+
+### Changed
+- Worktree rows show a house for the main worktree and a tree for linked ones, the branch and,
+  dimmed, the folder; submodule rows show their path and a stack icon.
+- *Update Submodule* of one submodule follows *Recursive submodule updates* instead of always
+  recursing.
+
 ### Fixed
 - The file and folder icons by type were missing everywhere on a system with a Nerd Font
   installed (Omarchy and many Linux and terminal setups): the font's own icons took their place

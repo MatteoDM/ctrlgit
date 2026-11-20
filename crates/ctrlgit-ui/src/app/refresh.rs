@@ -226,11 +226,16 @@ impl CtrlGitApp {
         let limit = self.commit_limit;
         let config = self.config.clone();
         let tx = self.refresh_tx.clone();
-        let cursor = if full {
+        let mut cursor = if full {
             None
         } else {
             self.refresh_cursor.clone()
         };
+        if let Some(cursor) = cursor.as_mut()
+            && std::mem::take(&mut self.read_submodules_next)
+        {
+            cursor.read_submodules_next_time();
+        }
 
         let scope = self.solo_scope();
         let filter = self.history_filter();

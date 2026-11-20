@@ -548,6 +548,11 @@ fn run_or_one_by_one(root: &str, command: &[&str], paths: &[String]) -> AppResul
 }
 
 pub fn discard_all(root: &str) -> AppResult<()> {
+    discard_all_changes(root, true)
+}
+
+/// [`discard_all`], the untracked files kept unless `remove_untracked`.
+pub(crate) fn discard_all_changes(root: &str, remove_untracked: bool) -> AppResult<()> {
     let has_head = git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok();
     if crate::trash::discards_go_to_trash() {
         let whole_tree = [".".to_string()];
@@ -556,7 +561,8 @@ pub fn discard_all(root: &str) -> AppResult<()> {
         } else {
             index_files(root, &whole_tree)?
         };
-        trash_before_discarding(root, changed, &whole_tree)?;
+        let untracked: &[String] = if remove_untracked { &whole_tree } else { &[] };
+        trash_before_discarding(root, changed, untracked)?;
     }
     if has_head {
         git_exec(root, &["reset", "HEAD"])?;
@@ -564,7 +570,9 @@ pub fn discard_all(root: &str) -> AppResult<()> {
     } else {
         git_exec(root, &["read-tree", "--empty"])?;
     }
-    git_exec(root, &["clean", "-fd"])?;
+    if remove_untracked {
+        git_exec(root, &["clean", "-fd"])?;
+    }
     Ok(())
 }
 

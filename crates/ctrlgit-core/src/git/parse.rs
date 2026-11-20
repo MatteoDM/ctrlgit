@@ -821,12 +821,152 @@ pub fn detect_submodules(root: &str) -> Vec<Submodule> {
     detect_submodules_with_status(root, &parse_status(&status))
 }
 
-/// Same as [`detect_submodules`], reusing a `git status` result the caller already has.
+/// Same as [`detect_submodules`], reusing a `git status` result the caller already has, and
+/// looking inside every checked-out submodule for uncommitted work.
+pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<Submodule> {
+    read_submodules(root, working, true, None)
+}
+
+/// What of a submodule's own working tree is looked at, after `submodule.<name>.ignore`
+/// (`all` and `dirty`: nothing, `untracked`: the tracked files, else everything, as
+/// `git status` does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SubmoduleLook {
+    Nothing,
+    Tracked,
+    All,
+}
+
+impl SubmoduleLook {
+    pub fn from_ignore(ignore: Option<&str>) -> Self {
+        match ignore
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("all") | Some("dirty") => SubmoduleLook::Nothing,
+            Some("untracked") => SubmoduleLook::Tracked,
+            _ => SubmoduleLook::All,
+        }
+    }
+}
+
+/// The status of a checked-out submodule's own working tree, as [`crate::repo::working_status`]
+/// reads the parent's (in process when it can), or `None` when it is not checked out or can't
+/// be read. Nothing is read for [`SubmoduleLook::Nothing`].
+pub fn submodule_worktree_status(root: &str, path: &str, look: SubmoduleLook) -> Option<String> {
+    if look == SubmoduleLook::Nothing {
+        return None;
+    }
+    let sub_root = std::path::Path::new(root).join(path);
+    if !sub_root.join(".git").exists() {
+        return None;
+    }
+    crate::repo::working_status(&sub_root.to_string_lossy())
+        .inspect_err(|e| log::debug!("status of submodule {path} failed: {e}"))
+        .ok()
+}
+
+/// The statuses of several checked-out submodules, side by side, read in process only (the
+/// refresh tick's: never a git process per submodule every few seconds). One that can't be read
+/// in process is left out.
+pub fn submodule_worktree_statuses(
+    root: &str,
+    looks: &[(String, SubmoduleLook)],
+) -> HashMap<String, String> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = looks
+            .iter()
+            .filter(|(_, look)| *look != SubmoduleLook::Nothing)
+            .map(|(path, _)| {
+                s.spawn(move || {
+                    let sub_root = std::path::Path::new(root).join(path);
+                    let status = crate::git::inproc::status_porcelain(&sub_root.to_string_lossy())
+                        .inspect_err(|e| log::debug!("in-process status of submodule {path}: {e}"))
+                        .ok();
+                    status.map(|status| (path.clone(), status))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    })
+}
+
+/// The changed tracked files (each counted once, staged or not) and the untracked files of a
+/// submodule's status, the untracked ones left out for [`SubmoduleLook::Tracked`].
+fn count_submodule_changes(status: &str, look: SubmoduleLook) -> (i32, Option<i32>) {
+    let working = parse_status(status);
+    let mut tracked: HashSet<&str> = HashSet::new();
+    let mut untracked = 0;
+    for file in working
+        .staged
+        .iter()
+        .chain(&working.unstaged)
+        .chain(&working.conflicts)
+    {
+        if file.status == "?" {
+            untracked += 1;
+        } else {
+            tracked.insert(file.path.as_str());
+        }
+    }
+    let untracked = (look == SubmoduleLook::All).then_some(untracked);
+    (tracked.len() as i32, untracked)
+}
+
+/// The `(tracked changes, untracked files)` a submodule's status gives, `None` without one: what
+/// [`Submodule::changes`] and [`Submodule::untracked`] hold.
+pub fn submodule_dirt(status: Option<&str>, look: SubmoduleLook) -> Option<(i32, Option<i32>)> {
+    status.map(|status| count_submodule_changes(status, look))
+}
+
+/// `submodule.<name>.ignore` set in the parent's own configuration, which wins over
+/// `.gitmodules` as it does for git.
+fn submodule_ignore_overrides(root: &str, names: &[&str]) -> HashMap<String, String> {
+    if crate::git::inproc::enabled() {
+        let read: Option<HashMap<String, String>> = names
+            .iter()
+            .map(|name| {
+                crate::git::inproc::config_string(root, &format!("submodule.{name}.ignore"))
+                    .map(|value| value.map(|value| (name.to_string(), value)))
+                    .ok()
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|values| values.into_iter().flatten().collect());
+        if let Some(read) = read {
+            return read;
+        }
+    }
+    crate::git::exec::git_exec(
+        root,
+        &["config", "--get-regexp", "^submodule\\..*\\.ignore$"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| {
+        let (key, value) = line.split_once(' ')?;
+        let name = key.strip_prefix("submodule.")?.strip_suffix(".ignore")?;
+        Some((name.to_string(), value.trim().to_string()))
+    })
+    .collect()
+}
+
+/// The submodules of `.gitmodules` with their state.
 ///
 /// A submodule whose checked-out commit matches the parent's gitlink does not appear in
 /// `git status --ignore-submodules=dirty`, so only submodules listed there (moved, staged or
-/// conflicted) are inspected with further git commands.
-pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<Submodule> {
+/// conflicted) are asked for their HEAD and how far it is from the recorded commit. With
+/// `look_inside`, the working tree of each checked-out submodule is read too (as
+/// `submodule.<name>.ignore` allows), in process when possible; `known` gives the statuses a
+/// caller already read, by path.
+pub fn read_submodules(
+    root: &str,
+    working: &WorkingState,
+    look_inside: bool,
+    known: Option<&HashMap<String, String>>,
+) -> Vec<Submodule> {
     use std::path::Path;
     if !Path::new(root).join(".gitmodules").exists() {
         return Vec::new();
@@ -856,8 +996,14 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
             .unwrap_or_default()
         });
 
-    // Map: name -> (path, url, branch)
-    let mut names_to_props: HashMap<String, (String, String, Option<String>)> = HashMap::new();
+    #[derive(Default)]
+    struct Declared {
+        path: String,
+        url: String,
+        branch: Option<String>,
+        ignore: Option<String>,
+    }
+    let mut declared: HashMap<String, Declared> = HashMap::new();
     for line in config_out.lines() {
         let line = line.trim();
         if let Some(space_idx) = line.find(' ') {
@@ -867,31 +1013,34 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
             if key_parts.len() >= 3 && key_parts[0] == "submodule" {
                 let prop = key_parts[key_parts.len() - 1];
                 let name = key_parts[1..key_parts.len() - 1].join(".");
-                let entry = names_to_props
-                    .entry(name)
-                    .or_insert_with(|| (String::new(), String::new(), None));
+                let entry = declared.entry(name).or_default();
                 match prop {
-                    "path" => entry.0 = val.to_string(),
-                    "url" => entry.1 = val.to_string(),
-                    "branch" => entry.2 = Some(val.to_string()),
+                    "path" => entry.path = val.to_string(),
+                    "url" => entry.url = val.to_string(),
+                    "branch" => entry.branch = Some(val.to_string()),
+                    "ignore" => entry.ignore = Some(val.to_string()),
                     _ => {}
                 }
             }
         }
     }
-
-    let items: Vec<(String, String, String, Option<String>)> = names_to_props
-        .into_iter()
-        .filter(|(_, (p, _, _))| !p.is_empty())
-        .map(|(name, (path, url, branch))| (name, path, url, branch))
-        .collect();
-    if items.is_empty() {
+    declared.retain(|_, d| !d.path.is_empty());
+    if declared.is_empty() {
         return Vec::new();
+    }
+    if look_inside {
+        let names: Vec<&str> = declared.keys().map(String::as_str).collect();
+        let overrides = submodule_ignore_overrides(root, &names);
+        for (name, value) in overrides {
+            if let Some(entry) = declared.get_mut(&name) {
+                entry.ignore = Some(value);
+            }
+        }
     }
 
     // Every gitlink recorded in the parent's HEAD, in one `ls-tree` when it can't be read in
     // process.
-    let paths: Vec<&str> = items.iter().map(|(_, path, _, _)| path.as_str()).collect();
+    let paths: Vec<&str> = declared.values().map(|d| d.path.as_str()).collect();
     let recorded_by_path = in_process
         .then(|| {
             crate::git::inproc_state::gitlinks(root, &paths)
@@ -912,6 +1061,11 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                 .unwrap_or_default()
         });
 
+    let staged_paths: HashSet<&str> = working
+        .staged
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
     let changed_paths: HashSet<&str> = working
         .staged
         .iter()
@@ -923,14 +1077,49 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
         .iter()
         .map(|file| file.path.as_str())
         .collect();
+    // The gitlinks staged in the parent's index, in one `ls-files` for all of them: only
+    // when one is staged.
+    let staged_links: HashMap<String, String> = {
+        let mut args = vec!["ls-files".to_string(), "-s".to_string(), "-z".to_string()];
+        args.push("--".to_string());
+        let staged: Vec<String> = paths
+            .iter()
+            .filter(|path| staged_paths.contains(**path))
+            .map(|path| format!(":(literal){path}"))
+            .collect();
+        if staged.is_empty() {
+            HashMap::new()
+        } else {
+            args.extend(staged);
+            crate::git::exec::git_exec(root, &args)
+                .map(|output| parse_staged_gitlinks(&output))
+                .unwrap_or_default()
+        }
+    };
 
     let mut result: Vec<Submodule> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(items.len());
+        let mut handles = Vec::with_capacity(declared.len());
 
-        for (name, path, url, branch) in items {
+        for (name, d) in declared {
+            let Declared {
+                path,
+                url,
+                branch,
+                ignore,
+            } = d;
             let recorded_opt = recorded_by_path.get(&path).cloned();
+            let staged_opt = staged_links
+                .get(&path)
+                .filter(|staged| Some(*staged) != recorded_opt.as_ref())
+                .cloned();
             let conflicted = conflicted_paths.contains(path.as_str());
             let changed = changed_paths.contains(path.as_str());
+            let look = if look_inside {
+                SubmoduleLook::from_ignore(ignore.as_deref())
+            } else {
+                SubmoduleLook::Nothing
+            };
+            let known_status = known.and_then(|known| known.get(&path).cloned());
             handles.push(s.spawn(move || {
                 let sub_root = Path::new(root).join(&path);
                 let initialized = sub_root.join(".git").exists();
@@ -940,11 +1129,12 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                     branch.clone()
                 };
 
-                let (head, ahead, behind, changes) = if !initialized {
-                    (None, None, None, None)
+                let mut recorded_missing = false;
+                let (head, ahead, behind) = if !initialized {
+                    (None, None, None)
                 } else if !changed && !conflicted {
                     // Checked out at the recorded commit: nothing to ask git.
-                    (recorded_opt.clone(), Some(0), Some(0), Some(0))
+                    (recorded_opt.clone(), Some(0), Some(0))
                 } else {
                     let h = crate::git::exec::git_exec(
                         root,
@@ -954,11 +1144,11 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
 
-                    let (ah, bh) = if let (Some(rec), Some(curr_head)) = (&recorded_opt, &h) {
-                        if rec == curr_head {
-                            (Some(0), Some(0))
-                        } else {
-                            let rev_list = crate::git::exec::git_exec(
+                    let base = recorded_opt.clone().or(staged_opt.clone());
+                    let (ah, bh) = match (&base, &h) {
+                        (Some(rec), Some(curr_head)) if rec == curr_head => (Some(0), Some(0)),
+                        (Some(rec), Some(curr_head)) => {
+                            match crate::git::exec::git_exec(
                                 root,
                                 &[
                                     "-C",
@@ -966,37 +1156,40 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                                     "rev-list",
                                     "--left-right",
                                     "--count",
-                                    &format!("{}...{}", rec, curr_head),
+                                    &format!("{rec}...{curr_head}"),
                                     "--",
                                 ],
-                            )
-                            .unwrap_or_default();
-                            let parts: Vec<&str> = rev_list.split_whitespace().collect();
-                            if parts.len() >= 2 {
-                                (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
-                            } else {
-                                (None, None)
+                            ) {
+                                Ok(rev_list) => {
+                                    let parts: Vec<&str> = rev_list.split_whitespace().collect();
+                                    if parts.len() >= 2 {
+                                        (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
+                                    } else {
+                                        (None, None)
+                                    }
+                                }
+                                Err(_) => {
+                                    // The recorded commit is not there (not fetched yet).
+                                    recorded_missing = true;
+                                    (None, None)
+                                }
                             }
                         }
-                    } else {
-                        (None, None)
+                        _ => (None, None),
                     };
+                    (h, ah, bh)
+                };
 
-                    let st = crate::git::exec::git_exec(
-                        root,
-                        &[
-                            "-C",
-                            &path,
-                            "status",
-                            "--porcelain=v1",
-                            "-uno",
-                            "--ignore-submodules=dirty",
-                        ],
-                    )
-                    .unwrap_or_default();
-                    let ch = Some(st.lines().filter(|l| !l.trim().is_empty()).count() as i32);
-
-                    (h, ah, bh, ch)
+                let (changes, untracked) = if initialized && look != SubmoduleLook::Nothing {
+                    let status = known_status
+                        .map(Some)
+                        .unwrap_or_else(|| submodule_worktree_status(root, &path, look));
+                    match submodule_dirt(status.as_deref(), look) {
+                        Some((changes, untracked)) => (Some(changes), untracked),
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
                 };
 
                 Submodule {
@@ -1006,12 +1199,16 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
                     url,
                     branch,
                     recorded: recorded_opt,
-                    staged: None,
+                    staged: staged_opt,
                     head,
                     head_branch,
                     ahead,
                     behind,
                     changes,
+                    untracked,
+                    initialized,
+                    recorded_missing,
+                    ignore,
                     conflicted,
                     operation: initialized
                         .then(|| crate::git::gitdir::detect_operation(&sub_root))
@@ -1025,6 +1222,22 @@ pub fn detect_submodules_with_status(root: &str, working: &WorkingState) -> Vec<
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
     result
+}
+
+/// Parses `git ls-files -s -z` output into gitlink path -> staged commit (stage 0 only).
+fn parse_staged_gitlinks(output: &str) -> HashMap<String, String> {
+    output
+        .split('\0')
+        .filter_map(|entry| {
+            let (metadata, path) = entry.split_once('\t')?;
+            let mut fields = metadata.split_whitespace();
+            if fields.next()? != "160000" {
+                return None;
+            }
+            let hash = fields.next()?;
+            (fields.next()? == "0").then(|| (path.to_string(), hash.to_string()))
+        })
+        .collect()
 }
 
 /// Parses `git ls-tree -z` output into gitlink path -> recorded commit.

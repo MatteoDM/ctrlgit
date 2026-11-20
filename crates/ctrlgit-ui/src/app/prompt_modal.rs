@@ -52,10 +52,6 @@ pub enum DestructiveAction {
         path: String,
         owner: String,
     },
-    /// A linked worktree removed with what is not committed in it (`git worktree remove --force`).
-    ForceRemoveWorktree {
-        path: String,
-    },
     /// A file brought back as `rev` has it, staged, over its uncommitted changes
     /// (`ops::restore_file_from`); removed when `rev` lacks it and `remove_if_absent`.
     RestoreFile {
@@ -137,6 +133,10 @@ pub enum PromptModal {
         path: String,
         force: bool,
     },
+    EditSubmodule(Box<super::submodules::SubmoduleEditor>),
+    DiscardSubmodule(Box<super::submodules::SubmoduleDiscardForm>),
+    DeleteSubmodule(Box<super::submodules::SubmoduleDeleteForm>),
+    RemoveWorktree(Box<super::submodules::WorktreeRemoveForm>),
     AddRemote {
         name: String,
         url: String,
@@ -370,6 +370,8 @@ pub(super) enum DialogRun {
         path: String,
         key: String,
     },
+    /// Run what this entry of a sidebar menu runs (*Edit Submodule*'s buttons).
+    Sidebar(crate::sidebar::SidebarAction),
 }
 
 /// Where the user is going when work would be lost on the way.
@@ -383,7 +385,7 @@ pub enum LeaveTarget {
 }
 
 impl DialogRun {
-    fn job(job: Option<QueuedJob>) -> Option<Self> {
+    pub(super) fn job(job: Option<QueuedJob>) -> Option<Self> {
         job.map(Self::Job)
     }
 }
@@ -544,12 +546,6 @@ pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'sta
             },
             "Force unlock",
         ),
-        DestructiveAction::ForceRemoveWorktree { path } => (
-            format!(
-                "Remove the worktree at {path} with everything not committed in it? Its modified and untracked files are deleted with the folder. This cannot be undone."
-            ),
-            "Force remove worktree",
-        ),
         DestructiveAction::RestoreFile {
             rev,
             path,
@@ -707,12 +703,6 @@ pub(super) fn run_destructive(action: &DestructiveAction, repo_root: &str) -> St
             match ctrlgit_core::ops::lfs_unlock(repo_root, path, true) {
                 Ok(_) => format!("Unlocked '{path}' (forced)"),
                 Err(e) => format!("Force unlock of '{path}' failed: {e}"),
-            }
-        }
-        DestructiveAction::ForceRemoveWorktree { path } => {
-            match worktree_remove(repo_root, path, true) {
-                Ok(()) => format!("Removed worktree '{path}'"),
-                Err(e) => format!("Error removing worktree: {e}"),
             }
         }
         DestructiveAction::RestoreFile {
@@ -902,7 +892,6 @@ pub(super) fn render_prompt_modal(
                 }
                 DestructiveAction::DeleteRemoteBranches { .. } => "Delete Remote Branches",
                 DestructiveAction::ForceUnlockLfs { .. } => "Force Unlock LFS File",
-                DestructiveAction::ForceRemoveWorktree { .. } => "Force Remove Worktree",
                 DestructiveAction::RestoreFile { .. } => "Restore File",
                 DestructiveAction::RestoreFiles { .. } => "Restore Files",
             },
@@ -925,6 +914,10 @@ pub(super) fn render_prompt_modal(
             },
             PromptModal::AddSubmodule { .. } => "Add Submodule",
             PromptModal::DeinitSubmoduleConfirm { .. } => "Deinitialize Submodule",
+            PromptModal::EditSubmodule(_) => "Edit Submodule",
+            PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
+            PromptModal::DeleteSubmodule(_) => "Delete Submodule",
+            PromptModal::RemoveWorktree(_) => "Remove Worktree",
             PromptModal::CreateBranch { .. } => "Create Branch",
             PromptModal::CreateTag { .. } => "Create Tag",
             PromptModal::TagDetail(_) => "Tag Details",
@@ -1001,10 +994,13 @@ pub(super) fn render_prompt_modal(
 
         let is_locally_ignored = matches!(m, PromptModal::LocallyIgnoredFiles { .. });
         let is_pr_modal = matches!(m, PromptModal::PullRequests { .. });
-        // The commands of an untrusted repository are long lines of code.
+        // The commands of an untrusted repository are long lines of code; a submodule's URL and
+        // the files a discard lists are long too.
         let is_trust = matches!(m, PromptModal::TrustRepository { .. })
             || matches!(m, PromptModal::CleanUpBranches(_))
-            || matches!(m, PromptModal::ConflictPreview(_));
+            || matches!(m, PromptModal::ConflictPreview(_))
+            || matches!(m, PromptModal::EditSubmodule(_))
+            || matches!(m, PromptModal::DiscardSubmodule(_));
         let prompt_w: f32 = if is_pr_modal {
             640.0
         } else if is_locally_ignored || is_trust {
@@ -3535,6 +3531,18 @@ Commits on your local branches will not be affected."
                                 }
                             });
                         });
+                    }
+                    PromptModal::EditSubmodule(editor) => {
+                        super::submodules::render_edit_submodule(ui, editor, repo, focus_now, run, &mut close);
+                    }
+                    PromptModal::DiscardSubmodule(form) => {
+                        super::submodules::render_discard_submodule(ui, form, focus_now, run, &mut close);
+                    }
+                    PromptModal::DeleteSubmodule(form) => {
+                        super::submodules::render_delete_submodule(ui, form, focus_now, run, &mut close);
+                    }
+                    PromptModal::RemoveWorktree(form) => {
+                        super::submodules::render_remove_worktree(ui, form, focus_now, run, &mut close);
                     }
                     PromptModal::CleanUpBranches(form) => {
                         match super::branch_tools::render_branch_cleanup(ui, form, focus_now) {
