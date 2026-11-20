@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1, 2 e 3 fatte (`7308dfc`, `cc64d36`, `6b8a897`, 20/11/2026), fasi 3b, 4, 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1, 2, 3 e 3b fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, 20/11/2026), fasi 4 e 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -39,8 +39,8 @@ clean*, `git -c core.fsmonitor=false status` dice ` M a.txt`.
 | S4 | "Staged N file(s)", "Discarded …" detti senza controllare l'esito | azione sbagliata silenziosa | sì (fase 3): Stage, Unstage, Discard controllati sul refresh che segue |
 | S5 | Diff di un file non in stage e messaggio AI letti da `git diff` col monitor: vuoti | cosmetico | sì (fase 1: `git diff` non chiede più al monitor) |
 | C1 | Stage di un file che i filtri rendono uguale: sparisce dalla lista, "Staged 1 file(s)" | cosmetico (come git) | come git, nessun avviso (fase 3) |
-| W1 | Checkout di un branch con un file che git non può sostituire (su Windows: aperto in un altro programma): esce con 0 a metà, "Checked out", e la lista mostra una modifica che annulla il branch | **azione sbagliata silenziosa**, che diventa perdita se si fa Stage all e commit | no |
-| W2 | Stash che non riesce a pulire il working tree: git esce con errore ma lo stash c'è | azione sbagliata silenziosa (CtrlGit dice "fallito", riprovando si fanno due stash) | no |
+| W1 | Checkout di un branch con un file che git non può sostituire (su Windows: aperto in un altro programma): esce con 0 a metà, "Checked out", e la lista mostra una modifica che annulla il branch | **azione sbagliata silenziosa**, che diventa perdita se si fa Stage all e commit | sì (fase 3b): errore che nomina i file e dice cosa fare |
+| W2 | Stash che non riesce a pulire il working tree: git esce con errore ma lo stash c'è | azione sbagliata silenziosa (CtrlGit dice "fallito", riprovando si fanno due stash) | sì (fase 3b): "The stash was saved, but …" |
 
 W1 e W2 non dipendono dal monitor: li ha trovati la seconda passata (sezione 3.1), chiesta da
 Matteo per provare anche ciò che la prima aveva lasciato fuori.
@@ -724,6 +724,11 @@ repository annidato è rifiutato prima di git, e la conferma lo dice già.
 
 ### Fase 3b — File che git non può sostituire (W1, W2)
 
+**Fatta** (`8b36216`, merge `940f710`, 20/11/2026): ogni checkout, switch e `git submodule
+update` che git lascia a metà (esce con 0 ma non ha potuto aggiornare dei file) è un errore che
+nomina i file e dice cosa fare; lo stash salvato ma non pulito dice che è salvato.
+`GIT_ASK_YESNO` rimandato alla fase 5.
+
 - `ops::checkout` (e ogni checkout/switch: Undo di un checkout, branch remoto, apertura di un
   worktree): se git esce con 0 ma su stderr ha scritto `unable to unlink old '…'`, `unable to
   create file …`, `unable to write file …` o `failed to remove …`, l'azione è un **errore** che
@@ -744,6 +749,46 @@ repository annidato è rifiutato prima di git, e la conferma lo dice già.
     repository dopo (HEAD, il file) verificato;
   - core: `a_stash_that_cannot_clean_the_files_says_it_was_saved`;
   - e2e: `e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`.
+
+#### Decisioni prese per la fase 3b (20/11/2026)
+
+- Errore nuovo `AppError::PartlyDone`, il cui testo è il messaggio stesso; la UI lo riconosce
+  dal testo (`ops::is_partly_done`, come "not fully merged"), lo mostra senza "Checkout failed:"
+  davanti e come errore. `git_exec_env_with_stderr` per leggere lo stderr di un successo; gli
+  altri chiamanti di `git_exec` non cambiano.
+- Frasi di git riconosciute (`ops/partial.rs`): `unable to unlink old '…'`, `unable to unlink
+  '…'` (un `warning:` per un file che il branch cancella, trovato provando: resta non
+  tracciato, Discard lo cancella), `unable to create file …`, `unable to write file …`,
+  `failed to remove …`; i percorsi dentro `.git` non contano. Fino a tre file per nome, poi
+  "and N more files".
+- Coperti: `ops::checkout` (branch, commit, tag, branch remoto), *Create Branch Here*, *Reset
+  Local to Here* (si ferma prima di `reset --keep`: prima spostava il branch tenendo la falsa
+  modifica), `checkout_with_autostash` (rimette le modifiche e lo dice), Undo e Redo di un
+  checkout, bisect (start, good/bad/skip, reset), le pull request via git e via gh/glab/az (la
+  CLI ora gira con i messaggi di git in inglese). Dopo un checkout a metà non partono il
+  fast-forward, `reset --keep` e il secondo tentativo senza `--track`.
+- Già a posto perché git fallisce davvero: `checkout -- .`, `checkout --ours`/`--conflict`,
+  `merge`, `worktree add`, `stash branch`.
+- Sottomoduli (risposta di Matteo): ogni `git submodule update` passa da
+  `ops::submodule_update_step` (Update Submodule/All, dopo un checkout, *Update from Remote*,
+  *Discard Submodule Changes*, *Use this version* su un conflitto, inizializzazione, worktree
+  nuovi): il messaggio nomina il sottomodulo quando git ne ha aggiornato uno solo, altrimenti
+  "in one of them". Con `submodule.recurse=true` è il checkout ad aggiornarli: il sottomodulo
+  che git non ha potuto aggiornare prende il posto dei suoi file nel messaggio.
+- Dopo un checkout a metà l'aggiornamento automatico dei sottomoduli parte lo stesso (HEAD si è
+  spostato, risposta di Matteo) e il messaggio del checkout resta intero ("… The submodules were
+  updated."), come errore (`submodules_after` in `app.rs`).
+- Test: un file che git non può sostituire è una cartella in sola lettura su Linux e macOS (da
+  root i test si saltano e lo dicono); su Windows `share_mode(FILE_SHARE_READ)`, come aprono i
+  file Excel e simili (con `0` git non potrebbe leggerlo e lo stash fallirebbe prima): **non
+  provato su Windows** (fase 5).
+- `GIT_ASK_YESNO` (dialogo "riprovo?" di Git for Windows): rimandato alla fase 5, con la
+  proposta nel suo brief.
+- Punto aperto: con `submodule.recurse` la frase finale dice ancora "use Discard on that file"
+  anche quando nomina un sottomodulo (Discard sul sottomodulo funziona, la parola è imprecisa).
+- `verify` su `main` dopo il merge (con la fase 3, conflitto in `error.rs` risolto tenendo
+  `Refused` e `PartlyDone`): fmt e clippy puliti, 1841 test passati, 0 falliti, 19 ignorati.
+  Clippy per Windows e macOS l'ha fatto la sessione sul suo branch.
 
 ### Fase 4 — Il monitor: si vede e si gestisce a mano, non si propone (decisione di Matteo, sezione 6.1)
 
