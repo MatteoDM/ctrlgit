@@ -1534,7 +1534,7 @@ fn e2e_export_import_patch_and_archive() {
         d.click_label("Test Patch Cleanliness (apply --check)");
         d.settle();
         assert!(
-            d.has("\u{E182} Patch applies cleanly without conflicts."),
+            d.has("\u{E182} The patch applies cleanly."),
             "cleanliness check should succeed"
         );
 

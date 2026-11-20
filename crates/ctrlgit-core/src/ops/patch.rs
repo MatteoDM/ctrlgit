@@ -399,71 +399,447 @@ pub fn build_hunk_patch(
     build_selected_patch(diff_text, file_path, &selected_lines, mode)
 }
 
-/// Exports a commit as a formatted patch file (`git format-patch -1 <rev>`).
-/// If `output_path` is a directory, writes into that directory; if it is a file path, writes to that file.
+/// Options that make the patch git writes the same whatever the user's configuration: binary
+/// changes included, no colors (`color.ui=always`), no external diff program or textconv
+/// filter, the `a/` and `b/` prefixes `git apply` expects (not `diff.noprefix` or
+/// `diff.mnemonicPrefix`), paths from the top of the repository (not `diff.relative`), and a
+/// submodule as the commit it points to (not `diff.submodule=log`, which nothing applies).
+const PATCH_OPTIONS: [&str; 8] = [
+    "--binary",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--no-relative",
+    "--submodule=short",
+];
+
+/// What a commit is, which decides what its patch is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitPatchKind {
+    /// One parent, or none: `git format-patch`, a mail `git am` commits again.
+    Commit,
+    /// A stash, which git saves as a merge of HEAD, the index and the untracked files: its
+    /// changes against HEAD as `git stash show` gives them, untracked files included. A plain
+    /// diff, applied to the working copy.
+    Stash,
+    /// A merge: its changes against its first parent, a plain diff. `git format-patch` skips
+    /// merges, and wrote the commit before the merge instead.
+    Merge,
+}
+
+/// `path`, relative to the repository's top folder when it isn't absolute: git runs there, the
+/// app may not.
+fn in_repository(root: &str, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        Path::new(root).join(path)
+    }
+}
+
+/// The full hash of the commit `rev` names and its parents' (`git rev-list --no-walk --parents`).
+fn commit_and_parents(root: &str, rev: &str) -> AppResult<(String, Vec<String>)> {
+    let line = git_exec(root, &["rev-list", "--no-walk", "--parents", rev, "--"])?;
+    let mut ids = line.split_whitespace().map(str::to_string);
+    let hash = ids
+        .next()
+        .ok_or_else(|| AppError::General(format!("'{rev}' names no commit")))?;
+    Ok((hash, ids.collect()))
+}
+
+/// The kind of a commit with these parents. A stash is a merge of two or three parents whose
+/// second is the index `git stash` saved, `index on <branch>: …`.
+fn patch_kind(root: &str, parents: &[String]) -> AppResult<CommitPatchKind> {
+    if parents.len() < 2 {
+        return Ok(CommitPatchKind::Commit);
+    }
+    if parents.len() <= 3 {
+        // rev-list, not log: `log.showSignature` would add gpg's lines to the subject.
+        let second = git_exec(root, &["rev-list", "--no-walk", "--format=%s", &parents[1]])?;
+        if second
+            .lines()
+            .nth(1)
+            .is_some_and(|subject| subject.starts_with("index on "))
+        {
+            return Ok(CommitPatchKind::Stash);
+        }
+    }
+    Ok(CommitPatchKind::Merge)
+}
+
+/// What the commit `rev` names is, as [`export_commit_patch`] exports it.
+pub fn commit_patch_kind(root: &str, rev: &str) -> AppResult<CommitPatchKind> {
+    let rev = not_an_option(rev.trim(), "revision")?;
+    let (_, parents) = commit_and_parents(root, rev)?;
+    patch_kind(root, &parents)
+}
+
+/// `git format-patch` of one commit, with the options that keep it a patch whatever the
+/// configuration (`format.coverLetter`, `format.attach`, [`PATCH_OPTIONS`]), and then `out`
+/// (`--stdout`, or `-o <folder>`).
+fn format_patch_args<'a>(hash: &'a str, out: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["format-patch", "-1", "--no-cover-letter", "--no-attach"];
+    args.extend(PATCH_OPTIONS);
+    args.extend(out);
+    args.push(hash);
+    args
+}
+
+/// Writes `patch` to `path`, creating its folder.
+fn write_patch(path: &Path, patch: &[u8]) -> AppResult<PathBuf> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, patch)?;
+    Ok(path.to_path_buf())
+}
+
+/// Exports a commit as a patch file, and says where it wrote it. A commit with one parent (or
+/// none) is a mail of `git format-patch -1`, which `git am` commits again. A stash is a plain
+/// diff of its changes against the commit it was made on, untracked files included (`git stash
+/// show -p --include-untracked`); a merge, a plain diff against its first parent: both are
+/// applied to the working copy (`git apply`). `git format-patch` skips merges, and exported the
+/// commit before the stash or the merge instead.
+///
+/// If `output_path` is a folder, the file is written into it, else to that file. A relative
+/// path is relative to the repository's top folder.
 pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResult<PathBuf> {
-    not_an_option(rev, "revision")?;
-    let rev = rev.trim();
+    let rev = not_an_option(rev.trim(), "revision")?;
     if rev.is_empty() {
         return Err(AppError::General(
             "Commit revision cannot be empty".to_string(),
         ));
     }
-    if output_path.is_dir() {
-        let out_str = git_exec(
-            root,
-            &[
-                "format-patch",
-                "-1",
-                rev,
-                "-o",
-                &output_path.to_string_lossy(),
-            ],
-        )?;
-        let written = out_str
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                output_path.join(format!("{}.patch", rev.chars().take(8).collect::<String>()))
-            });
-        Ok(written)
-    } else {
-        if let Some(parent) = output_path.parent() {
-            std::fs::create_dir_all(parent)?;
+    let output_path = in_repository(root, output_path);
+    let (hash, parents) = commit_and_parents(root, rev)?;
+    let short = &hash[..hash.len().min(8)];
+    let (patch, file_name) = match patch_kind(root, &parents)? {
+        CommitPatchKind::Commit => {
+            if output_path.is_dir() {
+                let folder = output_path.to_string_lossy();
+                let written = git_exec(root, &format_patch_args(&hash, &["-o", &folder]))?;
+                return written
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(|line| in_repository(root, Path::new(line)))
+                    .ok_or_else(|| {
+                        AppError::General(format!("git format-patch wrote no patch of {short}"))
+                    });
+            }
+            let patch = git_exec_bytes(root, &format_patch_args(&hash, &["--stdout"]))?;
+            (patch, format!("{short}.patch"))
         }
-        let patch_bytes = git_exec_bytes(root, &["format-patch", "-1", rev, "--stdout"])?;
-        std::fs::write(output_path, patch_bytes)?;
-        Ok(output_path.to_path_buf())
+        CommitPatchKind::Stash => {
+            let mut args = vec!["stash", "show", "--patch", "--include-untracked"];
+            args.extend(PATCH_OPTIONS);
+            args.push(&hash);
+            let patch = git_exec_bytes(root, &args).map_err(|error| {
+                needs_newer_git(
+                    root,
+                    error,
+                    "include-untracked",
+                    "2.32",
+                    "Exporting a stash with its untracked files",
+                )
+            })?;
+            if patch.is_empty() {
+                return Err(AppError::General(format!(
+                    "The stash {short} changes nothing: there is no patch to write"
+                )));
+            }
+            (patch, format!("stash-{short}.patch"))
+        }
+        CommitPatchKind::Merge => {
+            let mut args = vec!["diff"];
+            args.extend(PATCH_OPTIONS);
+            args.extend([parents[0].as_str(), hash.as_str(), "--"]);
+            let patch = git_exec_bytes(root, &args)?;
+            if patch.is_empty() {
+                return Err(AppError::General(format!(
+                    "The merge {short} changes nothing against its first parent: there is no \
+                     patch to write"
+                )));
+            }
+            (patch, format!("{short}-merge.patch"))
+        }
+    };
+    let target = if output_path.is_dir() {
+        output_path.join(file_name)
+    } else {
+        output_path
+    };
+    write_patch(&target, &patch)
+}
+
+/// A copy of the index for a git command that may change it, deleted when dropped: the user's
+/// index (what they staged) is never touched.
+struct ScratchIndex(PathBuf);
+
+impl ScratchIndex {
+    /// A copy of `index`, beside it (git finds a split index's shared part there), or a new,
+    /// empty index when there is none yet (a repository where nothing was ever staged).
+    fn copy_of(index: &Path) -> AppResult<Self> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("index.ctrlgit-patch-{}-{n}", std::process::id());
+        let scratch = Self(index.with_file_name(name));
+        match std::fs::copy(index, &scratch.0) {
+            Ok(_) => Ok(scratch),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(scratch),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
-/// Exports uncommitted working tree changes as a unified binary patch.
+impl Drop for ScratchIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+/// Which uncommitted changes [`export_working_patch`] exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkingPatch {
+    /// What is staged (`git diff --cached`).
+    Staged,
+    /// The changes to tracked files, staged or not, against HEAD (`git diff HEAD`).
+    Tracked,
+    /// The changes to tracked files and the untracked files (not the ignored ones) as new
+    /// files, as `git stash --include-untracked` would save them.
+    WithUntracked,
+}
+
+/// The working tree's changes against HEAD as a patch, with `untracked` the untracked files
+/// (not the ignored ones) as new files: they are marked intent-to-add (`git add -N`) in a copy
+/// of the index, so that `git diff HEAD` shows them and nothing the user staged changes.
+/// `output`, the patch being written, is left out when it is in the working tree.
+fn working_tree_patch(root: &str, untracked: bool, output: &Path) -> AppResult<Vec<u8>> {
+    let diff_against = |base: &str, env: &[(&str, &str)]| {
+        let mut args = vec!["diff"];
+        args.extend(PATCH_OPTIONS);
+        args.extend([base, "--"]);
+        crate::git::exec::git_exec_bytes_env(root, &args, env)
+    };
+    let diff = |env: &[(&str, &str)]| match diff_against("HEAD", env) {
+        Ok(patch) => Ok(patch),
+        // No commit yet: everything is new, against the empty tree (its id differs in a SHA-256
+        // repository).
+        Err(error) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
+            let empty_tree = git_exec_stdin(root, &["hash-object", "-t", "tree", "--stdin"], "")
+                .map_err(|_| error)?;
+            diff_against(empty_tree.trim(), env)
+        }
+        Err(error) => Err(error),
+    };
+    if !untracked {
+        return diff(&[]);
+    }
+
+    let index = git_exec(root, &["rev-parse", "--git-path", "index"])?;
+    let scratch = ScratchIndex::copy_of(&in_repository(root, Path::new(index.trim())))?;
+    let scratch_path = scratch.0.to_string_lossy().to_string();
+    let env = [("GIT_INDEX_FILE", scratch_path.as_str())];
+
+    let exclude = output
+        .strip_prefix(root)
+        .ok()
+        .map(|inside| {
+            format!(
+                ":(exclude,literal){}",
+                inside.to_string_lossy().replace('\\', "/")
+            )
+        })
+        .filter(|pathspec| !pathspec.ends_with(')'));
+    let mut add = vec!["add", "--intent-to-add", "--", "."];
+    add.extend(exclude.as_deref());
+    git_exec_env(root, &add, &env)?;
+    diff(&env)
+}
+
+/// Exports the uncommitted changes `which` names as a plain patch (`git apply` applies it), and
+/// says where it wrote it. Nothing to export is an error, not an empty file. A relative
+/// `output_path` is relative to the repository's top folder; a folder gets `staged.patch` or
+/// `working.patch`.
 pub fn export_working_patch(
     root: &str,
-    staged_only: bool,
+    which: WorkingPatch,
     output_path: &Path,
 ) -> AppResult<PathBuf> {
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let mut output_path = in_repository(root, output_path);
+    if output_path.is_dir() {
+        output_path.push(match which {
+            WorkingPatch::Staged => "staged.patch",
+            WorkingPatch::Tracked | WorkingPatch::WithUntracked => "working.patch",
+        });
     }
-    let patch_bytes = if staged_only {
-        git_exec_bytes(root, &["diff", "--cached", "--binary"])?
-    } else {
-        git_exec_bytes(root, &["diff", "HEAD", "--binary"])
-            .or_else(|_| git_exec_bytes(root, &["diff", "--binary"]))?
+    let patch = match which {
+        WorkingPatch::Staged => {
+            let mut args = vec!["diff", "--cached"];
+            args.extend(PATCH_OPTIONS);
+            args.push("--");
+            git_exec_bytes(root, &args)?
+        }
+        WorkingPatch::Tracked => working_tree_patch(root, false, &output_path)?,
+        WorkingPatch::WithUntracked => working_tree_patch(root, true, &output_path)?,
     };
-    std::fs::write(output_path, patch_bytes)?;
-    Ok(output_path.to_path_buf())
+    if patch.is_empty() {
+        return Err(AppError::General(
+            match which {
+                WorkingPatch::Staged => "Nothing is staged: there is no change to export",
+                WorkingPatch::Tracked => {
+                    "No tracked file changed: there is no change to export (untracked files \
+                     were left out)"
+                }
+                WorkingPatch::WithUntracked => {
+                    "The working tree is clean: there is no change to export"
+                }
+            }
+            .to_string(),
+        ));
+    }
+    write_patch(&output_path, &patch)
 }
 
-/// Verifies whether a patch file applies cleanly without making changes (`git apply --check`).
-/// git's exit status decides: warnings it prints (trailing whitespace) don't stop a patch.
-pub fn check_patch(root: &str, patch_path: &Path) -> AppResult<()> {
-    let patch_str = patch_path.to_string_lossy();
-    git_exec(root, &["apply", "--check", &patch_str])?;
+/// How a patch file is applied: the choices of the Apply Patch dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PatchApply {
+    /// As a commit, with its author and message (`git am`), not to the working copy.
+    pub as_commit: bool,
+    /// When the patch doesn't apply as it is, merge it with the versions it was made from
+    /// (`--3way`).
+    pub three_way: bool,
+    /// Stage what is applied to the working copy too (`git apply --index`).
+    pub index: bool,
+}
+
+/// Refuses, before git does, a plain diff applied as a commit: it has no author or message for
+/// `git am`, which would only say "Patch format detection failed".
+fn refuse_plain_diff_as_commit(patch: &Path) -> AppResult<()> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(1024);
+    std::fs::File::open(patch)
+        .and_then(|file| file.take(1024).read_to_end(&mut head))
+        .map_err(|error| {
+            AppError::General(format!(
+                "Cannot read the patch file {}: {error}",
+                patch.display()
+            ))
+        })?;
+    let head = String::from_utf8_lossy(&head);
+    let first = head.lines().find(|line| !line.trim().is_empty());
+    let plain = first.is_some_and(|line| {
+        ["diff ", "--- ", "Index: ", "@@ "]
+            .iter()
+            .any(|start| line.starts_with(start))
+    });
+    if plain {
+        return Err(AppError::General(
+            "This patch has no author or commit message: it is a plain diff (git diff, a stash or \
+             the working changes exported), not a commit exported with git format-patch. Apply \
+             it to the working copy instead."
+                .to_string(),
+        ));
+    }
     Ok(())
+}
+
+/// Refuses, before git does, `git am` with changes staged: it dies with "Dirty index", and
+/// leaves an am in progress behind it (`.git/rebase-apply`) for the user to abort.
+fn refuse_staged_changes_for_am(root: &str) -> AppResult<()> {
+    let staged = git_exec(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-ext-diff",
+            "--no-relative",
+        ],
+    )?;
+    let staged: Vec<&str> = staged.lines().filter(|line| !line.is_empty()).collect();
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let shown = staged
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if staged.len() > 3 {
+        format!(" and {} more", staged.len() - 3)
+    } else {
+        String::new()
+    };
+    Err(AppError::General(format!(
+        "Staged changes stop git am ({shown}{more}): commit, unstage or stash them, then apply \
+         the patch as a commit."
+    )))
+}
+
+/// What a 3-way application that leaves conflicts writes.
+fn left_conflicts(said: &str) -> bool {
+    said.contains("with conflicts")
+}
+
+/// The refusal of `git apply --3way` (`three_way`) after the patch did not apply as it is
+/// (`direct`): why it did not apply, and what to do when git would not even try the merge.
+fn three_way_refusal(direct: AppError, three_way: AppError) -> AppError {
+    let said = three_way.to_string();
+    if said.contains("does not match index") {
+        // The 3-way merge works in the index: a file with changes not staged stops it.
+        return AppError::GitError(format!(
+            "{direct}\n{said}\nThe 3-way merge was not tried: it needs the files the patch \
+             changes without unstaged changes. Stage or stash them, then apply the patch again."
+        ));
+    }
+    AppError::GitError(said)
+}
+
+/// Checks whether a patch applies, changing nothing, as [`apply_patch`] or [`am_patch`] would
+/// apply it with these choices, and says how: as it is, or with a 3-way merge. A patch that
+/// would leave conflicts, or not apply, is an error saying why. git's exit status decides:
+/// warnings it prints (trailing whitespace) don't stop a patch.
+pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<String> {
+    let patch = in_repository(root, patch_path);
+    if how.as_commit {
+        refuse_plain_diff_as_commit(&patch)?;
+        refuse_staged_changes_for_am(root)?;
+    }
+    let patch_str = patch.to_string_lossy();
+    // `git am` applies through the index: a changed file it touches stops it.
+    let mut args = vec!["apply", "--check"];
+    if how.index || how.as_commit {
+        args.push("--index");
+    }
+    args.push(&patch_str);
+    let direct = match git_exec(root, &args) {
+        Ok(_) => return Ok("The patch applies cleanly.".to_string()),
+        Err(error) => error,
+    };
+    if !how.three_way {
+        return Err(direct);
+    }
+    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--check", "--3way", &patch_str])
+    {
+        Ok((stdout, stderr)) if left_conflicts(&stdout) || left_conflicts(&stderr) => {
+            Err(AppError::GitError(format!(
+                "The patch applies only with conflicts to resolve:\n{}",
+                stderr.trim()
+            )))
+        }
+        Ok(_) => Ok("The patch applies with a 3-way merge.".to_string()),
+        Err(error) => Err(three_way_refusal(direct, error)),
+    }
 }
 
 /// What git said about a patch it applied: its output, or `done` when it said nothing.
@@ -479,42 +855,61 @@ fn patch_outcome(stdout: &str, stderr: &str, done: String) -> String {
     }
 }
 
-/// Applies a patch to the working copy or index (`git apply [--3way] [--index] <patch>`).
+/// Applies a patch to the working copy, or (`index`) to the index too (`git apply [--index]`).
+/// With `three_way`, a patch that doesn't apply as it is is merged with the versions it was made
+/// from (`git apply --3way`), as git 2.32 and newer do: tried first, the 3-way merge would
+/// refuse every file with changes not staged, and stage the patch even without `index`. A merge
+/// that leaves conflicts is applied, and says so: the conflicts are in the working tree to
+/// resolve.
 pub fn apply_patch(
     root: &str,
     patch_path: &Path,
     three_way: bool,
     index: bool,
 ) -> AppResult<String> {
-    let mut args = vec!["apply".to_string()];
-    if three_way {
-        args.push("--3way".to_string());
-    }
+    let patch = in_repository(root, patch_path);
+    let patch_str = patch.to_string_lossy();
+    let done = format!("Patch applied from {}", patch.display());
+    let mut args = vec!["apply"];
     if index {
-        args.push("--index".to_string());
+        args.push("--index");
     }
-    args.push(patch_path.to_string_lossy().to_string());
+    args.push(&patch_str);
+    let direct = match crate::git::exec::git_exec_with_stderr(root, &args) {
+        Ok((stdout, stderr)) => return Ok(patch_outcome(&stdout, &stderr, done)),
+        Err(error) => error,
+    };
+    if !three_way {
+        return Err(direct);
+    }
     // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
-    let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
-    Ok(patch_outcome(
-        &stdout,
-        &stderr,
-        format!("Patch applied from {}", patch_path.display()),
-    ))
+    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
+        Ok((stdout, stderr)) => Ok(patch_outcome(&stdout, &stderr, done)),
+        Err(error) if left_conflicts(&error.to_string()) => Ok(format!(
+            "{}\nResolve the conflicts, then stage the files.",
+            error.to_string().trim()
+        )),
+        Err(error) => Err(three_way_refusal(direct, error)),
+    }
 }
 
-/// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`).
+/// Applies a mailbox/format-patch patch as a commit (`git am [--3way] <patch>`). A plain diff,
+/// which has no author or message, and staged changes, which git refuses after starting the am,
+/// are refused before git runs.
 pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<String> {
+    let patch = in_repository(root, patch_path);
+    refuse_plain_diff_as_commit(&patch)?;
+    refuse_staged_changes_for_am(root)?;
     let mut args = vec!["am".to_string()];
     if three_way {
         args.push("--3way".to_string());
     }
-    args.push(patch_path.to_string_lossy().to_string());
+    args.push(patch.to_string_lossy().to_string());
     let (stdout, stderr) = crate::git::exec::git_exec_with_stderr(root, &args)?;
     Ok(patch_outcome(
         &stdout,
         &stderr,
-        format!("Patch committed from {}", patch_path.display()),
+        format!("Patch committed from {}", patch.display()),
     ))
 }
 

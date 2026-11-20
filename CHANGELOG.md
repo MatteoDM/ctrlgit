@@ -12,7 +12,34 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Export Stash as Patch...** in the stash's menu in the sidebar and in the graph, and
+  *Git: Export Latest Stash as Patch…* in the command palette.
+- **Include untracked files** in the export of the working changes, on by default: new files are
+  in the patch, never the ignored ones.
+
 ### Fixed
+- **Exporting a stash as a patch** wrote the commit the stash was made on instead: `git
+  format-patch` skips merges, and a stash is one. A stash is now exported as its changes,
+  untracked files included, and a merge commit as its changes against its first parent, the
+  dialog saying both are plain diffs to apply to a working copy.
+- **Applying a patch with the 3-way fallback** (the default) failed with "does not match index"
+  on any file with unstaged changes, and staged what it applied. The patch is applied as it is
+  first, the 3-way merge only when that fails: it then says to stage or stash the file, and a
+  merge that leaves conflicts is reported applied with them to resolve. *Test Patch
+  Cleanliness* checks with the dialog's choices (it ignored the 3-way fallback and *Apply as
+  Commit*) and no longer runs git on the window's thread.
+- **A patch exported with `diff.noprefix`, `diff.mnemonicPrefix`, `color.ui=always`,
+  `diff.relative`, `diff.external`, `format.coverLetter` or `format.attach` set** did not apply:
+  every patch is now written with git's own prefixes, without colors or external programs.
+- **Exporting the working changes of a repository without commits** left out every staged file;
+  with nothing to export, an empty file was written instead of saying so.
+- **Apply as Commit with a plain diff** (a stash, the working changes) only said "Patch format
+  detection failed": it is refused before git runs, saying to apply it to the working copy.
+  With changes staged, `git am` died with "Dirty index" and left an am in progress to abort: it
+  is refused before git starts, naming the staged files.
+- A relative patch path was read from where CtrlGit was started instead of the repository, and
+  a commit subject of hundreds of characters gave a file name too long to save.
 - The file and folder icons by type were missing everywhere on a system with a Nerd Font
   installed (Omarchy and many Linux and terminal setups): the font's own icons took their place
   and the rows showed none.

@@ -941,3 +941,182 @@ fn e2e_a_dropped_stash_is_found_and_put_back_in_the_list() {
         },
     );
 }
+
+/// Lines 1 to 20 of `lines.txt`, `changes` replacing some of them.
+fn twenty_lines(changes: &[(usize, &str)]) -> String {
+    (1..=20)
+        .map(|n| {
+            let line = changes
+                .iter()
+                .find(|(at, _)| *at == n)
+                .map_or_else(|| n.to_string(), |(_, text)| text.to_string());
+            format!("{line}\n")
+        })
+        .collect()
+}
+
+/// Sets the destination of the Export Patch dialog that is open.
+fn export_to(d: &mut Driver, path: &Path) {
+    match d.app.prompt_modal.as_mut() {
+        Some(crate::app::PromptModal::ExportPatch { output_path, .. }) => {
+            *output_path = path.to_string_lossy().to_string();
+        }
+        _ => panic!("the Export Patch dialog is not open"),
+    }
+    d.settle();
+}
+
+#[test]
+fn e2e_a_stash_exported_from_its_menu_is_its_changes_and_applies_beside_unstaged_ones() {
+    run_isolated!(
+        "e2e_a_stash_exported_from_its_menu_is_its_changes_and_applies_beside_unstaged_ones",
+        |area| {
+            // `git format-patch -1 <stash>` skipped the stash (a merge) and wrote the commit it
+            // was made on; the dialog's 3-way default then refused the patch on any file with
+            // unstaged changes.
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            fs::write(repo.join("lines.txt"), twenty_lines(&[])).expect("write");
+            git(&repo, &["add", "lines.txt"]);
+            git(&repo, &["commit", "-qm", "twenty lines"]);
+            fs::write(repo.join("lines.txt"), twenty_lines(&[(2, "two")])).expect("write");
+            fs::write(repo.join("dir/new.txt"), "new\n").expect("write");
+            git(&repo, &["stash", "push", "-q", "-u", "-m", "my stash"]);
+            // Being worked on, in the same file, when the patch comes back.
+            fs::write(repo.join("lines.txt"), twenty_lines(&[(19, "nineteen")])).expect("write");
+            let mut d = Driver::open(&repo);
+
+            // The graph's row of the stash: its message.
+            d.context_click_label("my stash");
+            d.click_label("\u{EE52} Export 'stash@{0}' as Patch...");
+            assert!(
+                d.has_text_starting_with("Stash stash@{0} ("),
+                "{:?}",
+                d.visible_labels()
+            );
+            let patch_file = area.join("stash.patch");
+            export_to(&mut d, &patch_file);
+            d.click_label("Export Patch");
+            d.run_until("the patch to be written", |app| {
+                app.local_jobs_pending == 0 && patch_file.exists()
+            });
+            let patch = fs::read_to_string(&patch_file).expect("read the patch");
+            assert!(!patch.contains("Subject: [PATCH]"), "{patch}");
+            assert!(patch.contains("+two"), "{patch}");
+            assert!(patch.contains("b/dir/new.txt"), "untracked file: {patch}");
+
+            // The palette exports the same stash.
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::ExportLatestStashPatch);
+            d.settle();
+            let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"])
+                .trim()
+                .to_string();
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(crate::app::PromptModal::ExportPatch {
+                        source: crate::app::PatchSource::Commit(rev),
+                        note: Some(_),
+                        ..
+                    }) if *rev == stash
+                ),
+                "the palette should open the dialog for the latest stash"
+            );
+            d.click_label("Cancel");
+            d.settle();
+
+            // Applied as a commit, a plain diff is refused by the test before anything runs.
+            d.app.open_apply_patch_prompt();
+            d.settle();
+            match d.app.prompt_modal.as_mut() {
+                Some(crate::app::PromptModal::ApplyPatch {
+                    patch_path,
+                    as_commit,
+                    ..
+                }) => {
+                    *patch_path = patch_file.to_string_lossy().to_string();
+                    *as_commit = true;
+                }
+                _ => panic!("the Apply Patch dialog is not open"),
+            }
+            d.settle();
+            d.click_label("Test Patch Cleanliness (apply --check)");
+            d.settle();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.starts_with("\u{E4E0} Patch test failed:")
+                        && hit
+                            .text
+                            .contains("This patch has no author or commit message")),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // To the working copy, with the dialog's defaults: beside the unstaged change.
+            d.click_label("Apply to Working Copy (git apply)");
+            d.click_label("Test Patch Cleanliness (apply --check)");
+            d.settle();
+            assert!(
+                d.has("\u{E182} The patch applies cleanly."),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Apply Patch");
+            d.run_until("the patch to be applied", |app| {
+                app.local_jobs_pending == 0 && repo.join("dir/new.txt").exists()
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("lines.txt")).expect("read"),
+                twenty_lines(&[(2, "two"), (19, "nineteen")])
+            );
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                ""
+            );
+        }
+    );
+}
+
+#[test]
+fn e2e_the_working_changes_export_says_and_lets_untracked_files_out() {
+    run_isolated!(
+        "e2e_the_working_changes_export_says_and_lets_untracked_files_out",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("untracked.txt"), "untracked\n").expect("write");
+            let mut d = Driver::open(&repo);
+
+            d.app.open_export_working_patch_prompt(false);
+            d.settle();
+            assert_eq!(d.toggled("Include untracked files (1)"), Some(true));
+            d.click_label("Include untracked files (1)");
+            let patch_file = area.join("tracked.patch");
+            export_to(&mut d, &patch_file);
+            d.click_label("Export Patch");
+            d.run_until("the patch to be written", |app| {
+                app.local_jobs_pending == 0 && patch_file.exists()
+            });
+            let patch = fs::read_to_string(&patch_file).expect("read the patch");
+            assert!(patch.contains("+bee changed"), "{patch}");
+            assert!(!patch.contains("untracked.txt"), "{patch}");
+
+            d.app.open_export_working_patch_prompt(false);
+            d.settle();
+            let with_untracked = area.join("all.patch");
+            export_to(&mut d, &with_untracked);
+            d.click_label("Export Patch");
+            d.run_until("the patch to be written", |app| {
+                app.local_jobs_pending == 0 && with_untracked.exists()
+            });
+            let patch = fs::read_to_string(&with_untracked).expect("read the patch");
+            assert!(patch.contains("b/untracked.txt"), "{patch}");
+            assert_eq!(
+                git_stdout(&repo, &["status", "--porcelain", "--untracked-files=all"]).trim(),
+                "M dir/b.txt\n?? untracked.txt",
+                "the export changed nothing"
+            );
+        }
+    );
+}

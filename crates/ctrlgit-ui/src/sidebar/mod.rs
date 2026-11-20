@@ -83,6 +83,8 @@ pub enum SidebarAction {
     PopStash(String),
     DropStash(String),
     BranchFromStashPrompt(String),
+    /// Export the stash with this hash as a patch file.
+    ExportStashPatch(String),
     StashPrompt,
     ClearStashes,
     // Remote Management Actions
@@ -4106,6 +4108,14 @@ Right-click for options",
                         }
                         if ui.button("\u{E278} Branch from Stash...").clicked() {
                             requested_action = Some(SidebarAction::BranchFromStashPrompt(s.r#ref.clone()));
+                            crate::popup::close(ui);
+                        }
+                        if ui
+                            .button("\u{EE52} Export Stash as Patch...")
+                            .on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working copy")
+                            .clicked()
+                        {
+                            requested_action = Some(SidebarAction::ExportStashPatch(s.hash.clone()));
                             crate::popup::close(ui);
                         }
                         ui.separator();

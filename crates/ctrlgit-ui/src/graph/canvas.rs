@@ -3005,6 +3005,10 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                 crate::popup::close(ui);
                             }
+                            if ui.button(format!("\u{EE52} Export '{}' as Patch...", s.r#ref)).on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working copy").clicked() {
+                                requested_action = Some(GraphAction::ExportCommitPatch(s.hash.clone()));
+                                crate::popup::close(ui);
+                            }
                             if ui.button(egui::RichText::new(format!("\u{E4A6} Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
                                 requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                 crate::popup::close(ui);
@@ -3477,6 +3481,10 @@ pub fn render_graph_canvas(
                                         }
                                         if ui.button("\u{E278} Branch from stash...").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
+                                            crate::popup::close(ui);
+                                        }
+                                        if ui.button("\u{EE52} Export as Patch...").clicked() {
+                                            requested_action = Some(GraphAction::ExportCommitPatch(s.hash.clone()));
                                             crate::popup::close(ui);
                                         }
                                         if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).clicked() {

@@ -92,8 +92,10 @@ pub enum PromptModal {
         files: Vec<ctrlgit_core::types::LocalIgnoredFile>,
     },
     ExportPatch {
-        rev: String,
+        source: PatchSource,
         description: String,
+        /// What the patch is when it is not a mail `git am` commits again: a stash, a merge.
+        note: Option<&'static str>,
         output_path: String,
     },
     ApplyPatch {
@@ -101,7 +103,10 @@ pub enum PromptModal {
         as_commit: bool,
         three_way: bool,
         index: bool,
-        check_result: Option<Result<(), String>>,
+        /// What *Test Patch* found: how the patch applies, or why it doesn't.
+        check_result: Option<Result<String, String>>,
+        /// *Test Patch* is reading (on a thread: it runs git).
+        checking: bool,
     },
     CommitDropAction {
         source_hash: String,
@@ -370,6 +375,97 @@ pub(super) enum DialogRun {
         path: String,
         key: String,
     },
+    /// Check, changing nothing, whether the patch file at `path` applies as chosen.
+    CheckPatch {
+        path: PathBuf,
+        how: ctrlgit_core::ops::PatchApply,
+    },
+}
+
+/// What the Export Patch dialog exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchSource {
+    /// A commit, a stash or a merge (`ops::export_commit_patch` tells them apart).
+    Commit(String),
+    /// Everything not committed, and the untracked files with `untracked`.
+    Working { untracked: bool },
+    /// What is staged.
+    Staged,
+}
+
+pub(super) const STASH_PATCH_NOTE: &str = "A stash is saved as a plain diff of its changes against the commit it was made on, \
+     untracked files included. Apply it to a working copy (Apply Patch, git apply), not as a commit.";
+pub(super) const MERGE_PATCH_NOTE: &str = "A merge commit is saved as a plain diff of its changes against its first parent. Apply \
+     it to a working copy (Apply Patch, git apply), not as a commit.";
+pub(super) const WORKING_PATCH_NOTE: &str =
+    "Staged and unstaged changes against HEAD, as a plain diff to apply to a working copy.";
+
+/// The file name of a patch: `prefix` and `subject` made safe for a file name, the subject at
+/// most 52 characters as `git format-patch` cuts it (a long subject made a name the file system
+/// refused).
+pub(super) fn patch_file_name(prefix: &str, subject: &str) -> String {
+    let mut slug = String::new();
+    for c in subject.chars() {
+        let c = if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && (slug.is_empty() || slug.ends_with('-')) {
+            continue;
+        }
+        if slug.len() >= 52 {
+            break;
+        }
+        slug.push(c);
+    }
+    let slug = slug.trim_matches(|c| c == '-' || c == '.');
+    if slug.is_empty() {
+        format!("{prefix}.patch")
+    } else {
+        format!("{prefix}-{slug}.patch")
+    }
+}
+
+/// The job that writes the patch of `source` to `out`.
+fn export_patch_job(source: PatchSource, out: String) -> Option<QueuedJob> {
+    queue(format!("Exporting patch to '{out}'"), None, move |root| {
+        let path = std::path::Path::new(&out);
+        match &source {
+            PatchSource::Working { untracked } => {
+                let which = if *untracked {
+                    ctrlgit_core::ops::WorkingPatch::WithUntracked
+                } else {
+                    ctrlgit_core::ops::WorkingPatch::Tracked
+                };
+                ctrlgit_core::ops::export_working_patch(root, which, path)
+            }
+            PatchSource::Staged => ctrlgit_core::ops::export_working_patch(
+                root,
+                ctrlgit_core::ops::WorkingPatch::Staged,
+                path,
+            ),
+            PatchSource::Commit(rev) => ctrlgit_core::ops::export_commit_patch(root, rev, path),
+        }
+        .map(|p| format!("Exported patch to {}", p.display()))
+        .map_err(|e| format!("Failed to export patch: {e}"))
+    })
+}
+
+/// The job that applies the patch file at `path`, as a commit or to the working copy.
+fn apply_patch_job(path: PathBuf, how: ctrlgit_core::ops::PatchApply) -> Option<QueuedJob> {
+    queue(
+        format!("Applying patch from {}", path.display()),
+        None,
+        move |root| {
+            if how.as_commit {
+                ctrlgit_core::ops::am_patch(root, &path, how.three_way)
+            } else {
+                ctrlgit_core::ops::apply_patch(root, &path, how.three_way, how.index)
+            }
+            .map_err(|e| format!("Failed to apply patch: {e}"))
+        },
+    )
 }
 
 /// Where the user is going when work would be lost on the way.
@@ -2932,7 +3028,7 @@ Commits on your local branches will not be affected."
                             close = true;
                         }
                     }
-                    PromptModal::ExportPatch { rev, description, output_path } => {
+                    PromptModal::ExportPatch { source, description, note, output_path } => {
                         ui.label(egui::RichText::new("Export Git changeset formatted as a unified patch file.").color(text_secondary()));
                         ui.add_space(6.0);
 
@@ -2940,6 +3036,18 @@ Commits on your local branches will not be affected."
                             ui.label(egui::RichText::new("Target:").strong());
                             ui.label(description.as_str());
                         });
+                        if let Some(note) = note {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(*note).color(text_muted()));
+                        }
+                        if let PatchSource::Working { untracked } = source {
+                            let count = repo.map_or(0, |repo| {
+                                repo.working.unstaged.iter().filter(|file| file.status == "?").count()
+                            });
+                            ui.add_space(4.0);
+                            ui.add(crate::toggles::CheckBox::new(untracked, format!("Include untracked files ({count})")))
+                                .on_hover_text("New files not yet added, as new files in the patch (ignored files never are). A file of the working tree saved before, an older patch or an archive, is one too");
+                        }
                         ui.add_space(6.0);
 
                         ui.label("Patch destination file path:");
@@ -2964,24 +3072,7 @@ Commits on your local branches will not be affected."
                         });
 
                         let can_export = !output_path.trim().is_empty();
-
-                        if enter_submits(ui) && can_export {
-                            let r = rev.clone();
-                            let out = output_path.trim().to_string();
-                            *run = DialogRun::job(queue(format!("Exporting patch to '{out}'"), None, move |root| {
-                                let path = std::path::Path::new(&out);
-                                if r == "WORKING" {
-                                    ctrlgit_core::ops::export_working_patch(root, false, path)
-                                } else if r == "STAGED" {
-                                    ctrlgit_core::ops::export_working_patch(root, true, path)
-                                } else {
-                                    ctrlgit_core::ops::export_commit_patch(root, &r, path)
-                                }
-                                .map(|p| format!("Exported patch to {}", p.display()))
-                                .map_err(|e| format!("Failed to export patch: {e}"))
-                            }));
-                            close = true;
-                        }
+                        let mut export = enter_submits(ui) && can_export;
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
@@ -2989,28 +3080,15 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_export, solid_button("Export Patch", Tone::Accent));
-                                if btn.clicked() {
-                                    let r = rev.clone();
-                                    let out = output_path.trim().to_string();
-                                    *run = DialogRun::job(queue(format!("Exporting patch to '{out}'"), None, move |root| {
-                                        let path = std::path::Path::new(&out);
-                                        if r == "WORKING" {
-                                            ctrlgit_core::ops::export_working_patch(root, false, path)
-                                        } else if r == "STAGED" {
-                                            ctrlgit_core::ops::export_working_patch(root, true, path)
-                                        } else {
-                                            ctrlgit_core::ops::export_commit_patch(root, &r, path)
-                                        }
-                                        .map(|p| format!("Exported patch to {}", p.display()))
-                                        .map_err(|e| format!("Failed to export patch: {e}"))
-                                    }));
-                                    close = true;
-                                }
+                                export |= ui.add_enabled(can_export, solid_button("Export Patch", Tone::Accent)).clicked();
                             });
                         });
+                        if export {
+                            *run = DialogRun::job(export_patch_job(source.clone(), output_path.trim().to_string()));
+                            close = true;
+                        }
                     }
-                    PromptModal::ApplyPatch { patch_path, as_commit, three_way, index, check_result } => {
+                    PromptModal::ApplyPatch { patch_path, as_commit, three_way, index, check_result, checking } => {
                         ui.label(egui::RichText::new("Apply a patch file generated by git format-patch or git diff.").color(text_secondary()));
                         ui.add_space(6.0);
 
@@ -3021,6 +3099,9 @@ Commits on your local branches will not be affected."
                             if focus_now {
                                 text_resp.request_focus();
                             }
+                            if text_resp.changed() {
+                                *check_result = None;
+                            }
                             if ui.button("Browse...").clicked() {
                                 crate::dialog::spawn_safe_file_dialog(
                                     patch_file_pick_tx.clone(),
@@ -3030,64 +3111,64 @@ Commits on your local branches will not be affected."
                             }
                         });
 
+                        let before = (*as_commit, *three_way, *index);
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("Application Mode:").strong());
                         ui.horizontal(|ui| {
-                            if ui.radio(!*as_commit, "Apply to Working Copy (git apply)").clicked() {
+                            if ui.radio(!*as_commit, "Apply to Working Copy (git apply)").on_hover_text("Any patch: a plain diff (git diff, a stash or the working changes exported) or a commit's").clicked() {
                                 *as_commit = false;
                             }
-                            if ui.radio(*as_commit, "Apply as Commit (git am)").clicked() {
+                            if ui.radio(*as_commit, "Apply as Commit (git am)").on_hover_text("A commit exported with git format-patch: committed again with its author and message").clicked() {
                                 *as_commit = true;
                             }
                         });
 
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Options:").strong());
-                        ui.add(crate::toggles::CheckBox::new(three_way, "3-Way Merge fallback (--3way)"));
+                        ui.add(crate::toggles::CheckBox::new(three_way, "3-Way Merge fallback (--3way)"))
+                            .on_hover_text("When the patch does not apply as it is, merge it with the versions it was made from. The merge works in the index: the files it changes may not have unstaged changes, and what it applies is staged");
                         if !*as_commit {
                             ui.add(crate::toggles::CheckBox::new(index, "Stage changes into index (--index)"));
                         }
+                        if before != (*as_commit, *three_way, *index) {
+                            *check_result = None;
+                        }
+                        let how = ctrlgit_core::ops::PatchApply {
+                            as_commit: *as_commit,
+                            three_way: *three_way,
+                            index: *index,
+                        };
 
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            let test_enabled = !patch_path.trim().is_empty();
+                            let test_enabled = !patch_path.trim().is_empty() && !*checking;
                             if ui.add_enabled(test_enabled, egui::Button::new("Test Patch Cleanliness (apply --check)")).clicked() {
-                                let p = std::path::PathBuf::from(patch_path.trim());
-                                let root = repo_root.to_string();
-                                *check_result = Some(ctrlgit_core::ops::check_patch(&root, &p).map_err(|e| e.to_string()));
+                                *checking = true;
+                                *check_result = None;
+                                *run = Some(DialogRun::CheckPatch {
+                                    path: PathBuf::from(patch_path.trim()),
+                                    how,
+                                });
+                            }
+                            if *checking {
+                                ui.spinner();
                             }
                         });
 
                         if let Some(res) = check_result {
                             ui.add_space(4.0);
                             match res {
-                                Ok(()) => {
-                                    ui.label(egui::RichText::new("\u{E182} Patch applies cleanly without conflicts.").color(success()).strong());
+                                Ok(said) => {
+                                    ui.label(egui::RichText::new(format!("\u{E182} {said}")).color(success()).strong());
                                 }
                                 Err(err) => {
-                                    ui.label(egui::RichText::new(format!("\u{E4E0} Patch test failed:
-{err}")).color(danger()));
+                                    ui.label(egui::RichText::new(format!("\u{E4E0} Patch test failed:\n{err}")).color(danger()));
                                 }
                             }
                         }
 
                         let can_apply = !patch_path.trim().is_empty();
-
-                        if enter_submits(ui) && can_apply {
-                            let p = std::path::PathBuf::from(patch_path.trim());
-                            let c = *as_commit;
-                            let tw = *three_way;
-                            let idx = *index;
-                            *run = DialogRun::job(queue(format!("Applying patch from {}", p.display()), None, move |root| {
-                                if c {
-                                    ctrlgit_core::ops::am_patch(root, &p, tw)
-                                } else {
-                                    ctrlgit_core::ops::apply_patch(root, &p, tw, idx)
-                                }
-                                .map_err(|e| format!("Failed to apply patch: {e}"))
-                            }));
-                            close = true;
-                        }
+                        let mut apply = enter_submits(ui) && can_apply;
 
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
@@ -3095,24 +3176,13 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn = ui.add_enabled(can_apply, solid_button("Apply Patch", Tone::Accent));
-                                if btn.clicked() {
-                                    let p = std::path::PathBuf::from(patch_path.trim());
-                                    let c = *as_commit;
-                                    let tw = *three_way;
-                                    let idx = *index;
-                                    *run = DialogRun::job(queue(format!("Applying patch from {}", p.display()), None, move |root| {
-                                        if c {
-                                            ctrlgit_core::ops::am_patch(root, &p, tw)
-                                        } else {
-                                            ctrlgit_core::ops::apply_patch(root, &p, tw, idx)
-                                        }
-                                        .map_err(|e| format!("Failed to apply patch: {e}"))
-                                    }));
-                                    close = true;
-                                }
+                                apply |= ui.add_enabled(can_apply, solid_button("Apply Patch", Tone::Accent)).clicked();
                             });
                         });
+                        if apply {
+                            *run = DialogRun::job(apply_patch_job(PathBuf::from(patch_path.trim()), how));
+                            close = true;
+                        }
                     }
                     PromptModal::ExportArchive { tree_ish, output_path, prefix, format_is_tar_gz } => {
                         ui.label(egui::RichText::new("Export repository tree at a specific commit or branch as a compressed archive.").color(text_secondary()));
@@ -3573,4 +3643,30 @@ Commits on your local branches will not be affected."
     }
 
     status_update
+}
+
+#[cfg(test)]
+mod patch_name_tests {
+    use super::patch_file_name;
+
+    #[test]
+    fn a_patch_file_is_named_like_format_patch_names_it_and_never_too_long() {
+        assert_eq!(
+            patch_file_name("abc1234", "Fix: the parser (again)"),
+            "abc1234-Fix-the-parser-again.patch"
+        );
+        assert_eq!(
+            patch_file_name("stash-abc1234", "On main: my stash"),
+            "stash-abc1234-On-main-my-stash.patch"
+        );
+        assert_eq!(patch_file_name("abc1234", "¿¡ ?!"), "abc1234.patch");
+        // A subject of hundreds of characters made a name the file system refused.
+        let long = "word ".repeat(200);
+        let name = patch_file_name("abc1234", &long);
+        assert!(name.len() <= 7 + 1 + 52 + 6, "{name}");
+        assert!(
+            name.ends_with("word.patch") || name.ends_with("wor.patch") || name.ends_with(".patch")
+        );
+        assert!(!name.contains("--"), "{name}");
+    }
 }

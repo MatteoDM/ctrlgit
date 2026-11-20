@@ -920,10 +920,12 @@ impl CtrlGitApp {
                 Some(PromptModal::ApplyPatch {
                     patch_path,
                     check_result,
+                    checking,
                     ..
                 }) => {
                     *patch_path = path_str;
                     *check_result = None;
+                    *checking = false;
                 }
                 Some(PromptModal::ExportArchive { output_path, .. }) => {
                     *output_path = path_str;

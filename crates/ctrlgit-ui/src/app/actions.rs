@@ -398,6 +398,15 @@ impl CtrlGitApp {
             SidebarAction::ClearStashes => {
                 self.request_destructive(DestructiveAction::ClearStashes);
             }
+            SidebarAction::ExportStashPatch(hash) => {
+                let message = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.stashes.iter().find(|stash| stash.hash == hash))
+                    .map(|stash| stash.message.clone())
+                    .unwrap_or_else(|| "stash".to_string());
+                self.open_export_commit_patch_prompt(&hash, &message);
+            }
             SidebarAction::BranchFromStashPrompt(r) => {
                 self.prompt_modal = Some(PromptModal::BranchFromStash {
                     stash_ref: r,
@@ -1140,6 +1149,16 @@ impl CtrlGitApp {
                 self.run_git_action_async("Apply stash", |root| {
                     stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
                 });
+            }
+            PaletteCommand::ExportLatestStashPatch => {
+                let latest = self
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.stashes.first())
+                    .map(|stash| (stash.hash.clone(), stash.message.clone()));
+                if let Some((hash, message)) = latest {
+                    self.open_export_commit_patch_prompt(&hash, &message);
+                }
             }
             PaletteCommand::ClearStashes => {
                 self.request_destructive(DestructiveAction::ClearStashes);

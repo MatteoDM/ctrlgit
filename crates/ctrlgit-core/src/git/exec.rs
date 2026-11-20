@@ -736,6 +736,16 @@ pub fn git_exec_bytes<P: AsRef<Path>, S: AsRef<str>>(
     git_exec_raw(repo_path.as_ref(), args, None, &[], true).map(|(stdout, _)| stdout)
 }
 
+/// [`git_exec_bytes`] with extra environment variables: a diff read through another index
+/// (`GIT_INDEX_FILE`).
+pub(crate) fn git_exec_bytes_env<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    envs: &[(&str, &str)],
+) -> AppResult<Vec<u8>> {
+    git_exec_raw(repo_path.as_ref(), args, None, envs, true).map(|(stdout, _)| stdout)
+}
+
 /// [`git_exec_stdin`] returning the output as git wrote it (`git cat-file --batch`, whose
 /// objects may hold bytes that aren't UTF-8).
 pub(crate) fn git_exec_stdin_bytes<P: AsRef<Path>, S: AsRef<str>>(

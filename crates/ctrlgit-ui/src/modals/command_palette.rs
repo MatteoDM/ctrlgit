@@ -194,6 +194,7 @@ pub enum PaletteCommand {
     StashStaged,
     StashPop,
     StashApplyLatest,
+    ExportLatestStashPatch,
     ClearStashes,
     ContinueOperation,
     SkipCommit,
@@ -367,6 +368,7 @@ impl PaletteCommand {
         PaletteCommand::StashStaged,
         PaletteCommand::StashPop,
         PaletteCommand::StashApplyLatest,
+        PaletteCommand::ExportLatestStashPatch,
         PaletteCommand::ClearStashes,
         PaletteCommand::CreatePullRequest,
         PaletteCommand::CheckoutPullRequest,
@@ -517,6 +519,7 @@ impl PaletteCommand {
             PaletteCommand::StashStaged => "Git: Stash Staged Changes Only",
             PaletteCommand::StashPop => "Git: Pop Latest Stash",
             PaletteCommand::StashApplyLatest => "Git: Apply Latest Stash (keep it)",
+            PaletteCommand::ExportLatestStashPatch => "Git: Export Latest Stash as Patch…",
             PaletteCommand::ClearStashes => "Git: Clear All Stashes…",
             PaletteCommand::ContinueOperation => {
                 "Git: Continue Merge / Rebase / Cherry-pick / Revert"
@@ -788,7 +791,11 @@ impl PaletteCommand {
             {
                 Some("The working tree is clean")
             }
-            StashPop | StashApplyLatest | ClearStashes if !c.has_stashes => Some("No stashes"),
+            StashPop | StashApplyLatest | ExportLatestStashPatch | ClearStashes
+                if !c.has_stashes =>
+            {
+                Some("No stashes")
+            }
             AmendLastCommit | SwitchBranch | MergeIntoCurrent | RebaseCurrentOnto
             | DeleteBranch | CreateTag | BisectStart | CreateBranch | AddWorktree
             | ExportArchive
@@ -1034,7 +1041,7 @@ impl PaletteCommand {
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
             ApplyPatch => Codicon::DiffUnified,
-            ExportWorkingPatch => Codicon::DiffSplit,
+            ExportWorkingPatch | ExportLatestStashPatch => Codicon::DiffSplit,
             TakeFileFromBranch => Codicon::GitBranch,
             RestoreShownVersion => Codicon::History,
             SaveShownVersionAs => Codicon::File,

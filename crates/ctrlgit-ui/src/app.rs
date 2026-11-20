@@ -601,6 +601,13 @@ pub struct CtrlGitApp {
     pub hide_tags: bool,
     pub hide_stashes: bool,
     pub prompt_modal: Option<PromptModal>,
+    /// What *Test Patch* of the Apply Patch dialog found, for the patch and choices it tested:
+    /// given to the dialog on the next frame (an answer may not change the dialog shown).
+    patch_check: Option<(
+        PathBuf,
+        ctrlgit_core::ops::PatchApply,
+        Result<String, String>,
+    )>,
     /// The dialogs background answers opened while another was on screen: each shown once the
     /// one before is answered, in the order they came, never in its place (`offer_modal`).
     pub(crate) pending_modal: std::collections::VecDeque<PromptModal>,
@@ -1227,6 +1234,7 @@ impl CtrlGitApp {
             hide_tags: false,
             hide_stashes: false,
             prompt_modal: None,
+            patch_check: None,
             pending_modal: std::collections::VecDeque::new(),
             branch_drop_menu: None,
             askpass,
@@ -1651,31 +1659,38 @@ impl CtrlGitApp {
         (PullMode::from_setting(&self.config.pull_mode), options)
     }
 
+    /// The Export Patch dialog for the commit `rev` (`subject` names the file): a stash or a
+    /// merge is said so, with what its patch is, from what the graph already holds.
     pub fn open_export_commit_patch_prompt(&mut self, rev: &str, subject: &str) {
-        let clean_slug: String = subject
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let slug = clean_slug.trim_matches('_');
         let short = &rev[..rev.len().min(7)];
-        let default_file = if slug.is_empty() {
-            format!("{short}.patch")
+        let repo = self.repo_state.as_ref();
+        let stash = repo.and_then(|repo| repo.stashes.iter().find(|stash| stash.hash == rev));
+        let merge = repo
+            .and_then(|repo| repo.rows.iter().find(|row| row.hash == rev))
+            .is_some_and(|row| row.parents.len() > 1);
+        let (description, note, prefix) = if let Some(stash) = stash {
+            (
+                format!("Stash {} ({})", stash.r#ref, stash.message),
+                Some(STASH_PATCH_NOTE),
+                "stash-",
+            )
+        } else if merge {
+            (
+                format!("Merge commit {short} ({subject})"),
+                Some(MERGE_PATCH_NOTE),
+                "",
+            )
         } else {
-            format!("{short}-{slug}.patch")
+            (format!("Commit {short} ({subject})"), None, "")
         };
         let output_path = PathBuf::from(&self.repo_root)
-            .join(default_file)
+            .join(patch_file_name(&format!("{prefix}{short}"), subject))
             .to_string_lossy()
             .to_string();
         self.prompt_modal = Some(PromptModal::ExportPatch {
-            rev: rev.to_string(),
-            description: format!("Commit {short} ({subject})"),
+            source: PatchSource::Commit(rev.to_string()),
+            description,
+            note,
             output_path,
         });
     }
@@ -1691,16 +1706,17 @@ impl CtrlGitApp {
             .to_string_lossy()
             .to_string();
         self.prompt_modal = Some(PromptModal::ExportPatch {
-            rev: if staged {
-                "STAGED".to_string()
+            source: if staged {
+                PatchSource::Staged
             } else {
-                "WORKING".to_string()
+                PatchSource::Working { untracked: true }
             },
             description: if staged {
                 "Staged Changes".to_string()
             } else {
                 "Working Tree Changes".to_string()
             },
+            note: (!staged).then_some(WORKING_PATCH_NOTE),
             output_path,
         });
     }
@@ -1732,6 +1748,7 @@ impl CtrlGitApp {
             three_way: true,
             index: false,
             check_result: None,
+            checking: false,
         });
     }
 
@@ -4536,6 +4553,27 @@ impl eframe::App for CtrlGitApp {
 
         // Modals
 
+        if let Some((tested, how, result)) = self.patch_check.take()
+            && let Some(PromptModal::ApplyPatch {
+                patch_path,
+                as_commit,
+                three_way,
+                index,
+                check_result,
+                checking,
+            }) = &mut self.prompt_modal
+        {
+            *checking = false;
+            // The answer for the patch and choices still shown, not for older ones.
+            let shown = ctrlgit_core::ops::PatchApply {
+                as_commit: *as_commit,
+                three_way: *three_way,
+                index: *index,
+            };
+            if std::path::Path::new(patch_path.trim()) == tested && shown == how {
+                *check_result = Some(result);
+            }
+        }
         let mut run = None;
         let msg = render_prompt_modal(
             &ctx,
@@ -4603,6 +4641,17 @@ impl eframe::App for CtrlGitApp {
                         Err(error) => self.set_status(error),
                     }
                 }
+            }
+            Some(DialogRun::CheckPatch { path, how }) => {
+                let tested = path.clone();
+                self.read_then(
+                    "patch check",
+                    move |root| ctrlgit_core::ops::check_patch(root, &path, how),
+                    move |app, result| {
+                        app.patch_check = Some((tested, how, result.map_err(|e| e.to_string())));
+                        app.repaint.request_repaint();
+                    },
+                );
             }
             Some(DialogRun::SaveLowConfidence(path)) => {
                 if let Some(editor) = self

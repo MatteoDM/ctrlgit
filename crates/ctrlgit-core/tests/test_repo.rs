@@ -894,7 +894,12 @@ fn test_patch_and_archive_ops() {
     )
     .unwrap();
     let work_patch = dir.join("working.patch");
-    ctrlgit_core::ops::export_working_patch(root, false, &work_patch).unwrap();
+    ctrlgit_core::ops::export_working_patch(
+        root,
+        ctrlgit_core::ops::WorkingPatch::Tracked,
+        &work_patch,
+    )
+    .unwrap();
     assert!(work_patch.exists());
     let work_patch_content = std::fs::read_to_string(&work_patch).unwrap();
     assert!(work_patch_content.contains("modified content"));
@@ -908,7 +913,7 @@ fn test_patch_and_archive_ops() {
     );
 
     // Check patch cleanly
-    ctrlgit_core::ops::check_patch(root, &work_patch).unwrap();
+    ctrlgit_core::ops::check_patch(root, &work_patch, Default::default()).unwrap();
 
     // Apply patch to working copy
     ctrlgit_core::ops::apply_patch(root, &work_patch, false, false).unwrap();
@@ -1068,7 +1073,7 @@ fn a_patch_git_applies_with_warnings_or_three_way_is_reported_applied() {
     run_git(&repo.0, &["diff", &format!("--output={}", patch.display())]);
     run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
 
-    ctrlgit_core::ops::check_patch(repo.root(), &patch)
+    ctrlgit_core::ops::check_patch(repo.root(), &patch, Default::default())
         .expect("a patch with a whitespace warning applies");
     ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false)
         .expect("applied with a warning");
@@ -1079,8 +1084,9 @@ fn a_patch_git_applies_with_warnings_or_three_way_is_reported_applied() {
 
     run_git(&repo.0, &["checkout", "-q", "--", "f.txt"]);
     let said = ctrlgit_core::ops::apply_patch(repo.root(), &patch, true, false)
-        .expect("applied with --3way");
-    assert!(said.contains("cleanly"), "{said}");
+        .expect("applied with --3way on");
+    // It applies as it is: the 3-way merge is only the fallback, and git's warning is said.
+    assert!(said.contains("whitespace"), "{said}");
     assert_eq!(
         std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
         "a\nb\nc  \n"
@@ -1089,7 +1095,7 @@ fn a_patch_git_applies_with_warnings_or_three_way_is_reported_applied() {
     // A patch that does not apply is still an error, and changes nothing.
     std::fs::write(repo.0.join("f.txt"), "x\n").unwrap();
     run_git(&repo.0, &["commit", "-qam", "rewrite"]);
-    assert!(ctrlgit_core::ops::check_patch(repo.root(), &patch).is_err());
+    assert!(ctrlgit_core::ops::check_patch(repo.root(), &patch, Default::default()).is_err());
     assert!(ctrlgit_core::ops::apply_patch(repo.root(), &patch, false, false).is_err());
     assert_eq!(
         std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
