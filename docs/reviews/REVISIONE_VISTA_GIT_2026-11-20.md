@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; verdi su Windows e su Linux nativo), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; verdi su Windows e su Linux nativo); fase 6 (i punti aperti, decisi da Matteo il 21/11/2026) da fare; fase 7 (passata sul PC aziendale) da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -1070,6 +1070,82 @@ Resta da fare sul **PC aziendale** (lo stesso binario di prova e gli stessi scri
 scratch della sessione di questa fase): `git --version` e `config --show-origin --show-scope
 core.fsmonitor` di ogni Git (quello di CtrlGit e quello del terminale) nel sottomodulo del caso 37;
 la tabella di 6.3 con l'antivirus aziendale.
+
+#### Decisioni di Matteo sui punti aperti (21/11/2026)
+
+- **Caso 46**: CtrlGit toglie subito il suo `index.lock` dopo un *Cancel* e dice cosa è rimasto a
+  metà (la prima delle tre proposte dell'audit); il *Cancel* durante un checkout resta. Fase 6.
+- **Refresh Git's View non ferma il daemon** del monitor: punto chiuso (il daemon di 2.56 non ha
+  perso nulla, il caso 37 sembra venire da un Git vecchio, il primo `git status` dal terminale lo
+  riavvierebbe comunque).
+- **L'untracked cache non si propone più**, già ora (non aspetta il PC aziendale): fase 6.
+- La voce della roadmap *Client fsmonitor in process* è chiusa: il monitor non accelera
+  `git status` su Windows (6.3), quindi parlare con il suo daemon non servirebbe.
+- Aspettano i numeri del PC aziendale (fase 7): il cronometro dei due lettori sui repository
+  grandi senza sparse index, il testo della scheda *File System Monitor*.
+
+### Fase 6 — I punti aperti che non aspettano il PC aziendale
+
+Da fare (decisioni di Matteo sopra; le domande sotto si fanno a lui, non si indovinano):
+
+1. **Caso 46, il checkout annullato** (`GIT_SEMANTICS_AUDIT.md` 46, W3 in "In breve").
+   - Il lock: dopo un *Cancel* che ha fermato un git di CtrlGit in un repository, e quando nessun
+     altro git di CtrlGit gira lì (`repo_work` lo sa), CtrlGit toglie subito l'`index.lock` (e
+     `HEAD.lock`) che quel git ha lasciato: è suo, non serve aspettare `STALE_LOCK_AGE` né dire
+     "another program may be using it". Un lock che c'era già prima del comando non si tocca.
+   - Il messaggio: dopo un *Cancel* di un comando che riscrive file (ogni checkout di
+     `ops::checkout_step`, *Discard all*, reset, pull, stash, `submodule update`: la sessione
+     verifica quali), un controllo sullo stato del refresh che segue, senza git in più, come
+     quello del caso 41: se HEAD non si è mosso e ci sono file cambiati che prima non c'erano, il
+     messaggio lo dice invece di "Checkout cancelled". Testo proposto dall'audit: "Checkout
+     cancelled: git had already replaced N files, which now show as changes on 'main'. Discard All
+     goes back to 'main'; …". **Da chiedere a Matteo**: come si offre di finire il checkout (rifarlo
+     è rifiutato da git, "local changes would be overwritten"; `checkout -f` butta anche le
+     modifiche vere dell'utente quando non c'è l'autostash), e il testo finale; con l'autostash il
+     messaggio dice dove sono le modifiche dell'utente (`stash@{0}`).
+   - Test: un checkout lento su Linux (un filtro `smudge` che dorme, così il cancel arriva a metà),
+     HEAD, il lock tolto, i file, il messaggio; e2e del messaggio.
+2. **L'untracked cache non si propone più**, come il monitor nella fase 4: niente
+   `Speedup::UntrackedCache` in `RepoHealth::suggestions` (quindi né la nota sopra il grafo né
+   *Speed Up* né `SpeedupAction::All`), niente `PaletteCommand::EnableUntrackedCache`; resta
+   proposto ciò che rende davvero (commit-graph, manutenzione in background). La scheda *Untracked
+   Cache* di *Settings → Large Repositories* resta per accenderla e spegnerla a mano, con un testo
+   onesto (solo `git status` la usa; CtrlGit legge i file; su Windows non ha reso nulla, 6.3; può
+   mostrare un file che non c'è più). Il tooltip di *Speed Up* (`app/top_bar.rs`, "Commit-graph,
+   git maintenance, file system monitor and untracked cache") va corretto. Test come quelli della
+   fase 4 (`the_file_system_monitor_is_never_proposed` → anche l'untracked cache;
+   `e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor` da rifare), `CHANGELOG.md`,
+   `docs/USER_GUIDE.md` §23.
+3. **Le conferme che dipendono dallo stato** (sezione 4, rimaste fuori dalla fase 2): *Delete
+   Submodule* con `deinit -f` e *Discard all* devono essere costruite sulla lettura in-process. Dalla
+   fase 2 la lista mostrata è sempre quella in-process: verificare nel codice che nessuna conferma
+   legga altro (un `git status` dentro il sottomodulo, il lettore scelto) e chiudere il punto, o
+   correggerlo.
+4. **La frase della 3b con `submodule.recurse`**: quando il messaggio nomina un sottomodulo, la
+   frase finale dice ancora "use Discard on that file": va detto cosa fare su un sottomodulo
+   (*Discard Submodule Changes*, o aprirlo).
+5. **Le fixture dei test core isolate dalla config dell'utente**: un helper comune (come
+   `isolated` nei cinque file corretti nella fase 5) per il `git` di tutte le fixture core, così
+   nessun test dipende dalla config di sistema o globale della macchina e nessuno avvia daemon del
+   monitor. Prova: la suite su Windows con `core.fsmonitor=true` globale (questo PC) non lascia
+   daemon nuovi.
+
+Non è della fase 6: la passata sul PC aziendale e le due scelte che aspettano i suoi numeri (fase
+7); il caso 42 (Discard di un sottomodulo a un altro commit, nella roadmap).
+
+### Fase 7 — Passata sul PC aziendale
+
+Sul PC aziendale di Matteo, non su quello di sviluppo. Il binario di prova della fase 5 era nella
+cartella scratch di quella sessione: da ricreare (un crate fuori dal repository con
+`ctrlgit-core` come dipendenza per percorso; modalità `cmp` = `inproc::status_porcelain` contro
+`repo::working_status_with_git`, `bench` = le righe della tabella 6.3).
+
+- Il caso 37: `git --version`, `--exec-path`, `version --build-options`, `config --show-origin
+  --show-scope core.fsmonitor` di ogni Git (quello in Settings di CtrlGit e quello del terminale)
+  nel sottomodulo; quali daemon girano. Se c'è un Git < 2.36, la causa è trovata (6.2, punto 3).
+- La tabella di 6.3 con l'antivirus aziendale (100 000 e 600 000 file, pulito e cambiato).
+- Con quei numeri Matteo decide: far cronometrare `status_choice` anche senza sparse index sui
+  repository grandi (sempre senza monitor); il testo della scheda *File System Monitor*.
 
 ## 8. Cosa resta dopo il piano
 
