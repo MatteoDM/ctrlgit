@@ -307,6 +307,28 @@ diff panel, never an empty diff. Tests: `checkout_of_a_remote_branch_*`,
 `git_speaks_english_to_ctrlgit_in_an_italian_session` (`tests/git_messages_locale.rs`),
 `a_diff_git_cannot_give_is_an_error_not_an_empty_diff`.
 
+**A file git cannot replace.** On Windows a file another program holds open cannot be replaced,
+and git without a terminal to ask "try again?" goes on: `git checkout`, `git switch` and every
+`git bisect` step exit **0** with HEAD moved and the file as it was, naming it on stderr
+(`unable to unlink old '…'`, `unable to unlink '…'`, `unable to create file …`, `unable to write
+file …`, `failed to remove …`). The changes list then shows a "modification" that undoes the
+branch. Every git command that checks out a commit goes through `ops::checkout_step`, which reads
+stderr on success and makes it an `AppError::PartlyDone` naming the files and saying to close
+them and Discard; what comes after such a checkout (a `reset --keep`, a fast-forward, a retry
+without `--track`) does not run. A new checkout added anywhere goes through it too. A `git stash
+push` that failed but left a new `stash@{0}` says the stash was saved (`stash_saved_but_not_cleaned`),
+so retrying does not stash twice. The UI shows a `PartlyDone` message as it is, as a failure
+(`app::failed`, `ops::is_partly_done`), never as "Checked out". `git submodule update` exits 0 the
+same way, with the files relative to the submodule and no word of whose they are: every one
+goes through `ops::submodule_update_step`, which names the submodule when it updated one only
+(`Submodule path '…': checked out` on stdout). A checkout with `submodule.recurse` names
+`Submodule '…' could not be updated.`: that submodule stands for the files before it. After a
+checkout done in part the submodule update still runs (HEAD moved), and its message adds to the
+checkout's. Never force such a file: say it. Tests: `tests/file_in_use.rs` (a read-only folder on
+Linux and macOS, a file opened with read sharing only on Windows),
+`e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`,
+`e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`.
+
 **Restoring a file.** *Restore This Version*, *Restore Version Before This Commit* and *Take
 File from Branch…* do what `git checkout <rev> -- <path>` does: `git restore --source=<rev>
 --staged --worktree` with a `:(literal)` pathspec (`ops::restore_file_from`), so filters, line

@@ -56,13 +56,23 @@ fn parse_checkout_entry(entry: &str) -> Option<(&str, &str)> {
     rest.split_once(" to ")
 }
 
-/// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog.
+/// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog. A
+/// file git could not replace makes it an error naming it ([`checkout_step`]).
 fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()> {
     let message = format!("checkout: moving from {to} to {from} {tag}");
-    git_exec_env(
+    let back = if tag == UNDO_TAG { " back" } else { "" };
+    let whose = if from.len() >= 7 && from.chars().all(|c| c.is_ascii_hexdigit()) {
+        "commit's"
+    } else {
+        "branch's"
+    };
+    checkout_step(
         root,
         &["checkout", from],
         &[("GIT_REFLOG_ACTION", message.as_str())],
+        || format!("Switched{back} to '{from}'"),
+        whose,
+        None,
     )?;
     Ok(())
 }

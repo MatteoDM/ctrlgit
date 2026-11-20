@@ -263,7 +263,7 @@ impl CtrlGitApp {
                 self.queue_local_job(&format!("Updating submodule '{path}'"), None, move |root| {
                     update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
                         .map(|_| format!("Submodule '{path}' is at its recorded commit"))
-                        .map_err(|e| format!("Update of submodule '{path}' failed: {e}"))
+                        .map_err(|e| failed(&format!("Update of submodule '{path}' failed"), e))
                 });
             }
             SidebarAction::AddSubmodulePrompt => {
@@ -295,7 +295,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Updating all submodules", None, move |root| {
                     ctrlgit_core::ops::update_submodules(root, None, true)
                         .map(|_| "Updated all submodules (recursive)".to_string())
-                        .map_err(|e| format!("Submodule update failed: {e}"))
+                        .map_err(|e| failed("Submodule update failed", e))
                 });
             }
             SidebarAction::EditSubmodule(path) => self.open_edit_submodule(&path),
@@ -311,7 +311,7 @@ impl CtrlGitApp {
                             .map(|_| {
                                 format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it")
                             })
-                            .map_err(|e| format!("Submodule update from its remote failed: {e}"))
+                            .map_err(|e| failed("Submodule update from its remote failed", e))
                     },
                 );
             }
@@ -339,7 +339,10 @@ impl CtrlGitApp {
                             update_submodules(root, Some(std::slice::from_ref(&rel_str)), true)
                                 .map(|_| format!("Initialized submodule '{rel_str}'"))
                                 .map_err(|e| {
-                                    format!("Could not initialize submodule '{rel_str}': {e}")
+                                    failed(
+                                        &format!("Could not initialize submodule '{rel_str}'"),
+                                        e,
+                                    )
                                 })
                         },
                     );
@@ -538,7 +541,7 @@ impl CtrlGitApp {
                         Some(&head_repo),
                     )
                     .map(|msg| format!("Checked out {request}: {msg}"))
-                    .map_err(|e| format!("Failed to checkout {request}: {e}"))
+                    .map_err(|e| failed(&format!("Failed to checkout {request}"), e))
                 });
             }
             SidebarAction::RefreshPullRequests => {
@@ -1571,7 +1574,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Updating all submodules", None, move |root| {
                     ctrlgit_core::ops::update_submodules(root, None, true)
                         .map(|_| "Updated all submodules (recursive)".to_string())
-                        .map_err(|e| format!("Submodule update failed: {e}"))
+                        .map_err(|e| failed("Submodule update failed", e))
                 });
             }
             PaletteCommand::EditSubmodule => {

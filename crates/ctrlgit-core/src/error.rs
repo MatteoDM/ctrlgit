@@ -18,6 +18,11 @@ pub enum AppError {
     /// nested repository is never discarded): shown as it is, since it is not git's error.
     #[error("{0}")]
     Refused(String),
+    /// git did part of the action and could not do the rest: a checkout that moved HEAD but left
+    /// files it could not replace, a stash saved but not cleaned (`ops::partial`). The message
+    /// says both, so it is shown as it is.
+    #[error("{0}")]
+    PartlyDone(String),
 }
 
 impl From<AppError> for String {
@@ -49,6 +54,10 @@ mod tests {
             (
                 AppError::Refused("'nested/' is a Git repository: …".into()),
                 "'nested/' is a Git repository: …",
+            ),
+            (
+                AppError::PartlyDone("Switched to 'b', but …".into()),
+                "Switched to 'b', but …",
             ),
         ];
 

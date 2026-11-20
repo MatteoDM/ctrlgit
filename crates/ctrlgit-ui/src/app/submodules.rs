@@ -758,7 +758,9 @@ pub(super) fn render_discard_submodule(
                     move |root| {
                         ctrlgit_core::ops::discard_submodule_changes(root, &path, remove_untracked)
                             .map(|_| format!("Submodule '{path}' is back at its recorded commit"))
-                            .map_err(|e| format!("Discard in submodule '{path}' failed: {e}"))
+                            .map_err(|e| {
+                                failed(&format!("Discard in submodule '{path}' failed"), e)
+                            })
                     },
                 ));
                 *close = true;

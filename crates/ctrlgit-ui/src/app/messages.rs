@@ -271,6 +271,14 @@ impl CtrlGitApp {
                         self.after_local_job(follow_up);
                     }
                 }
+                // HEAD moved but files were left behind: said as a failure, and the submodules
+                // follow the commit checked out as after any checkout.
+                (Err(message), Some(follow_up @ JobFollowUp::Checkout { .. }))
+                    if ctrlgit_core::ops::is_partly_done(&message) =>
+                {
+                    self.set_status(message);
+                    self.after_local_job(follow_up);
+                }
                 (
                     Err(message),
                     Some(JobFollowUp::Commit {
@@ -806,6 +814,8 @@ impl CtrlGitApp {
                     }
                     Some(format!("{} completed", label))
                 }
+                // Done in part (a stash saved, files left behind): its message says both.
+                Err(error) if ctrlgit_core::ops::is_partly_done(&error) => Some(error),
                 Err(error) if label == "Push" && lfs_locked_push_message(&error).is_some() => {
                     lfs_locked_push_message(&error)
                 }

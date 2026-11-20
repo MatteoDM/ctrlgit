@@ -1544,3 +1544,117 @@ records" (con altri file scartati: "Discarded 2 file(s), but 'deps/lib' is a sub
 Discard non lo cambia: deciso da Matteo, resta detto all'utente (punto aperto nella roadmap).
 
 Test: `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`, `a_discard_names_a_submodule_and_a_nested_repository_for_what_they_are`.
+
+### 43. Un checkout con un file in uso: git esce con 0 a metà (W1)
+
+Trovato il 20/11/2026 dalla seconda passata di `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 3.1).
+**Corretto.**
+
+Dove: `ops/partial.rs` (`checkout_step`, `files_git_could_not_update`), `ops/branch.rs`
+(`checkout`, `create_branch`, `reset_branch_to_remote`, `checkout_with_autostash`),
+`ops/undo.rs` (`reverse_checkout`), `bisect.rs`, `forge.rs` (pull request), `ops/submodule.rs` e
+`ops/conflict.rs` (`submodule_update_step`), `git/exec.rs` (`git_exec_env_with_stderr`), nella UI
+`app::failed`, `app::submodules_after` e `messages.rs`.
+
+Il caso: su Windows un file aperto da un altro programma senza condivisione in cancellazione
+(Excel, Visual Studio, un antivirus) non si può sostituire. Git for Windows chiede "Unlink of file
+failed. Should I try again?" solo con un terminale (o `GIT_ASK_YESNO`); quello di CtrlGit non ce
+l'ha, quindi git risponde no e prosegue come git su Linux con la cartella in sola lettura.
+CtrlGit diceva "Checked out 'other'", e la lista mostrava ` M dir/b.txt`: una "modifica" che
+annulla il commit del branch, che *Stage all* e un commit avrebbero registrato.
+
+Canonico (git 2.56, cartella in sola lettura): `git checkout <branch>`, `git switch`, `checkout
+-b`, `checkout --detach`, `bisect start`/`good`/`bad`/`skip`/`reset` escono con **0**, HEAD
+spostato, e su stderr `error: unable to unlink old '<file>'` (file da sostituire), `error: unable
+to create file <file>: <motivo>` (file nuovo), `warning: unable to unlink '<file>'` (file che il
+branch cancella, che resta come non tracciato); in git ci sono anche `unable to write file` e
+`failed to remove`. Si fermano invece con un errore e senza spostare HEAD: `merge --ff-only`,
+`reset --keep` e `--hard`, `cherry-pick`, `rebase`, `restore`, `checkout -- <file>` (255),
+`checkout --ours`/`--conflict=merge` (255), `clean`, `stash branch` (128, lo stash resta),
+`worktree add` (128, la cartella viene tolta). `reset --keep` dopo un checkout a metà invece
+**passa** se il file non cambia fra i due commit: *Reset Local to Here* avrebbe spostato il
+branch tenendo la "modifica".
+
+Ora ogni checkout che CtrlGit esegue passa da `ops::checkout_step`, che legge lo stderr di un
+successo (`git_exec_env_with_stderr`; gli altri chiamanti di `git_exec` non cambiano): se git
+nomina file che non ha potuto aggiornare, l'azione è un errore `AppError::PartlyDone` che dice
+cosa è stato fatto e quali file mancano: "Switched to 'other', but 'dir/b.txt' could not be
+updated: another program may have it open. Close it, then use Discard on that file to bring the
+branch's version." (fino a tre file per nome, poi "and N more files"; "commit's version" per un
+commit, un tag o un passo di bisect). I percorsi dentro la cartella di git (un lock, un file
+temporaneo) non contano. Dove serve, l'azione si ferma lì: *Reset Local to Here* non sposta il
+branch ("'other' was not reset to 'origin/other'."), il checkout di un branch remoto non viene
+ritentato senza `--track`, quello con autostash rimette le modifiche come dopo un checkout e lo
+dice. Il gh/glab/az di *Checkout* di una pull request gira con `english_messages` e il suo stderr
+è letto allo stesso modo. Nella UI il messaggio si mostra così com'è (non "Checkout failed: …"),
+come errore (`is_failure_status`), e i sottomoduli seguono il commit come dopo ogni checkout
+(*Update submodules after checkout*).
+
+Test (`tests/file_in_use.rs`; cartella in sola lettura su Linux e macOS, saltati da root; su
+Windows il file aperto con la sola condivisione in lettura):
+`a_checkout_that_cannot_update_a_file_is_an_error_that_names_it` (HEAD, il file, lo stato, e il
+Discard che porta la versione del branch),
+`a_checkout_names_every_file_it_could_not_create_replace_or_delete`,
+`a_new_branch_switched_to_with_a_file_in_use_is_an_error`,
+`a_remote_branch_checked_out_with_a_file_in_use_is_an_error`,
+`a_commit_checked_out_with_a_file_in_use_is_an_error_about_its_version`,
+`reset_local_to_remote_stops_after_a_checkout_with_a_file_in_use`,
+`an_undone_checkout_with_a_file_in_use_is_an_error`,
+`an_autostashed_checkout_with_a_file_in_use_brings_the_changes_back_and_says_so`,
+`a_bisect_step_with_a_file_in_use_is_an_error`,
+`a_pull_request_checked_out_with_a_file_in_use_is_an_error` — falliscono tutti sul codice di
+`97fee7c`; i messaggi di git in `ops::partial::tests`; e2e
+`e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success`.
+
+Sottomoduli. `git submodule update` fa un checkout in ogni sottomodulo ed esce con **0** allo
+stesso modo (git 2.56: `Submodule path 's1': checked out '<commit>'` su stdout, `error: unable to
+unlink old 'dir/b.txt'` su stderr, il percorso relativo al sottomodulo e senza dire di quale).
+Ogni `submodule update` di CtrlGit (*Update Submodule*, *Update All Submodules*, l'aggiornamento
+dopo un checkout, *Update from Remote*, *Discard Submodule Changes*, *Use this version* su un
+conflitto di sottomodulo, l'inizializzazione e i sottomoduli di un worktree nuovo) passa da
+`ops::submodule_update_step`: "Checked out submodule 's1', but 'dir/b.txt' in it could not be
+updated: another program may have it open. Close it, then open submodule 's1' and use Discard on
+that file to bring the commit's version." quando git ne ha aggiornato uno solo, altrimenti "…'dir/b.txt'
+in one of them … open the submodule that lists it as changed …"; sul conflitto si aggiunge che è
+risolto con quel commit. Con `submodule.recurse` il checkout stesso aggiorna i sottomoduli e, con
+un file in uso, lascia il sottomodulo dov'era e scrive `error: Submodule 's1' could not be
+updated.` dopo i file (relativi al sottomodulo): il messaggio nomina 's1', non 'dir/b.txt' come
+se fosse del repository. Dopo un checkout a metà l'aggiornamento automatico dei sottomoduli parte
+lo stesso (HEAD si è spostato) e il suo esito si aggiunge al messaggio del checkout, che resta un
+errore. Test: `a_submodule_update_that_cannot_update_a_file_is_an_error_that_names_the_submodule`
+(HEAD del sottomodulo, il file, e il Discard nel sottomodulo),
+`a_submodule_update_after_a_checkout_with_a_file_in_use_says_in_one_of_them`,
+`a_submodule_conflict_resolved_with_a_file_in_use_is_an_error_that_says_it_is_resolved`,
+`a_checkout_with_submodule_recurse_names_the_submodule_it_could_not_update`,
+`a_submodule_discard_or_update_from_its_remote_with_a_file_in_use_is_an_error` — falliscono tutti
+senza `submodule_update_step`; e2e
+`e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays`.
+
+Da verificare su Windows (fase 5): che Git for Windows senza terminale si comporti così con un
+file aperto davvero, e i suoi testi.
+
+### 44. Uno stash salvato ma detto fallito (W2)
+
+Trovato il 20/11/2026 dalla seconda passata di `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 3.1).
+**Corretto.**
+
+Dove: `ops/stash.rs` (`stash_push_with_options`), `ops/branch.rs` (`checkout_with_autostash`),
+`ops/partial.rs` (`stash_saved_but_not_cleaned`).
+
+Il caso: `git stash push` con un file in uso crea lo stash, poi non riesce a riportare i file a
+`HEAD` ed esce con 128 (`error: unable to unlink old 'dir/b.txt'`, `fatal: Could not reset index
+file to revision 'HEAD'.`). CtrlGit mostrava l'errore di git: chi riprovava faceva un secondo
+stash, e un pop dopo l'altro andava in conflitto con sé stesso. Niente si perdeva, ma il
+messaggio era falso. Lo stesso per lo stash di un checkout con autostash, che diceva "Stashing the
+changes failed".
+
+Canonico: lo stash c'è (`stash@{0}` nuovo) e i file sono ancora modificati; `stash pop` invece si
+ferma bene (lo stash resta).
+
+Ora, quando git fallisce, `stash_push_with_options` confronta comunque `stash@{0}` con quello di
+prima; se è nuovo: "The stash was saved, but git could not clean 'dir/b.txt' (in use by another
+program): your changes are both in the stash and in the files." (senza file nominati, il motivo di
+git fra parentesi). L'autostash aggiunge quale stash e che il checkout non è stato fatto. Test:
+`a_stash_that_cannot_clean_the_files_says_it_was_saved` (uno stash solo, con la modifica, e il
+file ancora modificato), `an_autostash_that_cannot_clean_the_files_says_where_the_changes_are`,
+`a_stash_git_refuses_is_still_an_error_with_no_stash`.

@@ -10,7 +10,7 @@ pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResul
     if recursive {
         args.push("--recursive");
     }
-    git_exec(root, &args)?;
+    submodule_update_step(root, &args, None)?;
     Ok(())
 }
 
@@ -24,7 +24,7 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
             args.push(path.as_str());
         }
     }
-    git_exec(root, &args)?;
+    submodule_update_step(root, &args, None)?;
     Ok(())
 }
 
@@ -102,7 +102,7 @@ pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> 
     }
     args.push("--");
     args.push(path);
-    git_exec(root, &args)?;
+    submodule_update_step(root, &args, None)?;
     Ok(())
 }
 
@@ -307,7 +307,11 @@ pub fn discard_submodule_changes(root: &str, path: &str, remove_untracked: bool)
         super::index::discard_all_changes(&sub_root, remove_untracked)?;
     }
     if preview.moves_head() {
-        git_exec(root, &["submodule", "update", "--checkout", "--", path])?;
+        submodule_update_step(
+            root,
+            &["submodule", "update", "--checkout", "--", path],
+            None,
+        )?;
     }
     Ok(())
 }

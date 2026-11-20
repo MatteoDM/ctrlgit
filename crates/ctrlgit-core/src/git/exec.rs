@@ -788,6 +788,21 @@ pub(crate) fn git_exec_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
     Ok((stdout, stderr))
 }
 
+/// [`git_exec_with_stderr`] with extra environment variables: what a command that succeeded
+/// wrote on its standard error too, which a checkout needs (`ops::partial::checkout_step`).
+pub(crate) fn git_exec_env_with_stderr<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    envs: &[(&str, &str)],
+) -> AppResult<(String, String)> {
+    git_exec_raw(repo_path.as_ref(), args, None, envs, true).map(|(stdout, stderr)| {
+        (
+            String::from_utf8_lossy(&stdout).into_owned(),
+            String::from_utf8_lossy(&stderr).into_owned(),
+        )
+    })
+}
+
 /// Executes a git command with extra environment variables, e.g. to forbid credential prompts.
 pub fn git_exec_env<P: AsRef<Path>, S: AsRef<str>>(
     repo_path: P,
