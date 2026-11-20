@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1 e 2 fatte (`7308dfc`, `cc64d36`, 20/11/2026), fasi 3, 3b, 4, 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1, 2 e 3 fatte (`7308dfc`, `cc64d36`, `6b8a897`, 20/11/2026), fasi 3b, 4, 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -35,10 +35,10 @@ clean*, `git -c core.fsmonitor=false status` dice ` M a.txt`.
 | D5 | *Start Bisect*: il checkout del primo commit sovrascrive la modifica | **perdita di dati** | sì (fase 1) |
 | S1 | Lo stato salta fra i due lettori (`status_choice`): file che sparisce e ricompare | azione sbagliata silenziosa (indiretta) | sì: il monitor (fase 1), l'untracked cache (fase 2) |
 | S2 | Untracked cache non aggiornata: `git status` mostra un file che non esiste e nasconde quello vero | azione sbagliata silenziosa (Stage → errore, Discard → nulla) | sì (fase 2): CtrlGit mostra i file veri e lo dice; *Refresh Git's View* |
-| S3 | Discard di una cartella non tracciata che è un repository: Ok, non succede nulla | azione sbagliata silenziosa | no |
-| S4 | "Staged N file(s)", "Discarded …" detti senza controllare l'esito | azione sbagliata silenziosa | solo lo stash |
+| S3 | Discard di una cartella non tracciata che è un repository: Ok, non succede nulla | azione sbagliata silenziosa | sì (fase 3): rifiutato prima, detto già nella conferma |
+| S4 | "Staged N file(s)", "Discarded …" detti senza controllare l'esito | azione sbagliata silenziosa | sì (fase 3): Stage, Unstage, Discard controllati sul refresh che segue |
 | S5 | Diff di un file non in stage e messaggio AI letti da `git diff` col monitor: vuoti | cosmetico | sì (fase 1: `git diff` non chiede più al monitor) |
-| C1 | Stage di un file che i filtri rendono uguale: sparisce dalla lista, "Staged 1 file(s)" | cosmetico (come git) | — |
+| C1 | Stage di un file che i filtri rendono uguale: sparisce dalla lista, "Staged 1 file(s)" | cosmetico (come git) | come git, nessun avviso (fase 3) |
 | W1 | Checkout di un branch con un file che git non può sostituire (su Windows: aperto in un altro programma): esce con 0 a metà, "Checked out", e la lista mostra una modifica che annulla il branch | **azione sbagliata silenziosa**, che diventa perdita se si fa Stage all e commit | no |
 | W2 | Stash che non riesce a pulire il working tree: git esce con errore ma lo stash c'è | azione sbagliata silenziosa (CtrlGit dice "fallito", riprovando si fanno due stash) | no |
 
@@ -675,6 +675,11 @@ l'hook bugiardo, e *Refresh Git's View* serve per l'untracked cache e per git da
 
 ### Fase 3 — Le azioni dicono quando git non ha fatto nulla (S2, S3, S4, C1)
 
+**Fatta** (`6b8a897`, merge `27a019e`, 20/11/2026): Stage, Unstage, Stage All, Unstage All,
+Discard e *Discard all* lasciano cosa si aspettano e il refresh che segue lo controlla, senza
+git in più; se un file è ancora in lista il successo diventa un avviso. Il Discard di un
+repository annidato è rifiutato prima di git, e la conferma lo dice già.
+
 - `JobFollowUp::Expect { kind, paths }` per Stage, Unstage, Discard (file e Discard all),
   controllato all'arrivo del `RepoState` del refresh che segue; nessuna chiamata a git in più.
 - Discard di una cartella non tracciata che è un repository: rifiutata prima, con la frase
@@ -687,6 +692,35 @@ l'hook bugiardo, e *Refresh Git's View* serve per l'untracked cache e per git da
     il repository annidato) dà l'avviso e non "Discarded";
   - e2e: Stage del file C1 (filtro clean) **non** dà l'avviso;
   - e2e: Stage normale non dà l'avviso (nessun falso allarme).
+
+#### Decisioni prese per la fase 3 (20/11/2026)
+
+- Il controllo (`app/action_check.rs`, `JobFollowUp::Expect`) si salva all'arrivo del risultato
+  del job e si controlla solo sul refresh partito quando la coda dei job è vuota; un altro job
+  locale (tranne il commit), un'azione git asincrona o un refresh fallito lo annullano: meglio
+  perdere un avviso che darne uno falso. Copre anche Stage All e Unstage All; i duplicati in
+  `graph_tab.rs` e `actions.rs` passano da `stage_paths`/`unstage_paths`/`stage_all_changes`/
+  `unstage_all_changes`. C1 e l'Unstage di un file senza nulla in stage non danno l'avviso.
+- Costo: un confronto con una `HashMap` dei percorsi attesi, sul thread della UI, solo dopo
+  un'azione: 2 file attesi su 100 000 in lista 5 ms, 100 000 attesi tutti rimasti 30 ms, liste
+  vuote (dopo Stage All o Discard all) uscita immediata.
+- Testi dopo la decisione 6.1, senza il monitor: "Not staged: git reported no error, but 'a.txt'
+  still has unstaged changes (another program may have changed it again)", "Not unstaged: …",
+  "Not discarded: …". *Refresh Git's View* (fase 2) non è nominata nell'avviso: si può
+  aggiungere ai casi generici.
+- Repository annidato (`?? nested/`): rifiutato solo il percorso che è esso stesso un
+  repository (`refuse_nested_repositories`, un `stat` per percorso, sul thread del job), con
+  un errore nuovo `AppError::Refused` che si mostra senza "Git error:". *Discard all* (lista e
+  grafo) non rifiuta: scarta il resto e nomina il repository rimasto. La conferma lo dice prima
+  (`destructive_note`), dalla lista già letta: con `-uall` una cartella elencata con `/` è un
+  repository; nessuna lettura del disco per frame.
+- Se restano solo sottomoduli o repository annidati e il resto è andato, il messaggio resta di
+  successo con ", but …"; altrimenti diventa un avviso.
+- Caso 42 (Discard di un sottomodulo a un altro commit: git esce con 0 e non fa nulla): CtrlGit
+  lo dice e rimanda a *Discard Submodule Changes*; il comportamento non cambia (decisione di
+  Matteo), punto aperto nella roadmap.
+- `verify` su `main` dopo il merge: fmt e clippy puliti, 1817 test passati, 0 falliti, 19
+  ignorati.
 
 ### Fase 3b — File che git non può sostituire (W1, W2)
 

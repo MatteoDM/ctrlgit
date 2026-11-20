@@ -57,6 +57,12 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
   `97fee7c`, carico 11–19): il test spegne quando il server ha ricevuto la terza richiesta, non
   quando l'app ha la risposta.
 
+- [ ] **Discard di un sottomodulo a un altro commit non lo rimette al commit registrato**
+  (`GIT_SEMANTICS_AUDIT.md`, 42; fase 3 della revisione vista git, 20/11/2026). git esce con 0
+  e non fa nulla (anche `checkout -- .` di *Discard all*); dalla fase 3 CtrlGit lo dice e
+  rimanda a *Discard Submodule Changes*. Decidere se Discard debba farlo da solo (cosa fanno VS
+  Code, GitKraken, Fork).
+
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [ ] **Client fsmonitor in process**: parlare col daemon di git (named pipe su Windows, socket su
   macOS) per controllare solo i file cambiati, senza processi, più l'untracked cache. Oggi con
