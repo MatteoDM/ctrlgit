@@ -654,8 +654,7 @@ fn e2e_the_newer_commands_run_from_the_palette_or_say_why_not() {
                     || repo.join(".git/objects/info/commit-graphs").is_dir()
             );
 
-            // Said before they run: no hosting service, a full history, no lines selected,
-            // and (on Linux) no file system monitor.
+            // Said before they run: no hosting service, a full history, no lines selected.
             for (command, why) in [
                 (PaletteCommand::CopyCommitLink, "remote"),
                 (PaletteCommand::FetchFullHistory, ""),
@@ -665,13 +664,6 @@ fn e2e_the_newer_commands_run_from_the_palette_or_say_why_not() {
                     .unavailable(&context)
                     .unwrap_or_else(|| panic!("{command:?} offered where it can't run"));
                 assert!(reason.to_lowercase().contains(why), "{command:?}: {reason}");
-            }
-            if cfg!(target_os = "linux") {
-                assert!(
-                    PaletteCommand::EnableFsMonitor
-                        .unavailable(&context)
-                        .is_some()
-                );
             }
         }
     );
@@ -777,6 +769,74 @@ fn e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal() {
                 "{seen}"
             );
             assert!(!d.has(crate::app::git_view::GIT_VIEW_NOTE));
+        }
+    );
+}
+
+/// Review 2026-11-20 (section 6.1): no command of the palette turns on the file system
+/// monitor. *Git: Turn On Untracked Cache* (typed, Enter) writes `core.untrackedCache` alone,
+/// even where git's daemon runs, and then says why it can't run again.
+#[test]
+fn e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor() {
+    run_isolated!(
+        "e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor",
+        |area| {
+            let repo = fixture_repo(area);
+            // A git with the builtin daemon: the monitor could be turned on.
+            ctrlgit_core::ops::pretend_builtin_fsmonitor(true);
+            let mut d = Driver::open(&repo);
+            d.run_until("the health of the repository", |app| {
+                app.repo_health().is_some()
+            });
+
+            palette_with(&mut d, "turn on untracked cache");
+            let rows: Vec<(&str, Option<&str>)> = d
+                .app
+                .command_palette
+                .matching_commands
+                .iter()
+                .map(|row| (row.command.title(), row.unavailable))
+                .collect();
+            assert_eq!(rows.first(), Some(&("Git: Turn On Untracked Cache", None)));
+            assert!(
+                !rows
+                    .iter()
+                    .any(|(title, _)| title.to_lowercase().contains("monitor")),
+                "{rows:?}"
+            );
+            d.key(Key::Enter, Modifiers::default());
+            d.run_until("the untracked cache", |app| {
+                app.local_jobs_pending == 0
+                    && app.repo_health().is_some_and(|h| h.untracked_cache_on())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "core.untrackedCache"]).trim(),
+                "true"
+            );
+            assert_eq!(
+                git_config_origins(&repo, "core.fsmonitor"),
+                "",
+                "the monitor is never turned on from the palette"
+            );
+
+            palette_with(&mut d, "turn on untracked cache");
+            assert_eq!(
+                d.app
+                    .command_palette
+                    .matching_commands
+                    .first()
+                    .map(|row| (row.command.title(), row.unavailable)),
+                Some((
+                    "Git: Turn On Untracked Cache",
+                    Some("The untracked cache is already on")
+                ))
+            );
+            assert!(
+                !PaletteCommand::ALL
+                    .iter()
+                    .any(|command| command.title().to_lowercase().contains("monitor")),
+                "no command of the palette names the monitor"
+            );
         }
     );
 }

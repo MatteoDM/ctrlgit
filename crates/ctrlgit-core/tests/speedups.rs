@@ -19,6 +19,16 @@ const CHILD: &str = "CTRLGIT_SPEEDUPS_CHILD";
 /// In the parent, runs `name` again in a child with a global configuration of its own and
 /// returns `None`; in the child, returns the folder to work in.
 fn isolated(name: &str) -> Option<PathBuf> {
+    isolated_in(name, false)
+}
+
+/// [`isolated`], with a system configuration of the child's own too (`GIT_CONFIG_SYSTEM`, an
+/// empty file of the test that `git config --system` writes), rather than none.
+fn isolated_with_system(name: &str) -> Option<PathBuf> {
+    isolated_in(name, true)
+}
+
+fn isolated_in(name: &str, own_system: bool) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var(CHILD) {
         return Some(PathBuf::from(dir));
     }
@@ -33,13 +43,21 @@ fn isolated(name: &str) -> Option<PathBuf> {
     fs::create_dir_all(&dir).unwrap();
     let global = dir.join("global.gitconfig");
     fs::write(&global, "").unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args([name, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, &dir)
-        .env("GIT_CONFIG_GLOBAL", &global)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
+        .env("GIT_CONFIG_GLOBAL", &global);
+    if own_system {
+        let system = dir.join("system.gitconfig");
+        fs::write(&system, "").unwrap();
+        child
+            .env("GIT_CONFIG_SYSTEM", &system)
+            .env_remove("GIT_CONFIG_NOSYSTEM");
+    } else {
+        child.env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let output = child.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let _ = fs::remove_dir_all(&dir);
     assert!(
@@ -122,15 +140,14 @@ fn the_health_of_a_repository_says_what_it_has() {
     );
 
     set_large_repository_thresholds(3, u64::MAX);
-    let mut expected = vec![
-        Speedup::CommitGraph,
-        Speedup::Maintenance,
-        Speedup::UntrackedCache,
-    ];
-    if cfg!(any(windows, target_os = "macos")) {
-        expected.insert(2, Speedup::FsMonitor);
-    }
-    assert_eq!(health.suggestions(), expected);
+    assert_eq!(
+        health.suggestions(),
+        [
+            Speedup::CommitGraph,
+            Speedup::Maintenance,
+            Speedup::UntrackedCache
+        ]
+    );
 
     // An old git: only what it can do.
     let old = RepoHealth {
@@ -141,7 +158,7 @@ fn the_health_of_a_repository_says_what_it_has() {
         old.suggestions(),
         [Speedup::CommitGraph, Speedup::UntrackedCache]
     );
-    assert!(old.maintenance_unavailable().is_some() && old.fsmonitor_unavailable().is_some());
+    assert!(old.maintenance_unavailable().is_some());
 
     // Each action, and what is read afterwards.
     SpeedupAction::WriteCommitGraph.run(&root).unwrap();
@@ -328,4 +345,152 @@ fn speed_ups_say_what_git_actually_does() {
         );
         assert!(read(link.to_str().unwrap()).maintenance);
     }
+}
+
+/// Review 2026-11-20 (section 6.1): CtrlGit never uses the file system monitor, so it never
+/// proposes it either, not even on a large repository where git's daemon runs and the user
+/// configured nothing; the untracked cache is still proposed.
+#[test]
+fn the_file_system_monitor_is_never_proposed() {
+    let Some(dir) = isolated("the_file_system_monitor_is_never_proposed") else {
+        return;
+    };
+    let root = repo(&dir);
+    set_large_repository_thresholds(1, u64::MAX);
+    // A git that has the builtin daemon (2.45 on Windows or macOS, 2.56 on Linux too): whether
+    // it has it plays no part.
+    let health = RepoHealth {
+        git_version: Some((2, 45, 0)),
+        ..read(&root)
+    };
+    assert!(health.fsmonitor.is_none(), "{health:?}");
+    assert_eq!(
+        health.suggestions(),
+        [
+            Speedup::CommitGraph,
+            Speedup::Maintenance,
+            Speedup::UntrackedCache
+        ]
+    );
+    // What the note's Speed Up turns on (maintenance aside: `git maintenance start` asks the
+    // system's scheduler): the monitor stays unset.
+    let wanted: Vec<Speedup> = health
+        .suggestions()
+        .into_iter()
+        .filter(|speedup| *speedup != Speedup::Maintenance)
+        .collect();
+    SpeedupAction::All(wanted).run(&root).unwrap();
+    let after = read(&root);
+    assert!(after.fsmonitor.is_none(), "{after:?}");
+    assert!(
+        after.commit_graph && after.untracked_cache_on(),
+        "{after:?}"
+    );
+}
+
+/// Settings → Large Repositories says where `core.fsmonitor` comes from, read from each file
+/// git reads (`git config --show-origin --show-scope`); turning it off writes `false` where
+/// asked and says when another file still decides, or when the git installation's system
+/// configuration turned it on (CtrlGit never writes that file).
+#[test]
+fn where_the_file_system_monitor_is_set_is_read_for_each_scope() {
+    use ctrlgit_core::ops::{ConfigLevel, config_origins};
+    let Some(dir) =
+        isolated_with_system("where_the_file_system_monitor_is_set_is_read_for_each_scope")
+    else {
+        return;
+    };
+    let root = repo(&dir);
+    let path = Path::new(&root);
+    let levels = |root: &str| -> Vec<(ConfigLevel, String)> {
+        config_origins(root, "core.fsmonitor")
+            .unwrap()
+            .into_iter()
+            .map(|origin| (origin.level, origin.value))
+            .collect()
+    };
+    assert_eq!(levels(&root), [], "not set anywhere");
+
+    // System: what Git for Windows' installer writes.
+    git(path, &["config", "--system", "core.fsmonitor", "true"]);
+    let origins = config_origins(&root, "core.fsmonitor").unwrap();
+    assert_eq!(origins.len(), 1, "{origins:?}");
+    assert_eq!(origins[0].level, ConfigLevel::System);
+    assert_eq!(origins[0].value, "true");
+    let system_file = PathBuf::from(std::env::var_os("GIT_CONFIG_SYSTEM").unwrap());
+    assert_eq!(
+        fs::canonicalize(&origins[0].file).unwrap(),
+        fs::canonicalize(&system_file).unwrap()
+    );
+    assert!(read(&root).fsmonitor_on());
+
+    // Turned off for this repository: false written there, and the system file said and left.
+    let said = SpeedupAction::FsMonitor {
+        scope: ConfigScope::Repository,
+        on: false,
+    }
+    .run(&root)
+    .unwrap();
+    assert!(
+        said.starts_with("core.fsmonitor = false (this repository)")
+            && said.contains("system configuration"),
+        "{said}"
+    );
+    assert_eq!(
+        levels(&root),
+        [
+            (ConfigLevel::System, "true".to_string()),
+            (ConfigLevel::Local, "false".to_string())
+        ]
+    );
+    assert_eq!(
+        git(path, &["config", "--system", "core.fsmonitor"]).trim(),
+        "true",
+        "the system configuration is the installation's: left as it is"
+    );
+    assert!(!read(&root).fsmonitor_on());
+    let origins = config_origins(&root, "core.fsmonitor").unwrap();
+    assert!(
+        origins[1].file.replace('\\', "/").ends_with(".git/config"),
+        "{origins:?}"
+    );
+
+    // Global, under the repository's own value: turned on globally, said that it doesn't take.
+    git(path, &["config", "--unset", "core.fsmonitor"]);
+    let said = SpeedupAction::FsMonitor {
+        scope: ConfigScope::Global,
+        on: false,
+    }
+    .run(&root)
+    .unwrap();
+    assert!(said.contains("system configuration"), "{said}");
+    assert_eq!(
+        levels(&root),
+        [
+            (ConfigLevel::System, "true".to_string()),
+            (ConfigLevel::Global, "false".to_string())
+        ]
+    );
+    git(path, &["config", "core.fsmonitor", "false"]);
+    let said = SpeedupAction::FsMonitor {
+        scope: ConfigScope::Global,
+        on: true,
+    }
+    .run(&root)
+    .unwrap();
+    assert!(
+        said.contains(
+            "this repository's configuration (.git/config) sets it to false, which wins here"
+        ),
+        "{said}"
+    );
+
+    // A worktree's own configuration comes last.
+    git(path, &["config", "extensions.worktreeConfig", "true"]);
+    git(path, &["config", "--worktree", "core.fsmonitor", "true"]);
+    assert_eq!(
+        levels(&root).last(),
+        Some(&(ConfigLevel::Worktree, "true".to_string()))
+    );
+    assert!(read(&root).fsmonitor_on());
 }

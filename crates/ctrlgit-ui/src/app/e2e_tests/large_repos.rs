@@ -177,8 +177,8 @@ fn e2e_a_large_repository_gets_one_note_that_speeds_it_up() {
         |area| {
             let repo = fixture_repo(area);
             // Large from 1 file; maintenance already registered (the global configuration is the
-            // test's own home), the file system monitor turned off by the user: neither proposed,
-            // so the test starts no scheduled task and no daemon.
+            // test's own home), so not proposed and the test starts no scheduled task. The file
+            // system monitor is never proposed; turned off by the user, it stays off.
             ctrlgit_core::ops::set_large_repository_thresholds(1, u64::MAX);
             let toplevel = git_stdout(&repo, &["rev-parse", "--show-toplevel"]);
             git(
@@ -267,7 +267,6 @@ fn e2e_large_repository_settings_name_the_keys_and_apply_them() {
             );
             for shown in [
                 "Write Commit-Graph Now",
-                "core.untrackedCache not set: off",
                 "Runs on this repository",
                 "Stop for This Repository",
             ] {
@@ -286,6 +285,230 @@ fn e2e_large_repository_settings_name_the_keys_and_apply_them() {
                 repo.join(graph)
             };
             assert!(graph.join("objects/info/commit-graph").is_file());
+
+            // Below the File System Monitor card: found by the search.
+            d.app.settings_state.search_query = "untracked cache".to_string();
+            d.settle();
+            assert!(
+                d.has("core.untrackedCache not set: off"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// Settings → Large Repositories, the File System Monitor card alone (found by the search).
+fn show_fsmonitor_card(d: &mut Driver) {
+    d.app
+        .execute_palette_command(PaletteCommand::OpenLargeRepoSettings);
+    d.app.settings_state.search_query = "file system monitor".to_string();
+    d.settle();
+    d.run_until("where core.fsmonitor is set", |app| {
+        app.settings_state.fsmonitor_origins.is_some()
+    });
+    d.settle();
+}
+
+/// Review 2026-11-20 (section 6.1): the File System Monitor card says where the value comes
+/// from (read when the page opens), and turning it off asks nothing: here it comes from the
+/// global configuration over the system one, as Git for Windows' installer writes it.
+#[test]
+fn e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_without_asking() {
+    run_isolated!(
+        "e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_without_asking",
+        |area| {
+            let system = area.join("system.gitconfig");
+            fs::write(&system, "[core]\n\tfsmonitor = true\n").unwrap();
+            // SAFETY: the first thing the test does, before the app and its threads start; it
+            // runs alone in its own process (`run_isolated!`).
+            unsafe {
+                std::env::set_var("GIT_CONFIG_SYSTEM", &system);
+                std::env::remove_var("GIT_CONFIG_NOSYSTEM");
+            }
+            let repo = fixture_repo(area);
+            git(&repo, &["config", "--global", "core.fsmonitor", "true"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the health of the repository", |app| {
+                health(app).is_some_and(|h| h.fsmonitor_on())
+            });
+            show_fsmonitor_card(&mut d);
+            assert!(
+                d.has("On: core.fsmonitor = true"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with("Set in your global configuration (")
+                    && d.has_text_starting_with("Also set to true in the system configuration (")
+                    && d.has(crate::settings::FSMONITOR_NOT_USED),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Turn Off for This Repository"));
+            assert!(!d.has("Turn On for This Repository…"));
+
+            d.click_label("Turn Off Globally");
+            assert!(!d.has("Turn it on anyway?"), "turning it off asks nothing");
+            d.run_until("the monitor off", |app| {
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| !h.fsmonitor_on())
+            });
+            assert!(
+                status_text(&d.app).contains("system configuration"),
+                "said that the system configuration turns it on: {}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                git_stdout(&repo, &["config", "--global", "core.fsmonitor"]).trim(),
+                "false"
+            );
+            assert_eq!(
+                fs::read_to_string(&system).unwrap(),
+                "[core]\n\tfsmonitor = true\n",
+                "the git installation's file is left as it is"
+            );
+            assert!(
+                !git_config_origins(&repo, "core.fsmonitor").contains(".git/config"),
+                "nothing written in the repository"
+            );
+            d.run_until("where it is set, read again", |app| {
+                app.settings_state
+                    .fsmonitor_origins
+                    .as_ref()
+                    .is_some_and(|(_, _, origins)| {
+                        origins
+                            .as_ref()
+                            .is_ok_and(|o| o.last().is_some_and(|last| last.value == "false"))
+                    })
+            });
+            d.settle();
+            assert!(
+                d.has("Off: core.fsmonitor = false")
+                    && d.has_text_starting_with("Set in your global configuration ("),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// Turning the monitor on asks first, with the warning: Cancel writes nothing, *Turn On*
+/// writes it; the card then says it comes from the repository, and turning it off again asks
+/// nothing.
+#[test]
+fn e2e_turning_the_file_system_monitor_on_asks_first() {
+    run_isolated!(
+        "e2e_turning_the_file_system_monitor_on_asks_first",
+        |area| {
+            let repo = fixture_repo(area);
+            // A git with the builtin daemon, wherever the test runs: Turn On is offered.
+            ctrlgit_core::ops::pretend_builtin_fsmonitor(true);
+            let mut d = Driver::open(&repo);
+            d.run_until("the health of the repository", |app| health(app).is_some());
+            show_fsmonitor_card(&mut d);
+            assert!(
+                d.has("Off: core.fsmonitor is not set")
+                    && d.has("Set nowhere: git's default is off"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("Turn Off for This Repository"));
+
+            d.click_label("Turn On for This Repository…");
+            assert!(d.has("Turn it on anyway?"), "{:?}", d.visible_labels());
+            assert_eq!(
+                d.app.local_jobs_pending, 0,
+                "nothing runs before the answer"
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert!(!d.has("Turn it on anyway?"));
+            assert_eq!(d.app.local_jobs_pending, 0);
+            assert_eq!(git_config_origins(&repo, "core.fsmonitor"), "");
+
+            d.click_label("Turn On for This Repository…");
+            d.click_label("Turn On");
+            d.run_until("the monitor on", |app| {
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| h.fsmonitor_on())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "core.fsmonitor"]).trim(),
+                "true"
+            );
+            assert!(
+                !git_config_origins(&repo, "core.fsmonitor").contains(".gitconfig"),
+                "nothing written globally"
+            );
+            d.run_until("where it is set, read again", |app| {
+                app.settings_state
+                    .fsmonitor_origins
+                    .as_ref()
+                    .is_some_and(|(_, _, origins)| origins.as_ref().is_ok_and(|o| !o.is_empty()))
+            });
+            d.settle();
+            assert!(
+                d.has("On: core.fsmonitor = true")
+                    && d.has("Set in this repository's configuration (.git/config)"),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            d.click_label("Turn Off for This Repository");
+            assert!(!d.has("Turn it on anyway?"));
+            d.run_until("the monitor off", |app| {
+                app.local_jobs_pending == 0 && health(app).is_some_and(|h| !h.fsmonitor_on())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "core.fsmonitor"]).trim(),
+                "false"
+            );
+        }
+    );
+}
+
+/// The File System Monitor card asks the git CtrlGit runs whether it has the builtin daemon
+/// (`git version --build-options` lists `feature: fsmonitor--daemon`), not the platform: with
+/// this machine's git, Turn On is offered exactly when that git says it has it (git 2.56 on
+/// Linux does), and otherwise the card says why.
+#[test]
+fn e2e_the_file_system_monitor_card_follows_what_this_git_can_do() {
+    run_isolated!(
+        "e2e_the_file_system_monitor_card_follows_what_this_git_can_do",
+        |area| {
+            let repo = fixture_repo(area);
+            let has_daemon = git_stdout(&repo, &["version", "--build-options"])
+                .lines()
+                .any(|line| line.trim() == "feature: fsmonitor--daemon");
+            println!("this git has the builtin fsmonitor daemon: {has_daemon}");
+            let mut d = Driver::open(&repo);
+            d.run_until("the health of the repository", |app| health(app).is_some());
+            d.app
+                .execute_palette_command(PaletteCommand::OpenLargeRepoSettings);
+            d.app.settings_state.search_query = "file system monitor".to_string();
+            for _ in 0..60 {
+                d.settle();
+                if d.has("Set nowhere: git's default is off") {
+                    break;
+                }
+            }
+            d.settle();
+            assert!(
+                d.has("Off: core.fsmonitor is not set"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                d.has("Turn On for This Repository…") && d.has("Turn On Globally…"),
+                has_daemon,
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(
+                d.has_text_starting_with("Turning it on: "),
+                !has_daemon,
+                "{:?}",
+                d.visible_labels()
+            );
         }
     );
 }
