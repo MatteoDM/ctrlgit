@@ -1,0 +1,960 @@
+//! Submodules and worktrees managed from their rows, as GitKraken does: *Edit Submodule* (its URL,
+//! the branch it follows, its path, and the actions on it), *Discard Submodule Changes* (what goes
+//! is read first and said), *Delete Submodule*, and *Remove Worktree* with its branch, here and on
+//! its remote. Every dialog only gathers the answer: git runs on the repository's worker.
+
+use super::*;
+use ctrlgit_core::ops::SubmoduleDiscardPreview;
+use ctrlgit_core::types::Submodule;
+
+/// *Edit Submodule*: what it was when opened, and what is typed.
+#[derive(Debug, Clone)]
+pub struct SubmoduleEditor {
+    pub path: String,
+    pub name: String,
+    pub url: String,
+    pub branch: String,
+    pub new_url: String,
+    pub new_branch: String,
+    pub new_path: String,
+    /// Updates go into nested submodules (`ctrlgit.submodules.recurse`).
+    pub recursive: bool,
+}
+
+impl SubmoduleEditor {
+    pub fn new(sub: &Submodule, recursive: bool) -> Self {
+        let branch = sub.branch.clone().unwrap_or_default();
+        Self {
+            path: sub.path.clone(),
+            name: sub.name.clone(),
+            url: sub.url.clone(),
+            new_url: sub.url.clone(),
+            new_branch: branch.clone(),
+            branch,
+            new_path: sub.path.clone(),
+            recursive,
+        }
+    }
+
+    fn url_changed(&self) -> bool {
+        self.new_url.trim() != self.url.trim()
+    }
+
+    fn branch_changed(&self) -> bool {
+        self.new_branch.trim() != self.branch.trim()
+    }
+
+    fn path_changed(&self) -> bool {
+        normalized_path(&self.new_path) != self.path
+    }
+
+    /// Why what is typed can't be saved, said under the fields.
+    fn problem(&self, repo: Option<&RepoState>) -> Option<String> {
+        if self.new_url.trim().is_empty() {
+            return Some("The URL can't be empty".into());
+        }
+        let path = normalized_path(&self.new_path);
+        if path.is_empty() {
+            return Some("The path can't be empty".into());
+        }
+        if std::path::Path::new(&path).is_absolute() || path.split('/').any(|part| part == "..") {
+            return Some("The path must be inside the repository".into());
+        }
+        if self.path_changed()
+            && repo.is_some_and(|repo| repo.submodules.iter().any(|s| s.path == path))
+        {
+            return Some(format!("Another submodule is at '{path}'"));
+        }
+        if let Some(problem) = ctrlgit_core::ops::ref_name_problem(self.new_branch.trim())
+            .filter(|_| !self.new_branch.trim().is_empty())
+        {
+            return Some(format!("Branch: {problem}"));
+        }
+        None
+    }
+
+    /// The job that writes what changed: the move first (`git mv` refuses a `.gitmodules` with
+    /// changes not staged), then the URL and the branch at the new path.
+    fn save_job(&self) -> Option<QueuedJob> {
+        let from = self.path.clone();
+        let to = normalized_path(&self.new_path);
+        let moved = self.path_changed();
+        let url = self.url_changed().then(|| self.new_url.trim().to_string());
+        let branch = self
+            .branch_changed()
+            .then(|| self.new_branch.trim().to_string());
+        queue(format!("Saving submodule '{from}'"), None, move |root| {
+            let mut done = Vec::new();
+            let at = if moved {
+                ctrlgit_core::ops::move_submodule(root, &from, &to)
+                    .map_err(|e| format!("Could not move submodule '{from}': {e}"))?;
+                done.push(format!("moved to '{to}'"));
+                to.clone()
+            } else {
+                from.clone()
+            };
+            if let Some(url) = &url {
+                ctrlgit_core::ops::set_submodule_url(root, &at, url).map_err(|e| {
+                    format!(
+                        "Could not set the URL of submodule '{at}'{}: {e}",
+                        already(&done)
+                    )
+                })?;
+                done.push("URL set".into());
+            }
+            if let Some(branch) = &branch {
+                let branch = Some(branch.as_str()).filter(|b| !b.is_empty());
+                ctrlgit_core::ops::set_submodule_branch(root, &at, branch).map_err(|e| {
+                    format!(
+                        "Could not set the branch of submodule '{at}'{}: {e}",
+                        already(&done)
+                    )
+                })?;
+                done.push(match branch {
+                    Some(branch) => format!("following '{branch}'"),
+                    None => "following its remote's default branch".into(),
+                });
+            }
+            Ok(format!(
+                "Submodule '{at}': {}. Commit .gitmodules to share it",
+                done.join(", ")
+            ))
+        })
+    }
+}
+
+/// " (already moved to 'x', URL set)" when something was done before a step failed.
+fn already(done: &[String]) -> String {
+    if done.is_empty() {
+        String::new()
+    } else {
+        format!(" (already {})", done.join(", "))
+    }
+}
+
+/// A path as git writes it: `/` between folders, none at the ends.
+fn normalized_path(path: &str) -> String {
+    path.trim().replace('\\', "/").trim_matches('/').to_string()
+}
+
+/// *Discard Submodule Changes*: what goes, read when it opens.
+#[derive(Debug, Clone)]
+pub struct SubmoduleDiscardForm {
+    pub path: String,
+    pub preview: Option<Result<SubmoduleDiscardPreview, String>>,
+    pub remove_untracked: bool,
+}
+
+/// What the preview of a discard read, waiting for its dialog.
+type PreviewAnswer = Option<Result<SubmoduleDiscardPreview, String>>;
+
+/// Where the preview of the discard of `path` waits for its dialog.
+fn preview_id(path: &str) -> egui::Id {
+    egui::Id::unique(("ctrlgit-submodule-discard-preview", path))
+}
+
+/// *Delete Submodule*.
+#[derive(Debug, Clone)]
+pub struct SubmoduleDeleteForm {
+    pub path: String,
+    pub name: String,
+    /// What is lost with its folder, from the last refresh.
+    pub changes: i32,
+    pub untracked: i32,
+    pub remove_clone: bool,
+}
+
+/// *Remove Worktree*, with its branch and that branch on its remote.
+#[derive(Debug, Clone)]
+pub struct WorktreeRemoveForm {
+    pub path: String,
+    pub branch: Option<String>,
+    /// The branch's upstream, `(remote, branch)`, when it has one that is not gone.
+    pub upstream: Option<(String, String)>,
+    pub locked: bool,
+    pub delete_branch: bool,
+    pub delete_remote: bool,
+    pub force: bool,
+}
+
+impl CtrlGitApp {
+    fn submodule_named(&self, path: &str) -> Option<&Submodule> {
+        self.repo_state
+            .as_ref()?
+            .submodules
+            .iter()
+            .find(|s| s.path == path)
+    }
+
+    /// *Edit Submodule…* of the submodule at `path`.
+    pub(crate) fn open_edit_submodule(&mut self, path: &str) {
+        match self.submodule_named(path) {
+            Some(sub) => {
+                self.prompt_modal = Some(PromptModal::EditSubmodule(Box::new(
+                    SubmoduleEditor::new(sub, self.config.submodules_recurse),
+                )));
+            }
+            None => self.set_status(format!("No submodule at '{path}'")),
+        }
+    }
+
+    /// *Discard Submodule Changes…*: the dialog opens at once, and says what goes once read.
+    /// The answer reaches the dialog through egui's memory ([`preview_id`]): an answer is applied
+    /// with the dialog on screen set aside (`apply_answer`), so it can't fill it in place.
+    pub(crate) fn open_discard_submodule(&mut self, path: &str) {
+        let id = preview_id(path);
+        self.repaint
+            .data_mut(|d| d.remove_temp::<PreviewAnswer>(id));
+        self.prompt_modal = Some(PromptModal::DiscardSubmodule(Box::new(
+            SubmoduleDiscardForm {
+                path: path.to_string(),
+                preview: None,
+                remove_untracked: false,
+            },
+        )));
+        let read_path = path.to_string();
+        self.read_then(
+            "submodule changes",
+            move |root| {
+                ctrlgit_core::ops::submodule_discard_preview(root, &read_path)
+                    .map_err(|e| e.to_string())
+            },
+            move |app, preview| {
+                app.repaint
+                    .data_mut(|d| d.insert_temp::<PreviewAnswer>(id, Some(preview)));
+                app.repaint.request_repaint();
+            },
+        );
+    }
+
+    /// *Delete Submodule…* of the submodule at `path`.
+    pub(crate) fn open_delete_submodule(&mut self, path: &str) {
+        match self.submodule_named(path) {
+            Some(sub) => {
+                self.prompt_modal = Some(PromptModal::DeleteSubmodule(Box::new(
+                    SubmoduleDeleteForm {
+                        path: sub.path.clone(),
+                        name: sub.name.clone(),
+                        changes: sub.changes.unwrap_or(0),
+                        untracked: sub.untracked.unwrap_or(0),
+                        remove_clone: false,
+                    },
+                )));
+            }
+            None => self.set_status(format!("No submodule at '{path}'")),
+        }
+    }
+
+    /// The submodules to choose from in the palette's second step: with `changed`, only those
+    /// with something to discard.
+    pub(crate) fn open_submodule_pick(&mut self, kind: PickKind, title: &str, changed: bool) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let items: Vec<PickItem> = repo
+            .submodules
+            .iter()
+            .filter(|s| !changed || (s.initialized && (s.is_dirty() || s.is_moved())))
+            .map(|s| PickItem {
+                label: s.path.clone(),
+                detail: crate::sidebar::submodule_tooltip(s, true)
+                    .lines()
+                    .skip(1)
+                    .filter(|line| !line.starts_with("Name:") && !line.starts_with("URL:"))
+                    .collect::<Vec<_>>()
+                    .join(" \u{00B7} "),
+                value: s.path.clone(),
+            })
+            .collect();
+        self.command_palette.open_pick(kind, title, items);
+    }
+
+    /// The linked worktrees that can be removed, for the palette's second step.
+    pub(crate) fn open_worktree_pick(&mut self) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let items: Vec<PickItem> = repo
+            .worktrees
+            .iter()
+            .filter(|w| !w.main && !w.current && !w.prunable)
+            .map(|w| PickItem {
+                label: w
+                    .branch
+                    .clone()
+                    .unwrap_or_else(|| format!("detached at {}", short_hash(&w.hash))),
+                detail: w.path.clone(),
+                value: w.path.clone(),
+            })
+            .collect();
+        self.command_palette
+            .open_pick(PickKind::RemoveWorktree, "Remove worktree", items);
+    }
+
+    /// *Remove Worktree…* of the worktree at `path`, its branch (and its remote branch) ticked
+    /// as asked.
+    pub(crate) fn open_remove_worktree(
+        &mut self,
+        path: &str,
+        delete_branch: bool,
+        delete_remote: bool,
+    ) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let Some(wt) = repo.worktrees.iter().find(|w| w.path == path) else {
+            self.set_status(format!("No worktree at '{path}'"));
+            return;
+        };
+        if wt.main || wt.current {
+            self.set_status(if wt.main {
+                "The main worktree can't be removed".to_string()
+            } else {
+                "This worktree is the one open: open another one to remove it".to_string()
+            });
+            return;
+        }
+        let upstream = wt.branch.as_ref().and_then(|name| {
+            repo.branches
+                .iter()
+                .find(|b| &b.name == name)
+                .and_then(|b| b.upstream.as_ref())
+                .filter(|u| !u.gone && !u.remote.is_empty() && !u.branch.is_empty())
+                .map(|u| (u.remote.clone(), u.branch.clone()))
+        });
+        let form = WorktreeRemoveForm {
+            path: wt.path.clone(),
+            delete_branch: delete_branch && wt.branch.is_some(),
+            delete_remote: delete_remote && wt.branch.is_some() && upstream.is_some(),
+            branch: wt.branch.clone(),
+            upstream,
+            locked: wt.locked.is_some(),
+            force: false,
+        };
+        self.prompt_modal = Some(PromptModal::RemoveWorktree(Box::new(form)));
+    }
+}
+
+/// One line of the dialog: a wrapped sentence.
+fn sentence(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
+    ui.add(egui::Label::new(egui::RichText::new(text.into()).color(color)).wrap());
+}
+
+/// A few of `names`, one per line, with how many more.
+fn listed(ui: &mut egui::Ui, names: &[String]) {
+    for name in names.iter().take(6) {
+        ui.label(
+            egui::RichText::new(format!("    {name}"))
+                .font(font_small())
+                .color(text_secondary()),
+        );
+    }
+    if names.len() > 6 {
+        ui.label(
+            egui::RichText::new(format!("    \u{2026} and {} more", names.len() - 6))
+                .font(font_small())
+                .color(text_muted()),
+        );
+    }
+}
+
+/// The submodule's state in one line, with its status icon.
+fn state_line(ui: &mut egui::Ui, sub: &Submodule) {
+    let (icon, color) = crate::sidebar::submodule_status_icon(sub);
+    let mut parts = Vec::new();
+    if !sub.initialized {
+        parts.push("Not checked out".to_string());
+    } else {
+        match (sub.recorded.as_deref(), sub.head.as_deref()) {
+            (Some(recorded), Some(head)) if recorded == head => {
+                parts.push(format!("At the recorded commit {}", short_hash(recorded)));
+            }
+            (recorded, head) => {
+                if let Some(recorded) = recorded {
+                    parts.push(format!("Recorded {}", short_hash(recorded)));
+                }
+                if let Some(head) = head {
+                    parts.push(format!(
+                        "checked out {}{}",
+                        short_hash(head),
+                        sub.head_branch
+                            .as_deref()
+                            .map(|b| format!(" ({b})"))
+                            .unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        if sub.recorded_missing {
+            parts.push("the recorded commit is not fetched".into());
+        } else if let Some(text) =
+            crate::sidebar::ahead_behind_text(sub.ahead.unwrap_or(0), sub.behind.unwrap_or(0))
+        {
+            parts.push(text);
+        }
+        match (sub.changes, sub.untracked) {
+            (Some(changes), untracked) if changes > 0 || untracked.unwrap_or(0) > 0 => {
+                parts.push(format!(
+                    "{changes} changed, {} untracked",
+                    untracked.unwrap_or(0)
+                ));
+            }
+            (Some(_), _) => parts.push("no uncommitted changes".into()),
+            (None, _) => {}
+        }
+    }
+    if let Some(operation) = &sub.operation {
+        parts.push(format!("a {operation} in progress"));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(icon.glyph().to_string()).color(color));
+        ui.label(
+            egui::RichText::new(parts.join(" \u{00B7} "))
+                .font(font_small())
+                .color(text_secondary()),
+        );
+    });
+}
+
+fn short_hash(hash: &str) -> &str {
+    &hash[..7.min(hash.len())]
+}
+
+/// A labelled one-line field, named for screen readers and tests.
+fn field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str) -> egui::Response {
+    ui.label(label);
+    let response = ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint),
+    );
+    crate::icons::name_field(ui, &response, label);
+    ui.add_space(4.0);
+    response
+}
+
+/// *Edit Submodule*: its URL, branch and path, saved together, and its actions as buttons that
+/// run what its menu runs.
+pub(super) fn render_edit_submodule(
+    ui: &mut egui::Ui,
+    editor: &mut SubmoduleEditor,
+    repo: Option<&RepoState>,
+    focus_now: bool,
+    run: &mut Option<DialogRun>,
+    close: &mut bool,
+) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    let sub = repo.and_then(|repo| repo.submodules.iter().find(|s| s.path == editor.path));
+    ui.label(
+        egui::RichText::new(format!("{} {}", Codicon::Stack.glyph(), editor.path))
+            .font(font_heading())
+            .strong(),
+    );
+    if editor.name != editor.path {
+        ui.label(
+            egui::RichText::new(format!("Name: {}", editor.name))
+                .font(font_small())
+                .color(text_muted()),
+        );
+    }
+    let Some(sub) = sub.cloned() else {
+        sentence(
+            ui,
+            "This submodule is no longer in the repository.",
+            warning(),
+        );
+        if ui.button("Close").clicked() {
+            *close = true;
+        }
+        return;
+    };
+    state_line(ui, &sub);
+    ui.add_space(8.0);
+
+    let url = field(
+        ui,
+        "Remote URL",
+        &mut editor.new_url,
+        "https://host/owner/repo.git",
+    );
+    if focus_now {
+        url.request_focus();
+    }
+    field(
+        ui,
+        "Branch to follow (blank: the remote's default)",
+        &mut editor.new_branch,
+        "e.g. main",
+    );
+    field(ui, "Path", &mut editor.new_path, "e.g. deps/lib");
+    let changed = editor.url_changed() || editor.branch_changed() || editor.path_changed();
+    let problem = changed.then(|| editor.problem(repo)).flatten();
+    if let Some(problem) = &problem {
+        sentence(ui, problem, warning());
+    } else if changed {
+        sentence(
+            ui,
+            "Saved to .gitmodules (a move is staged with it): commit it to share it.",
+            text_muted(),
+        );
+    }
+    ui.horizontal(|ui| {
+        let save = ui.add_enabled(
+            changed && problem.is_none(),
+            solid_button("Save Changes", Tone::Accent),
+        );
+        if save.clicked() {
+            *run = DialogRun::job(editor.save_job());
+            *close = true;
+        }
+        if changed && ui.button("Revert").clicked() {
+            let fresh = SubmoduleEditor::new(&sub, editor.recursive);
+            *editor = fresh;
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.separator();
+    let recursive = editor.recursive;
+    if !sub.initialized {
+        sentence(
+            ui,
+            format!(
+                "{} This submodule is not checked out yet.",
+                Codicon::Warning.glyph()
+            ),
+            warning(),
+        );
+        ui.add_space(4.0);
+        if ui
+            .add_sized(
+                [ui.available_width(), crate::theme::list_row_h() + 6.0],
+                solid_button("Initialize", Tone::Success),
+            )
+            .on_hover_text(
+                "git submodule update --init: clone it and check out the recorded commit",
+            )
+            .clicked()
+        {
+            *run = Some(DialogRun::Sidebar(SidebarAction::UpdateSubmodule {
+                path: sub.path.clone(),
+                recursive,
+            }));
+            *close = true;
+        }
+        ui.add_space(4.0);
+    }
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if sub.initialized
+            && ui
+                .button(format!("{} Update", Codicon::Refresh.glyph()))
+                .on_hover_text("Check out the recorded commit (git submodule update)")
+                .clicked()
+        {
+            action = Some(SidebarAction::UpdateSubmodule {
+                path: sub.path.clone(),
+                recursive,
+            });
+        }
+        if ui
+            .button(format!("{} Update from Remote", Codicon::RepoFetch.glyph()))
+            .on_hover_text(
+                "Fetch and check out the tip of the branch it follows (git submodule update --remote)",
+            )
+            .clicked()
+        {
+            action = Some(SidebarAction::UpdateSubmoduleFromRemote(sub.path.clone()));
+        }
+        let can_discard = sub.initialized && (sub.is_dirty() || sub.is_moved());
+        if ui
+            .add_enabled(
+                can_discard,
+                egui::Button::new(format!("{} Discard Changes\u{2026}", Codicon::Discard.glyph())),
+            )
+            .on_disabled_hover_text("Nothing to discard")
+            .clicked()
+        {
+            action = Some(SidebarAction::DiscardSubmodulePrompt(sub.path.clone()));
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let root = repo.map(|r| r.root.clone()).unwrap_or_default();
+        if ui
+            .button(format!(
+                "{} Open This Submodule",
+                Codicon::FolderOpen.glyph()
+            ))
+            .clicked()
+        {
+            let full = std::path::Path::new(&root)
+                .join(&sub.path)
+                .to_string_lossy()
+                .to_string();
+            action = Some(SidebarAction::OpenSubmodule(full));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(solid_button(
+                    format!("{} Delete This Submodule\u{2026}", Codicon::Trash.glyph()),
+                    Tone::Danger,
+                ))
+                .clicked()
+            {
+                action = Some(SidebarAction::DeleteSubmodulePrompt(sub.path.clone()));
+            }
+        });
+    });
+    if let Some(action) = action {
+        *run = Some(DialogRun::Sidebar(action));
+        *close = true;
+    }
+    ui.add_space(8.0);
+    if ui.button("Close").clicked() {
+        *close = true;
+    }
+}
+
+/// *Discard Submodule Changes*: what is read is said before the button.
+pub(super) fn render_discard_submodule(
+    ui: &mut egui::Ui,
+    form: &mut SubmoduleDiscardForm,
+    focus_now: bool,
+    run: &mut Option<DialogRun>,
+    close: &mut bool,
+) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    let path = form.path.clone();
+    if form.preview.is_none() {
+        form.preview = ui
+            .data_mut(|d| d.remove_temp::<PreviewAnswer>(preview_id(&path)))
+            .flatten();
+    }
+    let preview = match &form.preview {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!(
+                    "Reading what would be discarded in '{path}'\u{2026}"
+                ));
+            });
+            if safe_choice(ui, "Cancel", focus_now) {
+                *close = true;
+            }
+            return;
+        }
+        Some(Err(error)) => {
+            sentence(ui, error, danger());
+            if safe_choice(ui, "Close", focus_now) {
+                *close = true;
+            }
+            return;
+        }
+        Some(Ok(preview)) => preview.clone(),
+    };
+    if let Some(refusal) = &preview.refusal {
+        sentence(ui, refusal, warning());
+        ui.add_space(8.0);
+        if safe_choice(ui, "Close", focus_now) {
+            *close = true;
+        }
+        return;
+    }
+    if preview.is_empty() {
+        sentence(
+            ui,
+            format!(
+                "'{path}' is at the recorded commit with no uncommitted changes: nothing to discard."
+            ),
+            text_secondary(),
+        );
+        ui.add_space(8.0);
+        if safe_choice(ui, "Close", focus_now) {
+            *close = true;
+        }
+        return;
+    }
+    sentence(
+        ui,
+        format!("Put submodule '{path}' back as this repository records it?"),
+        text_bright(),
+    );
+    ui.add_space(6.0);
+    if !preview.changed.is_empty() {
+        sentence(
+            ui,
+            format!(
+                "{} changed file(s) go back to their committed version:",
+                preview.changed.len()
+            ),
+            text_primary(),
+        );
+        listed(ui, &preview.changed);
+    }
+    if !preview.untracked.is_empty() {
+        ui.add(crate::toggles::CheckBox::new(
+            &mut form.remove_untracked,
+            format!(
+                "Also delete its {} untracked file(s) and folder(s)",
+                preview.untracked.len()
+            ),
+        ));
+        listed(ui, &preview.untracked);
+    }
+    if preview.moves_head() {
+        let from = preview.head.as_deref().map(short_hash).unwrap_or("?");
+        let to = preview.target.as_deref().map(short_hash).unwrap_or("?");
+        sentence(
+            ui,
+            format!(
+                "Its HEAD goes from {from} back to {to}, the commit recorded here (git submodule update)."
+            ),
+            text_primary(),
+        );
+        if let Some(branch) = &preview.branch {
+            sentence(
+                ui,
+                format!(
+                    "Branch '{branch}' stays where it is, with its commits; the submodule is left on no branch."
+                ),
+                text_secondary(),
+            );
+        }
+        if preview.unreachable_commits > 0 {
+            sentence(
+                ui,
+                format!(
+                    "{} Its {} commit(s) on no branch are left behind: only its reflog will reach them.",
+                    Codicon::Warning.glyph(),
+                    preview.unreachable_commits
+                ),
+                warning(),
+            );
+        }
+    }
+    if !preview.changed.is_empty() || (form.remove_untracked && !preview.untracked.is_empty()) {
+        sentence(ui, discard_note(), text_muted());
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if safe_choice(ui, "Cancel", focus_now) {
+            *close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(solid_button("Discard Submodule Changes", Tone::Danger))
+                .clicked()
+            {
+                let remove_untracked = form.remove_untracked;
+                let path = path.clone();
+                *run = DialogRun::job(queue(
+                    format!("Discarding the changes of submodule '{path}'"),
+                    None,
+                    move |root| {
+                        ctrlgit_core::ops::discard_submodule_changes(root, &path, remove_untracked)
+                            .map(|_| format!("Submodule '{path}' is back at its recorded commit"))
+                            .map_err(|e| format!("Discard in submodule '{path}' failed: {e}"))
+                    },
+                ));
+                *close = true;
+            }
+        });
+    });
+}
+
+/// Where discarded files go, as the other discards say it.
+fn discard_note() -> String {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        format!(
+            "The files as they are now go to the {}, where you can restore them.",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        "This cannot be undone.".to_string()
+    }
+}
+
+/// *Delete Submodule*.
+pub(super) fn render_delete_submodule(
+    ui: &mut egui::Ui,
+    form: &mut SubmoduleDeleteForm,
+    focus_now: bool,
+    run: &mut Option<DialogRun>,
+    close: &mut bool,
+) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    sentence(
+        ui,
+        format!(
+            "Delete submodule '{}'? Its folder is deleted and it is taken out of .gitmodules; both changes are staged, to commit.",
+            form.path
+        ),
+        text_bright(),
+    );
+    if form.changes > 0 || form.untracked > 0 {
+        ui.add_space(4.0);
+        sentence(
+            ui,
+            format!(
+                "{} Its uncommitted work is lost: {} changed and {} untracked file(s).",
+                Codicon::Warning.glyph(),
+                form.changes,
+                form.untracked
+            ),
+            warning(),
+        );
+    }
+    ui.add_space(6.0);
+    sentence(
+        ui,
+        format!(
+            "Its clone in .git/modules/{} is kept, as git keeps it, so checking out an older commit brings the submodule back.",
+            form.name
+        ),
+        text_secondary(),
+    );
+    ui.add(crate::toggles::CheckBox::new(
+        &mut form.remove_clone,
+        "Also delete its clone (commits found only there are lost)",
+    ));
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if safe_choice(ui, "Cancel", focus_now) {
+            *close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(solid_button("Delete Submodule", Tone::Danger))
+                .clicked()
+            {
+                let (path, name, remove_clone) =
+                    (form.path.clone(), form.name.clone(), form.remove_clone);
+                *run = DialogRun::job(queue(
+                    format!("Deleting submodule '{path}'"),
+                    None,
+                    move |root| {
+                        ctrlgit_core::ops::delete_submodule(root, &path, &name, remove_clone)
+                            .map(|_| {
+                                format!("Deleted submodule '{path}': commit the change to share it")
+                            })
+                            .map_err(|e| format!("Could not delete submodule '{path}': {e}"))
+                    },
+                ));
+                *close = true;
+            }
+        });
+    });
+}
+
+/// *Remove Worktree*, with its branch and its remote branch when ticked.
+pub(super) fn render_remove_worktree(
+    ui: &mut egui::Ui,
+    form: &mut WorktreeRemoveForm,
+    focus_now: bool,
+    run: &mut Option<DialogRun>,
+    close: &mut bool,
+) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *close = true;
+    }
+    sentence(
+        ui,
+        format!(
+            "Remove the worktree at {}? Its folder is deleted.",
+            form.path
+        ),
+        text_bright(),
+    );
+    if form.locked {
+        ui.add_space(4.0);
+        sentence(
+            ui,
+            format!(
+                "{} It is locked: git refuses to remove it until it is unlocked (its menu, Unlock This Worktree).",
+                Codicon::Lock.glyph()
+            ),
+            warning(),
+        );
+    }
+    ui.add_space(6.0);
+    ui.add(crate::toggles::CheckBox::new(
+        &mut form.force,
+        "Remove it even with uncommitted or untracked files (--force): they are lost",
+    ));
+    if let Some(branch) = form.branch.clone() {
+        ui.add(crate::toggles::CheckBox::new(
+            &mut form.delete_branch,
+            format!("Also delete branch '{branch}' (only if merged, as git branch -d)"),
+        ));
+        if !form.delete_branch {
+            form.delete_remote = false;
+        }
+        if let Some((remote, remote_branch)) = form.upstream.clone() {
+            let upstream = format!("{remote}/{remote_branch}");
+            ui.add_enabled(
+                form.delete_branch,
+                crate::toggles::CheckBox::new(
+                    &mut form.delete_remote,
+                    format!("Also delete '{upstream}' on the remote, for everyone who fetches it"),
+                ),
+            );
+            if form.delete_remote {
+                sentence(
+                    ui,
+                    format!(
+                        "'{upstream}' is kept if its commits are on no other branch: deleting it would lose them."
+                    ),
+                    text_muted(),
+                );
+            }
+        }
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if safe_choice(ui, "Cancel", focus_now) {
+            *close = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if form.delete_remote {
+                "Remove Worktree and Branches"
+            } else if form.delete_branch {
+                "Remove Worktree and Branch"
+            } else {
+                "Remove Worktree"
+            };
+            if ui
+                // Not disabled when locked: the lock is as the last refresh saw it, and git
+                // refuses a locked worktree itself, saying why.
+                .add(solid_button(label, Tone::Danger))
+                .clicked()
+            {
+                let path = form.path.clone();
+                let force = form.force;
+                let branch = form.branch.clone().filter(|_| form.delete_branch);
+                let remote = form.upstream.clone().filter(|_| form.delete_remote);
+                *run = DialogRun::job(queue(
+                    format!("Removing worktree '{path}'"),
+                    None,
+                    move |root| {
+                        ctrlgit_core::ops::remove_worktree_and_branch(
+                            root,
+                            &path,
+                            force,
+                            branch.as_deref(),
+                            remote.as_ref().map(|(r, b)| (r.as_str(), b.as_str())),
+                        )
+                        .map_err(|e| e.to_string())
+                    },
+                ));
+                *close = true;
+            }
+        });
+    });
+}

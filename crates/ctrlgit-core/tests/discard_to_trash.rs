@@ -430,3 +430,50 @@ fn the_ignored_files_of_a_new_folder_stay_as_git_clean_leaves_them() {
     );
     assert!(repo.read("other-d3/node_modules/dep/i.js").is_some());
 }
+
+/// *Discard Submodule Changes*: the files changed inside the submodule go to the bin, and its
+/// untracked files only when they are deleted too.
+#[test]
+fn a_submodule_discard_bins_its_changed_files_and_the_untracked_ones_it_deletes() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let library = TestRepo::new();
+    library.write("lib-s1.txt", "committed\n");
+    git(library.path(), &["add", "-A"]);
+    git(library.path(), &["commit", "-qm", "lib"]);
+    let parent = TestRepo::new();
+    parent.write("root.txt", "root\n");
+    git(parent.path(), &["add", "-A"]);
+    git(parent.path(), &["commit", "-qm", "root"]);
+    git(
+        parent.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            library.root(),
+            "deps/lib",
+        ],
+    );
+    git(parent.path(), &["commit", "-qm", "add lib"]);
+    parent.write("deps/lib/lib-s1.txt", "edited s1\n");
+    parent.write("deps/lib/untracked-s2.txt", "untracked s2\n");
+
+    ctrlgit_core::ops::discard_submodule_changes(parent.root(), "deps/lib", false)
+        .expect("discard");
+    assert_eq!(
+        parent.read("deps/lib/lib-s1.txt").as_deref(),
+        Some("committed\n")
+    );
+    assert_eq!(in_the_bin("lib-s1.txt"), ["edited s1\n"]);
+    assert!(
+        in_the_bin("untracked-s2.txt").is_empty(),
+        "kept, so not binned"
+    );
+
+    ctrlgit_core::ops::discard_submodule_changes(parent.root(), "deps/lib", true)
+        .expect("discard untracked");
+    assert_eq!(parent.read("deps/lib/untracked-s2.txt"), None);
+    assert_eq!(in_the_bin("untracked-s2.txt"), ["untracked s2\n"]);
+}

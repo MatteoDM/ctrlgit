@@ -68,6 +68,14 @@ pub enum Codicon {
     Binary,
     Unfold,
     Swap,
+    /// A submodule: a repository stacked inside another.
+    Stack,
+    /// The main worktree.
+    House,
+    /// A linked worktree.
+    Tree,
+    /// The row's own menu (`⋮`).
+    DotsVertical,
 }
 
 /// The icons are glyphs of the Phosphor icon font (regular weight, MIT), bundled with the app:
@@ -167,6 +175,10 @@ impl Codicon {
             Codicon::Binary => '\u{EE60}',
             Codicon::Unfold => '\u{E140}',
             Codicon::Swap => '\u{E0A0}',
+            Codicon::Stack => '\u{E466}',
+            Codicon::House => '\u{E2C2}',
+            Codicon::Tree => '\u{E6DC}',
+            Codicon::DotsVertical => '\u{E208}',
         }
     }
 }
@@ -738,6 +750,10 @@ mod tests {
         Codicon::Binary,
         Codicon::Unfold,
         Codicon::Swap,
+        Codicon::Stack,
+        Codicon::House,
+        Codicon::Tree,
+        Codicon::DotsVertical,
     ];
 
     #[test]
@@ -750,7 +766,7 @@ mod tests {
         });
         output.textures_delta.clear();
 
-        assert_eq!(ALL_CODICONS.len(), 59);
+        assert_eq!(ALL_CODICONS.len(), 63);
         assert!(output.shapes.len() >= ALL_CODICONS.len());
     }
 

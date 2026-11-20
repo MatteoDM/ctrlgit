@@ -48,6 +48,14 @@ pub enum PickKind {
     PreviousCommitMessage,
     /// An author of the repository added as a co-author (*Add Co-Author…*).
     CoAuthor,
+    /// The submodule *Edit Submodule…* opens.
+    EditSubmodule,
+    /// The submodule whose changes are discarded.
+    DiscardSubmodule,
+    /// The submodule deleted.
+    DeleteSubmodule,
+    /// The linked worktree removed.
+    RemoveWorktree,
 }
 
 /// A row of the second step: what it shows and what it gives back.
@@ -75,6 +83,10 @@ pub struct PaletteContext {
     pub has_unstaged: bool,
     pub has_stashes: bool,
     pub has_submodules: bool,
+    /// A submodule has uncommitted changes or is not at its recorded commit.
+    pub changed_submodules: bool,
+    /// A linked worktree other than the one open, which can be removed.
+    pub removable_worktrees: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
     pub has_conflicts: bool,
@@ -236,6 +248,7 @@ pub enum PaletteCommand {
     OpenAccountsSettings,
     OpenSshSettings,
     OpenConfirmationsSettings,
+    OpenSubmodulesSettings,
     OpenThemeSettings,
     OpenAiSettings,
     OpenShortcuts,
@@ -251,7 +264,11 @@ pub enum PaletteCommand {
     AddSubmodule,
     SyncAllSubmodules,
     UpdateAllSubmodules,
+    EditSubmodule,
+    DiscardSubmoduleChanges,
+    DeleteSubmodule,
     AddWorktree,
+    RemoveWorktree,
     PruneWorktrees,
     OpenReflog,
     ApplyPatch,
@@ -422,6 +439,7 @@ impl PaletteCommand {
         PaletteCommand::OpenAccountsSettings,
         PaletteCommand::OpenSshSettings,
         PaletteCommand::OpenConfirmationsSettings,
+        PaletteCommand::OpenSubmodulesSettings,
         PaletteCommand::OpenThemeSettings,
         PaletteCommand::OpenAiSettings,
         PaletteCommand::ToggleAi,
@@ -451,8 +469,12 @@ impl PaletteCommand {
         PaletteCommand::AddRemote,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
+        PaletteCommand::RemoveWorktree,
         PaletteCommand::PruneWorktrees,
         PaletteCommand::AddSubmodule,
+        PaletteCommand::EditSubmodule,
+        PaletteCommand::DiscardSubmoduleChanges,
+        PaletteCommand::DeleteSubmodule,
         PaletteCommand::SyncAllSubmodules,
         PaletteCommand::UpdateAllSubmodules,
         PaletteCommand::ManageLocallyIgnored,
@@ -571,6 +593,9 @@ impl PaletteCommand {
             PaletteCommand::OpenConfirmationsSettings => {
                 "Preferences: Confirmations (Discard to the Recycle Bin)"
             }
+            PaletteCommand::OpenSubmodulesSettings => {
+                "Preferences: Submodules & Worktrees (Submodule Status)"
+            }
             PaletteCommand::OpenThemeSettings => "Preferences: Color Theme and Appearance",
             PaletteCommand::OpenAiSettings => "Preferences: AI Assistant",
             PaletteCommand::OpenShortcuts => "Preferences: Keyboard Shortcuts",
@@ -590,7 +615,11 @@ impl PaletteCommand {
             PaletteCommand::UpdateAllSubmodules => {
                 "Git: Update All Submodules (git submodule update --init --recursive)"
             }
+            PaletteCommand::EditSubmodule => "Git: Edit Submodule…",
+            PaletteCommand::DiscardSubmoduleChanges => "Git: Discard Submodule Changes…",
+            PaletteCommand::DeleteSubmodule => "Git: Delete Submodule…",
             PaletteCommand::AddWorktree => "Git: Add Worktree…",
+            PaletteCommand::RemoveWorktree => "Git: Remove Worktree…",
             PaletteCommand::PruneWorktrees => {
                 "Git: Prune Worktrees (forget worktrees whose folder was deleted)"
             }
@@ -737,6 +766,7 @@ impl PaletteCommand {
                 | OpenAccountsSettings
                 | OpenSshSettings
                 | OpenConfirmationsSettings
+                | OpenSubmodulesSettings
                 | OpenThemeSettings
                 | OpenAiSettings
                 | ToggleAi
@@ -896,7 +926,21 @@ impl PaletteCommand {
             CreatePullRequest if !c.forge_remote => {
                 Some("No GitHub, GitLab, Bitbucket or Azure DevOps remote")
             }
-            SyncAllSubmodules | UpdateAllSubmodules if !c.has_submodules => Some("No submodules"),
+            SyncAllSubmodules
+            | UpdateAllSubmodules
+            | EditSubmodule
+            | DeleteSubmodule
+            | DiscardSubmoduleChanges
+                if !c.has_submodules =>
+            {
+                Some("No submodules")
+            }
+            DiscardSubmoduleChanges if !c.changed_submodules => {
+                Some("Every submodule is at its recorded commit with no uncommitted changes")
+            }
+            RemoveWorktree if !c.removable_worktrees => {
+                Some("No linked worktree other than the one open")
+            }
             Redo if !c.redo_available => Some("Nothing to redo"),
             ClearPathFilter if !c.path_filter => Some("The graph is not filtered by a path"),
             UnmuteAllBranches if !c.anything_hidden => Some("Nothing is hidden in the graph"),
@@ -1014,7 +1058,7 @@ impl PaletteCommand {
             OpenSettings | OpenAiSettings | LfsOpenSettings | RerereToggle => Codicon::Settings,
             OpenIdentitySettings | OpenAccountsSettings => Codicon::Account,
             OpenSshSettings => Codicon::Lock,
-            OpenConfirmationsSettings => Codicon::Settings,
+            OpenConfirmationsSettings | OpenSubmodulesSettings => Codicon::Settings,
             OpenThemeSettings => Codicon::Eye,
             OpenShortcuts => Codicon::Keyboard,
             ClearPathFilter => Codicon::Filter,
@@ -1038,6 +1082,9 @@ impl PaletteCommand {
             EditFileShown | OpenFileShownInEditor => Codicon::Edit,
             OpenConflictInMergeTool => Codicon::GitMerge,
             AddSubmodule | AddWorktree | PruneWorktrees | ExportArchive => Codicon::Folder,
+            EditSubmodule => Codicon::Stack,
+            DiscardSubmoduleChanges => Codicon::Discard,
+            DeleteSubmodule | RemoveWorktree => Codicon::Trash,
             OpenReflog | FindLostCommits => Codicon::History,
             OpenCompare => Codicon::GitCompare,
             ApplyPatch => Codicon::DiffUnified,
@@ -1763,6 +1810,8 @@ mod tests {
             has_unstaged: true,
             has_stashes: true,
             has_submodules: true,
+            changed_submodules: true,
+            removable_worktrees: true,
             operation: Some("rebase".to_string()),
             has_conflicts: false,
             bisecting: false,

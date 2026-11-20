@@ -162,21 +162,37 @@ fn e2e_force_removing_a_worktree_asks_first() {
                 .is_some_and(|r| r.worktrees.len() == 2)
         });
         d.settle_until_still();
-        d.context_click_label("side-tree");
-        d.click_label("\u{E4E0} Force Remove Worktree");
+        let row = format!(
+            "Worktree detached at {}",
+            &d.app.repo_state.as_ref().unwrap().worktrees[1].hash[..7]
+        );
+        d.context_click_label(&row);
+        d.click_label("\u{E4A6} Remove This Worktree\u{2026}");
+        d.settle();
         assert!(matches!(
             d.app.prompt_modal,
-            Some(PromptModal::DestructiveConfirm {
-                action: DestructiveAction::ForceRemoveWorktree { .. }
-            })
+            Some(PromptModal::RemoveWorktree(_))
         ));
+        let force = "Remove it even with uncommitted or untracked files (--force): they are lost";
+        assert_eq!(d.toggled(force), Some(false), "never forced unless ticked");
         d.click_label("Cancel");
         d.settle();
         assert!(side.join("work.txt").exists());
 
-        d.context_click_label("side-tree");
-        d.click_label("\u{E4E0} Force Remove Worktree");
-        d.click_label("Force remove worktree");
+        // Without --force git refuses, and nothing is lost.
+        d.context_click_label(&row);
+        d.click_label("\u{E4A6} Remove This Worktree\u{2026}");
+        d.settle();
+        d.click_label("Remove Worktree");
+        d.run_until("git's refusal", |app| app.local_jobs_pending == 0);
+        d.settle();
+        assert!(side.join("work.txt").exists());
+
+        d.context_click_label(&row);
+        d.click_label("\u{E4A6} Remove This Worktree\u{2026}");
+        d.settle();
+        d.click_label(force);
+        d.click_label("Remove Worktree");
         d.run_until("the worktree to be removed", |app| {
             app.local_jobs_pending == 0
                 && app
@@ -1372,7 +1388,7 @@ fn e2e_submodule_add_deinit_and_sync() {
         d.settle();
 
         assert!(d.has("SUBMODULES"), "expected SUBMODULES header");
-        assert!(d.has("child"), "expected child submodule in list");
+        assert!(d.has("deps/child"), "expected child submodule in list");
         assert!(d.has("Sync all"), "expected Sync all quick button");
         assert!(d.has("Update all"), "expected Update all quick button");
 
@@ -2326,14 +2342,20 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
                     .is_some_and(|r| r.worktrees.len() == 2)
             });
             let ctx = d.ctx.clone();
-            let remove = |d: &mut Driver| {
+            let ask = |d: &mut Driver| {
                 d.app.handle_sidebar_action(
                     &ctx,
-                    SidebarAction::RemoveWorktree {
+                    SidebarAction::RemoveWorktreePrompt {
                         path: side_path.clone(),
-                        force: false,
+                        delete_branch: false,
+                        delete_remote: false,
                     },
                 );
+                d.settle();
+            };
+            let remove = |d: &mut Driver| {
+                ask(d);
+                d.click_label("Remove Worktree");
                 d.run_until("the removal to end", |app| app.local_jobs_pending == 0);
             };
 
@@ -2366,7 +2388,25 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
                 status_text(&d.app)
             );
 
-            remove(&mut d);
+            // Locked: the dialog says so, and git refuses.
+            d.run_until("the lock in the list", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.worktrees.iter().any(|w| w.locked.is_some()))
+            });
+            ask(&mut d);
+            assert!(
+                d.has_text_starting_with(&format!("{} It is locked", Codicon::Lock.glyph())),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Remove Worktree");
+            d.run_until("git's refusal", |app| app.local_jobs_pending == 0);
+            assert!(
+                is_failure_status(&status_text(&d.app)),
+                "{}",
+                status_text(&d.app)
+            );
             assert!(side.exists(), "a locked worktree is not removed");
 
             d.app

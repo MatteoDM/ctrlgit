@@ -444,6 +444,11 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
             fs::write(child.join("lib.txt"), "lib\n").unwrap();
             git(&child, &["add", "lib.txt"]);
             git(&child, &["commit", "-qm", "child"]);
+            let first = git_stdout(&child, &["rev-parse", "HEAD"])
+                .trim()
+                .to_string();
+            fs::write(child.join("lib.txt"), "lib 2\n").unwrap();
+            git(&child, &["commit", "-qam", "child 2"]);
 
             let repo = fixture_repo(area);
             git(&repo, &["config", "protocol.file.allow", "always"]);
@@ -454,6 +459,11 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                 Some("main"),
             )
             .expect("add submodule");
+            // Recorded one commit behind what is checked out: the row has its `1↑` badge.
+            git(&repo.join("deps/child"), &["checkout", "-q", &first]);
+            git(&repo, &["add", "deps/child"]);
+            git(&repo, &["commit", "-qm", "child at its first commit"]);
+            git(&repo.join("deps/child"), &["checkout", "-q", "main"]);
 
             for width in [160.0, 240.0] {
                 let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = width);
@@ -494,7 +504,7 @@ fn e2e_pull_request_more_row_keeps_submodule_badges_inside_the_sidebar() {
                 let badges: Vec<&TextHit> = d
                     .texts
                     .iter()
-                    .filter(|hit| matches!(hit.text.as_str(), "synced" | "\u{E182}"))
+                    .filter(|hit| hit.text == "1\u{2191}")
                     .collect();
                 assert_eq!(
                     badges.len(),

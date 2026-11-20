@@ -267,3 +267,96 @@ pub fn worktree_prune(root: &str) -> AppResult<()> {
     git_exec(root, &["worktree", "prune"])?;
     Ok(())
 }
+
+/// Removes the linked worktree at `path` (`git worktree remove [--force]`), then the branch it
+/// had checked out with `git branch -d`, which keeps a branch not merged, and then that
+/// branch on its remote, `upstream` = `(remote, branch)` (`git push <remote> --delete
+/// <branch>`), once the local one is gone. Each step
+/// runs only after the one before it succeeded, and the error says what was done already.
+/// Returns the sentence of what was done.
+pub fn remove_worktree_and_branch(
+    root: &str,
+    path: &str,
+    force: bool,
+    branch: Option<&str>,
+    upstream: Option<(&str, &str)>,
+) -> AppResult<String> {
+    if let Some((remote, remote_branch)) = upstream {
+        not_an_option(remote, "remote")?;
+        not_an_option(remote_branch, "remote branch")?;
+    }
+    let remote_branch = upstream.map(|(remote, branch)| format!("{remote}/{branch}"));
+    // Read before anything goes: once the local branch is deleted its tip has no name.
+    let only_there = match (branch, &remote_branch) {
+        (Some(branch), Some(remote_branch)) => {
+            commits_only_on(root, branch, remote_branch).unwrap_or(true)
+        }
+        _ => false,
+    };
+    worktree_remove(root, path, force)
+        .map_err(|e| AppError::General(format!("Could not remove worktree '{path}': {e}")))?;
+    let Some(branch) = branch else {
+        return Ok(format!("Removed worktree '{path}'"));
+    };
+    if let Err(e) = delete_branch(root, branch, false) {
+        return Err(AppError::General(format!(
+            "Could not delete branch '{branch}' (worktree '{path}' was removed): {e}"
+        )));
+    }
+    let (Some(remote_branch), Some((remote, branch_there))) = (remote_branch, upstream) else {
+        return Ok(format!(
+            "Removed worktree '{path}' and deleted branch '{branch}'"
+        ));
+    };
+    if only_there {
+        return Err(AppError::General(format!(
+            "Could not delete '{remote_branch}' on the remote: its commits are on no other branch, and deleting it would lose them (worktree '{path}' and branch '{branch}' were removed)"
+        )));
+    }
+    if let Err(e) = git_exec(root, &["push", remote, "--delete", branch_there]) {
+        return Err(AppError::General(format!(
+            "Could not delete '{remote_branch}' on the remote (worktree '{path}' and branch '{branch}' were removed): {e}"
+        )));
+    }
+    Ok(format!(
+        "Removed worktree '{path}' and deleted branch '{branch}' and '{remote_branch}'"
+    ))
+}
+
+/// Whether the tip of `branch` is in no branch, remote branch or tag but `branch` itself and
+/// `remote_branch` (`origin/topic`): `git branch -d` deletes a branch merged into its upstream
+/// only, so deleting that upstream too would leave its commits to the reflog.
+fn commits_only_on(root: &str, branch: &str, remote_branch: &str) -> AppResult<bool> {
+    not_an_option(branch, "branch name")?;
+    let tip = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )?;
+    let tip = tip.trim();
+    let holders = git_exec(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            tip,
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+    )?;
+    let own = [
+        format!("refs/heads/{branch}"),
+        format!("refs/remotes/{remote_branch}"),
+    ];
+    Ok(!holders
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.ends_with("/HEAD"))
+        .any(|name| !own.iter().any(|own| own == name)))
+}

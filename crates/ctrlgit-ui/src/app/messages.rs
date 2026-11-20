@@ -107,6 +107,10 @@ impl CtrlGitApp {
             refresh_interval = refresh_interval.max(UNFOCUSED_REFRESH_INTERVAL);
         }
         let elapsed = now.duration_since(self.last_periodic_refresh);
+        if regained_focus {
+            // The submodules were probably edited in another window: read them now.
+            self.read_submodules_next = true;
+        }
         if regained_focus || elapsed >= refresh_interval {
             self.last_periodic_refresh = now;
             if !self.is_refreshing {

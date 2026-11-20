@@ -593,6 +593,14 @@ pub struct AppConfig {
     )]
     pub submodules_show_status_badges: bool,
 
+    /// How often an idle refresh reads the submodules' own working trees for uncommitted
+    /// changes, in seconds (5 to 3600).
+    #[serde(
+        rename = "ctrlgit.submodules.statusIntervalSeconds",
+        default = "default_submodules_status_interval_seconds"
+    )]
+    pub submodules_status_interval_seconds: u32,
+
     #[serde(rename = "ctrlgit.clone.recurseSubmodules", default = "default_true")]
     pub clone_recurse_submodules: bool,
 
@@ -1172,6 +1180,11 @@ impl AppConfig {
                 self.repository_refresh_interval_seconds.clamp(1, 3600);
             repaired = true;
         }
+        if !(5..=3600).contains(&self.submodules_status_interval_seconds) {
+            self.submodules_status_interval_seconds =
+                self.submodules_status_interval_seconds.clamp(5, 3600);
+            repaired = true;
+        }
         if self.auto_fetch_interval_minutes > 1440 {
             self.auto_fetch_interval_minutes = 1440;
             repaired = true;
@@ -1397,6 +1410,9 @@ fn default_load_commits() -> u32 {
 fn default_repository_refresh_interval_seconds() -> u32 {
     5
 }
+fn default_submodules_status_interval_seconds() -> u32 {
+    30
+}
 fn default_toolbar_fetch_action() -> String {
     "fetchAll".to_string()
 }
@@ -1538,6 +1554,7 @@ impl Default for AppConfig {
             speedup_note_dismissed: Vec::new(),
             submodules_recurse: default_true(),
             submodules_show_status_badges: default_true(),
+            submodules_status_interval_seconds: default_submodules_status_interval_seconds(),
             clone_recurse_submodules: default_true(),
             clone_default_folder: String::new(),
             editor_command: default_editor_command(),
@@ -2177,6 +2194,18 @@ mod tests {
             saved.contains(r#""ctrlgit.ui.materialFileIcons":false"#),
             "{saved}"
         );
+    }
+
+    #[test]
+    fn older_config_files_read_the_submodules_every_30_seconds_and_a_hand_edit_is_bounded() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
+        assert_eq!(config.submodules_status_interval_seconds, 30);
+        assert_eq!(AppConfig::default().submodules_status_interval_seconds, 30);
+        let mut fast: AppConfig =
+            serde_json::from_str(r#"{"ctrlgit.submodules.statusIntervalSeconds":0}"#).unwrap();
+        assert!(fast.sanitize());
+        assert_eq!(fast.submodules_status_interval_seconds, 5);
     }
 
     #[test]

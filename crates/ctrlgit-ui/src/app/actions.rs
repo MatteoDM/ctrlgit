@@ -4,8 +4,8 @@
 use super::*;
 
 impl CtrlGitApp {
-    /// Runs a sidebar action as a click in the sidebar would, for tests that skip its menus.
-    #[cfg(test)]
+    /// Runs a sidebar action as a click in the sidebar would: from a dialog that offers what a
+    /// menu does (*Edit Submodule*), and for tests that skip the menus.
     pub(crate) fn handle_sidebar_action(&mut self, ctx: &egui::Context, action: SidebarAction) {
         let mut next_open_repo = None;
         self.dispatch_sidebar_action(ctx, action, &mut next_open_repo);
@@ -260,10 +260,10 @@ impl CtrlGitApp {
                 });
             }
             SidebarAction::UpdateSubmodule { path, recursive } => {
-                self.queue_local_job("Updating submodule", None, move |root| {
-                    update_submodules(root, Some(&[path]), recursive)
-                        .map(|_| "Updated submodule".to_string())
-                        .map_err(|e| format!("Submodule update failed: {e}"))
+                self.queue_local_job(&format!("Updating submodule '{path}'"), None, move |root| {
+                    update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
+                        .map(|_| format!("Submodule '{path}' is at its recorded commit"))
+                        .map_err(|e| format!("Update of submodule '{path}' failed: {e}"))
                 });
             }
             SidebarAction::AddSubmodulePrompt => {
@@ -297,6 +297,23 @@ impl CtrlGitApp {
                         .map(|_| "Updated all submodules (recursive)".to_string())
                         .map_err(|e| format!("Submodule update failed: {e}"))
                 });
+            }
+            SidebarAction::EditSubmodule(path) => self.open_edit_submodule(&path),
+            SidebarAction::DiscardSubmodulePrompt(path) => self.open_discard_submodule(&path),
+            SidebarAction::DeleteSubmodulePrompt(path) => self.open_delete_submodule(&path),
+            SidebarAction::UpdateSubmoduleFromRemote(path) => {
+                let recursive = self.config.submodules_recurse;
+                self.queue_local_job(
+                    &format!("Updating submodule '{path}' from its remote branch"),
+                    None,
+                    move |root| {
+                        ctrlgit_core::ops::update_submodule_from_remote(root, &path, recursive)
+                            .map(|_| {
+                                format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it")
+                            })
+                            .map_err(|e| format!("Submodule update from its remote failed: {e}"))
+                    },
+                );
             }
             SidebarAction::DeinitSubmodulePrompt(path) => {
                 self.prompt_modal =
@@ -455,17 +472,23 @@ impl CtrlGitApp {
             SidebarAction::OpenWorktree(path) => {
                 *next_open_repo = Some(path);
             }
-            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
-            SidebarAction::RemoveWorktree { path, force: true } => {
-                self.request_destructive(DestructiveAction::ForceRemoveWorktree { path });
+            SidebarAction::OpenWorktreeHere(path) => self.open_repository_here(path),
+            SidebarAction::OpenWorktreeInBackground(path) => {
+                self.open_repository_in_background(path)
             }
-            SidebarAction::RemoveWorktree { path, force } => {
-                self.queue_local_job("Removing worktree", None, move |root| {
-                    worktree_remove(root, &path, force)
-                        .map(|_| format!("Removed worktree '{path}'"))
-                        .map_err(|e| format!("Error removing worktree: {e}"))
+            SidebarAction::RemoveWorktreePrompt {
+                path,
+                delete_branch,
+                delete_remote,
+            } => self.open_remove_worktree(&path, delete_branch, delete_remote),
+            SidebarAction::PruneWorktrees => {
+                self.queue_local_job("Pruning worktrees", None, move |root| {
+                    worktree_prune(root)
+                        .map(|_| "Pruned the worktrees whose folder is gone".to_string())
+                        .map_err(|e| format!("Prune failed: {e}"))
                 });
             }
+            SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
             SidebarAction::LockWorktreePrompt(path) => {
                 self.prompt_modal = Some(PromptModal::LockWorktree {
                     path,
@@ -799,6 +822,16 @@ impl CtrlGitApp {
                 .is_some_and(|r| !r.working.unstaged.is_empty() || !r.working.conflicts.is_empty()),
             has_stashes: repo.is_some_and(|r| !r.stashes.is_empty()),
             has_submodules: repo.is_some_and(|r| !r.submodules.is_empty()),
+            changed_submodules: repo.is_some_and(|r| {
+                r.submodules
+                    .iter()
+                    .any(|s| s.initialized && (s.is_dirty() || s.is_moved()))
+            }),
+            removable_worktrees: repo.is_some_and(|r| {
+                r.worktrees
+                    .iter()
+                    .any(|w| !w.main && !w.current && !w.prunable)
+            }),
             operation: repo.and_then(|r| r.operation.clone()),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
@@ -1034,6 +1067,10 @@ impl CtrlGitApp {
             PickKind::PreviewConflicts => self.open_conflict_preview(value),
             PickKind::PreviousCommitMessage => self.use_previous_message(&value),
             PickKind::CoAuthor => self.add_coauthor(&value),
+            PickKind::EditSubmodule => self.open_edit_submodule(&value),
+            PickKind::DiscardSubmodule => self.open_discard_submodule(&value),
+            PickKind::DeleteSubmodule => self.open_delete_submodule(&value),
+            PickKind::RemoveWorktree => self.open_remove_worktree(&value, false, false),
         }
     }
 
@@ -1311,6 +1348,9 @@ impl CtrlGitApp {
             PaletteCommand::OpenConfirmationsSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::Confirmations)
             }
+            PaletteCommand::OpenSubmodulesSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::SubmodulesWorktrees)
+            }
             PaletteCommand::OpenThemeSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::Appearance)
             }
@@ -1545,6 +1585,18 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Submodule update failed: {e}"))
                 });
             }
+            PaletteCommand::EditSubmodule => {
+                self.open_submodule_pick(PickKind::EditSubmodule, "Edit submodule", false)
+            }
+            PaletteCommand::DiscardSubmoduleChanges => self.open_submodule_pick(
+                PickKind::DiscardSubmodule,
+                "Discard the changes of submodule",
+                true,
+            ),
+            PaletteCommand::DeleteSubmodule => {
+                self.open_submodule_pick(PickKind::DeleteSubmodule, "Delete submodule", false)
+            }
+            PaletteCommand::RemoveWorktree => self.open_worktree_pick(),
             PaletteCommand::PruneWorktrees => {
                 self.queue_local_job("Pruning worktrees", None, |root| {
                     worktree_prune(root)

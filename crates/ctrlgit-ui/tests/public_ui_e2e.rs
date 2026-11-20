@@ -480,8 +480,8 @@ fn app_panels_settings_and_modals_render_headlessly() {
 fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
     for (conflicted, ahead, behind, expected) in [
         (true, Some(0), Some(0), "\u{E4E0} conflict"),
-        (false, Some(2), Some(0), "↑2"),
-        (false, Some(0), Some(2), "↓2"),
+        (false, Some(2), Some(0), "2↑"),
+        (false, Some(0), Some(2), "2↓"),
     ] {
         let ctx = Context::default();
         let repo = RepoState {
@@ -500,8 +500,10 @@ fn submodule_sidebar_badges_show_conflicts_and_commit_direction() {
                 ahead,
                 behind,
                 changes: Some(0),
+                untracked: Some(0),
+                initialized: true,
                 conflicted,
-                operation: None,
+                ..Default::default()
             }],
             ..Default::default()
         };
