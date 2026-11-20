@@ -47,15 +47,20 @@ pub fn stash_push_with_options(
     }
 
     let previous_stash = latest_stash(root)?;
-    git_exec(root, &args).map_err(|error| {
-        needs_newer_git(
+    if let Err(error) = git_exec(root, &args) {
+        // Saved, then the files could not be cleaned (one in use by another program): said, so
+        // that trying again does not stash the changes twice.
+        if latest_stash(root).is_ok_and(|now| now.trim() != previous_stash.trim()) {
+            return Err(stash_saved_but_not_cleaned(&git_message(&error)));
+        }
+        return Err(needs_newer_git(
             root,
             error,
             "staged",
             "2.35",
             "Stashing only the staged changes",
-        )
-    })?;
+        ));
+    }
     let current_stash = latest_stash(root)?;
     if current_stash.trim() == previous_stash.trim() {
         return Err(AppError::GitError(

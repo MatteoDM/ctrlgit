@@ -21,26 +21,70 @@ fn reference_exists(root: &str, name: &str) -> bool {
 /// `checkout feat` does: created tracking it when missing. An existing local branch is
 /// fast-forwarded only when it tracks that remote branch and has no commits of its own; when it
 /// has diverged, or tracks another remote, it is left where it is and the line says so.
+///
+/// A checkout git did only in part, HEAD moved but a file it could not replace (in use by
+/// another program), is an error that names the files ([`checkout_step`]).
 pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     not_an_option(ref_name, "reference")?;
-    let is_remote_ref = !reference_exists(root, &format!("refs/heads/{ref_name}"))
-        && reference_exists(root, &format!("refs/remotes/{ref_name}"));
+    let is_local_branch = reference_exists(root, &format!("refs/heads/{ref_name}"));
+    let is_remote_ref =
+        !is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}"));
+    fn switched_to(name: &str) -> impl FnOnce() -> String + '_ {
+        move || format!("Switched to '{name}'")
+    }
     if !is_remote_ref {
-        git_exec(root, &["checkout", ref_name])?;
+        let whose = if is_local_branch {
+            "branch's"
+        } else {
+            "commit's"
+        };
+        checkout_step(
+            root,
+            &["checkout", ref_name],
+            &[],
+            switched_to(ref_name),
+            whose,
+            None,
+        )?;
         return Ok(format!("Checked out '{ref_name}'"));
     }
 
     let branch_name = local_name_of_remote_branch(ref_name);
     if !reference_exists(root, &format!("refs/heads/{branch_name}")) {
-        if git_exec(root, &["checkout", "-b", branch_name, "--track", ref_name]).is_ok() {
-            return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'"));
+        match checkout_step(
+            root,
+            &["checkout", "-b", branch_name, "--track", ref_name],
+            &[],
+            switched_to(branch_name),
+            "branch's",
+            None,
+        ) {
+            Ok(_) => return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'")),
+            // Created and checked out: only the files are missing.
+            Err(partly @ AppError::PartlyDone(_)) => return Err(partly),
+            Err(_) => {}
         }
         // A remote-tracking ref whose remote is not configured cannot be tracked.
-        git_exec(root, &["checkout", "-b", branch_name, ref_name])?;
+        checkout_step(
+            root,
+            &["checkout", "-b", branch_name, ref_name],
+            &[],
+            switched_to(branch_name),
+            "branch's",
+            None,
+        )?;
         return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
     }
 
-    git_exec(root, &["checkout", branch_name])?;
+    // Not fast-forwarded over files left behind: the merge would carry them as changes.
+    checkout_step(
+        root,
+        &["checkout", branch_name],
+        &[],
+        switched_to(branch_name),
+        "branch's",
+        None,
+    )?;
     let counts = git_exec(
         root,
         &[
@@ -120,7 +164,16 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
     super::undo::refuse_during_operation(root, "resetting a branch")?;
     let current = git_exec(root, &["branch", "--show-current"])?;
     if current.trim() != branch {
-        git_exec(root, &["checkout", branch])?;
+        // `reset --keep` would keep the files left behind as changes: stop before it.
+        let not_reset = format!("'{branch}' was not reset to '{remote_branch}'.");
+        checkout_step(
+            root,
+            &["checkout", branch],
+            &[],
+            || format!("Switched to '{branch}'"),
+            "branch's",
+            Some(&not_reset),
+        )?;
     }
     let dropped = git_exec(
         root,
@@ -186,7 +239,14 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
     not_an_option(name, "branch name")?;
     not_an_option(at, "revision")?;
     if checkout_after {
-        git_exec(root, &["checkout", "-b", name, at])?;
+        checkout_step(
+            root,
+            &["checkout", "-b", name, at],
+            &[],
+            || format!("Created '{name}' and switched to it"),
+            "branch's",
+            None,
+        )?;
     } else {
         git_exec(root, &["branch", name, at])?;
     }
@@ -231,11 +291,22 @@ pub fn checkout_with_autostash<T>(
     };
     let before = stash_tip();
     let message = format!("CtrlGit autostash before checking out '{target}'");
-    git_exec(
+    if let Err(e) = git_exec(
         root,
         &["stash", "push", "--include-untracked", "-m", &message],
-    )
-    .map_err(|e| AppError::General(format!("{refused}\nStashing the changes failed: {e}")))?;
+    ) {
+        // Saved, but the files could not be cleaned: the changes are in both places, and
+        // applying the stash now would collide with them.
+        if stash_tip() != before {
+            return Err(AppError::PartlyDone(format!(
+                "{} It is the stash '{message}'; '{target}' was not checked out.",
+                stash_saved_but_not_cleaned(&git_message(&e))
+            )));
+        }
+        return Err(AppError::General(format!(
+            "{refused}\nStashing the changes failed: {e}"
+        )));
+    }
     if stash_tip() == before {
         // Nothing was stashed: popping now would apply a stash of the user's.
         return Err(refused);
@@ -257,6 +328,16 @@ pub fn checkout_with_autostash<T>(
                 ),
             };
             Ok((done, Some(note)))
+        }
+        // Switched, with files left behind: the changes come back as after a checkout.
+        Err(AppError::PartlyDone(left)) => {
+            let note = match pop_autostash(root) {
+                Ok(()) => "Your uncommitted changes were stashed and applied again.".to_string(),
+                Err(e) => format!(
+                    "Your uncommitted changes could not be applied again and are kept in the stash '{message}': {e}"
+                ),
+            };
+            Err(AppError::PartlyDone(format!("{left} {note}")))
         }
         Err(error) => Err(match pop_autostash(root) {
             Ok(()) => error,

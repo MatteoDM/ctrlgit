@@ -1,0 +1,357 @@
+//! Actions git does only in part when it cannot replace a file: on Windows, a file another
+//! program holds open without sharing its deletion (Excel, Visual Studio, an antivirus reading
+//! it). Git for Windows asks "Should I try again?" only with a terminal, which CtrlGit's git
+//! never has, so git goes on as git on Linux does with a read-only folder.
+//!
+//! - A checkout (`git checkout`, `git switch`, `git bisect`) exits 0 with HEAD moved and the
+//!   file as it was: the list of changes then shows a modification that undoes the branch, and
+//!   *Stage all* plus a commit would revert it. Every checkout CtrlGit runs goes through
+//!   [`checkout_step`], which turns that into an error naming the files.
+//! - `git stash push` saves the stash, then fails to clean the files: the error must say the
+//!   stash was saved, or trying again makes a second one ([`stash_saved_but_not_cleaned`]).
+//! - `git submodule update` checks each submodule out the same way, and exits 0 too: every
+//!   update CtrlGit runs goes through [`submodule_update_step`]. A checkout with
+//!   `submodule.recurse` set leaves the submodule where it was and says
+//!   `Submodule '<path>' could not be updated.`: the submodule is the file named.
+//!
+//! git's messages are in English for CtrlGit (`git::exec::english_messages`), so they can be
+//! read: `unable to unlink old '<path>'`, `unable to unlink '<path>'` (a file the checkout
+//! deletes), `unable to create file <path>`, `unable to write file <path>`, `failed to remove
+//! <path>`.
+
+use super::*;
+
+/// The files git said it could not create, replace or delete, in the order it named them,
+/// each once. Paths are relative to the top of the working tree, as git prints them; what git
+/// could not remove inside its own directory (a lock, a temporary file) is not a file of the
+/// working tree and is left out. A submodule a recursive checkout could not update stands for
+/// the files inside it, which git names just before it, relative to the submodule.
+pub fn files_git_could_not_update(stderr: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    // Where the files named since git's last other line start.
+    let mut run_start = 0;
+    for line in stderr.lines() {
+        let line = line.trim();
+        let Some(message) = line
+            .strip_prefix("error: ")
+            .or_else(|| line.strip_prefix("warning: "))
+        else {
+            run_start = files.len();
+            continue;
+        };
+        if let Some(submodule) = message
+            .strip_prefix("Submodule '")
+            .and_then(|rest| rest.strip_suffix("' could not be updated."))
+        {
+            files.truncate(run_start);
+            if !files.iter().any(|known| known == submodule) {
+                files.push(submodule.to_string());
+            }
+            run_start = files.len();
+            continue;
+        }
+        let path = if let Some(rest) = message.strip_prefix("unable to unlink old ") {
+            quoted(rest)
+        } else if let Some(rest) = message.strip_prefix("unable to unlink ") {
+            quoted(rest)
+        } else if let Some(rest) = message
+            .strip_prefix("unable to create file ")
+            .or_else(|| message.strip_prefix("unable to write file "))
+            .or_else(|| message.strip_prefix("failed to remove "))
+        {
+            quoted(rest).or_else(|| Some(without_reason(rest)))
+        } else {
+            None
+        };
+        let Some(path) = path.filter(|path| !path.is_empty()) else {
+            run_start = files.len();
+            continue;
+        };
+        let in_git_dir = Path::new(path).is_absolute()
+            || path == ".git"
+            || path.starts_with(".git/")
+            || path.contains("/.git/");
+        if !in_git_dir && !files.iter().any(|known| known == path) {
+            files.push(path.to_string());
+        }
+    }
+    files
+}
+
+/// `'<path>'` at the start of `text`, followed by nothing or by `: <reason>`.
+fn quoted(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('\'')?;
+    match rest.rfind("':") {
+        Some(end) => Some(&rest[..end]),
+        None => rest.strip_suffix('\''),
+    }
+}
+
+/// `<path>: <reason>` without the reason git adds from the system's error (`Permission denied`,
+/// `Filename too long`), which never has `: ` in it.
+fn without_reason(text: &str) -> &str {
+    text.rsplit_once(": ").map_or(text, |(path, _)| path)
+}
+
+/// The files of `stderr`, quoted and joined for a sentence: `'a'`, `'a' and 'b'`, `'a', 'b' and
+/// 'c'`, `'a', 'b', 'c' and 2 more files`.
+fn named(files: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let quoted: Vec<String> = files.iter().map(|file| format!("'{file}'")).collect();
+    match quoted.len() {
+        0 => String::new(),
+        1 => quoted[0].clone(),
+        n if n <= SHOWN => format!("{} and {}", quoted[..n - 1].join(", "), quoted[n - 1]),
+        n => format!(
+            "{} and {} more files",
+            quoted[..SHOWN].join(", "),
+            n - SHOWN
+        ),
+    }
+}
+
+/// What a checkout that moved HEAD but left `files` behind says: `done` is what git did
+/// (`Switched to 'other'`), `whose` the version Discard brings back (`branch's`, `commit's`),
+/// `after` what CtrlGit did not do because of it, if anything.
+pub(crate) fn not_updated(
+    done: &str,
+    files: &[String],
+    whose: &str,
+    after: Option<&str>,
+) -> AppError {
+    left_behind(
+        done,
+        files,
+        "",
+        |_| "use Discard on".to_string(),
+        whose,
+        after,
+    )
+}
+
+/// [`not_updated`]'s message, with `place` after the files (` in submodule 'sub'`) and `how`
+/// the way to Discard (given "it" or "them").
+fn left_behind(
+    done: &str,
+    files: &[String],
+    place: &str,
+    how: impl FnOnce(&str) -> String,
+    whose: &str,
+    after: Option<&str>,
+) -> AppError {
+    let one = files.len() == 1;
+    let (them, those) = if one {
+        ("it", "that file")
+    } else {
+        ("them", "those files")
+    };
+    let mut message = format!(
+        "{done}, but {}{place} could not be updated: another program may have {them} open. Close {them}, then {} {those} to bring the {whose} version.",
+        named(files),
+        how(them)
+    );
+    if let Some(after) = after {
+        message.push(' ');
+        message.push_str(after);
+    }
+    AppError::PartlyDone(message)
+}
+
+/// The text both kinds of message have, which says a status line is about an action git did
+/// only in part: [`is_partly_done`].
+const CHECKOUT_LEFT_FILES: &str = " could not be updated: another program may have ";
+const STASH_SAVED: &str = "The stash was saved, but git could not clean ";
+
+/// Whether `message` (an error turned into text, maybe after a prefix) says git did an action
+/// only in part (a checkout that left files behind, a stash that could not clean them): it is
+/// shown as it is, never as "<action> failed: …", and a checkout's follow-up still runs.
+pub fn is_partly_done(message: &str) -> bool {
+    message.contains(CHECKOUT_LEFT_FILES) || message.contains(STASH_SAVED)
+}
+
+/// Runs a git command that checks out a commit (`checkout`, `switch`, `bisect`) and returns its
+/// output. When git exits 0 but could not update some files, it is an error that names them
+/// ([`AppError::PartlyDone`]): `done` says what git did, read only then (`Switched to 'other'`),
+/// and `whose` the version that Discard brings back. `after` is added to the message: what the
+/// caller will not do now.
+pub(crate) fn checkout_step(
+    root: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    done: impl FnOnce() -> String,
+    whose: &str,
+    after: Option<&str>,
+) -> AppResult<String> {
+    let (stdout, stderr) = crate::git::exec::git_exec_env_with_stderr(root, args, envs)?;
+    let files = files_git_could_not_update(&stderr);
+    if files.is_empty() {
+        Ok(stdout)
+    } else {
+        Err(not_updated(&done(), &files, whose, after))
+    }
+}
+
+/// Runs a `git submodule update` and returns its output. It checks each submodule out as
+/// [`checkout_step`] does, and exits 0 when it could not update some files in them: an error
+/// that names them and, when git updated one submodule only, that submodule (`git submodule
+/// update` prints `Submodule path '<path>': checked out '<commit>'` for each, on stdout; the
+/// files are on stderr, which does not say whose they are). `after` is added to the message.
+pub(crate) fn submodule_update_step(
+    root: &str,
+    args: &[&str],
+    after: Option<&str>,
+) -> AppResult<String> {
+    let (stdout, stderr) = crate::git::exec::git_exec_env_with_stderr(root, args, &[])?;
+    let files = files_git_could_not_update(&stderr);
+    if files.is_empty() {
+        return Ok(stdout);
+    }
+    let mut updated: Vec<&str> = Vec::new();
+    for line in stdout.lines() {
+        let Some((path, _)) = line
+            .trim()
+            .strip_prefix("Submodule path '")
+            .and_then(|rest| rest.split_once("': "))
+        else {
+            continue;
+        };
+        if !updated.contains(&path) {
+            updated.push(path);
+        }
+    }
+    Err(match updated.as_slice() {
+        [submodule] => left_behind(
+            &format!("Checked out submodule '{submodule}'"),
+            &files,
+            " in it",
+            |_| format!("open submodule '{submodule}' and use Discard on"),
+            "commit's",
+            after,
+        ),
+        _ => left_behind(
+            "Checked out the submodules",
+            &files,
+            " in one of them",
+            |them| format!("open the submodule that lists {them} as changed and use Discard on"),
+            "commit's",
+            after,
+        ),
+    })
+}
+
+/// What git wrote for a command that failed, without the "Git error: " of [`AppError`]'s text.
+pub(crate) fn git_message(error: &AppError) -> String {
+    match error {
+        AppError::GitError(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// What a `git stash push` that failed says when it saved the stash all the same: git could not
+/// clean the files (`error`, git's message), so the changes are both in the stash and in the
+/// files, and trying again would stash them twice.
+pub(crate) fn stash_saved_but_not_cleaned(error: &str) -> AppError {
+    let files = files_git_could_not_update(error);
+    let what = if files.is_empty() {
+        let reason = error
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("git gave no reason");
+        format!("the working tree ({reason})")
+    } else {
+        format!("{} (in use by another program)", named(&files))
+    };
+    AppError::PartlyDone(format!(
+        "{STASH_SAVED}{what}: your changes are both in the stash and in the files."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_are_read_from_each_message_git_writes_for_them() {
+        // What git 2.56 writes on Linux for a read-only folder, and Git for Windows for a file
+        // in use: a file replaced, deleted, created; a folder removed; a write that failed.
+        let stderr = "\
+warning: unable to unlink 'dir/gone.txt': Permission denied
+error: unable to unlink old 'dir/b.txt': Permission denied
+error: unable to create file dir/new.txt: Permission denied
+error: unable to create file dir/name with: colon.txt: Permission denied
+error: unable to write file dir/w.txt
+error: failed to remove 'dir/sub'
+error: unable to unlink old 'dir/b.txt': Permission denied
+Switched to branch 'other'
+M\tdir/b.txt
+";
+        assert_eq!(
+            files_git_could_not_update(stderr),
+            [
+                "dir/gone.txt",
+                "dir/b.txt",
+                "dir/new.txt",
+                "dir/name with: colon.txt",
+                "dir/w.txt",
+                "dir/sub",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_git_could_not_remove_in_its_own_directory_is_no_file_of_the_working_tree() {
+        let stderr = "\
+warning: unable to unlink '/home/u/repo/.git/objects/pack/tmp_pack_x': Permission denied
+warning: unable to unlink '.git/index.lock': Permission denied
+error: unable to unlink old 'sub/.git/config': Permission denied
+Switched to branch 'other'
+";
+        assert!(files_git_could_not_update(stderr).is_empty());
+        // A recursive checkout names the submodule after the files in it (relative to it),
+        // which it left as they were.
+        assert_eq!(
+            files_git_could_not_update(
+                "error: unable to unlink old 'top.txt': Permission denied\nwarning: something else\nerror: unable to unlink old 'dir/b.txt': Permission denied\nerror: Submodule 'libs/s1' could not be updated.\nSwitched to branch 'other'\n"
+            ),
+            ["top.txt", "libs/s1"]
+        );
+        // News on stderr is no failure.
+        assert!(
+            files_git_could_not_update(
+                "Switched to branch 'other'\nYour branch is up to date with 'origin/other'.\nwarning: refname 'x' is ambiguous.\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_message_names_up_to_three_files_and_counts_the_rest() {
+        let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        let message = |n| not_updated("Switched to 'b'", &files(n), "branch's", None).to_string();
+        assert_eq!(
+            message(1),
+            "Switched to 'b', but 'f1' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version."
+        );
+        assert!(message(2).starts_with("Switched to 'b', but 'f1' and 'f2' could not be updated: another program may have them open. Close them, then use Discard on those files"));
+        assert!(message(3).contains("'f1', 'f2' and 'f3' could not"));
+        assert!(message(5).contains("'f1', 'f2', 'f3' and 2 more files could not"));
+        assert!(is_partly_done(&format!("Checkout failed: {}", message(2))));
+        assert!(is_partly_done(
+            &stash_saved_but_not_cleaned("fatal: Could not reset index file to revision 'HEAD'.")
+                .to_string()
+        ));
+        assert!(!is_partly_done(
+            "Checkout failed: Git error: pathspec 'x' did not match"
+        ));
+    }
+
+    #[test]
+    fn a_stash_saved_without_a_file_named_gives_gits_reason() {
+        assert_eq!(
+            stash_saved_but_not_cleaned("\nfatal: Could not reset index file to revision 'HEAD'.")
+                .to_string(),
+            "The stash was saved, but git could not clean the working tree (fatal: Could not reset index file to revision 'HEAD'.): your changes are both in the stash and in the files."
+        );
+    }
+}

@@ -274,7 +274,7 @@ fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob>
         } else {
             create().map(|()| None)
         }
-        .map_err(|e| format!("Error: {e}"))?;
+        .map_err(|e| failed("Error", e))?;
         Ok(match note {
             Some(note) => format!("Created and checked out '{name}'; {note}"),
             None => format!("Created and checked out '{name}'"),
@@ -304,7 +304,7 @@ fn reset_local_to_remote_job(remote_branch: &str, autostash: bool) -> Option<Que
             } else {
                 reset()
             }
-            .map_err(|e| format!("Reset failed: {e}"))
+            .map_err(|e| failed("Reset failed", e))
         },
     )
 }
@@ -330,7 +330,7 @@ fn stash_save_job(
             Some(n) => format!("Stashed {n} selected file(s)"),
             None => "Saved changes to stash".to_string(),
         })
-        .map_err(|e| format!("Stash save failed: {e}"))
+        .map_err(|e| failed("Stash save failed", e))
     })
 }
 
@@ -2586,13 +2586,13 @@ impl CtrlGitApp {
 
     fn run_undo(&mut self) {
         self.queue_local_job("Undoing", Some(JobFollowUp::Undone), |root| {
-            undo(root).map_err(|error| format!("Undo failed: {error}"))
+            undo(root).map_err(|error| failed("Undo failed", error))
         });
     }
 
     fn run_redo(&mut self) {
         self.queue_local_job("Redoing", None, |root| {
-            redo(root).map_err(|error| format!("Redo failed: {error}"))
+            redo(root).map_err(|error| failed("Redo failed", error))
         });
     }
 
@@ -3752,7 +3752,7 @@ impl CtrlGitApp {
                 } else {
                     run()
                 };
-                done.map_err(|e| format!("Checkout failed: {}", e))
+                done.map_err(|e| failed("Checkout failed", e))
             },
         );
     }
@@ -3836,9 +3836,10 @@ impl CtrlGitApp {
             .unwrap_or_else(|| format!("Checked out '{target}'"));
         let recursive = self.config.submodules_recurse;
         self.queue_local_job("Updating submodules", None, move |root| {
-            ctrlgit_core::ops::update_submodules_after_checkout(root, recursive)
-                .map(|_| format!("{checked_out}; submodules updated"))
-                .map_err(|e| format!("{checked_out}, but updating the submodules failed: {e}"))
+            submodules_after(
+                &checked_out,
+                ctrlgit_core::ops::update_submodules_after_checkout(root, recursive),
+            )
         });
     }
 
@@ -5179,6 +5180,41 @@ fn is_success_status(message: &str) -> bool {
 
 /// Whether a status-bar message says that something failed: shown in red, longer, and a click
 /// on it opens the Git Console with the command's whole output.
+/// The status of a job that failed: `<what>: <error>`, or the error alone when git did the
+/// action in part (a checkout that left files behind, a stash saved but not cleaned), whose
+/// message says what was done and what was not (`ops::is_partly_done`).
+/// What the status says after a checkout (`checked_out`, its own message) and the submodule
+/// update that followed it. A checkout git did only in part keeps its message whole, so the
+/// status is still a failure that names the files; so does an update that left files behind.
+fn submodules_after(
+    checked_out: &str,
+    updated: ctrlgit_core::error::AppResult<()>,
+) -> Result<String, String> {
+    let partly = ctrlgit_core::ops::is_partly_done(checked_out);
+    match updated {
+        Ok(()) if partly => Err(format!("{checked_out} The submodules were updated.")),
+        Ok(()) => Ok(format!("{checked_out}; submodules updated")),
+        Err(error) if partly => Err(format!(
+            "{checked_out} Updating the submodules failed: {error}"
+        )),
+        Err(error) if ctrlgit_core::ops::is_partly_done(&error.to_string()) => {
+            Err(format!("{checked_out}. {error}"))
+        }
+        Err(error) => Err(format!(
+            "{checked_out}, but updating the submodules failed: {error}"
+        )),
+    }
+}
+
+pub(crate) fn failed(what: &str, error: impl std::fmt::Display) -> String {
+    let error = error.to_string();
+    if ctrlgit_core::ops::is_partly_done(&error) {
+        error
+    } else {
+        format!("{what}: {error}")
+    }
+}
+
 fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
     [
@@ -5206,6 +5242,8 @@ fn is_failure_status(message: &str) -> bool {
         || (first.starts_with("Created the worktree at ") && first.contains(", but "))
         // Done, then a step after it failed: "Resolved 'a.txt', but could not load ...".
         || first.contains(", but could not ")
+        // Switched with files left behind, a stash saved but not cleaned.
+        || ctrlgit_core::ops::is_partly_done(first)
 }
 
 /// The push Git LFS stopped because someone else locked files it changes, said with the files

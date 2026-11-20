@@ -2136,11 +2136,29 @@ pub fn checkout_pull_request(
             }
         }
         crate::git::exec::hide_console_window(&mut cmd);
+        // The CLI runs git, whose messages say which files it could not update.
+        crate::git::exec::english_messages(&mut cmd);
         if let Ok(output) = cmd.output()
             && output.status.success()
         {
             let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            // Checked out with files git could not replace: said, not done again with git.
+            let left = crate::ops::files_git_could_not_update(&stderr);
+            if !left.is_empty() {
+                let done = format!(
+                    "Switched to {} {}{number_or_id}",
+                    provider.item_name(),
+                    if provider == ForgeProvider::GitLab {
+                        "!"
+                    } else {
+                        "#"
+                    }
+                );
+                return Err(
+                    crate::ops::not_updated(&done, &left, "pull request's", None).to_string(),
+                );
+            }
             return Ok(if !stdout.is_empty() {
                 stdout
             } else if !stderr.is_empty() {
@@ -2266,8 +2284,10 @@ pub fn checkout_pull_request_with_git(
                 "The pull request's branch '{branch}' is no longer on '{remote_name}' ({when}), so there is nothing to check out"
             ));
         }
-        return crate::ops::checkout(root, &tracking)
-            .map_err(|e| format!("Failed to checkout '{branch}': {e}"));
+        return crate::ops::checkout(root, &tracking).map_err(|e| match e {
+            crate::error::AppError::PartlyDone(left) => left,
+            e => format!("Failed to checkout '{branch}': {e}"),
+        });
     }
     let (refspec, local_branch) = match provider {
         ForgeProvider::GitHub => (
@@ -2330,8 +2350,10 @@ fn fetch_into_branch(
             format!("Failed to fetch {refspec} from '{shown}': {e}")
         }
     })?;
-    crate::ops::checkout(root, local_branch)
-        .map_err(|e| format!("Failed to checkout branch '{local_branch}': {e}"))?;
+    crate::ops::checkout(root, local_branch).map_err(|e| match e {
+        crate::error::AppError::PartlyDone(left) => left,
+        e => format!("Failed to checkout branch '{local_branch}': {e}"),
+    })?;
 
     Ok(format!("Checked out '{local_branch}' from {shown}"))
 }

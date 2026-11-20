@@ -256,7 +256,7 @@ impl CtrlGitApp {
                                                 None,
                                             )
                                             .map(|_| format!("Stashed {count} selected file(s)"))
-                                            .map_err(|e| format!("Stash failed: {e}"))
+                                            .map_err(|e| failed("Stash failed", e))
                                         },
                                     );
                                 }
@@ -516,10 +516,13 @@ impl CtrlGitApp {
                                     ));
                                 }
                             }
-                            Err(error) => self.set_status(format!(
-                                "Could not use selected conflict version: {}",
-                                error
-                            )),
+                            Err(error) => {
+                                // The submodule's commit is taken, files in it left behind.
+                                if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
+                                    self.refresh_state();
+                                }
+                                self.set_status(failed("Could not use selected conflict version", error));
+                            }
                         }
                         }
                     }
@@ -554,10 +557,12 @@ impl CtrlGitApp {
                                             ));
                                         }
                                     }
-                                    Err(error) => self.set_status(format!(
-                                        "Could not save conflict resolution: {}",
-                                        error
-                                    )),
+                                    Err(error) => {
+                                        if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
+                                            self.refresh_state();
+                                        }
+                                        self.set_status(failed("Could not save conflict resolution", error));
+                                    }
                                 }
                             }
                         }

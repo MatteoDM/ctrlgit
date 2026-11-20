@@ -2108,7 +2108,7 @@ Commits on your local branches will not be affected."
                                     Ok(true) => Ok(format!("Created worktree at '{path}' with its submodules{brought}")),
                                     Ok(false) => Ok(format!("Created worktree at '{path}'{brought}")),
                                     // The failure first: the status bar cuts long messages.
-                                    Err(e) => Err(format!("Submodules failed in the new worktree at '{path}': {e}")),
+                                    Err(e) => Err(crate::app::failed(&format!("Submodules failed in the new worktree at '{path}'"), e)),
                                 }
                             }));
                             close = true;
@@ -3420,7 +3420,7 @@ Commits on your local branches will not be affected."
                                                     *run = DialogRun::job(queue(format!("Checking out {item_title} {sign}{num}"), None, move |root| {
                                                         ctrlgit_core::checkout_pull_request(root, prov, num, Some(&head), Some(&head_repo))
                                                             .map(|msg| format!("Checked out {sign}{num}: {msg}"))
-                                                            .map_err(|e| format!("Failed to checkout {sign}{num}: {e}"))
+                                                            .map_err(|e| crate::app::failed(&format!("Failed to checkout {sign}{num}"), e))
                                                     }));
                                                     close = true;
                                                 }

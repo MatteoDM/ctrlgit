@@ -86,8 +86,25 @@ pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<Stri
     if let Some(good) = good {
         args.push(good);
     }
-    let out = git_exec(root, &args)?;
+    let out = step(root, &args)?;
     Ok(summary_line(&out))
+}
+
+/// A bisect command that checks out a commit to test: one git could not check out whole (a
+/// file in use by another program) is an error naming the files, as testing it would test
+/// something else.
+fn step(root: &str, args: &[&str]) -> AppResult<String> {
+    crate::ops::checkout_step(
+        root,
+        args,
+        &[],
+        || {
+            let short = git_exec(root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+            format!("Checked out {} to test", short.trim())
+        },
+        "commit's",
+        None,
+    )
 }
 
 /// Marks `hash` (or the commit checked out) as good, bad or skipped; git then checks out the next
@@ -98,13 +115,26 @@ pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> Ap
     if let Some(hash) = hash {
         args.push(hash);
     }
-    let out = git_exec(root, &args)?;
+    let out = step(root, &args)?;
     Ok(summary_line(&out))
 }
 
 /// Ends the bisect and checks out the branch it started from.
 pub fn bisect_reset(root: &str) -> AppResult<()> {
-    git_exec(root, &["bisect", "reset"])?;
+    crate::ops::checkout_step(
+        root,
+        &["bisect", "reset"],
+        &[],
+        || {
+            let branch = crate::git::gitdir::read_head_branch(std::path::Path::new(root));
+            match branch {
+                Some(branch) => format!("Ended the bisect and switched back to '{branch}'"),
+                None => "Ended the bisect".to_string(),
+            }
+        },
+        "branch's",
+        None,
+    )?;
     Ok(())
 }
 

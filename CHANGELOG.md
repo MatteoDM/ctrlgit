@@ -94,6 +94,27 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - The file and folder icons by type were missing everywhere on a system with a Nerd Font
   installed (Omarchy and many Linux and terminal setups): the font's own icons took their place
   and the rows showed none.
+- **A checkout with a file in use said "Checked out" when git had done only half of it.** On
+  Windows a file another program holds open (Excel, Visual Studio, an antivirus) cannot be
+  replaced, and git, run without a terminal to ask "try again?", switches the branch and leaves
+  that file as it was: the changes list then showed a modification that undoes the branch, which
+  *Stage all* and a commit would have committed. Every checkout CtrlGit runs (a branch, a remote
+  branch, a commit or tag, *Create Branch Here...*, *Reset Local to Here*, Undo and Redo of a
+  checkout, a pull request, each step of a bisect) now says so as an error that names the files:
+  "Switched to 'other', but 'dir/b.txt' could not be updated: another program may have it open.
+  Close it, then use Discard on that file to bring the branch's version." *Reset Local to Here*
+  stops before moving the branch, and the submodules still follow the commit checked out when
+  *Update submodules after checkout* is on, the message staying. `git submodule update` does the
+  same inside a submodule, and *Update Submodule*, *Update All Submodules*, the update after a
+  checkout, *Update from Remote*, *Discard Submodule Changes* and *Use this version* on a
+  submodule conflict now say "Checked out submodule 'lib', but 'dir/b.txt' in it could not be
+  updated: ... Close it, then open submodule 'lib' and use Discard on that file" ("in one of
+  them" when several submodules were updated). With `submodule.recurse` set, a checkout names
+  the submodule it could not update instead of a file inside it.
+- **A stash that git saved but could not clean the files of was reported as failed**, so trying
+  again stashed the changes twice. It now says "The stash was saved, but git could not clean
+  'dir/b.txt' (in use by another program): your changes are both in the stash and in the
+  files." The same goes for the stash a checkout with autostash makes.
 
 ## [0.23.0] - 2026-11-19
 

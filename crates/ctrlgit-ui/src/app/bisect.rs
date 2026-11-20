@@ -16,7 +16,7 @@ impl CtrlGitApp {
                         summary
                     }
                 })
-                .map_err(|e| format!("Could not start the bisect: {e}"))
+                .map_err(|e| failed("Could not start the bisect", e))
         });
     }
 
@@ -41,7 +41,7 @@ impl CtrlGitApp {
                         summary
                     }
                 })
-                .map_err(|e| format!("Bisect failed: {e}"))
+                .map_err(|e| failed("Bisect failed", e))
         });
     }
 
@@ -52,7 +52,7 @@ impl CtrlGitApp {
         self.queue_local_job("Finishing bisect", None, |root| {
             ctrlgit_core::bisect::bisect_reset(root)
                 .map(|_| "Bisect finished".to_string())
-                .map_err(|e| format!("Could not finish the bisect: {e}"))
+                .map_err(|e| failed("Could not finish the bisect", e))
         });
         if let Some(hash) = show {
             self.select_commit_in_graph(hash);

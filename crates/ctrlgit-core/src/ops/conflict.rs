@@ -307,7 +307,12 @@ pub fn resolve_conflict_with_side(root: &str, path: &str, use_current: bool) -> 
                     path,
                 ],
             )?;
-            git_exec(root, &["submodule", "update", "--", &literal_path])?;
+            let resolved = format!("The conflict of '{path}' is resolved with that commit.");
+            submodule_update_step(
+                root,
+                &["submodule", "update", "--", &literal_path],
+                Some(&resolved),
+            )?;
             return Ok(());
         }
         let side = if use_current { "--ours" } else { "--theirs" };
@@ -341,7 +346,12 @@ pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<()> {
                 path,
             ],
         )?;
-        git_exec(root, &["submodule", "update", "--", &literal_path])?;
+        let resolved = format!("The conflict of '{path}' is resolved with that commit.");
+        submodule_update_step(
+            root,
+            &["submodule", "update", "--", &literal_path],
+            Some(&resolved),
+        )?;
         return Ok(());
     }
     git_exec(

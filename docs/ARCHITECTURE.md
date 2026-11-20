@@ -75,6 +75,7 @@ ctrlgit/
     │   │   │   ├── line_history.rs # The history of some lines (git log -L), streamed
     │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
+    │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
     │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
     │   │   │   ├── range_diff.rs # Two versions of a branch compared (git range-diff)

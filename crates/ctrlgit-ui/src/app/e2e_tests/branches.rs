@@ -2789,3 +2789,227 @@ fn e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it() {
         }
     );
 }
+
+/// A checkout git could not finish because a file is in use (review 2026-11-20, W1): git exits
+/// 0 with HEAD on the branch and the file as it was. The status says so, as a failure that names
+/// the file, never "Checked out". The file in use is a read-only folder on Linux and macOS (not
+/// for root, which the test then skips) and on Windows the file opened with read sharing only,
+/// as Excel or Visual Studio open it.
+#[test]
+fn e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success() {
+    run_isolated!(
+        "e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(&repo, &["checkout", "-qb", "other"]);
+            fs::write(repo.join("dir/c.txt"), "cee on other\n").expect("change dir/c.txt");
+            git(&repo, &["commit", "-qam", "other"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            // A change for the Changes tab, which the checkout carries along.
+            fs::write(repo.join("note.txt"), "note\n").expect("write note.txt");
+
+            #[cfg(windows)]
+            let _in_use = {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1) // FILE_SHARE_READ: no deleting or replacing it
+                    .open(repo.join("dir/c.txt"))
+                    .expect("open dir/c.txt without sharing its deletion")
+            };
+            #[cfg(not(windows))]
+            struct ReadOnly(std::path::PathBuf);
+            #[cfg(not(windows))]
+            impl Drop for ReadOnly {
+                fn drop(&mut self) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+            #[cfg(not(windows))]
+            let _in_use = {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = repo.join("dir");
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o555))
+                    .expect("make dir read-only");
+                let in_use = ReadOnly(folder.clone());
+                if fs::write(folder.join(".probe"), "").is_ok() {
+                    eprintln!("skipped: a read-only folder does not stop this user (root)");
+                    let _ = fs::remove_file(folder.join(".probe"));
+                    return;
+                }
+                in_use
+            };
+
+            let mut d = Driver::open(&repo);
+            d.context_click_label("Local branch other");
+            d.click_label("\u{E182} Checkout Branch");
+            d.run_until(
+                "the checkout to finish and the repository to be read",
+                |app| {
+                    app.local_jobs_pending == 0
+                        && !app.is_refreshing
+                        && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
+                            == Some("other")
+                },
+            );
+
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                status,
+                "Switched to 'other', but 'dir/c.txt' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version."
+            );
+            assert!(is_failure_status(&status), "shown as a failure: {status}");
+            assert!(!status.contains("Checked out"), "{status}");
+            // The list shows what git left: the file with main's content, a change to discard.
+            assert_eq!(fs::read_to_string(repo.join("dir/c.txt")).unwrap(), "cee\n");
+            assert!(
+                d.app.repo_state.as_ref().is_some_and(|r| r
+                    .working
+                    .unstaged
+                    .iter()
+                    .any(|f| f.path == "dir/c.txt")),
+                "dir/c.txt listed as changed"
+            );
+        }
+    );
+}
+
+/// After a checkout git did only in part (a file in use, review 2026-11-20, W1), HEAD is on the
+/// branch: *Update submodules after checkout* still brings the submodules to the commits the
+/// branch records, and the status keeps the checkout's message whole, still a failure.
+#[test]
+fn e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays() {
+    run_isolated!(
+        "e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays",
+        |area| {
+            let source = area.join("library");
+            fs::create_dir_all(&source).expect("create submodule source");
+            git(&source, &["init", "-q", "-b", "main"]);
+            for message in ["one", "two"] {
+                git(
+                    &source,
+                    &[
+                        "-c",
+                        "user.name=E2E",
+                        "-c",
+                        "user.email=e2e@example.invalid",
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        message,
+                    ],
+                );
+            }
+            let one = git_stdout(&source, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let two = git_stdout(&source, &["rev-parse", "HEAD"])
+                .trim()
+                .to_string();
+
+            // `main` records the library at "one"; `other` at "two", with dir/c.txt changed.
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "dir/b.txt"]);
+            git(
+                &repo,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    source.to_str().unwrap(),
+                    "lib",
+                ],
+            );
+            let lib = repo.join("lib");
+            git(&lib, &["checkout", "-q", &one]);
+            git(&repo, &["add", "lib"]);
+            git(&repo, &["commit", "-qm", "the library"]);
+            git(&repo, &["checkout", "-qb", "other"]);
+            git(&lib, &["checkout", "-q", &two]);
+            fs::write(repo.join("dir/c.txt"), "cee on other\n").expect("change dir/c.txt");
+            git(&repo, &["add", "lib", "dir/c.txt"]);
+            git(&repo, &["commit", "-qm", "other"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&lib, &["checkout", "-q", &one]);
+            assert_eq!(git_stdout(&repo, &["status", "--porcelain"]), "");
+            // A change for the Changes tab, which the checkout carries along.
+            fs::write(repo.join("note.txt"), "note\n").expect("write note.txt");
+
+            #[cfg(windows)]
+            let _in_use = {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1) // FILE_SHARE_READ: no deleting or replacing it
+                    .open(repo.join("dir/c.txt"))
+                    .expect("open dir/c.txt without sharing its deletion")
+            };
+            #[cfg(not(windows))]
+            struct ReadOnly(std::path::PathBuf);
+            #[cfg(not(windows))]
+            impl Drop for ReadOnly {
+                fn drop(&mut self) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                }
+            }
+            #[cfg(not(windows))]
+            let _in_use = {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = repo.join("dir");
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o555))
+                    .expect("make dir read-only");
+                let in_use = ReadOnly(folder.clone());
+                if fs::write(folder.join(".probe"), "").is_ok() {
+                    eprintln!("skipped: a read-only folder does not stop this user (root)");
+                    let _ = fs::remove_file(folder.join(".probe"));
+                    return;
+                }
+                in_use
+            };
+
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.submodules_update_after_checkout = true;
+            });
+            d.context_click_label("Local branch other");
+            d.click_label("\u{E182} Checkout Branch");
+            d.run_until("the checkout and the submodule update to finish", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("other")
+                    && app
+                        .status_message
+                        .as_ref()
+                        .is_some_and(|(m, _)| m.contains("submodules"))
+            });
+
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                status,
+                "Switched to 'other', but 'dir/c.txt' could not be updated: another program may have it open. Close it, then use Discard on that file to bring the branch's version. The submodules were updated."
+            );
+            assert!(is_failure_status(&status), "still a failure: {status}");
+            assert_eq!(
+                git_stdout(&lib, &["rev-parse", "HEAD"]).trim(),
+                two,
+                "the library is at the commit 'other' records"
+            );
+            assert_eq!(fs::read_to_string(repo.join("dir/c.txt")).unwrap(), "cee\n");
+        }
+    );
+}

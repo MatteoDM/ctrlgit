@@ -13,6 +13,12 @@ pub enum AppError {
 
     #[error("Error: {0}")]
     General(String),
+
+    /// git did part of the action and could not do the rest: a checkout that moved HEAD but left
+    /// files it could not replace, a stash saved but not cleaned (`ops::partial`). The message
+    /// says both, so it is shown as it is.
+    #[error("{0}")]
+    PartlyDone(String),
 }
 
 impl From<AppError> for String {
@@ -41,6 +47,10 @@ mod tests {
                 "JSON serialization error: expected value at line 1 column 1",
             ),
             (AppError::General("unexpected".into()), "Error: unexpected"),
+            (
+                AppError::PartlyDone("Switched to 'b', but …".into()),
+                "Switched to 'b', but …",
+            ),
         ];
 
         for (error, expected) in errors {
