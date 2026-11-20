@@ -64,11 +64,12 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
   Code, GitKraken, Fork).
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
-- [ ] **Client fsmonitor in process**: parlare col daemon di git (named pipe su Windows, socket su
-  macOS) per controllare solo i file cambiati, senza processi, più l'untracked cache. Oggi con
-  `core.fsmonitor` acceso il refresh misura lettura in process e `git status` e usa la più veloce
-  (`git/status_choice.rs`); su questo PC git con fsmonitor non vince mai (lanciato senza lock
-  opzionali non salva il token del daemon). Da rifare con le misure del PC aziendale.
+- [ ] **Client fsmonitor in process** (solo se la fase 5 della revisione vista git lo chiede):
+  superato dalla decisione di Matteo del 20/11/2026 (CtrlGit ignora il monitor in tutti i suoi
+  comandi, `REVISIONE_VISTA_GIT_2026-11-20.md` sezione 6.1). Si riapre solo se la passata su
+  Windows misura un refresh troppo lento sui repository enormi senza il monitor: allora parlare
+  col daemon di git (named pipe su Windows, socket su macOS) per sapere quali file sono
+  cambiati, controllando comunque i file di cui il daemon non dice nulla.
 - [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
   il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
   walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph

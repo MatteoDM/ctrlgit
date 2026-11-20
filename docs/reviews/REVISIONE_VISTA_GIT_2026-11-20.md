@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1, 2, 3 e 3b fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, 20/11/2026), fasi 4 e 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026), fase 5 (passata su Windows) da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -792,6 +792,11 @@ nomina i file e dice cosa fare; lo stash salvato ma non pulito dice che è salva
 
 ### Fase 4 — Il monitor: si vede e si gestisce a mano, non si propone (decisione di Matteo, sezione 6.1)
 
+**Fatta** (`3645b71`, merge `9794136`, 20/11/2026): CtrlGit non propone più il monitor (né la
+nota sopra il grafo, né *Speed Up*, né la palette, che ha *Git: Turn On Untracked Cache*); la
+scheda *File System Monitor* mostra il valore e da dove viene, Turn Off senza domande, Turn On
+dietro una conferma con l'avviso, offerto solo se il git in uso ha il daemon.
+
 Con CtrlGit che lo ignora, la scheda serve a una cosa sola: **sapere se il repository ce l'ha e
 da dove viene, e cambiarlo a proprio rischio**, perché vale per git dal terminale.
 
@@ -828,6 +833,35 @@ da dove viene, e cambiarlo a proprio rischio**, perché vale per git dal termina
   nelle proposte), e l'origine letta per ogni scope; i test della palette sul comando rinominato;
   e2e di Large Repositories: Turn Off scrive `false` senza domande; Turn On chiede, Cancel non
   scrive nulla, la conferma scrive la chiave; la scheda mostra l'origine.
+
+#### Decisioni prese per la fase 4 (20/11/2026)
+
+- `Speedup::FsMonitor` tolto: `RepoHealth::suggestions`, `SpeedupAction::All`, la nota sopra il
+  grafo e *Speed Up* propongono commit-graph, manutenzione in background e untracked cache.
+  `PaletteCommand::EnableFsMonitor` è diventato `EnableUntrackedCache` (*Git: Turn On Untracked
+  Cache*, non disponibile quando è già accesa, *Reading…* finché lo stato non è letto).
+- L'origine (`ops::config_origins`: `git config --show-origin --show-scope -z --get-regexp`,
+  sistema, globale, repository, worktree, con il file) e se il git in uso ha il daemon
+  (`ops::builtin_fsmonitor`: `git version --build-options` elenca `feature: fsmonitor--daemon`)
+  si leggono su un thread quando la sezione torna visibile, e l'origine dopo ogni lettura della
+  salute: mai per frame, mai all'apertura del repository. Con git più vecchio di 2.26 la scheda
+  dice che non ha potuto leggere da dove viene.
+- Linux (risposta di Matteo): Turn On segue quello che dice il git in uso, non il sistema
+  operativo: git 2.56 ha il daemon anche su Linux. Dove non c'è, i pulsanti non ci sono e la
+  scheda dice perché.
+- La conferma di Turn On è dentro la scheda (come *Force Unlock…* di LFS); i pulsanti finiscono
+  con "…". Icona gialla d'avviso quando il monitor è acceso, spunta quando è spento.
+- Turn Off scrive sempre `false`, non toglie la chiave; *Turn Off Globally* compare anche quando
+  il valore viene dal sistema. Il file di sistema non si tocca mai: `write_fsmonitor` dice se un
+  altro file decide ancora.
+- `trust.rs` (risposta di Matteo): resta com'è. Chiede fiducia solo per un `core.fsmonitor` che
+  è un hook (Watchman); il git di CtrlGit non lo lancia più, ma lo lanciano git dal terminale e
+  i terminali che CtrlGit apre: la domanda è prudente.
+- Provata anche nella finestra vera (Xvfb): la scheda mostra il file di sistema; Turn Off ha
+  scritto `false` in `.git/config` e lasciato intatto il file di sistema.
+- `verify` su `main` dopo il merge: fmt e clippy puliti, 1848 test passati, 0 falliti, 19
+  ignorati; clippy per Windows e macOS pulito su `main` con le fasi 1–4.
+- Il branch della fase è stato pushato su `origin` dalla sua sessione.
 
 ### Fase 5 — Passata su Windows
 
