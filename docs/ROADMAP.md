@@ -48,6 +48,15 @@ Mermaid, icone dei file), tutti fatti in sette fasi, in
 
 ### Media priorità
 
+- [ ] **Pull request spente mentre una lettura è in corso: la lista ricompare** (trovato il
+  20/11/2026, fase 2 della revisione vista git). `app/messages.rs` accetta la risposta della
+  lettura delle PR anche dopo lo spegnimento, e riempie di nuovo la lista appena svuotata.
+  Correzione proposta: un'epoca delle letture che lo spegnimento incrementa, e le risposte
+  vecchie scartate. È anche la causa di
+  `e2e_pull_requests_off_send_nothing_and_load_only_when_asked` instabile sotto carico (4 su 10 a
+  `97fee7c`, carico 11–19): il test spegne quando il server ha ricevuto la terza richiesta, non
+  quando l'app ha la risposta.
+
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [ ] **Client fsmonitor in process**: parlare col daemon di git (named pipe su Windows, socket su
   macOS) per controllare solo i file cambiati, senza processi, più l'untracked cache. Oggi con

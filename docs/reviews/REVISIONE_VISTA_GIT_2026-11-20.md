@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fase 1 fatta (`7308dfc`, 20/11/2026), fasi 2–5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1 e 2 fatte (`7308dfc`, `cc64d36`, 20/11/2026), fasi 3, 3b, 4, 5 da fare**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -33,8 +33,8 @@ clean*, `git -c core.fsmonitor=false status` dice ` M a.txt`.
 | D3 | *Update Submodules* (anche dopo un checkout): sovrascrive la modifica nel sottomodulo | **perdita di dati** | sì (fase 1) |
 | D4 | *Delete Submodule* (`submodule deinit`): cancella il working tree del sottomodulo modificato | **perdita di dati** | sì (fase 1) |
 | D5 | *Start Bisect*: il checkout del primo commit sovrascrive la modifica | **perdita di dati** | sì (fase 1) |
-| S1 | Lo stato salta fra i due lettori (`status_choice`): file che sparisce e ricompare | azione sbagliata silenziosa (indiretta) | sì per il monitor (fase 1); resta l'untracked cache (fase 2) |
-| S2 | Untracked cache non aggiornata: `git status` mostra un file che non esiste e nasconde quello vero | azione sbagliata silenziosa (Stage → errore, Discard → nulla) | no |
+| S1 | Lo stato salta fra i due lettori (`status_choice`): file che sparisce e ricompare | azione sbagliata silenziosa (indiretta) | sì: il monitor (fase 1), l'untracked cache (fase 2) |
+| S2 | Untracked cache non aggiornata: `git status` mostra un file che non esiste e nasconde quello vero | azione sbagliata silenziosa (Stage → errore, Discard → nulla) | sì (fase 2): CtrlGit mostra i file veri e lo dice; *Refresh Git's View* |
 | S3 | Discard di una cartella non tracciata che è un repository: Ok, non succede nulla | azione sbagliata silenziosa | no |
 | S4 | "Staged N file(s)", "Discarded …" detti senza controllare l'esito | azione sbagliata silenziosa | solo lo stash |
 | S5 | Diff di un file non in stage e messaggio AI letti da `git diff` col monitor: vuoti | cosmetico | sì (fase 1: `git diff` non chiede più al monitor) |
@@ -609,6 +609,11 @@ per primo, `status`, `commit` e clone compresi; `status_choice` solo per lo spar
 
 ### Fase 2 — Lo stato non salta più fra i lettori (S1, S2)
 
+**Fatta** (`cc64d36`, 20/11/2026): ogni lettura che cronometra `git status` è un panino
+in-process → git → in-process e mostra sempre la lettura in-process; git che contraddice due
+letture in-process uguali non si usa più nel repository; nota sopra il grafo e *Refresh Git's
+View* (nota, menu *Repository*, palette).
+
 Ignorando il monitor (sezione 6.1) S1 non può più succedere, e la fase resta per l'untracked
 cache dove `git status` è ancora cronometrato (sparse index): stesse parti, senza il test con
 l'hook bugiardo, e *Refresh Git's View* serve per l'untracked cache e per git dal terminale.
@@ -633,6 +638,40 @@ l'hook bugiardo, e *Refresh Git's View* serve per l'untracked cache e per git da
   - e2e (`app/e2e_tests/changes.rs`): `e2e_a_file_the_monitor_missed_stays_listed` (il file resta
     in lista per molti refresh) e `e2e_repository_health_refreshes_gits_view`.
 - Prima e dopo: `bench_status` (il panino costa una lettura in-process ogni venti).
+
+#### Decisioni prese per la fase 2 (20/11/2026)
+
+- Panino anche la prima volta che git si cronometra (repository appena aperto, git cronometrato
+  come il più veloce): git non legge mai da solo prima che un panino l'abbia trovato giusto.
+  Torna a leggere dopo due panini di fila d'accordo.
+- Due letture in-process diverse fra loro (file che cambiano) non contano né contro git né a
+  favore. Se la lettura in-process rinuncia, legge git senza verdetto.
+- Il verdetto arriva alla UI in `WorkingState::git_view_out_of_date` (anche nel digest del
+  refresh), non da `RepoHealth`, che si legge solo all'apertura.
+- *Repository Health* è diventata la nota sopra il grafo (`app/git_view.rs`), non Settings →
+  Large Repositories (fase 4). *Dismiss* vale finché git non torna giusto.
+- *Refresh Git's View* (`ops::refresh_git_view`) è sempre disponibile con un repository aperto,
+  perché serve anche a git dal terminale; dopo la riparazione rifà il confronto e dice se git è
+  ancora diverso (un altro git con `index.lock`). `git_command` lascia vincere un
+  `GIT_OPTIONAL_LOCKS` passato da chi chiama.
+- Il log scrive il disaccordo come `warn` solo quando git passa da giusto a sbagliato.
+- L'e2e del piano è diventato `e2e_a_file_the_untracked_cache_missed_stays_listed`; i test con
+  l'hook bugiardo restano quelli della fase 1.
+- Numeri (`bench_status`, sparse index, 2 cartelle su 50, Linux, release, macchina carica):
+  mediana della lettura 31,8 → 31,3 ms (100 000 file) e 47,8 → 46,8 ms (600 000); media su 60
+  letture con le prove 34,8 → 38,4 ms e 72,0 → 87,3 ms: la lettura di prova, una ogni venti,
+  costa ora in-process + git + in-process (circa 800 ms su 600 000 file). Su Windows con
+  l'antivirus va misurata (fase 5).
+- Punti aperti: su NTFS e APFS va provato che rimettere l'mtime della cartella lasci indietro la
+  cache (i test lo controllano come precondizione e falliscono se non succede); fermare il daemon
+  di Git for Windows da *Refresh Git's View*, da decidere dopo la fase 5; le conferme che
+  dipendono dallo stato (sezione 4) non toccate.
+- `verify` su `main` dopo il merge: fmt e clippy puliti; 1803 test passati, 4 falliti, 19
+  ignorati, con le sessioni delle fasi 3 e 3b che compilavano (carico 12). I quattro falliscono
+  anche senza la fase 2 (provato a `97fee7c`, stesso carico): `e2e_pull_requests_off_…` per una
+  corsa che c'era già (nella roadmap), `adversarial_markdown_…` e
+  `e2e_every_background_answer_…` per i tempi sotto carico (già nella roadmap),
+  `e2e_conflicts_go_to_the_ai_…` passa da solo.
 
 ### Fase 3 — Le azioni dicono quando git non ha fatto nulla (S2, S3, S4, C1)
 
