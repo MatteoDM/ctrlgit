@@ -61,6 +61,24 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   itself, as without the monitor (a sparse index still times both). On 100 000 files on Linux
   with git's daemon the refresh's status takes 58 ms instead of 40 ms, and a commit 73 ms
   instead of 54 ms; staging is unchanged.
+- **CtrlGit no longer proposes git's file system monitor.** The note of a large repository
+  and *Speed Up* propose the commit-graph, background maintenance and the untracked cache only:
+  CtrlGit doesn't use the monitor, and with it on, a change its daemon misses is invisible to the
+  git run outside CtrlGit. The palette's *Git: Turn On File System Monitor and Untracked Cache*
+  is now **Git: Turn On Untracked Cache** (said unavailable when it is already on); no command
+  of the palette turns the monitor on.
+- **Settings → Git & Identity → Large Repositories → File System Monitor** says whether the
+  repository has it, its value and **where it is set** (the system, global, repository or
+  worktree configuration, with the file: `git config --show-origin --show-scope`, read when the
+  page opens), explains the system configuration (Git for Windows' installer writes it there),
+  and says that CtrlGit doesn't use it. **Turn Off for This Repository** (and **Turn Off
+  Globally** when it comes from the global or the system configuration) asks nothing; when the
+  system configuration turns it on, `false` is written in the repository or the global
+  configuration and the status bar says so (CtrlGit never writes the installation's file).
+  **Turn On for This Repository…** and **Turn On Globally…** ask first, with what can go wrong
+  and *Turn it on anyway?*; they are offered when the Git CtrlGit runs has the builtin daemon
+  (`git version --build-options`, asked when the page opens), so on Linux too with a recent Git,
+  rather than on Windows and macOS only.
 
 ### Fixed
 - **With a sparse index, a file git's untracked cache missed came and went in the list.** With

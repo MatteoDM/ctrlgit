@@ -70,6 +70,8 @@ impl CtrlGitApp {
             self.large_repo.answer = None;
             if let Some(health) = answer.filter(|h| h.root == self.large_repo.asked_for) {
                 self.settings_state.repo_health = Some(health.clone());
+                // A new read: Settings reads again where core.fsmonitor is set.
+                self.settings_state.repo_health_reads += 1;
                 self.large_repo.health = Some(health);
             }
         }
@@ -119,30 +121,21 @@ impl CtrlGitApp {
         });
     }
 
-    /// Turns on the file system monitor and the untracked cache for this repository, those
-    /// of the two that are off.
-    pub(crate) fn enable_fsmonitor(&mut self) {
-        use ctrlgit_core::ops::Speedup;
-        let wanted: Vec<Speedup> = match self.repo_health() {
-            Some(health) if health.fsmonitor_unavailable().is_none() => [
-                (!health.fsmonitor_on()).then_some(Speedup::FsMonitor),
-                (!health.untracked_cache_on()).then_some(Speedup::UntrackedCache),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            Some(health) => {
-                let reason = health.fsmonitor_unavailable().unwrap_or_default();
-                self.set_status(reason);
-                return;
+    /// Turns on the untracked cache for this repository (*Git: Turn On Untracked Cache*).
+    /// Never the file system monitor: CtrlGit doesn't use it, and doesn't propose it (review
+    /// 2026-11-20, section 6.1); Settings → Large Repositories turns it on by hand, after a
+    /// warning.
+    pub(crate) fn enable_untracked_cache(&mut self) {
+        match self.repo_health() {
+            Some(health) if health.untracked_cache_on() => {
+                self.set_status("The untracked cache is already on");
             }
-            // Not read yet: git's version and the platform decide, so nothing is written.
-            None => {
-                self.set_status("Reading the repository's speed-ups: try again in a moment");
-                return;
-            }
-        };
-        self.run_speedup(SpeedupAction::All(wanted));
+            Some(_) => self.run_speedup(SpeedupAction::UntrackedCache {
+                scope: ctrlgit_core::ops::ConfigScope::Repository,
+                on: true,
+            }),
+            None => self.set_status("Reading the repository's speed-ups: try again in a moment"),
+        }
     }
 
     /// The note of a large repository that lacks git's speed-ups, above the graph: what it

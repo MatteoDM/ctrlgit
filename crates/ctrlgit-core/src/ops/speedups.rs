@@ -1,12 +1,17 @@
 //! What makes git fast on a very large repository, as Scalar sets it up: a commit-graph
 //! (`git log` and the graph walk it instead of opening every commit), background maintenance
-//! (`git maintenance`, which keeps it and the packs up to date), and the builtin file system
-//! monitor with the untracked cache (`git status` asks the monitor what changed instead of
-//! looking at every file). [`repo_health`] says what a repository has, off the UI thread, and
-//! [`SpeedupAction`] turns each one on.
+//! (`git maintenance`, which keeps it and the packs up to date) and the untracked cache
+//! (`git status` remembers which folders hold untracked files). [`repo_health`] says what a
+//! repository has, off the UI thread, and [`SpeedupAction`] turns each one on.
+//!
+//! The file system monitor (`core.fsmonitor`) is read and can be turned on or off by hand, but
+//! is never proposed: CtrlGit's git never uses it (`git::exec::ignore_fsmonitor`), and a
+//! change its daemon misses is invisible to the git run outside CtrlGit (review 2026-11-20,
+//! section 6.1). [`config_origins`] says where it is set.
 //!
 //! The user's configuration wins: a key the user set, to any value, is never proposed again
-//! (`core.fsmonitor=false` is a choice, not something missing).
+//! (`core.untrackedCache=false` is a choice, not something missing), and CtrlGit never changes
+//! a `core.fsmonitor` by itself.
 
 use super::*;
 use std::sync::atomic::AtomicU64;
@@ -48,7 +53,6 @@ pub struct RepoHealth {
 pub enum Speedup {
     CommitGraph,
     Maintenance,
-    FsMonitor,
     UntrackedCache,
 }
 
@@ -58,14 +62,11 @@ impl Speedup {
         match self {
             Speedup::CommitGraph => "a commit-graph",
             Speedup::Maintenance => "background maintenance (git maintenance)",
-            Speedup::FsMonitor => "the file system monitor (core.fsmonitor)",
             Speedup::UntrackedCache => "the untracked cache (core.untrackedCache)",
         }
     }
 }
 
-/// The git that has the builtin file system monitor: 2.36 (on Windows and macOS only).
-pub const FSMONITOR_GIT: (u32, u32) = (2, 36);
 /// The git that has `git maintenance start`: 2.30.
 pub const MAINTENANCE_GIT: (u32, u32) = (2, 30);
 
@@ -73,6 +74,44 @@ pub const MAINTENANCE_GIT: (u32, u32) = (2, 30);
 static LARGE_INDEX_ENTRIES: AtomicU64 = AtomicU64::new(10_000);
 /// From how many bytes of packs a repository counts as large (100 MiB).
 static LARGE_PACKED_BYTES: AtomicU64 = AtomicU64::new(100 * 1024 * 1024);
+
+/// What [`builtin_fsmonitor`] answers in tests instead of asking git: 0 ask git, 1 it has the
+/// daemon, 2 it doesn't.
+static PRETEND_BUILTIN_FSMONITOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Pretends the git that runs has (or lacks) the builtin file system monitor: for tests, which
+/// run with gits of both kinds.
+#[doc(hidden)]
+pub fn pretend_builtin_fsmonitor(has: bool) {
+    PRETEND_BUILTIN_FSMONITOR.store(if has { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// Why `core.fsmonitor=true` can't be turned on when [`builtin_fsmonitor`] says no.
+pub const NO_BUILTIN_FSMONITOR: &str = "the Git CtrlGit runs has no builtin file system monitor (git version --build-options does not list fsmonitor--daemon)";
+
+/// Whether `git version --build-options` says git was built with its file system monitor
+/// daemon (`feature: fsmonitor--daemon`, since Git 2.36 where git has a backend for the system):
+/// then `core.fsmonitor=true` starts it. A git without it reads `true` as nothing to run (2.36
+/// and later) or as the name of a hook (older).
+pub fn lists_builtin_fsmonitor(build_options: &str) -> bool {
+    build_options
+        .lines()
+        .any(|line| line.trim() == "feature: fsmonitor--daemon")
+}
+
+/// Whether the git CtrlGit runs (the one chosen in Settings too) has the builtin file system
+/// monitor daemon: one `git version --build-options`. Asked on a thread when a page that offers
+/// to turn it on opens, never per frame nor when a repository opens; the git, not the platform,
+/// decides (git 2.56 has it on Linux too).
+pub fn builtin_fsmonitor(root: &str) -> AppResult<bool> {
+    match PRETEND_BUILTIN_FSMONITOR.load(Ordering::Relaxed) {
+        1 => return Ok(true),
+        2 => return Ok(false),
+        _ => {}
+    }
+    let output = git_exec(root, &["version", "--build-options"])?;
+    Ok(lists_builtin_fsmonitor(&output))
+}
 
 /// Changes what counts as a large repository: for tests, which can't build one.
 #[doc(hidden)]
@@ -91,17 +130,6 @@ impl RepoHealth {
     fn git_at_least(&self, version: (u32, u32)) -> bool {
         self.git_version
             .is_some_and(|(major, minor, _)| (major, minor) >= version)
-    }
-
-    /// Why git's builtin file system monitor can't run here, or `None` when it can.
-    pub fn fsmonitor_unavailable(&self) -> Option<&'static str> {
-        if !cfg!(any(windows, target_os = "macos")) {
-            return Some("Git's builtin file system monitor runs on Windows and macOS only");
-        }
-        if !self.git_at_least(FSMONITOR_GIT) {
-            return Some("Git's builtin file system monitor needs Git 2.36 or later");
-        }
-        None
     }
 
     /// Why `git maintenance start` can't run here, or `None` when it can.
@@ -126,7 +154,7 @@ impl RepoHealth {
     }
 
     /// What is worth turning on, for a large repository only: what it lacks and the user did
-    /// not set otherwise, and git here can do.
+    /// not set otherwise, and git here can do. Never the file system monitor (module docs).
     pub fn suggestions(&self) -> Vec<Speedup> {
         if !self.is_large() {
             return Vec::new();
@@ -138,9 +166,6 @@ impl RepoHealth {
         }
         if !self.maintenance && self.maintenance_unavailable().is_none() {
             found.push(Speedup::Maintenance);
-        }
-        if self.fsmonitor.is_none() && self.fsmonitor_unavailable().is_none() {
-            found.push(Speedup::FsMonitor);
         }
         if self.untracked_cache.is_none() && !self.many_files {
             found.push(Speedup::UntrackedCache);
@@ -301,8 +326,7 @@ pub enum SpeedupAction {
     FsMonitor { scope: ConfigScope, on: bool },
     /// `core.untrackedCache` written as `true` or `false`.
     UntrackedCache { scope: ConfigScope, on: bool },
-    /// What the note proposes, all at once: the fsmonitor and the untracked cache for this
-    /// repository.
+    /// What the note proposes, all at once, for this repository.
     All(Vec<Speedup>),
 }
 
@@ -368,9 +392,7 @@ impl SpeedupAction {
                 }
                 Ok("Background maintenance stopped for this repository; git's automatic gc is back".to_string())
             }
-            SpeedupAction::FsMonitor { scope, on } => {
-                write_setting(root, "core.fsmonitor", *scope, *on)
-            }
+            SpeedupAction::FsMonitor { scope, on } => write_fsmonitor(root, *scope, *on),
             SpeedupAction::UntrackedCache { scope, on } => {
                 write_setting(root, "core.untrackedCache", *scope, *on)
             }
@@ -382,10 +404,6 @@ impl SpeedupAction {
                     let action = match speedup {
                         Speedup::CommitGraph => SpeedupAction::WriteCommitGraph,
                         Speedup::Maintenance => SpeedupAction::StartMaintenance,
-                        Speedup::FsMonitor => SpeedupAction::FsMonitor {
-                            scope: ConfigScope::Repository,
-                            on: true,
-                        },
                         Speedup::UntrackedCache => SpeedupAction::UntrackedCache {
                             scope: ConfigScope::Repository,
                             on: true,
@@ -448,4 +466,173 @@ fn write_setting(root: &str, key: &str, scope: ConfigScope, on: bool) -> AppResu
         ));
     }
     Ok(said)
+}
+
+/// A configuration file git reads, as `git config --show-scope` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfigLevel {
+    /// The git installation's own file (`<Git>/etc/gitconfig`, `/etc/gitconfig`), not the
+    /// user's: Git for Windows' installer writes `core.fsmonitor=true` there when its *Enable
+    /// experimental built-in file system monitor* box is ticked.
+    System,
+    /// The user's file for every repository (`~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`).
+    Global,
+    /// This repository's `config`.
+    Local,
+    /// This worktree's `config.worktree` (`extensions.worktreeConfig`).
+    Worktree,
+    /// `-c` or `GIT_CONFIG_PARAMETERS`, given to git by whoever started CtrlGit.
+    Command,
+    /// A scope git names otherwise.
+    Other,
+}
+
+impl ConfigLevel {
+    fn from_scope(scope: &str) -> Self {
+        match scope {
+            "system" => ConfigLevel::System,
+            "global" => ConfigLevel::Global,
+            "local" => ConfigLevel::Local,
+            "worktree" => ConfigLevel::Worktree,
+            "command" => ConfigLevel::Command,
+            _ => ConfigLevel::Other,
+        }
+    }
+
+    /// Where it is, in a few words: "the global configuration".
+    pub fn label(self) -> &'static str {
+        match self {
+            ConfigLevel::System => "the system configuration",
+            ConfigLevel::Global => "your global configuration",
+            ConfigLevel::Local => "this repository's configuration",
+            ConfigLevel::Worktree => "this worktree's configuration",
+            ConfigLevel::Command => "git's command line",
+            ConfigLevel::Other => "another configuration",
+        }
+    }
+}
+
+/// One value of a configuration key and the file it was read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOrigin {
+    pub level: ConfigLevel,
+    /// The file as git names it (`.git/config`, `/home/me/.gitconfig`), or what else it was
+    /// (`command line:`).
+    pub file: String,
+    pub value: String,
+}
+
+/// Every value of `key` git reads in `root`, in the order it reads them: the last one is the
+/// one that counts. One `git config --show-origin --show-scope`, by the git CtrlGit runs (whose
+/// system configuration is its installation's): run it on a thread, when a page that shows it
+/// opens, never per frame.
+pub fn config_origins(root: &str, key: &str) -> AppResult<Vec<ConfigOrigin>> {
+    // `core.repositoryformatversion` is in every repository's configuration: git always finds
+    // a key and exits 0, where exit 1 ("nothing found") would be an error.
+    let pattern = format!(
+        r"^(core\.repositoryformatversion|{})$",
+        key.replace('.', r"\.")
+    );
+    let output = git_exec(
+        root,
+        &[
+            "config",
+            "--show-origin",
+            "--show-scope",
+            "-z",
+            "--get-regexp",
+            &pattern,
+        ],
+    )?;
+    let mut fields = output.split('\0');
+    let mut found = Vec::new();
+    while let (Some(scope), Some(origin), Some(entry)) =
+        (fields.next(), fields.next(), fields.next())
+    {
+        let (name, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        if !name.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        found.push(ConfigOrigin {
+            level: ConfigLevel::from_scope(scope),
+            file: origin.strip_prefix("file:").unwrap_or(origin).to_string(),
+            value: value.to_string(),
+        });
+    }
+    Ok(found)
+}
+
+/// A value of `core.fsmonitor` that turns the monitor on: anything but false (a hook such as
+/// Watchman too).
+pub fn fsmonitor_value_on(value: &str) -> bool {
+    !is_false(value)
+}
+
+/// Writes `core.fsmonitor` as `on` in `scope`, and says so, and says too when another file
+/// still decides (a repository's own value over the global one, a worktree's over the
+/// repository's) or when the git installation's system configuration turns it on: CtrlGit
+/// never writes that file (it is not the user's), and the value written wins over it.
+fn write_fsmonitor(root: &str, scope: ConfigScope, on: bool) -> AppResult<String> {
+    let value = if on { "true" } else { "false" };
+    git_exec(root, &["config", scope.flag(), "core.fsmonitor", value])?;
+    let mut said = format!("core.fsmonitor = {value} ({})", scope_name(scope));
+    let origins = config_origins(root, "core.fsmonitor").unwrap_or_default();
+    if let Some(last) = origins.last()
+        && fsmonitor_value_on(&last.value) != on
+    {
+        said.push_str(&format!(
+            "; {} ({}) sets it to {}, which wins here",
+            last.level.label(),
+            last.file,
+            last.value
+        ));
+    } else if !on
+        && let Some(system) = origins
+            .iter()
+            .find(|origin| origin.level == ConfigLevel::System && fsmonitor_value_on(&origin.value))
+    {
+        said.push_str(&format!(
+            "; the system configuration ({}) turns it on: it belongs to the git installation, \
+             not to you, so CtrlGit leaves it as it is, and this value wins over it",
+            system.file
+        ));
+    }
+    Ok(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `git version --build-options` of Git 2.56 on Linux, which has the daemon.
+    const WITH_DAEMON: &str = "git version 2.56.0
+cpu: x86_64
+built from commit: a018953688f1b10bddf91bff8747068f5f4746a4
+sizeof-long: 8
+sizeof-size_t: 8
+shell-path: /bin/sh
+rust: enabled
+feature: fsmonitor--daemon
+gettext: enabled
+libcurl: 8.22.0
+zlib-ng: 2.3.3
+SHA-1: SHA1_DC
+default-ref-format: files
+default-hash: sha1
+";
+
+    /// The same of a git built without it, with Windows line endings.
+    const WITHOUT_DAEMON: &str = "git version 2.39.5\r\ncpu: x86_64\r\nno commit associated with this build\r\nsizeof-long: 8\r\nsizeof-size_t: 8\r\nshell-path: /bin/sh\r\n";
+
+    #[test]
+    fn the_builtin_fsmonitor_is_read_from_the_build_options() {
+        assert!(lists_builtin_fsmonitor(WITH_DAEMON));
+        assert!(lists_builtin_fsmonitor(&WITH_DAEMON.replace('\n', "\r\n")));
+        assert!(!lists_builtin_fsmonitor(WITHOUT_DAEMON));
+        assert!(!lists_builtin_fsmonitor(""));
+        // A feature named alike is not it.
+        assert!(!lists_builtin_fsmonitor(
+            "git version 2.60.0\nfeature: fsmonitor--daemon-ipc\n"
+        ));
+    }
 }

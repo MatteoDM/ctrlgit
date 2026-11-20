@@ -85,7 +85,7 @@ ctrlgit/
     │   │   │   ├── restore.rs    # A file restored as a revision has it, or saved elsewhere
     │   │   │   ├── reword.rs     # Rewording a commit and rewriting the commits after it
     │   │   │   ├── sparse.rs     # Sparse checkout (cone folders) and shallow clones
-    │   │   │   ├── speedups.rs   # Large repositories: health, commit-graph, maintenance, fsmonitor, untracked cache
+    │   │   │   ├── speedups.rs   # Large repositories: health, commit-graph, maintenance, untracked cache; fsmonitor shown (where it is set), never proposed
     │   │   │   ├── stash.rs      # The stash
     │   │   │   ├── submodule.rs  # Submodules
     │   │   │   ├── tag.rs        # Tags, their signatures, tags on remotes

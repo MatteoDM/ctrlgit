@@ -148,14 +148,13 @@ pub struct PaletteContext {
     /// No external merge tool was found.
     pub merge_tool_missing: bool,
     /// What the repository's health read said (`app/large_repo.rs`): its sparse checkout is
-    /// on, it is a shallow clone, background maintenance runs on it, the file system monitor
-    /// and the untracked cache are both on, and why maintenance or the monitor can't run.
+    /// on, it is a shallow clone, background maintenance runs on it, and why maintenance can't
+    /// run or the untracked cache can't be turned on (already on, or not read yet).
     pub sparse_checkout: bool,
     pub shallow: bool,
     pub maintenance_on: bool,
     pub maintenance_unavailable: Option<&'static str>,
-    pub fsmonitor_on: bool,
-    pub fsmonitor_unavailable: Option<&'static str>,
+    pub untracked_cache_unavailable: Option<&'static str>,
     /// A remote branch was fetched (`origin/HEAD` aside), which a local branch can track.
     pub has_remote_branches: bool,
     /// The branch checked out tracks an upstream.
@@ -320,7 +319,7 @@ pub enum PaletteCommand {
     FetchFullHistory,
     WriteCommitGraph,
     StartMaintenance,
-    EnableFsMonitor,
+    EnableUntrackedCache,
     OpenLargeRepoSettings,
     ToggleFirstParent,
     SearchCode,
@@ -493,7 +492,7 @@ impl PaletteCommand {
         PaletteCommand::FetchFullHistory,
         PaletteCommand::WriteCommitGraph,
         PaletteCommand::StartMaintenance,
-        PaletteCommand::EnableFsMonitor,
+        PaletteCommand::EnableUntrackedCache,
         PaletteCommand::OpenLargeRepoSettings,
         PaletteCommand::RerereRun,
         PaletteCommand::RerereToggle,
@@ -698,9 +697,7 @@ impl PaletteCommand {
             PaletteCommand::StartMaintenance => {
                 "Git: Start Background Maintenance (git maintenance start)"
             }
-            PaletteCommand::EnableFsMonitor => {
-                "Git: Turn On File System Monitor and Untracked Cache"
-            }
+            PaletteCommand::EnableUntrackedCache => "Git: Turn On Untracked Cache",
             PaletteCommand::OpenLargeRepoSettings => {
                 "Preferences: Large Repositories (Speed-Ups, Sparse Checkout)"
             }
@@ -977,10 +974,7 @@ impl PaletteCommand {
             StartMaintenance if c.maintenance_on => {
                 Some("Background maintenance already runs on this repository")
             }
-            EnableFsMonitor if c.fsmonitor_unavailable.is_some() => c.fsmonitor_unavailable,
-            EnableFsMonitor if c.fsmonitor_on => {
-                Some("The file system monitor and the untracked cache are on")
-            }
+            EnableUntrackedCache => c.untracked_cache_unavailable,
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
@@ -1105,7 +1099,7 @@ impl PaletteCommand {
             PrevRepoTab => Codicon::ArrowLeft,
             ChooseSparseFolders | DisableSparseCheckout => Codicon::ListTree,
             FetchFullHistory => Codicon::RepoFetch,
-            WriteCommitGraph | StartMaintenance | EnableFsMonitor => Codicon::Refresh,
+            WriteCommitGraph | StartMaintenance | EnableUntrackedCache => Codicon::Refresh,
             OpenLargeRepoSettings => Codicon::Settings,
             ToggleFirstParent => Codicon::GitMerge,
             SearchCode => Codicon::Search,
@@ -1840,8 +1834,7 @@ mod tests {
             shallow: true,
             maintenance_on: false,
             maintenance_unavailable: None,
-            fsmonitor_on: false,
-            fsmonitor_unavailable: None,
+            untracked_cache_unavailable: None,
             has_remote_branches: true,
             has_upstream: true,
             conflict_preview_unavailable: None,

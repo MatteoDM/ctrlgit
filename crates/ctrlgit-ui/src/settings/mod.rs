@@ -33,6 +33,8 @@ use general::*;
 use git::*;
 use integrations::*;
 pub(crate) use integrations::{connect_account_form, receive_sign_in};
+#[cfg(test)]
+pub(crate) use large_repos::FSMONITOR_NOT_USED;
 use large_repos::*;
 pub(crate) use lfs::*;
 use shortcuts::*;
@@ -404,6 +406,31 @@ pub struct SettingsState {
     /// The health of the repository open, as the app read it on a thread: the Large
     /// Repositories page shows it.
     pub repo_health: Option<ctrlgit_core::ops::RepoHealth>,
+    /// How many health reads the app took: one more means the configuration may have changed.
+    pub repo_health_reads: u64,
+    /// Where `core.fsmonitor` is set, for `(repo_root, health read, origins)`: read on a thread
+    /// when the Large Repositories section shows again or after a health read, never per frame.
+    pub fsmonitor_origins: Option<(
+        String,
+        u64,
+        Result<Vec<ctrlgit_core::ops::ConfigOrigin>, String>,
+    )>,
+    pub fsmonitor_origins_rx: Option<
+        crossbeam_channel::Receiver<(
+            String,
+            u64,
+            Result<Vec<ctrlgit_core::ops::ConfigOrigin>, String>,
+        )>,
+    >,
+    /// Whether the git CtrlGit runs has the builtin file system monitor, for `repo_root`: asked
+    /// with the origins (`git version --build-options`), and what Turn On follows.
+    pub fsmonitor_builtin: Option<(String, Result<bool, String>)>,
+    pub fsmonitor_builtin_rx: Option<crossbeam_channel::Receiver<(String, Result<bool, String>)>>,
+    /// The pass the section last showed in: coming back to it reads the origins again.
+    pub fsmonitor_page_seen_pass: u64,
+    /// *Turn On for This Repository…* / *Turn On Globally…* of the file system monitor, waiting
+    /// for its confirmation.
+    pub fsmonitor_confirm: Option<ctrlgit_core::ops::ConfigScope>,
     /// A speed-up clicked on the Large Repositories section, for the app to queue.
     pub request_speedup: Option<ctrlgit_core::ops::SpeedupAction>,
     /// *Choose Folders…* of the Large Repositories section: the app opens the Sparse Checkout window.
@@ -489,6 +516,13 @@ impl Default for SettingsState {
             lfs_state_rx: None,
             request_lfs_action: None,
             repo_health: None,
+            repo_health_reads: 0,
+            fsmonitor_origins: None,
+            fsmonitor_origins_rx: None,
+            fsmonitor_builtin: None,
+            fsmonitor_builtin_rx: None,
+            fsmonitor_page_seen_pass: 0,
+            fsmonitor_confirm: None,
             request_speedup: None,
             request_open_sparse: false,
             request_fetch_full_history: false,

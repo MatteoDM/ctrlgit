@@ -257,9 +257,9 @@ CtrlGit and the label says it. Every pull goes through `ops::pull_args` / `PullM
 what git is configured to do); its label comes from `PullMode::label`. Submodules are left to
 git's `submodule.recurse` unless *Update submodules after checkout* is on, and even then never
 `--init`. The speed-ups of large repositories (`ops::RepoHealth::suggestions`) never propose a
-key the user set, to any value (`core.fsmonitor=false`, `core.commitGraph=false`, a Watchman
-hook, `feature.manyFiles`). Tests: `pull_follows_the_git_configuration_unless_a_mode_is_chosen`
-(`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`,
+key the user set, to any value (`core.untrackedCache=false`, `core.commitGraph=false`,
+`feature.manyFiles`), and never the file system monitor (below). Tests:
+`pull_follows_the_git_configuration_unless_a_mode_is_chosen` (`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`,
 `what_the_user_configured_is_never_proposed` (`tests/speedups.rs`).
 
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
@@ -281,6 +281,17 @@ credential helper or prints a version needs nothing. Tests: `tests/fsmonitor_mis
 submodule update and deinit, bisect, the refresh's status),
 `every_git_ctrlgit_starts_ignores_the_fsmonitor`,
 `e2e_a_commit_in_an_opened_submodule_is_made_there`.
+CtrlGit never **proposes** the monitor either (not in `RepoHealth::suggestions`, not in the
+palette) and never changes a `core.fsmonitor` by itself: *Settings → Large Repositories* shows it
+with where it is set (`ops::config_origins`, `git config --show-origin --show-scope`, read when
+the page opens), turns it off without a question and on only after a warning, and only when the
+git that runs says it has the daemon (`ops::builtin_fsmonitor`, `git version --build-options`):
+ask that git, never guess from the platform or the version. The system
+configuration is the git installation's (Git for Windows' installer turns the monitor on there):
+never written; `false` goes in the repository or the global configuration, and the message says
+so. Tests: `the_file_system_monitor_is_never_proposed`,
+`where_the_file_system_monitor_is_set_is_read_for_each_scope`,
+`e2e_turning_the_file_system_monitor_on_asks_first`.
 
 **git's untracked cache.** `core.untrackedCache` is a cache too, used by `git status` only (`add
 -A`, `clean`, `stash -u` look at the files): a folder whose mtime was put back (robocopy

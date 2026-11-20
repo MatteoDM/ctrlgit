@@ -1018,6 +1018,23 @@ fn git_output_ok(dir: &Path, args: &[&str]) -> bool {
 }
 
 /// What `git args` prints in `dir`.
+/// Every value of `key` git reads in `dir`, one per line, with the file each comes from
+/// (`git config --show-origin --get-all`): empty when it is set nowhere, which is not an error.
+fn git_config_origins(dir: &Path, key: &str) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--show-origin", "--get-all", key])
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success() || output.status.code() == Some(1),
+        "git config --get-all {key} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn git_stdout(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")

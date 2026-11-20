@@ -1658,3 +1658,52 @@ git fra parentesi). L'autostash aggiunge quale stash e che il checkout non è st
 `a_stash_that_cannot_clean_the_files_says_it_was_saved` (uno stash solo, con la modifica, e il
 file ancora modificato), `an_autostash_that_cannot_clean_the_files_says_where_the_changes_are`,
 `a_stash_git_refuses_is_still_an_error_with_no_stash`.
+
+### 45. CtrlGit proponeva il file system monitor che non usa
+
+Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 6, fase 4).
+**Corretto.** (I numeri 40–44 sono delle fasi 3 e 3b.)
+
+Dove: `ops/speedups.rs` (`RepoHealth::suggestions`, `SpeedupAction::All`, `config_origins`,
+`write_fsmonitor`), `app/large_repo.rs`, `modals/command_palette.rs`, `settings/large_repos.rs`.
+
+Il caso: *Repository Health* (la nota sopra il grafo, *Speed Up*, *Turn Them All On*) e il comando
+*Git: Turn On File System Monitor and Untracked Cache* proponevano `core.fsmonitor=true` per i
+repository grandi su Windows e macOS, anche a livello globale, dove accende il daemon in ogni
+repository e sottomodulo. Dopo il caso 38 il git di CtrlGit non usa più il monitor: accenderlo non
+aiuta CtrlGit e rende git dal terminale cieco su una modifica che il daemon perde (caso 37). La
+scheda di Settings mostrava il valore ma non da dove veniva: il monitor acceso dall'installer di
+Git for Windows (config di **sistema**) non si distingueva da quello scritto dall'utente.
+
+Canonico (verificato con git 2.56): `git config --show-origin --show-scope --get-regexp` elenca
+ogni valore con il file e lo scope (`system`, `global`, `local`, `worktree`, `command`), nell'ordine
+in cui git li legge: vince l'ultimo. La config di sistema è dell'installazione di git
+(`<Git>\etc\gitconfig`, `/etc/gitconfig`; `GIT_CONFIG_SYSTEM` la sposta), non dell'utente: si
+spegne scrivendo `false` più in alto (globale o repository). Scalar e Git for Windows lo accendono
+per scelta dell'utente; nessuna GUI lo accende da sola.
+
+Ora `suggestions` non dà più il monitor (la variante `Speedup::FsMonitor` non c'è più, quindi
+nemmeno `SpeedupAction::All` lo scrive); il comando della palette è *Git: Turn On Untracked Cache*
+(solo `core.untrackedCache`, "The untracked cache is already on" quando è acceso). La scheda *File
+System Monitor* di *Settings → Git & Identity → Large Repositories* mostra acceso/spento, il valore e
+l'origine (letta con `config_origins` su un thread quando la pagina si apre e dopo ogni lettura
+della salute, mai per frame), spiega la config di sistema e dice che CtrlGit non lo usa. *Turn Off
+for This Repository* (e *Turn Off Globally* se viene dalla globale o dal sistema) non chiede nulla;
+se il sistema lo accende, il messaggio lo dice e il file di sistema resta com'è. *Turn On for This
+Repository…* / *Turn On Globally…* chiedono prima, con l'avviso e "Turn it on anyway?", e ci sono
+solo se il git che CtrlGit usa (anche quello scelto in Settings) ha il daemon: lo dice lui,
+`git version --build-options` con `feature: fsmonitor--daemon` (`ops::builtin_fsmonitor`, nello
+stesso thread dell'origine). Prima decideva la piattaforma (`fsmonitor_unavailable`: solo Windows e
+macOS, git 2.36), falso con git 2.56 su Linux, che il daemon ce l'ha (inotify). Un
+`core.fsmonitor` configurato non si cambia mai da solo.
+
+Test: `the_file_system_monitor_is_never_proposed` (piattaforma con il daemon simulata: falliva
+con `[CommitGraph, Maintenance, FsMonitor, UntrackedCache]`),
+`the_builtin_fsmonitor_is_read_from_the_build_options` (le due forme dell'output), `where_the_file_system_monitor_is_set_is_read_for_each_scope` (sistema con
+`GIT_CONFIG_SYSTEM`, globale, repository, worktree; Turn Off con il sistema acceso; Turn On
+globale sotto un `false` del repository) in `tests/speedups.rs`;
+`e2e_the_palette_turns_on_the_untracked_cache_and_never_the_monitor`,
+`e2e_the_file_system_monitor_card_shows_where_it_is_set_and_turns_it_off_without_asking`,
+`e2e_turning_the_file_system_monitor_on_asks_first`,
+`e2e_the_file_system_monitor_card_follows_what_this_git_can_do` (con il git della macchina: con
+git 2.56 su Linux falliva, Turn On non c'era).
