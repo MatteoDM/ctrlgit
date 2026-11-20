@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; suite nativa Linux su omarchy da fare), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; verdi su Windows e su Linux nativo), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
@@ -1031,7 +1031,11 @@ Le altre proposte sotto aspettano i numeri del PC aziendale o una sua decisione.
   commit): `cargo fmt --all --check` pulito; `cargo test --workspace --locked --no-fail-fast` in
   15 min 16 s, **1 819 passati, 0 falliti, 20 ignorati**; clippy `-D warnings` pulito nativo
   Windows e per `x86_64-unknown-linux-gnu` e `aarch64-apple-darwin` (ctrlgit-core e ctrlgit-ui).
-  La suite nativa Linux (omarchy) non è stata fatta: serve un push.
+  Suite nativa Linux (omarchy, `main` a `4324c42`, 21/11/2026): fmt pulito, clippy `-D warnings`
+  0 avvisi, `cargo test --workspace` **1 852 passati, 0 falliti, 19 ignorati** (73 binari, 238 s
+  con la build); passano anche tutti i test toccati dalla fase 5 (askpass con l'alias
+  `$GIT_ASK_YESNO`, le fixture isolate, la finestra *File in Use*, le schede del monitor, il
+  worktree).
 - Effetto collaterale trovato: le fixture dei test core lanciano `git` con la config dell'utente.
   Con `core.fsmonitor=true` globale ogni repository di prova avvia un daemon (32 vivi a fine
   giornata) che tiene la cartella aperta: `remove_dir_all` fallisce in silenzio (1 536 cartelle
