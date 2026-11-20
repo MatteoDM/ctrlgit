@@ -1303,3 +1303,36 @@ era, come *Pick*, e l'editor non aveva un'azione per `fixup -C`. Ora `amend!` d�
 (tasto `C`). Test: `an_amend_commit_is_melded_with_its_own_message_as_git_autosquash_does`
 (`tests/ops_workflows_e2e.rs`), `autosquash_prefix_and_plan_reordering`,
 `fixup_taking_this_commits_message_is_chosen_with_c`.
+
+### 37. Una modifica che fsmonitor non ha visto: Stage che non fa nulla
+
+Trovato il 20/11/2026 da Matteo, in un sottomodulo su Windows. **Corretto.**
+
+Dove: `git/exec.rs` (`compares_worktree_with_index`, in `git_command`).
+
+Il caso: sottomodulo con `core.fsmonitor=true` (il daemon di Git for Windows), un file modificato
+con l'editor di CtrlGit. Il daemon non ha segnalato la modifica: nell'indice il file aveva ancora
+dimensione e mtime delle 13:12, su disco 11 byte in più alle 15:51. `git status` diceva "working
+tree clean", la lettura in-process di CtrlGit (che guarda i file) lo mostrava modificato, e
+CtrlGit alternava i due lettori (`status_choice`): il file spariva e ricompariva. *Stage*
+(`git add -- :(literal)<file>`) usciva con 0 senza aggiungere nulla, il commit lo lasciava fuori.
+
+Canonico (verificato con git 2.56 e un hook fsmonitor che non segnala nulla): con il monitor
+acceso git controlla solo i file che il monitor dichiara cambiati. Un cambiamento perso è
+invisibile a `add`, `restore`, `stash` ("No local changes to save") e a `checkout <branch>`, che
+sovrascrive il file senza dire nulla. Con `-c core.fsmonitor=false` lo stesso comando guarda i
+file, fa la cosa giusta e riscrive l'indice senza il token del monitor: il comando dopo che usa il
+monitor ricontrolla tutto una volta e riparte da una vista esatta.
+
+Ora i comandi che decidono cosa fare confrontando i file con l'indice (`add`, `rm`, `mv`,
+`restore`, `checkout`, `switch`, `stash`, `reset`, `merge`, `rebase`, `cherry-pick`, `revert`,
+`pull`, `am`, `apply`, `clean`, `read-tree`, `checkout-index`) girano con `core.fsmonitor=false`;
+`status`, le letture e `commit` (che registra l'indice com'è) lo tengono. Non cambia il risultato
+quando il monitor ha ragione, quindi non contraddice "la configurazione dell'utente vince": è una
+cache, e qui era sbagliata. Costo (100 000 file, daemon vero, Linux): stage di un file 46 → 45 ms,
+Stage all 66 → 83 ms, i `git status` fra lo stage e il commit 37 → 57 ms (il commit rimette il
+token). Test: `tests/fsmonitor_missed_change.rs` (stage e commit, stage all, discard, stash,
+checkout che rifiuta), `e2e_a_commit_in_an_opened_submodule_is_made_there`.
+
+Resta da capire perché il daemon di Git for Windows ha perso l'evento in quel sottomodulo (gitdir
+fuori dal working tree, `core.worktree` impostato): è di git, non di CtrlGit.

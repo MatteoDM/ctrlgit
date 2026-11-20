@@ -877,6 +877,9 @@ fn git_command(
         cmd.arg("-c")
             .arg(format!("core.hooksPath={}", dir.display()));
     }
+    if command.is_some_and(compares_worktree_with_index) {
+        cmd.arg("-c").arg("core.fsmonitor=false");
+    }
     cmd.args(str_args);
 
     // No terminal prompts: questions go to CtrlGit's dialog, or nowhere.
@@ -1292,6 +1295,43 @@ fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 /// branch, on every commit.
 fn replays_commits(cmd: &str) -> bool {
     matches!(cmd, "rebase" | "cherry-pick" | "revert")
+}
+
+/// Commands that decide what to do from which files differ from the index: what to stage,
+/// restore, stash or clean, and whether a checkout, merge or reset would overwrite a change.
+/// They run with git's file system monitor off (`core.fsmonitor=false`), so they look at the
+/// files themselves, as the in-process status CtrlGit shows does. With it on, git trusts the
+/// monitor's list of changed files, and a change the monitor missed (seen on Windows, in a
+/// submodule) is not there for git: `git add` of the file does nothing and says nothing,
+/// `git restore` and `git stash` find no change, a checkout may overwrite it, while CtrlGit
+/// shows it modified. A monitor that is right gives the same result either way; the command
+/// then checks the files it is given (all of them when given none) instead of asking, and
+/// writes the index without the monitor's token, so the next command that uses it checks
+/// every file once and starts again from an accurate view. `status` and the other reads keep
+/// the monitor (`status_choice` times it against the in-process reader); `commit` records the
+/// index as it is.
+fn compares_worktree_with_index(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "add"
+            | "rm"
+            | "mv"
+            | "restore"
+            | "checkout"
+            | "switch"
+            | "stash"
+            | "reset"
+            | "merge"
+            | "rebase"
+            | "cherry-pick"
+            | "revert"
+            | "pull"
+            | "am"
+            | "apply"
+            | "clean"
+            | "read-tree"
+            | "checkout-index"
+    )
 }
 
 /// A `core.hooksPath` where no hook can be found, and where nobody else can put one: every hook

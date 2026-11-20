@@ -261,7 +261,10 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   what changed) per repository and uses the faster, timing the other again every 20 reads
   (`PROBE_EVERY`; 32 repositories remembered): run without optional locks, git never saves the
   monitor's token, so after the daemon restarts it scans everything, and a fixed threshold
-  can't know the machine. Tested in `tests/status_choice.rs`.
+  can't know the machine. Tested in `tests/status_choice.rs`. The commands that compare the
+  files with the index to decide what to do (add, restore, stash, checkout, reset, merge, ...:
+  `exec::compares_worktree_with_index`) run with `core.fsmonitor=false`, so a change the monitor
+  missed, which the in-process read shows, is not invisible to them (`tests/fsmonitor_missed_change.rs`).
 - The configuration `ops::repo_health` reads when a repository opens (`speedup_config`: the
   speed-ups of large repositories, sparse checkout, promisor remotes), compared with `git config
   --get-regexp` in `tests/speedups.rs`; a string key set without a value is left to git.

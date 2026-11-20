@@ -53,6 +53,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   recursing.
 
 ### Fixed
+- **A change git's file system monitor missed could not be staged, discarded or stashed, and a
+  checkout could overwrite it.** With `core.fsmonitor` on, git only looks at the files its
+  monitor reports changed; when the monitor missed an edit (seen in a submodule on Windows),
+  CtrlGit showed the file modified, but *Stage* did nothing and said nothing, the commit left the
+  file out, *Discard* and *Stash* found no change, and switching to a branch that changes the file
+  replaced the edit. Commands that compare the files with the index (stage, unstage, discard,
+  stash, checkout, reset, merge, rebase, cherry-pick, revert, pull, apply, clean) now run with
+  the monitor off and look at the files themselves; `git status` and the other reads still use
+  it. Staging all files in a repository with the monitor on takes a full check of the files.
 - **Exporting a stash as a patch** wrote the commit the stash was made on instead: `git
   format-patch` skips merges, and a stash is one. A stash is now exported as its changes,
   untracked files included, and a merge commit as its changes against its first parent, the

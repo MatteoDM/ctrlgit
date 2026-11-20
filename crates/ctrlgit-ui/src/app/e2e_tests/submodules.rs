@@ -510,3 +510,114 @@ fn e2e_a_worktree_is_removed_with_its_branch_from_its_menu_button() {
         }
     );
 }
+
+/// A submodule opened from its parent, its file edited in the editor, staged and committed,
+/// with git's file system monitor on in the submodule and missing the edit, as the daemon did
+/// in a submodule on Windows: `git add` did nothing there, the file stayed unstaged under
+/// CtrlGit's eyes and the commit left it out. The monitor is a hook that never reports a change.
+#[test]
+fn e2e_a_commit_in_an_opened_submodule_is_made_there() {
+    run_isolated!(
+        "e2e_a_commit_in_an_opened_submodule_is_made_there",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", "-b", "work"]);
+            let hook = area.join("fsmonitor-hook");
+            fs::write(&hook, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let hook = hook.to_string_lossy().replace('\\', "/");
+            git(&sub, &["config", "core.fsmonitor", &hook]);
+            // Written a while ago, as files usually are ("racy git" checks a file as new as the
+            // index whatever the monitor says).
+            fs::File::options()
+                .write(true)
+                .open(sub.join("lib.txt"))
+                .and_then(|file| {
+                    file.set_modified(
+                        std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+                    )
+                })
+                .unwrap();
+            git(&sub, &["status", "--porcelain"]);
+            git(
+                &sub,
+                &["update-index", "--fsmonitor-valid", "--", "lib.txt"],
+            );
+            // The monitor's commands are the submodule's: both repositories trusted.
+            let trusted = [&f.parent, &sub]
+                .iter()
+                .map(|repo| {
+                    ctrlgit_core::trust::trust_key(repo.to_str().unwrap()).expect("a repository")
+                })
+                .collect();
+            let mut d = Driver::open_with_config(
+                &f.parent,
+                CtrlGitConfig {
+                    trusted_repositories: trusted,
+                    ..CtrlGitConfig::default()
+                },
+            );
+            d.settle();
+            let ctx = d.ctx.clone();
+            d.app.handle_sidebar_action(
+                &ctx,
+                SidebarAction::OpenSubmodule(sub.to_string_lossy().to_string()),
+            );
+            d.run_until("the submodule open", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.parent_repo.is_some())
+            });
+            d.settle();
+            fs::write(sub.join("lib.txt"), "edited in the submodule\n").unwrap();
+            refocused_until(&mut d, "the change in the submodule", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.unstaged.is_empty())
+            });
+            d.click_label("Changes");
+            d.click_label("lib.txt");
+            d.run_until("the diff", |app| {
+                app.inspector_state
+                    .diff_content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("edited in the submodule"))
+            });
+            d.click_label(&crate::toolbar::edit_file_label());
+            d.settle();
+            d.app.editors.get_mut("lib.txt").expect("the editor").text =
+                "edited in the submodule\nand in its editor\n".into();
+            d.key(Key::S, Modifiers::COMMAND);
+            d.settle();
+            d.click_label("Stage all");
+            d.run_until("the change to be staged", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.working.staged.is_empty())
+            });
+            d.click_label(&crate::inspector::commit_message_hint());
+            d.type_text("test");
+            d.click_label("Commit changes to 1 file");
+            d.run_until("the commit", |app| {
+                app.local_jobs_pending == 0
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.working.staged.is_empty() && r.working.unstaged.is_empty()
+                    })
+            });
+            assert_eq!(
+                git_stdout(&sub, &["log", "-1", "--format=%s"]).trim(),
+                "test"
+            );
+            assert_eq!(
+                git_stdout(&sub, &["show", "HEAD:lib.txt"]),
+                "edited in the submodule\nand in its editor\n"
+            );
+            assert_eq!(d.app.inspector_state.commit_message, "");
+        }
+    );
+}
