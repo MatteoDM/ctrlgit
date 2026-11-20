@@ -1,11 +1,11 @@
-//! The title bar at the top of the window, the primary tabs in it, the zoom control, and the bar of
-//! the open repositories under it.
+//! The title bar at the top of the window, the primary tabs in it, the Settings gear and the panel
+//! toggles, and the bar of the open repositories under it.
 
 use super::*;
 
 impl CtrlGitApp {
     /// The title bar: the File and Repository menus with the repository › branch crumbs, the
-    /// primary tabs, the zoom and the panel toggles.
+    /// primary tabs, the Settings gear and the panel toggles.
     pub(super) fn render_top_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -27,9 +27,11 @@ impl CtrlGitApp {
             .show(ui, |ui| {
                 let avail_w = ui.available_width();
 
-                // Panel toggles and zoom controls live on the right; tools are in the action bar above the graph.
-                let zoom_controls_w: f32 = if avail_w >= 560.0 { 96.0 } else { 0.0 };
-                let needed_right_w: f32 = 26.0 * 2.0 + 4.0 + zoom_controls_w;
+                // The Settings gear and the panel toggles live on the right; tools are in the action
+                // bar above the graph, the zoom in the status bar.
+                // Three icon buttons and the rule between the toggles and the gear.
+                let icon_w = crate::theme::ui_px(14.0) + 6.0;
+                let needed_right_w: f32 = icon_w * 3.0 + 6.0 + 4.0 * 3.0;
                 let right_need_w = needed_right_w.min((avail_w * 0.88).max(180.0));
 
                 // Primary tabs are centred on the window. Not on the graph area: the sidebar and the
@@ -506,10 +508,14 @@ impl CtrlGitApp {
                     // Centre Zone: Primary tabs (Graph, Compare, Reflog, Changes), centred on the window
                     top_bar_zone(ui, tabs_rect, zone_ltr, |ui| self.render_primary_tabs(ui));
 
-                    // Right Zone: zoom controls and panel toggles; tools sit in the action bar above the graph.
+                    // Right Zone: the Settings gear, then the panel toggles at the edge.
                     top_bar_zone(ui, right_rect, zone_rtl, |ui| {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        if self.active_tab != AppTab::Settings {
+                        if self.active_tab == AppTab::Settings {
+                            // Settings has no panels to toggle: their room stays, so the gear
+                            // beside them doesn't move under the pointer that just clicked it.
+                            ui.allocate_exact_size(vec2(icon_w * 2.0 + gap, icon_w), Sense::hover());
+                        } else {
                             let is_insp = self.is_inspector_visible();
                             let insp_tt = if is_insp {
                                 crate::keys::Shortcut::ToggleInspector.hint("Hide Inspector Panel")
@@ -546,19 +552,37 @@ impl CtrlGitApp {
                                 self.toggle_sidebar();
                             }
                         }
-                        if ui.available_width() >= 92.0 {
-                            if self.active_tab != AppTab::Settings {
-                                let (sep_rect, _) =
-                                    ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
-                                ui.painter().line_segment(
-                                    [
-                                        pos2(sep_rect.center().x, sep_rect.top() + 1.0),
-                                        pos2(sep_rect.center().x, sep_rect.bottom() - 1.0),
-                                    ],
-                                    Stroke::new(1.0, border_subtle()),
-                                );
-                            }
-                            self.render_zoom_controls(ui);
+                        // The toggles change the layout, the gear goes to another page: a rule
+                        // between them.
+                        let (sep_rect, _) = ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                pos2(sep_rect.center().x, sep_rect.top() + 1.0),
+                                pos2(sep_rect.center().x, sep_rect.bottom() - 1.0),
+                            ],
+                            Stroke::new(1.0, border_subtle()),
+                        );
+                        let in_settings = self.active_tab == AppTab::Settings;
+                        let gear_tt = if in_settings {
+                            crate::keys::Shortcut::Settings.hint("Exit Settings")
+                        } else {
+                            crate::keys::Shortcut::Settings.hint("Settings")
+                        };
+                        if codicon_icon_toggle_button(
+                            ui,
+                            Codicon::Settings,
+                            14.0,
+                            in_settings,
+                            &gear_tt,
+                        )
+                        .clicked()
+                        {
+                            // As Ctrl+, does: in and out again.
+                            self.active_tab = if in_settings {
+                                AppTab::Graph
+                            } else {
+                                AppTab::Settings
+                            };
                         }
                     });
                 });
@@ -930,72 +954,5 @@ impl CtrlGitApp {
         self.applied_zoom = zoom;
         crate::theme::apply_zoom(ctx, zoom);
         let _ = ctrlgit_core::config::save_config(&self.config);
-    }
-
-    /// Compact `- 100% +` zoom control in the top-right bar, styled to match the sidebar toggle
-    /// icons beside it. Called inside a right-to-left layout, so `+` is added first, then the
-    /// percentage button (click to reset to default), then `-`.
-    fn render_zoom_controls(&mut self, ui: &mut egui::Ui) {
-        let zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
-        let pct = (zoom * 100.0).round() as i32;
-        let can_zoom_in = zoom < UI_ZOOM_MAX - 0.005;
-        let can_zoom_out = zoom > UI_ZOOM_MIN + 0.005;
-
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-
-            if codicon_icon_button_enabled(
-                ui,
-                Codicon::Plus,
-                14.0,
-                can_zoom_in,
-                &crate::keys::Shortcut::ZoomIn.hint("Zoom In"),
-            )
-            .clicked()
-            {
-                self.set_zoom_factor(ui.ctx(), zoom + UI_ZOOM_STEP);
-            }
-
-            let pct_label = format!("{pct}%");
-            let (pct_rect, pct_resp) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
-            if ui.is_rect_visible(pct_rect) {
-                let fg = if pct_resp.is_pointer_button_down_on() {
-                    ui.visuals().widgets.active.fg_stroke.color
-                } else if pct_resp.hovered() {
-                    ui.painter().rect_filled(
-                        pct_rect,
-                        CornerRadius::same(crate::theme::RADIUS),
-                        ui.visuals().widgets.hovered.bg_fill,
-                    );
-                    ui.visuals().widgets.hovered.fg_stroke.color
-                } else {
-                    ui.visuals().widgets.inactive.fg_stroke.color
-                };
-                ui.painter().text(
-                    pct_rect.center(),
-                    Align2::CENTER_CENTER,
-                    &pct_label,
-                    font_small(),
-                    fg,
-                );
-            }
-            let pct_resp = pct_resp.on_hover_text("Reset Zoom (100%)");
-            let pct_resp = accessible(pct_resp, egui::Role::Button, None, "Reset Zoom");
-            if pct_resp.clicked() {
-                self.set_zoom_factor(ui.ctx(), UI_ZOOM_DEFAULT);
-            }
-
-            if codicon_icon_button_enabled(
-                ui,
-                Codicon::Minus,
-                14.0,
-                can_zoom_out,
-                &crate::keys::Shortcut::ZoomOut.hint("Zoom Out"),
-            )
-            .clicked()
-            {
-                self.set_zoom_factor(ui.ctx(), zoom - UI_ZOOM_STEP);
-            }
-        });
     }
 }

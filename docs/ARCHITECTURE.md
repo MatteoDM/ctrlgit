@@ -144,9 +144,9 @@ ctrlgit/
         │   │   ├── repo_work.rs  # One write at a time per repository; the local Git worker
         │   │   ├── restore_file.rs # Restore a file or files as a revision has them; save a version
         │   │   ├── shortcuts.rs  # Keyboard shortcuts
-        │   │   ├── status_bar.rs # Status bar
+        │   │   ├── status_bar.rs # Status bar: repository, notifications, Terminal, Git Console, zoom
         │   │   ├── tabs.rs       # Tabs of the title bar and the bars below it
-        │   │   ├── top_bar.rs    # Title bar: menus, primary tabs, zoom; the repository tabs bar
+        │   │   ├── top_bar.rs    # Title bar: menus, primary tabs, Settings gear, panel toggles; the repository tabs bar
         │   │   ├── update_check.rs # The daily update check and its notice
         │   │   └── working_changes.rs # Working changes: stage, discard, the commit
         │   ├── askpass_dialog.rs # The dialog that answers git's and ssh's questions

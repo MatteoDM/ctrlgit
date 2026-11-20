@@ -648,7 +648,6 @@ fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
             for gone in [
                 "Open System Terminal in repository root",
                 "Find in Graph (Ctrl+F)",
-                "Settings (Ctrl+,)",
                 "Reload the repository (F5)",
             ] {
                 assert!(
@@ -656,6 +655,17 @@ fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
                     "`{gone}` is no longer a top-bar icon"
                 );
             }
+            // Settings is a gear in the title bar, beside the panel toggles, not a tool of the
+            // action bar.
+            let gears = d.widget_matches("Settings (Ctrl+,)");
+            let sidebar = d
+                .target("Hide Left Sidebar (Ctrl+Shift+B)")
+                .expect("Left sidebar toggle");
+            assert!(
+                matches!(gears.as_slice(), [gear] if (gear.center.y - sidebar.y).abs() < 2.0),
+                "one Settings gear, in the title bar: {:?}",
+                gears.iter().map(|w| w.center).collect::<Vec<_>>()
+            );
             d.click_label("Search");
             assert!(d.app.graph_search_open);
             assert!(

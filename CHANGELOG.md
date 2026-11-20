@@ -42,6 +42,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   in the patch, never the ignored ones.
 
 ### Changed
+- **A Settings gear in the title bar**, left of the panel toggles: it opens Settings and, lit
+  while there, goes back out, as `Ctrl+,` does. It stays in its place in Settings, where the
+  toggles beside it are hidden.
+- **The zoom (`− 100% +`) moved to the status bar**, left of *Terminal*, leaving its room in the
+  title bar to the repository and branch names.
 - Worktree rows show a house for the main worktree and a tree for linked ones, the branch and,
   dimmed, the folder; submodule rows show their path and a stack icon.
 - *Update Submodule* of one submodule follows *Recursive submodule updates* instead of always

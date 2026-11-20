@@ -5,9 +5,12 @@ use super::*;
 /// Width of the separator between the repository path and the branch name.
 const STATUS_BRANCH_SEPARATOR_W: f32 = 6.0;
 
+/// Width of the zoom's percentage, between its `-` and `+`.
+const ZOOM_PCT_W: f32 = 38.0;
+
 impl CtrlGitApp {
-    /// The status bar at the bottom: repository on the left, notification in the middle, tools on
-    /// the right.
+    /// The status bar at the bottom: repository on the left, notification in the middle, tools and
+    /// the zoom on the right.
     pub(super) fn render_status_bar(&mut self, ui: &mut egui::Ui) {
         let _bar = egui::Panel::bottom("status_bar")
             .frame(bar_frame(ui.style()))
@@ -68,6 +71,12 @@ impl CtrlGitApp {
                         } else {
                             crate::fit::text_width(ui, label, font_body()) + 26.0 + 16.0
                         } + 8.0;
+                    }
+                    // The zoom, beside the Terminal button, where the window has room for it.
+                    let show_zoom = !is_very_narrow;
+                    if show_zoom {
+                        // Two icon buttons, the percentage between them, and the rule.
+                        tools_w += (ui_px(14.0) + 6.0) * 2.0 + ZOOM_PCT_W + 2.0 * 2.0 + 8.0;
                     }
                     let tools_w = tools_w.min((avail_w * 0.55).max(70.0));
 
@@ -254,7 +263,7 @@ impl CtrlGitApp {
                         }
                     }
 
-                    // Zone C: Right Tools (Console, Terminal)
+                    // Zone C: Right Tools (Console, Terminal, zoom)
                     let right_alloc_w = ui.available_width();
                     ui.allocate_ui_with_layout(
                         vec2(right_alloc_w, ui_px(20.0)),
@@ -348,6 +357,11 @@ impl CtrlGitApp {
                                 }
                             }
 
+                            if show_zoom {
+                                ui.separator();
+                                self.render_zoom_controls(ui);
+                            }
+
                             if let Some((label, release)) = &update {
                                 ui.separator();
                                 let tip = format!(
@@ -389,6 +403,74 @@ impl CtrlGitApp {
         #[cfg(test)]
         ui.ctx()
             .data_mut(|d| d.insert_temp(status_bar_rect_id(), _bar.response.rect));
+    }
+
+    /// Compact `- 100% +` zoom control in the status bar, beside the Terminal button. Called
+    /// inside a right-to-left layout, so `+` is added first, then the percentage button (click to
+    /// reset to default), then `-`.
+    fn render_zoom_controls(&mut self, ui: &mut egui::Ui) {
+        let zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
+        let pct = (zoom * 100.0).round() as i32;
+        let can_zoom_in = zoom < UI_ZOOM_MAX - 0.005;
+        let can_zoom_out = zoom > UI_ZOOM_MIN + 0.005;
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+
+            if codicon_icon_button_enabled(
+                ui,
+                Codicon::Plus,
+                14.0,
+                can_zoom_in,
+                &crate::keys::Shortcut::ZoomIn.hint("Zoom In"),
+            )
+            .clicked()
+            {
+                self.set_zoom_factor(ui.ctx(), zoom + UI_ZOOM_STEP);
+            }
+
+            let pct_label = format!("{pct}%");
+            let (pct_rect, pct_resp) =
+                ui.allocate_exact_size(vec2(ZOOM_PCT_W, 20.0), Sense::click());
+            if ui.is_rect_visible(pct_rect) {
+                let fg = if pct_resp.is_pointer_button_down_on() {
+                    ui.visuals().widgets.active.fg_stroke.color
+                } else if pct_resp.hovered() {
+                    ui.painter().rect_filled(
+                        pct_rect,
+                        CornerRadius::same(crate::theme::RADIUS),
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                    ui.visuals().widgets.hovered.fg_stroke.color
+                } else {
+                    ui.visuals().widgets.inactive.fg_stroke.color
+                };
+                ui.painter().text(
+                    pct_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &pct_label,
+                    font_small(),
+                    fg,
+                );
+            }
+            let pct_resp = pct_resp.on_hover_text("Reset Zoom (100%)");
+            let pct_resp = accessible(pct_resp, egui::Role::Button, None, "Reset Zoom");
+            if pct_resp.clicked() {
+                self.set_zoom_factor(ui.ctx(), UI_ZOOM_DEFAULT);
+            }
+
+            if codicon_icon_button_enabled(
+                ui,
+                Codicon::Minus,
+                14.0,
+                can_zoom_out,
+                &crate::keys::Shortcut::ZoomOut.hint("Zoom Out"),
+            )
+            .clicked()
+            {
+                self.set_zoom_factor(ui.ctx(), zoom - UI_ZOOM_STEP);
+            }
+        });
     }
 }
 

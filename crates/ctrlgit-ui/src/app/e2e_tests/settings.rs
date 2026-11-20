@@ -34,6 +34,22 @@ fn e2e_tabs_menu_and_settings_round_trip() {
         assert_eq!(d.app.active_tab, AppTab::Settings);
         d.key(Key::Escape, Modifiers::NONE);
         assert_eq!(d.app.active_tab, AppTab::Graph);
+
+        // The gear in the title bar goes in and out again, and stays where it was clicked:
+        // Settings hides the panel toggles beside it, not their room.
+        let gear = d.target("Settings (Ctrl+,)").expect("Settings gear");
+        d.click_label("Settings (Ctrl+,)");
+        assert_eq!(d.app.active_tab, AppTab::Settings);
+        assert!(!d.has("Hide Left Sidebar (Ctrl+Shift+B)"));
+        let exit_gear = d
+            .target("Exit Settings (Ctrl+,)")
+            .expect("gear inside Settings");
+        assert!(
+            (exit_gear - gear).length() < 0.5,
+            "the gear moved from {gear:?} to {exit_gear:?}"
+        );
+        d.click_label("Exit Settings (Ctrl+,)");
+        assert_eq!(d.app.active_tab, AppTab::Graph);
     });
 }
 
@@ -726,10 +742,12 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
     );
 }
 
+/// The Settings gear sits left of the panel toggles in the title bar, and the zoom left of the
+/// Terminal button in the status bar.
 #[test]
-fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
+fn e2e_status_bar_zoom_controls_adjust_and_persist_zoom() {
     run_isolated!(
-        "e2e_top_bar_zoom_controls_adjust_and_persist_zoom",
+        "e2e_status_bar_zoom_controls_adjust_and_persist_zoom",
         |area| {
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
@@ -738,6 +756,14 @@ fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
             let zoom_out = d.target("Zoom Out (Ctrl+-)").expect("Zoom Out button");
             let zoom_pct = d.target("100%").expect("100% zoom indicator");
             let zoom_in = d.target("Zoom In (Ctrl++)").expect("Zoom In button");
+            // The status bar's Terminal, not the action bar's above the graph.
+            let terminal = d
+                .widget_matches("Terminal")
+                .iter()
+                .map(|w| w.center)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .expect("Terminal button");
+            let gear = d.target("Settings (Ctrl+,)").expect("Settings gear");
             let sidebar_btn = d
                 .target("Hide Left Sidebar (Ctrl+Shift+B)")
                 .expect("Left sidebar toggle");
@@ -748,9 +774,18 @@ fn e2e_top_bar_zoom_controls_adjust_and_persist_zoom() {
             assert!(
                 zoom_out.x < zoom_pct.x
                     && zoom_pct.x < zoom_in.x
-                    && zoom_in.x < sidebar_btn.x
-                    && sidebar_btn.x < inspector_btn.x,
-                "zoom controls sit left of the panel toggles: out={zoom_out:?}, pct={zoom_pct:?}, in={zoom_in:?}, sb={sidebar_btn:?}, insp={inspector_btn:?}"
+                    && zoom_in.x < terminal.x
+                    && [zoom_out.y, zoom_pct.y, zoom_in.y]
+                        .iter()
+                        .all(|y| (y - terminal.y).abs() < 2.0),
+                "the zoom sits left of Terminal in the status bar: out={zoom_out:?}, pct={zoom_pct:?}, in={zoom_in:?}, terminal={terminal:?}"
+            );
+            assert!(
+                gear.x < sidebar_btn.x
+                    && sidebar_btn.x < inspector_btn.x
+                    && (gear.y - sidebar_btn.y).abs() < 2.0
+                    && gear.y < zoom_in.y,
+                "the gear sits left of the panel toggles in the title bar: gear={gear:?}, sb={sidebar_btn:?}, insp={inspector_btn:?}"
             );
 
             // 100% is the window scaled by the base, 110%.
