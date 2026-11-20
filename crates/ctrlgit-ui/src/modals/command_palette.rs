@@ -261,6 +261,7 @@ pub enum PaletteCommand {
     ManageLocallyIgnored,
     ClearAssumeUnchanged,
     ClearSkipWorktree,
+    RefreshGitView,
     AddSubmodule,
     SyncAllSubmodules,
     UpdateAllSubmodules,
@@ -480,6 +481,7 @@ impl PaletteCommand {
         PaletteCommand::ManageLocallyIgnored,
         PaletteCommand::ClearAssumeUnchanged,
         PaletteCommand::ClearSkipWorktree,
+        PaletteCommand::RefreshGitView,
         PaletteCommand::TakeFileFromBranch,
         PaletteCommand::RestoreShownVersion,
         PaletteCommand::SaveShownVersionAs,
@@ -610,6 +612,9 @@ impl PaletteCommand {
             }
             PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
             PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
+            PaletteCommand::RefreshGitView => {
+                "Git: Refresh Git's View of the Working Tree (git status without its caches)"
+            }
             PaletteCommand::AddSubmodule => "Git: Add Submodule…",
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
             PaletteCommand::UpdateAllSubmodules => {
@@ -1066,8 +1071,8 @@ impl PaletteCommand {
             ToggleCommitSignoff | AiGenerateCommitMessage => Codicon::Edit,
             ToggleCommitGpgSign | ViewLfsLocks => Codicon::Lock,
             ManageLocallyIgnored | UnmuteAllBranches => Codicon::Eye,
-            ClearAssumeUnchanged | ClearSkipWorktree | SyncAllSubmodules | UpdateAllSubmodules
-            | RefreshPullRequests | RefreshCiStatus => Codicon::Refresh,
+            ClearAssumeUnchanged | ClearSkipWorktree | RefreshGitView | SyncAllSubmodules
+            | UpdateAllSubmodules | RefreshPullRequests | RefreshCiStatus => Codicon::Refresh,
             ToggleCiStatus | TogglePullRequestsAutoLoad | ToggleAiAskBeforeSending => {
                 Codicon::Check
             }

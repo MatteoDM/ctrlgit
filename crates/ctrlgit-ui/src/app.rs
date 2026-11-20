@@ -872,6 +872,9 @@ pub struct CtrlGitApp {
     git_check: git_check::GitCheck,
     /// A large repository: its health, the note above the graph, the Sparse Checkout window.
     pub(crate) large_repo: large_repo::LargeRepo,
+    /// The repository whose note on git's out-of-date view was dismissed, until it is found
+    /// out of date again (`git_view.rs`).
+    git_view_note_dismissed: Option<String>,
     /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
     askpass: Option<ctrlgit_core::askpass::AskpassServer>,
     /// The question on screen.
@@ -1399,6 +1402,7 @@ impl CtrlGitApp {
             save_version_pick: None,
             git_check: git_check::GitCheck::default(),
             large_repo: large_repo::LargeRepo::default(),
+            git_view_note_dismissed: None,
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
             window_focused: true,
@@ -6155,6 +6159,7 @@ mod create_pull_request;
 mod diffs;
 mod external_tools;
 mod git_check;
+mod git_view;
 mod graph_search;
 mod graph_tab;
 mod large_repo;

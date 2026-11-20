@@ -372,6 +372,11 @@ pub struct WorkingState {
     pub assume_unchanged: Vec<String>,
     #[serde(rename = "skipWorktree", default)]
     pub skip_worktree: Vec<String>,
+    /// `git status` was found to disagree with the files (its untracked cache missed changes,
+    /// `git::status_choice`): CtrlGit shows the files as they are, and says git's view is out
+    /// of date.
+    #[serde(rename = "gitViewOutOfDate", default)]
+    pub git_view_out_of_date: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

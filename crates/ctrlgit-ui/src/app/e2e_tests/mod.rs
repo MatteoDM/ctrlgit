@@ -1868,6 +1868,71 @@ fn is_staged(repo: &Path, path: &str) -> bool {
         .any(|line| line == path)
 }
 
+/// Puts a folder's modification time back, as robocopy `/DCOPY:T`, an archive or `cp -a` do.
+fn set_folder_mtime(dir: &Path, at: SystemTime) {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+    };
+    #[cfg(not(windows))]
+    let folder = fs::File::open(dir);
+    folder
+        .and_then(|folder| folder.set_modified(at))
+        .expect("set the folder's mtime");
+}
+
+/// [`fixture_repo`] with git's untracked cache out of date (review 2026-11-20, section 1.1)
+/// and a sparse index, so the refresh times `git status`: git listed `dir/old.txt` and saved it
+/// in the index, the file was renamed `dir/new.txt` and the folder's mtime put back
+/// (`core.trustctime=false`, as on Windows). `git status` lists `dir/old.txt`, which is gone.
+fn stale_untracked_cache_repo(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    for (key, value) in [
+        ("core.untrackedCache", "true"),
+        ("core.trustctime", "false"),
+        ("status.showUntrackedFiles", "all"),
+        ("index.sparse", "true"),
+    ] {
+        git(&repo, &["config", key, value]);
+    }
+    let folder = repo.join("dir");
+    fs::write(folder.join("old.txt"), "x\n").expect("write dir/old.txt");
+    let then = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+    set_folder_mtime(&folder, then);
+    // Twice, with the optional locks: the cache is written into the index.
+    git(&repo, &["status", "--porcelain"]);
+    git(&repo, &["status", "--porcelain"]);
+    fs::rename(folder.join("old.txt"), folder.join("new.txt")).expect("rename dir/old.txt");
+    set_folder_mtime(&folder, then);
+    let stale = git_stdout(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    assert!(
+        stale.contains("?? dir/old.txt") && !stale.contains("dir/new.txt"),
+        "the untracked cache must be out of date for this test to mean anything: {stale}"
+    );
+    repo
+}
+
+/// The untracked files the app lists in the working changes.
+fn untracked_listed(app: &CtrlGitApp) -> Vec<String> {
+    app.repo_state
+        .as_ref()
+        .map(|repo| {
+            repo.working
+                .unstaged
+                .iter()
+                .filter(|file| file.status == "?")
+                .map(|file| file.path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A file or folder dropped on the window by [`Driver::drop_paths`]: only its path is read.
 #[derive(Debug)]
 struct DroppedPath(PathBuf);

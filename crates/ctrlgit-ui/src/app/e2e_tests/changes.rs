@@ -2967,3 +2967,88 @@ fn e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view() 
         }
     );
 }
+
+/// git's untracked cache out of date with a sparse index, `git status` timed as the faster
+/// reader: the file on disk is listed on every refresh and the one that is gone never is
+/// (review 2026-11-20, S1 and S2). Before, every refresh but one in twenty read git's view.
+#[test]
+fn e2e_a_file_the_untracked_cache_missed_stays_listed() {
+    run_isolated!(
+        "e2e_a_file_the_untracked_cache_missed_stays_listed",
+        |area| {
+            use ctrlgit_core::git::status_choice::{self, PROBE_EVERY, Reader};
+            let repo = stale_untracked_cache_repo(area);
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            for _ in 0..8 {
+                status_choice::record(&root, Reader::Git, Duration::from_micros(1));
+                status_choice::record(&root, Reader::InProcess, Duration::from_secs(5));
+            }
+            for refresh in 0..PROBE_EVERY * 2 {
+                d.run_until("the refresh before", |app| !app.is_refreshing);
+                d.app.refresh_incremental();
+                d.run_until("the refresh", |app| !app.is_refreshing);
+                assert_eq!(
+                    untracked_listed(&d.app),
+                    ["dir/new.txt"],
+                    "refresh {refresh}"
+                );
+            }
+            d.settle();
+            assert!(d.has("new.txt"), "{:?}", d.visible_labels());
+            assert!(!d.has("old.txt"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// When git's view of the working tree is found out of date, a note says so above the graph,
+/// and its *Refresh Git's View* makes `git status` (in a terminal too) right again.
+#[test]
+fn e2e_repository_health_refreshes_gits_view() {
+    run_isolated!("e2e_repository_health_refreshes_gits_view", |area| {
+        let repo = stale_untracked_cache_repo(area);
+        let mut d = Driver::open(&repo);
+        // The first read times the in-process reader; the next one, a sandwich, judges git.
+        d.run_until("the first refresh", |app| !app.is_refreshing);
+        d.app.refresh_incremental();
+        d.run_until("the note on git's view", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.working.git_view_out_of_date)
+        });
+        d.settle();
+        assert!(
+            d.has("Git's view of the working tree is out of date"),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert_eq!(untracked_listed(&d.app), ["dir/new.txt"]);
+
+        d.click_label("Refresh Git's View");
+        d.run_until("the refresh of git's view", |app| {
+            let status = status_text(app);
+            status.contains("up to date") || status.contains("Could not")
+        });
+        let status = status_text(&d.app);
+        assert!(status.contains("up to date"), "{status}");
+        // git in a terminal, with its untracked cache, sees the file as it is.
+        let seen = git_stdout(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+        assert!(
+            seen.contains("?? dir/new.txt") && !seen.contains("old.txt"),
+            "{seen}"
+        );
+        assert_eq!(
+            git_stdout(&repo, &["config", "core.untrackedCache"]).trim(),
+            "true",
+            "the user's configuration is not touched"
+        );
+        d.run_until("the note gone", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.git_view_out_of_date)
+        });
+        d.settle();
+        assert!(!d.has("Git's view of the working tree is out of date"));
+        assert_eq!(untracked_listed(&d.app), ["dir/new.txt"]);
+    });
+}

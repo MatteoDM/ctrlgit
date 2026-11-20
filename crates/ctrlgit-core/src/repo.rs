@@ -148,6 +148,7 @@ fn refresh(
 
     let status_out = working_status(root)?;
     let mut working = parse_status(&status_out);
+    working.git_view_out_of_date = crate::git::status_choice::git_view_out_of_date(root);
     if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
         for f in ignored {
             match f.kind {
@@ -239,11 +240,13 @@ fn refresh(
 }
 
 /// Fingerprints `git status` output plus the size and mtime of every changed file and of the
-/// index, so editing an already-modified file or re-staging it still counts as a change.
+/// index, so editing an already-modified file or re-staging it still counts as a change, and
+/// whether git's view was found out of date.
 fn working_digest(root: &Path, status_out: &str, working: &WorkingState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     status_out.hash(&mut hasher);
+    working.git_view_out_of_date.hash(&mut hasher);
     let index = crate::git::gitdir::resolve_git_dirs(root).map(|dirs| dirs.git_dir.join("index"));
     index
         .and_then(|index| std::fs::metadata(index).ok())
@@ -449,6 +452,7 @@ fn assemble_repo_state_with_status(
         let t_status = checks.spawn(s, || {
             let status_out = working_status(root).unwrap_or_default();
             let mut working = parse_status(&status_out);
+            working.git_view_out_of_date = crate::git::status_choice::git_view_out_of_date(root);
             if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
                 for f in ignored {
                     match f.kind {
@@ -1520,23 +1524,33 @@ pub fn local_branches(root: &str) -> AppResult<Vec<Branch>> {
 /// `git status` with [`STATUS_ARGS`], read in process when possible: the periodic refresh runs
 /// it every few seconds, and a `git` process can cost a second on Windows.
 pub fn working_status(root: &str) -> AppResult<String> {
-    use crate::git::status_choice::{self, Reader};
-    use std::time::{Duration, Instant};
+    use crate::git::status_choice::{self, Pick, Reader};
+    use std::time::Instant;
     if !crate::git::inproc::enabled() {
         return working_status_with_git(root);
     }
     // With a sparse index `git status` reads only the cone, while the in-process read expands
     // the whole index (16 times slower than git with 600 000 files). Then the faster of the
-    // two, timed in this repository, reads (`status_choice`). Not for git's file system
-    // monitor: CtrlGit's git never asks it (`git::exec::ignore_fsmonitor`), so it makes git no
-    // faster, and a change it missed is shown.
+    // two, timed in this repository, reads (`status_choice`), and git is judged against the
+    // files whenever it is timed: its untracked cache can be out of date. Not for git's file
+    // system monitor: CtrlGit's git never asks it (`git::exec::ignore_fsmonitor`), so it makes
+    // git no faster, and a change it missed is shown.
     let timed = crate::git::inproc::config_string(root, "index.sparse")
         .ok()
         .flatten()
         .is_some_and(|value| crate::ops::is_true(&value));
-    if !timed || status_choice::next_reader(root) == Reader::InProcess {
+    let pick = if timed {
+        status_choice::next_pick(root)
+    } else {
+        Pick::Only(Reader::InProcess)
+    };
+    if pick != Pick::Only(Reader::Git) {
         let started = Instant::now();
         match crate::git::inproc::status_porcelain(root) {
+            Ok(out) if pick == Pick::Sandwich => {
+                status_choice::record(root, Reader::InProcess, started.elapsed());
+                return Ok(sandwich(root, out));
+            }
             Ok(out) => {
                 if timed {
                     status_choice::record(root, Reader::InProcess, started.elapsed());
@@ -1548,7 +1562,7 @@ pub fn working_status(root: &str) -> AppResult<String> {
                 // Read by git anyway: counted as the slower, so it is not tried on every
                 // refresh (only when the other reader is timed again).
                 if timed {
-                    status_choice::record(root, Reader::InProcess, Duration::from_secs(3600));
+                    status_choice::in_process_declined(root);
                 }
             }
         }
@@ -1559,6 +1573,34 @@ pub fn working_status(root: &str) -> AppResult<String> {
         status_choice::record(root, Reader::Git, started.elapsed());
     }
     Ok(out)
+}
+
+/// The rest of a sandwich read of the status, after the in-process read `before`: `git
+/// status`, timed, then the in-process read again, which is the one returned; git's output is
+/// judged against the two (`status_choice::judge`).
+fn sandwich(root: &str, before: String) -> String {
+    use crate::git::status_choice::{self, Reader};
+    use std::time::{Duration, Instant};
+    let started = Instant::now();
+    let git = match working_status_with_git(root) {
+        Ok(git) => git,
+        Err(e) => {
+            log::debug!("git status of the sandwich failed: {e}");
+            status_choice::record(root, Reader::Git, Duration::from_secs(3600));
+            return before;
+        }
+    };
+    status_choice::record(root, Reader::Git, started.elapsed());
+    match crate::git::inproc::status_porcelain(root) {
+        Ok(after) => {
+            status_choice::judge(root, &before, &git, &after);
+            after
+        }
+        Err(e) => {
+            log::debug!("in-process status after git's declined: {e}");
+            before
+        }
+    }
 }
 
 /// [`working_status`] from `git status`, following `status.showUntrackedFiles=no` as the

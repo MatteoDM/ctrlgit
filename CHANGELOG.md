@@ -36,6 +36,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   `git branch -d` only, and the remote one only when its commits are on another branch too.
 - *Git: Edit Submodule…*, *Git: Discard Submodule Changes…*, *Git: Delete Submodule…* and
   *Git: Remove Worktree…* in the command palette.
+- **Refresh Git's View** (*Repository* menu, the note below, and *Git: Refresh Git's View of
+  the Working Tree* in the palette): rewrites the index from the files without git's untracked
+  cache and file system monitor (`git -c core.fsmonitor=false -c core.untrackedCache=false
+  status`, allowed to write the index), so that `git status`, CtrlGit's and in a terminal, sees
+  the files again when its caches missed changes. Your configuration is not changed.
 - **Export Stash as Patch...** in the stash's menu in the sidebar and in the graph, and
   *Git: Export Latest Stash as Patch…* in the command palette.
 - **Include untracked files** in the export of the working changes, on by default: new files are
@@ -58,6 +63,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   instead of 54 ms; staging is unchanged.
 
 ### Fixed
+- **With a sparse index, a file git's untracked cache missed came and went in the list.** With
+  `index.sparse` CtrlGit times its own read of the status against `git status` and uses the
+  faster; when git's untracked cache was out of date (a program had put a folder's modification
+  time back: robocopy `/DCOPY:T`, an archive, `cp -a`), `git status` listed a file that was
+  gone and hid the one there, *Stage* of it failed with "pathspec did not match" and *Discard*
+  did nothing. Now whenever `git status` is timed CtrlGit reads the status itself just before
+  and just after it: when those agree and git does not, git is not used in that repository until
+  it agrees twice in a row, the list shows the files as they are, and a note above the graph
+  says *Git's view of the working tree is out of date*, with *Refresh Git's View*.
 - **A change git's file system monitor missed could be lost.** With `core.fsmonitor` on, git
   only looks at the files its monitor reports changed; when the monitor missed an edit (seen in a
   submodule on Windows), CtrlGit showed the file modified, but *Stage* did nothing and said

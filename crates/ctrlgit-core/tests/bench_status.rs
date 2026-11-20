@@ -72,6 +72,17 @@ fn bench_status() {
          `git status` alone: {with_git:.1?} median ({} entries listed)",
         git.split('\0').filter(|e| !e.is_empty()).count()
     );
+    // The reads that time the reader not in use come every PROBE_EVERY reads, which a median
+    // leaves out: the mean of three rounds of them counts them.
+    let reads = 3 * ctrlgit_core::git::status_choice::PROBE_EVERY;
+    let started = Instant::now();
+    for _ in 0..reads {
+        working_status(&root).expect("status");
+    }
+    eprintln!(
+        "refresh status over {reads} reads, the probes included: {:.1?} mean",
+        started.elapsed() / reads
+    );
     // With a sparse index (`index.sparse`), the refresh times both readers and keeps the faster.
     if let (Some(in_process), Some(with_git)) = ctrlgit_core::git::status_choice::times(&root) {
         eprintln!(

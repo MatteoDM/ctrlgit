@@ -1381,3 +1381,63 @@ Test: `tests/fsmonitor_missed_change.rs` con l'hook che non segnala nulla —
 `the_status_always_shows_a_change_the_monitor_missed` — falliscono tutti sul codice di `a816f44`;
 `every_git_ctrlgit_starts_ignores_the_fsmonitor` in `exec.rs`; `tests/status_choice.rs` rifatto
 sullo sparse index.
+
+### 39. La untracked cache non aggiornata: file fantasma con lo sparse index (S1, S2)
+
+Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezioni 1.1 e 4).
+**Corretto.**
+
+Dove: `git/status_choice.rs` e `repo::working_status` (il panino), `ops/git_view.rs`
+(`refresh_git_view`), `app/git_view.rs` (la nota sopra il grafo), `PaletteCommand::RefreshGitView`,
+menu *Repository*.
+
+Il caso: con lo sparse index (`index.sparse`) `status_choice` cronometra la lettura in-process e
+`git status` e usa la più veloce. git riusa l'elenco dei file non tracciati di una cartella finché
+i suoi dati di stat non cambiano; un programma che rimette l'mtime della cartella (robocopy
+`/DCOPY:T`, un archivio, `cp -a`; su Windows il ctime non conta e la dimensione di una cartella è
+0) lascia la cache indietro: `git status` mostra `?? dir/old.txt`, che non esiste più, e nasconde
+`dir/new.txt`. Quando vinceva git la lista di CtrlGit mostrava il file fantasma (e il vero una
+lettura ogni venti); *Stage* sul fantasma → `fatal: pathspec ... did not match any files`,
+*Discard* → nulla, in silenzio.
+
+Canonico: solo `git status` usa la cache (`add -A`, `clean`, `stash -u`, `ls-files -o` guardano i
+file), quindi nessuna perdita di dati; una cache che contraddice i file ha torto. git dal terminale
+continua a sbagliare finché qualcosa non riscrive l'indice senza la cache.
+
+Ora ogni lettura che cronometra git è un panino *in-process → git → in-process*: se le due
+in-process sono uguali (nulla è cambiato nel frattempo) e git è diverso, git ha torto; per quel
+repository non si usa più `git status` finché due panini di fila non lo trovano giusto (uno ogni
+venti letture), e git non si usa mai da solo prima che un panino l'abbia trovato giusto. La
+lettura mostrata è sempre quella in-process. Il log (`warn`) scrive le voci che ciascuno dei due
+ha e l'altro no (al massimo 10 per parte). Il verdetto arriva alla UI in
+`WorkingState::git_view_out_of_date` (fa parte del digest del refresh): una nota sopra il grafo,
+*Git's view of the working tree is out of date*, con **Refresh Git's View** e *Dismiss*.
+*Refresh Git's View* (anche nel menu *Repository* e nel palette, sempre disponibile con un
+repository aperto: serve anche a git dal terminale, il cui monitor CtrlGit non usa) esegue `git -c
+core.fsmonitor=false -c core.untrackedCache=false status --porcelain` **con** i lock opzionali
+(`git_command` lascia vincere un `GIT_OPTIONAL_LOCKS` passato da chi chiama): l'indice si
+riscrive senza l'estensione UNTR e senza il token del monitor, e il `git status` dopo li ricostruisce
+dai file. Poi confronta di nuovo i due lettori e dice se git è ancora diverso (un altro git che
+tiene `index.lock`). La configurazione dell'utente non cambia.
+
+Costo (`bench_status` su `bench_repos.py sparse`, sparse index, 2 cartelle di 50, Linux, release,
+mediana di tre giri alternati prima/dopo, con altre build in corso sulla macchina): la lettura
+del refresh non cambia (100 000 file 31,8 → 31,3 ms, 600 000 file 47,8 → 46,8 ms, vince `git
+status`); la media su 60 letture, che conta le letture di prova, sale perché la prova ora è
+in-process + git + in-process invece di una sola in-process: 100 000 file 34,8 → 38,4 ms, 600 000
+file 72,0 → 87,3 ms (una lettura in-process in più ogni venti, ~400 ms lì). Senza sparse index
+nulla cambia (sempre in-process, nessun panino).
+
+Test: `a_stale_untracked_cache_never_shows_even_with_git_timed_as_the_faster_reader`
+(`tests/status_choice.rs`, 60 letture), `e2e_a_file_the_untracked_cache_missed_stays_listed`
+(40 refresh) — falliscono entrambi sul codice di `97fee7c` (`dir/old.txt` alla prima lettura);
+gli unit test di `Chooser` (`a_steady_disagreement_stops_git_until_two_sandwiches_in_a_row_agree`,
+`a_disagreement_while_the_files_change_does_not_count`,
+`git_never_reads_alone_before_a_sandwich_found_it_right`, …); `tests/refresh_git_view.rs`
+(la cache e il monitor che non segnala nulla, riparati per git dal terminale; il verdetto
+cancellato); `e2e_repository_health_refreshes_gits_view`,
+`e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal`,
+`a_read_runs_without_optional_locks_unless_the_caller_asks_for_them`.
+
+Da verificare su Windows e macOS: che rimettere l'mtime della cartella basti a lasciare indietro la
+cache su NTFS e APFS (i test lo controllano come precondizione e falliscono se non succede).

@@ -452,7 +452,11 @@ fn the_status_always_shows_a_change_the_monitor_missed() {
         status_choice::record(root, Reader::InProcess, std::time::Duration::from_secs(5));
         status_choice::record(root, Reader::Git, std::time::Duration::from_micros(1));
     }
-    assert_eq!(status_choice::next_reader(root), Reader::Git);
+    // git, made the faster, is judged against the files in a sandwich, then reads alone.
+    assert_eq!(
+        status_choice::next_pick(root),
+        status_choice::Pick::Sandwich
+    );
     for _ in 0..status_choice::PROBE_EVERY {
         assert!(
             ctrlgit_core::repo::working_status(root)

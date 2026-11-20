@@ -220,6 +220,7 @@ pub fn parse_status(output: &str) -> WorkingState {
         conflicts,
         assume_unchanged: Vec::new(),
         skip_worktree: Vec::new(),
+        git_view_out_of_date: false,
     }
 }
 

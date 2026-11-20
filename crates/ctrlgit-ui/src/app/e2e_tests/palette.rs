@@ -750,3 +750,33 @@ fn e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category(
         }
     );
 }
+
+/// *Refresh Git's View* from the palette (typed, Enter) and the Repository menu, for git in a
+/// terminal: without a sparse index CtrlGit never reads `git status`, so it doesn't know git's
+/// untracked cache is out of date, and still offers to repair it.
+#[test]
+fn e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal() {
+    run_isolated!(
+        "e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal",
+        |area| {
+            let repo = stale_untracked_cache_repo(area);
+            git(&repo, &["config", "--unset", "index.sparse"]);
+            let mut d = Driver::open(&repo);
+            assert_eq!(untracked_listed(&d.app), ["dir/new.txt"]);
+            let context = d.app.palette_context();
+            assert_eq!(PaletteCommand::RefreshGitView.unavailable(&context), None);
+
+            palette_with(&mut d, "Refresh Git's View");
+            d.key(Key::Enter, Modifiers::default());
+            d.run_until("the refresh of git's view", |app| {
+                status_text(app).contains("Git's view of the working tree is up to date")
+            });
+            let seen = git_stdout(&repo, &["status", "--porcelain"]);
+            assert!(
+                seen.contains("?? dir/new.txt") && !seen.contains("old.txt"),
+                "{seen}"
+            );
+            assert!(!d.has(crate::app::git_view::GIT_VIEW_NOTE));
+        }
+    );
+}

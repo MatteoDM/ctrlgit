@@ -896,8 +896,11 @@ fn git_command(
     english_messages(&mut cmd);
     cmd.envs(envs.iter().copied());
 
-    // Disable optional locks on read-only inspection commands to avoid contention
-    if command.is_some_and(is_read_only) {
+    // Disable optional locks on read-only inspection commands to avoid contention, unless the
+    // caller asks for them (*Refresh Git's View*: a `git status` that writes the index).
+    if command.is_some_and(is_read_only)
+        && !envs.iter().any(|(key, _)| *key == "GIT_OPTIONAL_LOCKS")
+    {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
     cmd
@@ -1423,6 +1426,28 @@ mod tests {
         ] {
             assert_eq!(args_of(args), *args, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_read_runs_without_optional_locks_unless_the_caller_asks_for_them() {
+        let locks_of = |envs: &[(&str, &str)]| -> Option<String> {
+            git_command(
+                Path::new("git"),
+                Path::new("."),
+                &["status", "--porcelain"],
+                envs,
+                false,
+            )
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_OPTIONAL_LOCKS")
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(locks_of(&[]).as_deref(), Some("0"));
+        // Refresh Git's View: a status that writes the index.
+        assert_eq!(
+            locks_of(&[("GIT_OPTIONAL_LOCKS", "1")]).as_deref(),
+            Some("1")
+        );
     }
 
     #[cfg(unix)]

@@ -411,6 +411,7 @@ impl CtrlGitApp {
             self.render_git_action_toolbar(ui);
             self.render_git_check_banner(ui);
             self.render_speedup_note(ui);
+            self.render_git_view_note(ui);
             self.render_operation_banner(ui);
             self.render_bisect_banner(ui);
             self.render_path_filter_banner(ui);

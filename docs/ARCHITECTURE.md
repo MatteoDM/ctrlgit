@@ -50,7 +50,7 @@ ctrlgit/
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
-    │   │   │   ├── status_choice.rs # With a sparse index: the faster of the in-process status and git's, timed per repository
+    │   │   │   ├── status_choice.rs # With a sparse index: the faster of the in-process status and git's, timed per repository, git judged against the files
     │   │   │   ├── inproc_state.rs # In-process reads (gix) of a full refresh: log, refs, stashes
     │   │   │   └── parse.rs      # Parsers of git's output into the domain types
     │   │   ├── hex_diff.rs       # Hex dump diff of binary files: aligned 16-byte rows
@@ -66,6 +66,7 @@ ctrlgit/
     │   │   │   ├── clone.rs      # Cloning
     │   │   │   ├── conflict.rs   # Conflicts: versions, resolving, markers left, line endings, rerere
     │   │   │   ├── diff.rs       # Diffs of the working tree, of commits and of a comparison
+    │   │   │   ├── git_view.rs   # Refresh Git's View: the index rewritten without git's caches
     │   │   │   ├── gitignore.rs  # Adding paths to .gitignore
     │   │   │   ├── grep.rs       # Search Code: git grep at a commit, streamed, with a limit
     │   │   │   ├── init.rs       # Creating a repository (Init): git init -b, files, first commit, remote, push -u
@@ -126,6 +127,7 @@ ctrlgit/
         │   │   ├── e2e_tests/    # Headless end-to-end tests, one file per topic, harness in mod.rs
         │   │   ├── external_tools.rs # The external diff tool on a file, a commit, a stash, a range or Compare, and the external merge tool, on a thread of their own
         │   │   ├── git_check.rs  # Which git is installed, read once
+        │   │   ├── git_view.rs   # The note on git's out-of-date view and Refresh Git's View
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
         │   │   ├── large_repo.rs # Large repositories: health read on a thread, the note, the Sparse Checkout window
@@ -259,10 +261,15 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
 - `working_status`, the `git status --porcelain=v1 -z` of every refresh (`status_porcelain`). With
   a sparse index (`index.sparse`), `git/status_choice.rs` times it and `git status` (which reads
   only the cone) per repository and uses the faster, timing the other again every 20 reads
-  (`PROBE_EVERY`; 32 repositories remembered): a fixed threshold can't know the machine. Tested
-  in `tests/status_choice.rs`. Every git CtrlGit starts runs with `core.fsmonitor=false`
-  (`exec::ignore_fsmonitor` in `git_command`, and the clone; not `git config`, which would read
-  it back as the user's value), `status` and `commit` included: git looks at the files, as the
+  (`PROBE_EVERY`; 32 repositories remembered): a fixed threshold can't know the machine. Every
+  read that times git is a sandwich, in process → `git status` → in process: when the two
+  in-process reads agree and git differs, git's untracked cache is out of date, git is not used
+  there until two sandwiches in a row agree, the read shown is the in-process one, and
+  `WorkingState::git_view_out_of_date` puts a note above the graph whose *Refresh Git's View*
+  (`ops::refresh_git_view`) rewrites the index without git's caches. Tested in
+  `tests/status_choice.rs` and `tests/refresh_git_view.rs`. Every git CtrlGit starts runs with
+  `core.fsmonitor=false` (`exec::ignore_fsmonitor` in `git_command`, and the clone; not `git
+  config`, which would read it back as the user's value), `status` and `commit` included: git looks at the files, as the
   in-process read does, so a change the monitor missed is never invisible to an action, and the
   monitor plays no part in choosing the status reader (`tests/fsmonitor_missed_change.rs`).
 - The configuration `ops::repo_health` reads when a repository opens (`speedup_config`: the

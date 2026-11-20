@@ -1564,6 +1564,7 @@ impl CtrlGitApp {
                         .map_err(|e| format!("Failed to clear skip-worktree files: {e}"))
                 });
             }
+            PaletteCommand::RefreshGitView => self.refresh_git_view(),
             PaletteCommand::AddSubmodule => {
                 self.prompt_modal = Some(PromptModal::AddSubmodule {
                     url: String::new(),

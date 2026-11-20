@@ -318,6 +318,16 @@ impl CtrlGitApp {
                                         crate::popup::close(ui);
                                     }
                                     if ui
+                                        .button("Refresh Git's View")
+                                        .on_hover_text(
+                                            "Rewrite the index from the files, without git's untracked cache and file system monitor: for git status (also in a terminal) listing files that are not there, or missing some",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.refresh_git_view();
+                                        crate::popup::close(ui);
+                                    }
+                                    if ui
                                         .button("Large Repository Settings…")
                                         .on_hover_text(
                                             "Commit-graph, git maintenance, file system monitor and untracked cache",

@@ -263,6 +263,21 @@ submodule update and deinit, bisect, the refresh's status),
 `every_git_ctrlgit_starts_ignores_the_fsmonitor`,
 `e2e_a_commit_in_an_opened_submodule_is_made_there`.
 
+**git's untracked cache.** `core.untrackedCache` is a cache too, used by `git status` only (`add
+-A`, `clean`, `stash -u` look at the files): a folder whose mtime was put back (robocopy
+`/DCOPY:T`, an archive, `cp -a`) keeps an old list of untracked files, and `git status` lists a
+file that is gone. CtrlGit never shows git's status unchecked: with a sparse index, where the
+refresh times `git status` (`git::status_choice`), every read that times git is a sandwich, in
+process → git → in process, git is never used before one found it right, and one that finds it
+wrong stops it in that repository until two in a row agree. A disagreement is said (a note with
+**Refresh Git's View**, `ops::refresh_git_view`: `status` with `core.untrackedCache=false` *and*
+the optional locks, which CtrlGit's reads never take). Never read `git status` for the refresh
+without the sandwich, never repair git's view on the user's behalf without saying so, and never
+change `core.untrackedCache` to repair it. Tests:
+`a_stale_untracked_cache_never_shows_even_with_git_timed_as_the_faster_reader`,
+`tests/refresh_git_view.rs`, `e2e_a_file_the_untracked_cache_missed_stays_listed`,
+`e2e_repository_health_refreshes_gits_view`.
+
 **Errors.** Never `let _ =` the result of a step the user believes happened (a fast-forward, a
 submodule update): report it — `ops::checkout` returns the status line, saying when the local
 branch was not moved and why. Don't recognise git errors by their English text without forcing
