@@ -5,7 +5,7 @@ un sottomodulo su Windows: `git add` esce con 0 senza aggiungere nulla). Domanda
 del working tree che CtrlGit mostra può differire da quella di git, quali azioni git escono con 0
 senza fare nulla, e quali sovrascrivono le modifiche dell'utente.
 
-Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (non ancora in un commit), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
+Stato: **analisi chiusa (due passate); fasi 1–4 fatte (`7308dfc`, `cc64d36`, `6b8a897`, `8b36216`, `3645b71`, 20/11/2026); fase 5 (passata su Windows) fatta sul PC di sviluppo il 20/11/2026 (sezione 5.1, numeri in 6.3), con `GIT_ASK_YESNO` e i test non portabili corretti (`532e1c4`; suite nativa Linux su omarchy da fare), domande aperte per Matteo e la stessa passata da ripetere in parte sul PC aziendale**. Decisione di Matteo: CtrlGit ignora il monitor (sezione 6.1). Durante l'analisi nessun file di codice è stato toccato: le prove
 sono script con `git` puro e un piccolo binario che chiama le funzioni vere di `ctrlgit-core`
 (`ops::discard_files`, `ops::worktree_remove`, `repo::working_status`, …) su repository usa e
 getta, sul codice di `main` a `a816f44`. Piano di correzione nella sezione 7.
