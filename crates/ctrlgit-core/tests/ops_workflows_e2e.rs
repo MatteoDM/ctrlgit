@@ -4401,3 +4401,85 @@ fn a_file_name_not_in_utf8_gets_a_clear_message_and_stage_all_takes_it() {
     fs::write(repo.join("odd\u{FFFD}.txt"), "x\n").expect("write odd name");
     stage_files(root(&repo), &["odd\u{FFFD}.txt".to_string()]).expect("staged");
 }
+
+/// An untracked folder that is a repository of its own (`?? nested/`): `git clean -fd` skips it
+/// and exits 0, so a Discard used to say "Discarded" while the folder stayed. It is refused
+/// before git runs, with why and what to do, and nothing of the selection changes
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 40).
+#[test]
+fn a_discard_of_a_nested_repository_is_refused_and_says_why() {
+    let area = TestArea::new("discard_nested_repository");
+    let repo = area.repo("repo");
+    commit_file(&repo, "a.txt", "one\n", "base");
+    fs::write(repo.join("a.txt"), "one\nchanged\n").expect("edit");
+    fs::write(repo.join("scratch.txt"), "scratch\n").expect("write untracked");
+    let nested = area.repo("repo/nested");
+    commit_file(&nested, "inner.txt", "inner\n", "inner");
+    // A repository with no commit yet is listed the same way.
+    let empty = area.repo("repo/empty");
+    fs::write(empty.join("draft.txt"), "draft\n").expect("write in the empty repository");
+
+    // The list shows each as one entry, the folder with a slash: what the UI hands over.
+    let listed: Vec<(String, String)> = unstaged_list(&repo)
+        .into_iter()
+        .map(|file| (file.status, file.path))
+        .collect();
+    for path in ["nested/", "empty/"] {
+        assert!(
+            listed.contains(&("?".to_string(), path.to_string())),
+            "{listed:?}"
+        );
+    }
+    let before = status(&repo);
+
+    for paths in [
+        vec!["nested/"],
+        vec!["nested"],
+        vec!["a.txt", "scratch.txt", "nested/"],
+        vec!["empty/"],
+    ] {
+        let paths: Vec<String> = paths.into_iter().map(String::from).collect();
+        for discard in [discard_unstaged_files, discard_files] {
+            let error = discard(root(&repo), &paths)
+                .expect_err("a nested repository is not discarded")
+                .to_string();
+            let name = if paths.iter().any(|p| p.starts_with("empty")) {
+                "'empty/'"
+            } else {
+                "'nested/'"
+            };
+            assert!(
+                // CtrlGit's refusal, said as it is: not "Git error: …".
+                error.starts_with(&format!("{name} is a Git repository"))
+                    && error.contains("CtrlGit does not delete repositories")
+                    && error.contains("file manager"),
+                "{paths:?}: {error}"
+            );
+            assert_eq!(
+                error.contains("leave it out"),
+                paths.len() > 1,
+                "{paths:?}: {error}"
+            );
+            // Nothing of the selection was touched.
+            assert_eq!(status(&repo), before, "{paths:?}");
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).expect("read"),
+                "one\nchanged\n"
+            );
+            assert!(repo.join("scratch.txt").exists());
+            assert_eq!(
+                fs::read_to_string(nested.join("inner.txt")).expect("read"),
+                "inner\n"
+            );
+            assert!(nested.join(".git").exists() && empty.join("draft.txt").exists());
+        }
+    }
+
+    // The rest of the selection is discarded once the repository is left out.
+    discard_unstaged_files(
+        root(&repo),
+        &["a.txt".to_string(), "scratch.txt".to_string()],
+    )
+    .expect("discard the rest");
+    assert_eq!(status(&repo), "?? empty/\n?? nested/");
+}

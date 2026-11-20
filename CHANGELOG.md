@@ -84,6 +84,15 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   files themselves: these actions see the change, or refuse as for any uncommitted change. Your
   configuration stays as it is and git in a terminal keeps using the monitor; after a CtrlGit
   action that writes the index, its first `git status` checks every file once.
+- **Stage, Unstage and Discard said "Staged", "Unstaged" or "Discarded" whatever git did.**
+  git can exit without an error and leave a file as it was. The list read right after the action
+  is now compared with what it should have done, with no git command of its own, and a file still
+  listed is named in the status bar instead (*Not discarded: …*, in red). A submodule checked out
+  at another commit, which Discard leaves alone as git does, is said as such, with *Discard
+  Submodule Changes…* to put it back. A folder that is a Git repository of its own (`nested/`)
+  is never deleted: the confirmation says so first, Discard of it is refused before git runs,
+  saying why, and *Discard all* discards the rest and names it; delete it from the file manager
+  if you mean to.
 - **Exporting a stash as a patch** wrote the commit the stash was made on instead: `git
   format-patch` skips merges, and a stash is one. A stash is now exported as its changes,
   untracked files included, and a merge commit as its changes against its first parent, the

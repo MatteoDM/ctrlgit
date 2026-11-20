@@ -621,3 +621,76 @@ fn e2e_a_commit_in_an_opened_submodule_is_made_there() {
         }
     );
 }
+
+/// Discard of a submodule checked out at another commit: `git restore` exits 0 and leaves it,
+/// so the status used to say "Discarded 1 file(s)". It says what was left and what puts it back
+/// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 41 and 42).
+#[test]
+fn e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded() {
+    run_isolated!(
+        "e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", &f.second]);
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule in the unstaged list", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|file| file.path == "deps/lib")
+                })
+            });
+            d.settle();
+
+            d.app
+                .queue_destructive(DestructiveAction::DiscardFiles(vec!["deps/lib".into()]));
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with(
+                    "Not discarded: 'deps/lib' is a submodule at another commit, which Discard \
+                     leaves alone: Discard Submodule Changes"
+                ),
+                "{status}"
+            );
+            assert!(super::super::is_failure_status(&status), "{status}");
+            // git did nothing indeed.
+            assert_eq!(head_hash(&sub), f.second);
+            assert_eq!(
+                git_stdout(&f.parent, &["status", "--porcelain", "--", "deps/lib"]),
+                " M deps/lib\n"
+            );
+
+            // With a file discarded next to it, the file's discard is said, then the submodule.
+            fs::write(f.parent.join("README.md"), "# parent, edited\n").unwrap();
+            d.run_until("README.md listed", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|file| file.path == "README.md")
+                })
+            });
+            d.app
+                .queue_destructive(DestructiveAction::DiscardFiles(vec![
+                    "README.md".into(),
+                    "deps/lib".into(),
+                ]));
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            let status = status_text(&d.app);
+            // "(in the Trash)" in between: the tests' bin is on.
+            assert!(
+                status.starts_with("Discarded 2 file(s)")
+                    && status.contains(", but 'deps/lib' is a submodule at another commit"),
+                "{status}"
+            );
+            assert!(!super::super::is_failure_status(&status), "{status}");
+            assert_eq!(
+                fs::read_to_string(f.parent.join("README.md")).unwrap(),
+                "# parent\n"
+            );
+        }
+    );
+}

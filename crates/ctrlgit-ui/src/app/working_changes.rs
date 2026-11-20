@@ -1,13 +1,19 @@
 //! Working changes staged and unstaged a file at a time, from the keyboard and from the open
 //! diff: what is selected goes, and the selection moves on to the file after it, so a review
-//! walks down the list.
+//! walks down the list. Each Stage, Unstage and Discard is checked against the state read
+//! after it (`action_check`).
 
+use super::action_check::{Expectation, Expected};
 use super::*;
 
 impl CtrlGitApp {
     /// Stages these paths, behind any staging still running.
     pub(super) fn stage_paths(&mut self, paths: Vec<String>) {
-        self.queue_local_job("Staging", None, move |root| {
+        let follow_up = Some(JobFollowUp::Expect {
+            kind: Expected::Staged,
+            paths: paths.clone(),
+        });
+        self.queue_local_job("Staging", follow_up, move |root| {
             stage_files(root, &paths)
                 .map(|_| format!("Staged {} file(s)", paths.len()))
                 .map_err(|e| format!("Stage failed: {}", e))
@@ -18,11 +24,112 @@ impl CtrlGitApp {
     pub(super) fn unstage_paths(&mut self, paths: Vec<String>) {
         let count = paths.len();
         let paths = self.with_renamed_from(paths);
-        self.queue_local_job("Unstaging", None, move |root| {
+        let follow_up = Some(JobFollowUp::Expect {
+            kind: Expected::Unstaged,
+            paths: paths.clone(),
+        });
+        self.queue_local_job("Unstaging", follow_up, move |root| {
             unstage_files(root, &paths)
                 .map(|_| format!("Unstaged {count} file(s)"))
                 .map_err(|e| format!("Unstage failed: {}", e))
         });
+    }
+
+    /// Stage All (`git add -A`): what the unstaged list shows on the click must leave it.
+    pub(super) fn stage_all_changes(&mut self) {
+        let paths = self.listed_paths(false);
+        let follow_up = Some(JobFollowUp::Expect {
+            kind: Expected::Staged,
+            paths,
+        });
+        self.queue_local_job("Staging all changes", follow_up, |root| {
+            stage_all(root)
+                .map(|_| "Staged all changes".to_string())
+                .map_err(|e| format!("Stage all failed: {}", e))
+        });
+    }
+
+    /// Unstage All (`git reset`): what the staged list shows on the click must leave it.
+    pub(super) fn unstage_all_changes(&mut self) {
+        let paths = self.listed_paths(true);
+        let follow_up = Some(JobFollowUp::Expect {
+            kind: Expected::Unstaged,
+            paths,
+        });
+        self.queue_local_job("Unstaging all changes", follow_up, |root| {
+            unstage_all(root)
+                .map(|_| "Unstaged all changes".to_string())
+                .map_err(|e| format!("Unstage all failed: {}", e))
+        });
+    }
+
+    /// The paths of the staged or the unstaged list, on a click.
+    pub(super) fn listed_paths(&self, staged: bool) -> Vec<String> {
+        self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
+            let list = if staged {
+                &repo.working.staged
+            } else {
+                &repo.working.unstaged
+            };
+            list.iter().map(|file| file.path.clone()).collect()
+        })
+    }
+
+    /// A local job ended well: one with an `Expect` follow-up waits for the next state read.
+    /// A later job on the same paths replaces what was expected of them; any other job but a
+    /// commit (which leaves both lists' other files alone) may bring them back, so nothing is
+    /// checked: a missed warning is better than a false one.
+    pub(super) fn expect_after_job(
+        &mut self,
+        root: &str,
+        message: &str,
+        follow_up: Option<&JobFollowUp>,
+    ) {
+        match follow_up {
+            Some(JobFollowUp::Expect { kind, paths }) => {
+                let these: HashSet<&str> = paths.iter().map(String::as_str).collect();
+                for earlier in &mut self.expectations {
+                    earlier.paths.retain(|path| !these.contains(path.as_str()));
+                }
+                self.expectations
+                    .retain(|earlier| !earlier.paths.is_empty());
+                self.expectations.push(Expectation {
+                    root: root.to_string(),
+                    kind: *kind,
+                    paths: paths.clone(),
+                    message: message.to_string(),
+                });
+                // A refresh already running may have read the files before this job.
+                self.expectations_due = false;
+            }
+            Some(JobFollowUp::Commit { .. }) => {}
+            _ => {
+                self.expectations.clear();
+                self.expectations_due = false;
+            }
+        }
+    }
+
+    /// The state the refresh after the jobs read has arrived: a job whose files are still
+    /// listed where it took them from has its message replaced by what was left, in
+    /// `status_after_refresh`. No git command: a pass over the lists in memory.
+    pub(super) fn settle_expectations(&mut self) {
+        if !std::mem::take(&mut self.expectations_due) {
+            return;
+        }
+        let expectations = std::mem::take(&mut self.expectations);
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let submodules: HashSet<&str> = repo.submodules.iter().map(|s| s.path.as_str()).collect();
+        let unmet: Vec<String> = expectations
+            .iter()
+            .filter(|expectation| expectation.root == self.repo_root)
+            .filter_map(|expectation| expectation.unmet(&repo.working, &submodules))
+            .collect();
+        if !unmet.is_empty() {
+            self.status_after_refresh = Some(unmet.join(". "));
+        }
     }
 
     /// Shows a file of the working changes: its diff against the index (`is_staged` false) or

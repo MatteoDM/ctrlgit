@@ -984,8 +984,10 @@ fn e2e_a_destructive_confirmation_never_acts_on_another_repository() {
             });
             d.settle_until_still();
 
-            d.app
-                .request_destructive(DestructiveAction::DiscardAll { operation: None });
+            d.app.request_destructive(DestructiveAction::DiscardAll {
+                operation: None,
+                repositories: Vec::new(),
+            });
             d.settle();
             assert!(matches!(
                 d.app.prompt_modal,

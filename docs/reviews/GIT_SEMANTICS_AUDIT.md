@@ -1441,3 +1441,106 @@ cancellato); `e2e_repository_health_refreshes_gits_view`,
 
 Da verificare su Windows e macOS: che rimettere l'mtime della cartella basti a lasciare indietro la
 cache su NTFS e APFS (i test lo controllano come precondizione e falliscono se non succede).
+
+### 40. Discard di una cartella non tracciata che è un repository (S3)
+
+Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 2). **Corretto.**
+
+Dove: `ops/index.rs` (`refuse_nested_repositories`, in `discard_files` e
+`discard_unstaged_files`), `error.rs` (`AppError::Refused`), `app/prompt_modal.rs`
+(`destructive_note`).
+
+Il caso: una cartella non tracciata che contiene un `.git` (un repository clonato o creato
+dentro un altro) è nella lista come `?? nested/`. Discard lanciava `git clean -fd --
+:(literal)nested/`, che salta i repository annidati (serve `-ff`) ed esce con 0: CtrlGit scriveva
+"Discarded 1 file(s)" e la cartella restava.
+
+Canonico (verificato con git 2.56): `git clean -fd` non tocca un repository annidato, con o senza
+commit, e non lo dice; `-ff` lo cancella con la sua storia. GitHub Desktop e VS Code non cancellano
+repository annidati. Ora CtrlGit rifiuta prima di far partire git, senza toccare nulla della
+selezione (nemmeno il Cestino): "'nested/' is a Git repository: CtrlGit does not delete
+repositories. Delete it from the file manager if you mean to.", e con altri file selezionati
+"Nothing was discarded: leave it out to discard the rest." È un rifiuto di CtrlGit, non un errore
+di git: `AppError::Refused` si mostra senza "Git error:" ("Discard failed: 'nested/' is a Git
+repository: …"). Basta un `stat` di `<percorso>/.git` per ogni percorso non tracciato, sul thread
+del job. Non si propone `-ff`. *Discard all* (della lista o del grafo) non rifiuta: scarta il
+resto e nomina il repository rimasto (caso 41).
+
+Detto prima (decisione di Matteo): la conferma del Discard lo dice già, dalla lista che c'è (in
+una lista di tutti i file non tracciati una cartella `?? nested/` è un repository), senza git:
+"'nested/' is a Git repository: CtrlGit does not delete repositories, so this discard will be
+refused. Leave it out, or delete it from the file manager." per il Discard di file, "… is a Git
+repository and will be kept: …" per *Discard all* della lista e del grafo (`DiscardAll` porta i
+repository visti al clic). Il rifiuto nel job resta per chi ha tolto la conferma.
+
+Test: `a_discard_of_a_nested_repository_is_refused_and_says_why` (`tests/ops_workflows_e2e.rs`:
+`discard_files` e `discard_unstaged_files`, con e senza `/`, da solo e con altri file, un
+repository senza commit; nulla cambia, poi il resto si scarta; il messaggio comincia dal nome,
+senza "Git error:"), `e2e_a_nested_repository_is_never_said_discarded` (le tre conferme lo dicono,
+il testo finale nella barra di stato).
+
+### 41. Stage, Unstage e Discard dicevano "fatto" senza guardare (S4, S2)
+
+Trovato il 20/11/2026 dalla revisione `REVISIONE_VISTA_GIT_2026-11-20.md` (sezione 2). **Corretto.**
+
+Dove: `app/action_check.rs` (`Expectation::unmet`), `JobFollowUp::Expect`,
+`app/working_changes.rs` (`expect_after_job`, `settle_expectations`), `app/messages.rs`.
+
+Il caso: dopo Stage, Unstage e Discard la UI scriveva "Staged N file(s)", "Unstaged N file(s)",
+"Discarded …" appena git usciva con 0. git può uscire con 0 senza fare nulla: un file che il
+monitor non ha visto (caso 37, ora impossibile per i comandi di CtrlGit), il file fantasma
+della untracked cache (S2), un repository annidato (caso 40), un sottomodulo a un altro commit
+(caso 42), un file riscritto da un altro programma fra l'azione e la lettura.
+
+Canonico: git dice solo se il comando è fallito; il risultato si vede nello stato dopo. Ora il
+job lascia cosa si aspetta (`JobFollowUp::Expect { kind, paths }`): dopo Stage e Stage All i
+percorsi non sono più fra i non in stage; dopo Unstage e Unstage All non più fra quelli in stage;
+dopo Discard e *Discard all* della lista non più fra i non in stage; dopo *Discard all changes* del
+grafo in nessuna lista (conflitti compresi). Un percorso copre anche i file sotto di lui. Il
+confronto avviene quando arriva lo stato del refresh che segue la coda dei job (non uno partito
+prima: `expectations_due` si accende solo allo svuotarsi della coda), senza nessuna chiamata a
+git, con una ricerca per file in lista (il file e le sue cartelle in una `HashMap` dei percorsi
+attesi): 5 ms con 100 000 file in lista e due attesi, 30 ms con 100 000 attesi tutti rimasti
+(release, Linux), solo dopo un'azione. Se qualcosa resta, il messaggio diventa un avviso in rosso:
+"Not staged: git reported no error, but 'a.txt' still has unstaged changes (another program may
+have changed it again)", "Not unstaged: git reported no error, but 'a.txt' is still staged", "Not
+discarded: …". Un sottomodulo o un repository annidato rimasti dopo un Discard si dicono per
+quello che sono (casi 40 e 42); se il resto è andato il messaggio resta di successo con ", but
+…". Un job successivo sugli stessi percorsi sostituisce l'attesa di prima; un altro job locale
+(tranne il commit, che non rimette file nelle liste) o un'azione git asincrona (pull, stash,
+checkout) la cancellano: meglio un avviso perso che uno falso. Un Discard fallito è un errore
+(`run_destructive` restituisce `Err`) e non arma il controllo.
+
+Il caso C1 (Stage di un file che il filtro clean rende uguale all'indice) non dà l'avviso: git
+aggiorna lo stat nell'indice e il file esce dalla lista, come dal terminale. Nemmeno l'Unstage di
+un file senza nulla in stage: non è nella lista dei file in stage né prima né dopo.
+
+Test: `app/action_check.rs` (unit: messaggi, cartelle, sottomoduli, repository, 100 000 file),
+`e2e_actions_git_did_keep_their_message` (Stage, Unstage, Unstage di nulla, Stage All, Unstage
+All, Stage seguito da Unstage, Discard: nessun falso allarme),
+`e2e_staging_a_file_a_filter_makes_equal_to_the_index_is_no_alarm` (C1),
+`e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded` e
+`e2e_a_nested_repository_is_never_said_discarded`, che falliscono sul codice di `97fee7c`.
+
+### 42. Discard di un sottomodulo a un altro commit: git esce con 0 e non fa nulla
+
+Trovato il 20/11/2026 durante la fase 3 della revisione `REVISIONE_VISTA_GIT_2026-11-20.md`.
+**Detto, non cambiato.**
+
+Dove: `app/action_check.rs`.
+
+Il caso: un sottomodulo il cui HEAD è su un altro commit rispetto a quello registrato è nella lista
+dei non in stage (` M deps/lib`). Discard dalla lista lancia `git restore --worktree --
+:(literal)deps/lib` (o `restore --source=HEAD --staged --worktree`), che per un sottomodulo non
+cambia il commit estratto ed esce con 0; anche `git checkout -- .` di *Discard all changes* lo
+lascia. CtrlGit scriveva "Discarded 1 file(s)".
+
+Canonico (verificato con git 2.56): `restore` e `checkout -- <path>` non muovono un sottomodulo
+senza `--recurse-submodules`; si rimette al commit registrato con `git submodule update`, che in
+CtrlGit è *Discard Submodule Changes…* nel menu del sottomodulo. Ora il controllo del caso 41 lo
+dice: "Not discarded: 'deps/lib' is a submodule at another commit, which Discard leaves alone:
+Discard Submodule Changes in its sidebar menu puts it back at the commit this repository
+records" (con altri file scartati: "Discarded 2 file(s), but 'deps/lib' is a submodule …").
+Discard non lo cambia: deciso da Matteo, resta detto all'utente (punto aperto nella roadmap).
+
+Test: `e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`, `a_discard_names_a_submodule_and_a_nested_repository_for_what_they_are`.

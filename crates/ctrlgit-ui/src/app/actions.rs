@@ -1422,20 +1422,8 @@ impl CtrlGitApp {
                     stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
                 });
             }
-            PaletteCommand::StageAll => {
-                self.queue_local_job("Staging all changes", None, |root| {
-                    stage_all(root)
-                        .map(|_| "Staged all changes".to_string())
-                        .map_err(|e| format!("Stage all failed: {}", e))
-                });
-            }
-            PaletteCommand::UnstageAll => {
-                self.queue_local_job("Unstaging all changes", None, |root| {
-                    unstage_all(root)
-                        .map(|_| "Unstaged all changes".to_string())
-                        .map_err(|e| format!("Unstage all failed: {}", e))
-                });
-            }
+            PaletteCommand::StageAll => self.stage_all_changes(),
+            PaletteCommand::UnstageAll => self.unstage_all_changes(),
             PaletteCommand::Refresh => {
                 self.refresh_state();
             }

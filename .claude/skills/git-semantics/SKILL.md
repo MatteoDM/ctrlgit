@@ -63,6 +63,25 @@ per file; if the bin refuses, git does not run. Partial discards (lines, hunks) 
 as in GitHub Desktop. Tests never reach the user's bin (a stand-in folder):
 `tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
 
+**Exit 0 is not "done".** git exits 0 and changes nothing more often than it seems: `git clean
+-fd` skips a nested repository, `git restore` leaves a submodule at its commit, a cache of git
+can hide a change. Stage, Unstage and Discard (of files, a list, everything) leave what they
+expect in their follow-up (`JobFollowUp::Expect`), and the state read by the refresh after the
+queue of jobs is compared with it (`app/action_check.rs`): no git command of its own, one pass
+over the lists, only after an action. A file still listed turns the message into a warning that
+names it (`Not staged: …`); a submodule or a nested repository a discard left is said for what
+it is. Never a false alarm: a filter that makes the file equal to the index (it leaves the list,
+as with git) and an unstage of nothing pass, and another job or git action in between drops the
+check. A refusal CtrlGit can know before git runs is said then instead: a nested repository is
+never discarded (`refuse_nested_repositories`; no `-ff`, as GitHub Desktop and VS Code), the
+confirmation names it from the list (`destructive_note`), and CtrlGit's own refusal is an
+`AppError::Refused`, shown without "Git error:". Tests:
+`e2e_actions_git_did_keep_their_message`,
+`e2e_staging_a_file_a_filter_makes_equal_to_the_index_is_no_alarm`,
+`e2e_a_discard_git_leaves_undone_says_so_instead_of_discarded`,
+`e2e_a_nested_repository_is_never_said_discarded`,
+`a_discard_of_a_nested_repository_is_refused_and_says_why`.
+
 **Force push.** Never force automatically. A rejected push first offers *Pull*; force is a
 second, explicit choice (`PromptModal::PushRejected`). "Force with lease" never relies on a bare
 `--force-with-lease`: the background fetch updates `origin/*`, which makes it always pass.

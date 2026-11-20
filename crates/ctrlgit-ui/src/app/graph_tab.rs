@@ -749,14 +749,7 @@ impl CtrlGitApp {
                                 if is_staged {
                                     let unstage_btn = tinted_button("Unstage Binary", warning());
                                     if ui.add(unstage_btn).clicked() {
-                                        let paths = vec![file.path.clone()];
-                                        let count = paths.len();
-                                        let paths = self.with_renamed_from(paths);
-                                        self.queue_local_job("Unstaging", None, move |root| {
-                                            ctrlgit_core::ops::unstage_files(root, &paths)
-                                                .map(|_| format!("Unstaged {count} file(s)"))
-                                                .map_err(|e| format!("Unstage failed: {}", e))
-                                        });
+                                        self.unstage_paths(vec![file.path.clone()]);
                                     }
                                 } else {
                                     let discard_btn = tinted_button("Discard Binary", danger());
@@ -765,12 +758,7 @@ impl CtrlGitApp {
                                     }
                                     let stage_btn = tinted_button("Stage Binary", success());
                                     if ui.add(stage_btn).clicked() {
-                                        let paths = vec![file.path.clone()];
-                                        self.queue_local_job("Staging", None, move |root| {
-                                            ctrlgit_core::ops::stage_files(root, &paths)
-                                                .map(|_| format!("Staged {} file(s)", paths.len()))
-                                                .map_err(|e| format!("Stage failed: {}", e))
-                                        });
+                                        self.stage_paths(vec![file.path.clone()]);
                                     }
                                 }
                             } else if is_image_path(&file.path) && is_working_tree {
@@ -778,14 +766,7 @@ impl CtrlGitApp {
                                 if is_staged {
                                     let unstage_btn = tinted_button("Unstage Image", warning());
                                     if ui.add(unstage_btn).clicked() {
-                                        let paths = vec![file.path.clone()];
-                                        let count = paths.len();
-                                        let paths = self.with_renamed_from(paths);
-                                        self.queue_local_job("Unstaging", None, move |root| {
-                                            ctrlgit_core::ops::unstage_files(root, &paths)
-                                                .map(|_| format!("Unstaged {count} file(s)"))
-                                                .map_err(|e| format!("Unstage failed: {}", e))
-                                        });
+                                        self.unstage_paths(vec![file.path.clone()]);
                                     }
                                 } else {
                                     let discard_btn = tinted_button("Discard Image", danger());
@@ -794,12 +775,7 @@ impl CtrlGitApp {
                                     }
                                     let stage_btn = tinted_button("Stage Image", success());
                                     if ui.add(stage_btn).clicked() {
-                                        let paths = vec![file.path.clone()];
-                                        self.queue_local_job("Staging", None, move |root| {
-                                            ctrlgit_core::ops::stage_files(root, &paths)
-                                                .map(|_| format!("Staged {} file(s)", paths.len()))
-                                                .map_err(|e| format!("Stage failed: {}", e))
-                                        });
+                                        self.stage_paths(vec![file.path.clone()]);
                                     }
                                 }
                             } else if is_working_tree
@@ -1458,20 +1434,8 @@ impl CtrlGitApp {
                             ctx.copy_text(name.clone());
                             self.set_status(format!("Copied tag '{}' to clipboard", name));
                         }
-                        GraphAction::StageAll => {
-                            self.queue_local_job("Staging all changes", None, |root| {
-                                stage_all(root)
-                                    .map(|_| "Staged all changes".to_string())
-                                    .map_err(|e| format!("Stage all failed: {}", e))
-                            });
-                        }
-                        GraphAction::UnstageAll => {
-                            self.queue_local_job("Unstaging all changes", None, |root| {
-                                unstage_all(root)
-                                    .map(|_| "Unstaged all changes".to_string())
-                                    .map_err(|e| format!("Unstage all failed: {}", e))
-                            });
-                        }
+                        GraphAction::StageAll => self.stage_all_changes(),
+                        GraphAction::UnstageAll => self.unstage_all_changes(),
                         GraphAction::DiscardAll => {
                             self.request_destructive(self.discard_all_action());
                         }
